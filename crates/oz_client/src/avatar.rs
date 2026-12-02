@@ -14,7 +14,7 @@ use crate::{
     art::{Art, Baked},
 };
 use bevy::{pbr::NotShadowCaster, platform::collections::HashMap, prelude::*};
-use oz_core::arsenal::{SLOT_COUNT, assemble};
+use oz_core::arsenal::{SLOT_COUNT, assemble_enhanced};
 use oz_sim::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -106,10 +106,11 @@ pub struct Rig {
     pub(crate) blink: f32,
     pub angry: f32,
     pub hurt: f32,
+    flinch: f32,
     pub(crate) last_hp: f32,
     pub(crate) last_pos: Vec3,
     /// The weapon (index, parts) currently in its hands.
-    pub(crate) held: Option<(u8, [u8; SLOT_COUNT])>,
+    pub(crate) held: Option<(u8, [u8; SLOT_COUNT], u8)>,
     /// Smoothed stance weights (0..1) and how much it is moving: everything blends.
     pub(crate) crouch: f32,
     pub(crate) prone: f32,
@@ -124,6 +125,7 @@ pub struct Rig {
     pub(crate) reload: f32,
     /// Which way it falls when it dies (robot-local, x right / z back) and how hard.
     pub(crate) fall: Vec3,
+    pub(crate) knockback_travel: f32,
     /// How it dies (see [`death`]), set by `wreck` from the killing blow.
     pub(crate) death: u8,
     /// Footfalls so far, so each new one can be heard.
@@ -171,19 +173,6 @@ impl Spring {
 #[derive(Component)]
 pub struct PlayerRobot;
 
-/// The local player's own body, seen only in third person.
-#[derive(Component)]
-pub struct OwnRobot;
-
-fn show_own_robot(view: Res<crate::view::ViewState>, mut robot: Query<&mut Visibility, With<OwnRobot>>) {
-    let wanted = if view.third > 0.4 { Visibility::Inherited } else { Visibility::Hidden };
-    for mut visibility in &mut robot {
-        if *visibility != wanted {
-            *visibility = wanted;
-        }
-    }
-}
-
 pub struct AvatarPlugin;
 
 /// Label for the system that poses every robot.
@@ -192,10 +181,13 @@ pub struct AnimateRigs;
 
 impl Plugin for AvatarPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<GunCache>().add_systems(Startup, bake_robots).add_systems(
-            Update,
-            ((attach_to_players, pose_players, react_to_shots, hold_weapons, show_own_robot, shine_torches).run_if(in_state(MatchPhase::Active)), animate_rigs.in_set(AnimateRigs)).chain().in_set(ClientSet::Present),
-        );
+        app.init_resource::<GunCache>()
+            .add_systems(Startup, bake_robots)
+            .add_systems(OnEnter(MatchPhase::Active), |mut cache: ResMut<GunCache>| cache.clear())
+            .add_systems(
+                Update,
+                ((attach_to_players, pose_players, react_to_shots, hold_weapons, shine_torches).run_if(in_state(MatchPhase::Active)), animate_rigs.in_set(AnimateRigs)).chain().in_set(ClientSet::Present),
+            );
     }
 }
 
@@ -407,6 +399,7 @@ pub fn spawn_robot(commands: &mut Commands, art: &Art, parts: &RobotParts, root:
         blink: 2.0,
         angry: 0.0,
         hurt: 0.0,
+        flinch: 0.0,
         last_hp: 0.0,
         last_pos: Vec3::NAN,
         held: None,
@@ -419,6 +412,7 @@ pub fn spawn_robot(commands: &mut Commands, art: &Art, parts: &RobotParts, root:
         slapped: false,
         reload: 0.0,
         fall: Vec3::Z,
+        knockback_travel: 0.0,
         death: death::CRUMPLE,
         steps: 0,
         cook: false,
@@ -435,12 +429,17 @@ pub fn spawn_robot(commands: &mut Commands, art: &Art, parts: &RobotParts, root:
 
 /// Third-person gun meshes, baked once per (weapon, parts) combination.
 #[derive(Resource, Default)]
-pub struct GunCache(HashMap<(u8, [u8; SLOT_COUNT]), Baked>);
+pub struct GunCache(HashMap<(u8, [u8; SLOT_COUNT], u8), Baked>);
 
 impl GunCache {
     pub fn get(&mut self, art: &Art, meshes: &mut Assets<Mesh>, content: &Content, weapon: u8, parts: [u8; SLOT_COUNT]) -> Option<Baked> {
+        self.enhanced(art, meshes, content, weapon, parts, 0)
+    }
+
+    fn enhanced(&mut self, art: &Art, meshes: &mut Assets<Mesh>, content: &Content, weapon: u8, parts: [u8; SLOT_COUNT], appearance: u8) -> Option<Baked> {
         let def = content.weapons.get(weapon as usize)?;
-        Some(self.0.entry((weapon, parts)).or_insert_with(|| art.bake(&assemble(def, &parts), meshes)).clone())
+        let appearance = appearance.min(5);
+        Some(self.0.entry((weapon, parts, appearance)).or_insert_with(|| art.bake(&assemble_enhanced(def, &parts, appearance), meshes)).clone())
     }
 
     pub fn clear(&mut self) {
@@ -452,21 +451,12 @@ fn attach_to_players(
     mut commands: Commands,
     art: Res<Art>,
     parts: Res<RobotParts>,
-    mut cache: ResMut<GunCache>,
-    content: Res<Content>,
-    added: Query<(Entity, &Player, &Transform, Has<LocalPlayer>), Added<Player>>,
+    added: Query<(Entity, &Player, &Transform), Added<Player>>,
 ) {
-    if content.is_added() {
-        cache.clear();
-    }
-    for (entity, player, transform, local) in &added {
+    for (entity, player, transform) in &added {
         let mut rig = spawn_robot(&mut commands, &art, &parts, entity, player.team, None);
         rig.last_pos = transform.translation;
         commands.entity(entity).insert((rig, Pose::default(), PlayerRobot));
-        if local {
-            // Your own robot only shows when the camera is outside your head (cover).
-            commands.entity(entity).insert((OwnRobot, Visibility::Hidden));
-        }
     }
 }
 
@@ -529,24 +519,38 @@ fn hold_weapons(
     state: Res<MatchState>,
 ) {
     for (mut rig, input, player, arsenal) in &mut robots {
+        let weapon = arsenal.map_or(input.weapon, |arsenal| arsenal.current);
         // The host knows real attachments; clients learn them from the roster.
-        let roster = state.roster.iter().find(|r| r.id == player.id && r.weapon == input.weapon).map(|r| r.parts);
-        let parts = arsenal
-            .and_then(|a| a.weapons.get(input.weapon as usize))
+        let roster = state.roster.iter().find(|r| r.id == player.id && r.weapon == weapon);
+        let state = arsenal.and_then(|a| a.weapons.get(weapon as usize));
+        let parts = state
             .map(|w| w.equipped)
-            .or(roster)
-            .or_else(|| content.weapons.get(input.weapon as usize).map(|d| d.defaults))
+            .or_else(|| roster.map(|entry| entry.parts))
+            .or_else(|| content.weapons.get(weapon as usize).map(|d| d.defaults))
             .unwrap_or([0; SLOT_COUNT]);
-        let wanted = Some((input.weapon, parts));
-        if rig.held == wanted {
-            continue;
-        }
-        rig.held = wanted;
-        commands.entity(rig.gun).despawn_related::<Children>();
-        if let Some(baked) = cache.get(&art, &mut meshes, &content, input.weapon, parts) {
-            for (mesh, material, _) in meshes_of(&art, &baked) {
-                commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), ChildOf(rig.gun)));
-            }
+        let appearance = state.map_or_else(|| roster.map_or(0, |r| r.weapon_appearance), |w| w.progression.map_or(0, |p| p.appearance()));
+        equip_rig(&mut commands, &art, &content, &mut cache, &mut meshes, &mut rig, (weapon, parts, appearance));
+    }
+}
+
+pub(crate) fn equip_rig(
+    commands: &mut Commands,
+    art: &Art,
+    content: &Content,
+    cache: &mut GunCache,
+    meshes: &mut Assets<Mesh>,
+    rig: &mut Rig,
+    (weapon, parts, appearance): (u8, [u8; SLOT_COUNT], u8),
+) {
+    let wanted = Some((weapon, parts, appearance));
+    if rig.held == wanted {
+        return;
+    }
+    rig.held = wanted;
+    commands.entity(rig.gun).despawn_related::<Children>();
+    if let Some(baked) = cache.enhanced(art, meshes, content, weapon, parts, appearance) {
+        for (mesh, material, _) in meshes_of(art, &baked) {
+            commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), ChildOf(rig.gun)));
         }
     }
 }
@@ -615,6 +619,7 @@ fn react_to_shots(mut events: EventReader<FxEvent>, mut robots: Query<(&mut Rig,
     for event in events.read() {
         let by = match event {
             FxEvent::Shot { by, .. } | FxEvent::Gear { by, .. } | FxEvent::Melee { by, .. } => *by,
+            FxEvent::Hurt { player, .. } => *player,
             _ => continue,
         };
         let Some((mut rig, _)) = robots.iter_mut().find(|(_, player)| player.id == by) else {
@@ -635,6 +640,9 @@ fn react_to_shots(mut events: EventReader<FxEvent>, mut robots: Query<(&mut Rig,
             FxEvent::Melee { .. } => {
                 rig.melee_t = 0.0;
                 rig.angry = 1.0;
+            }
+            FxEvent::Hurt { strength, .. } => {
+                rig.flinch = rig.flinch.max(crate::fx::hit_weight(*strength));
             }
             _ => {}
         }
@@ -680,6 +688,7 @@ pub fn animate_rigs(time: Res<Time>, mut rigs: Query<(&mut Rig, &Pose)>, mut tra
         rig.dead_for = if pose.dead { rig.dead_for + dt } else { 0.0 };
         rig.angry = (rig.angry - dt).max(0.0);
         rig.hurt = (rig.hurt - dt).max(0.0);
+        rig.flinch = (rig.flinch - 4.6 * dt).max(0.0);
         rig.blink -= dt;
         if rig.blink < -0.12 {
             rig.blink = 2.0 + (p * 7.3).sin().abs() * 2.5;
@@ -696,7 +705,7 @@ pub fn animate_rigs(time: Res<Time>, mut rigs: Query<(&mut Rig, &Pose)>, mut tra
 
         // Whole body: prone lies forward, dead falls backward.
         // Dying: a procedural fall picked by the killing blow (see `death_pose`).
-        let dying = pose.dead.then(|| death_pose(rig.death, rig.fall, rig.dead_for));
+        let dying = pose.dead.then(|| death_pose(rig.death, rig.fall, rig.knockback_travel, rig.dead_for));
         let (body_at, body_rot) = if let Some(d) = &dying {
             (d.body_at, d.body_rot)
         } else {
@@ -788,7 +797,8 @@ pub fn animate_rigs(time: Res<Time>, mut rigs: Query<(&mut Rig, &Pose)>, mut tra
         }
         let roll = Quat::from_rotation_z(-pose.lean * if pose.aiming { 0.3 } else { 0.06 } + 0.12 * b);
         let twist = Quat::from_rotation_y(swing * 0.08 * k.min(1.0) * st);
-        set(&mut transforms, rig.torso, Vec3::Y * 0.06, roll * rot(torso_lean) * twist, blend);
+        let impact = rig.flinch * (1.0 - 0.75 * pr);
+        set(&mut transforms, rig.torso, Vec3::Y * 0.06 + Vec3::Z * 0.04 * impact, roll * rot(torso_lean + 0.22 * impact) * twist, blend);
         let carry = if pose.sprinting && !pose.aiming { -0.75 } else { 0.0 } - 0.5 * r;
         let correction = pr * FRAC_PI_2 - (1.0 - pr) * torso_lean;
         let aim_pitch = if pose.dead { -0.9 } else { (pose.pitch + carry).clamp(-1.3, 1.3) + correction + kick * 0.12 };
@@ -913,7 +923,7 @@ struct Death {
 
 /// A procedural, rag-doll-ish fall: phases eased into each other, limbs that
 /// flop on decaying wobbles, and a little bounce when it hits the ground.
-fn death_pose(kind: u8, fall: Vec3, t: f32) -> Death {
+fn death_pose(kind: u8, fall: Vec3, travel: f32, t: f32) -> Death {
     let smooth = |x: f32| {
         let x = x.clamp(0.0, 1.0);
         x * x * (3.0 - 2.0 * x)
@@ -935,7 +945,7 @@ fn death_pose(kind: u8, fall: Vec3, t: f32) -> Death {
             let spin = Quat::from_rotation_y(if fall.x >= 0.0 { 1.0 } else { -1.0 } * 1.2 * smooth(t / 0.55));
             let lift = if t < 0.42 { (t / 0.42 * std::f32::consts::PI).sin() * 0.4 } else { 0.0 };
             let angle = FRAC_PI_2 * k + settle(0.42, 0.14);
-            let thrown = push * 1.6 * smooth(t / 0.5);
+            let thrown = push * travel * smooth(t / 0.5);
             let land = flop(0.42, 0.0);
             Death {
                 body_at: thrown + Vec3::Y * (lift + 0.14 * k),

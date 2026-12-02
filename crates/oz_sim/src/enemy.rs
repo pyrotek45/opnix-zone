@@ -44,6 +44,8 @@ pub struct Enemy {
     pub venom_by: Option<u8>,
     /// Incremented on every attack; replicated so clients can animate it.
     pub attacks: u8,
+    /// Horde swipe progress from windup through recovery. Zero means idle.
+    pub melee_progress: u8,
 }
 
 pub fn spawn_enemy(commands: &mut Commands, ids: &mut NetIds, content: &Content, kind: u16, at: Vec3, hp_scale: f32, rng: &mut SimRng) -> Entity {

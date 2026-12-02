@@ -28,13 +28,14 @@ use crate::{
     combat::{Grid, GridItem, Hit},
     nav::{Nav, NavScratch},
     net::NetIds,
-    player::{Arsenal, Health, LocalPlayer, Player, PlayerInput, buttons, ground_under, stance},
+    player::{AimRecoil, Arsenal, Health, LocalPlayer, Player, PlayerInput, ReloadMode, buttons, ground_under, stance},
     session::{Content, Map, MatchEntity, Statics, player_bundle},
     sim_dt,
     state::{CommandEvent, FxEvent, MatchPhase, MatchState, Phase, PlayerCommand, Rules, SimRng},
     weapons::grant_weapon,
 };
 use bevy::{platform::collections::HashMap, prelude::*};
+use std::collections::VecDeque;
 use oz_core::{
     arsenal::{ModKind, WeaponState},
     collide::{Aabb, StaticWorld},
@@ -76,6 +77,10 @@ pub mod act {
     pub const USE: u8 = 40;
     /// Use is held (sent a few times a second): revive, rebuild boards.
     pub const HOLD: u8 = 41;
+    /// Downed survivor ends their current life.
+    pub const GIVE_UP: u8 = 42;
+    /// Toggle readiness for the next wave.
+    pub const READY: u8 = 43;
 }
 
 /// Catalog enemy indices the horde mode expects.
@@ -142,6 +147,7 @@ pub const RELAY_BONUS: u32 = 1500;
 pub const BLEED: f32 = 30.0;
 const REVIVE: f32 = 4.0;
 const REST: f32 = 10.0;
+pub const READY_COUNTDOWN: f32 = 2.0;
 /// How light the horde night is: dark enough for torches, light enough to see the husks coming.
 const NIGHT_LIGHT: f32 = 0.3;
 const FIRST_REST: f32 = 6.0;
@@ -194,6 +200,8 @@ pub struct Survivor {
     pub third: Option<u8>,
     /// Points from boarding windows this round (capped).
     pub repaired: u32,
+    /// Ready to finish preparing and start the next wave.
+    pub ready: bool,
 }
 
 impl Survivor {
@@ -212,6 +220,13 @@ pub struct Drop {
     pub kind: u8,
     pub at: Vec3,
     pub ttl: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaveSummary {
+    pub number: u16,
+    pub husks: u16,
+    pub seconds: u32,
 }
 
 /// The replicated horde state (part of [`MatchState`]).
@@ -251,6 +266,7 @@ pub struct HordeState {
     pub traps: Vec<f32>,
     /// Bitmask of relay beacons switched on.
     pub relays: u8,
+    pub cleared: Option<WaveSummary>,
 }
 
 impl HordeState {
@@ -287,9 +303,9 @@ impl HordeState {
 
     /// Points, doubled while the power-up lasts.
     pub fn earn(&mut self, id: u8, base: u32) {
-        let amount = if self.double > 0.0 { base * 2 } else { base };
+        let amount = if self.double > 0.0 { base.saturating_mul(2) } else { base };
         if let Some(s) = self.survivor_mut(id) {
-            s.points += amount;
+            s.points = s.points.saturating_add(amount);
         }
     }
 
@@ -307,6 +323,10 @@ impl HordeState {
 /// Run condition: a horde match is on.
 pub fn horde(rules: Option<Res<Rules>>) -> bool {
     rules.is_some_and(|r| r.horde)
+}
+
+fn playing(state: Option<Res<MatchState>>) -> bool {
+    state.is_some_and(|state| state.phase != Phase::Lobby)
 }
 
 /// The upgraded twin of a base weapon (catalogs for this mode hold the base guns, then their
@@ -363,16 +383,25 @@ pub enum Phase2 {
     Hunt,
 }
 
+/// The fraction of the swipe animation where the claws hit.
+pub const SWIPE_IMPACT: f32 = 0.6;
+
+#[derive(Clone, Copy, Debug)]
+struct Swipe {
+    target: Entity,
+    progress: f32,
+}
+
 /// A husk's brain (authority only; clients see an `Enemy`).
 #[derive(Component, Clone, Debug)]
 pub struct Husk {
     pub phase: Phase2,
     pub speed: f32,
-    path: Vec<Vec3>,
+    path: VecDeque<Vec3>,
     repath: f32,
     target: Option<Entity>,
     retarget: f32,
-    windup: f32,
+    swipe: Option<Swipe>,
     cooldown: f32,
     /// Stuck check: where it was, and when it was last checked.
     last: Vec3,
@@ -391,17 +420,20 @@ pub struct Husk {
 
 impl Husk {
     fn new(phase: Phase2, speed: f32) -> Self {
-        Self { phase, speed, path: Vec::new(), repath: 0.0, target: None, retarget: 0.0, windup: 0.0, cooldown: 0.5, last: Vec3::ZERO, check: 4.0, stuck: 0, tear: 0.6, legs: 0.0, crawl: false, lane: 0.0, dodge: 0.0, dodge_side: 1.0 }
+        Self { phase, speed, path: VecDeque::new(), repath: 0.0, target: None, retarget: 0.0, swipe: None, cooldown: 0.5, last: Vec3::ZERO, check: 4.0, stuck: 0, tear: 0.6, legs: 0.0, crawl: false, lane: 0.0, dodge: 0.0, dodge_side: 1.0 }
     }
 }
 
 /// A bot squadmate's brain (alongside the engine's `Bot`, whose inputs it overrides).
 #[derive(Component, Default)]
 pub struct HordeBot {
-    path: Vec<Vec3>,
+    path: VecDeque<Vec3>,
     repath: f32,
     goal: Vec3,
+    unreachable: Option<(Vec3, f32)>,
     aim: Vec2,
+    look: crate::bots::BotLook,
+    recoil: AimRecoil,
     pulse: bool,
     /// Seconds before it presses Use at a wall buy again.
     use_wait: f32,
@@ -451,6 +483,7 @@ pub struct Horde {
     /// Seconds each player's Use counts as held.
     hold: HashMap<u8, f32>,
     repair_timer: HashMap<u8, f32>,
+    help_requested: HashMap<u8, f32>,
     crate_rolls: u32,
     /// What the crate's current roll was paid (refunded if it moves on).
     crate_paid: u32,
@@ -465,6 +498,8 @@ pub struct Horde {
     bots: bool,
     /// The round whose start has been handled (respawns, grenades).
     started: u16,
+    wave_size: u16,
+    wave_started_at: f32,
 }
 
 impl Horde {
@@ -487,10 +522,10 @@ impl Plugin for HordePlugin {
         app.init_resource::<Horde>()
             .add_systems(OnEnter(MatchPhase::Active), (setup_horde, spawn_blocks).chain().run_if(horde))
             .add_systems(Update, (sync_blocks, downed_controls.after(SimSet::Receive).before(player::move_players)).run_if(in_state(MatchPhase::Active)).run_if(horde))
-            .add_systems(Update, horde_commands.in_set(SimSet::Orders).after(crate::orders::process_commands).run_if(horde))
+            .add_systems(Update, horde_commands.in_set(SimSet::Orders).after(crate::orders::process_commands).run_if(horde).run_if(playing))
             .add_systems(Update, hit_spheres.in_set(SimSet::Logic).after(combat::rebuild_grid).before(lagcomp::record_history).run_if(horde))
-            .add_systems(Update, horde_bots.in_set(SimSet::Logic).after(bots::drive_bots).before(weapons::fire_weapons).run_if(horde))
-            .add_systems(Update, (rounds, survivors, husk_brains).chain().in_set(SimSet::Logic).after(enemy::act).run_if(horde))
+            .add_systems(Update, horde_bots.in_set(SimSet::Logic).after(bots::drive_bots).before(bots::hazards::evade).run_if(horde).run_if(playing))
+            .add_systems(Update, (rounds, survivors, husk_brains).chain().in_set(SimSet::Logic).after(enemy::act).run_if(horde).run_if(playing))
             .add_systems(Update, perk_effects.in_set(SimSet::Logic).after(weapons::fire_weapons).run_if(horde))
             .add_systems(Update, score_hits.in_set(SimSet::Resolve).before(combat::resolve_hits).run_if(horde).run_if(authority));
     }
@@ -504,7 +539,9 @@ fn setup_horde(mut commands: Commands, role: Res<crate::state::NetRole>, map: Re
         return;
     }
     state.horde = HordeState { rest: FIRST_REST, planks: vec![PLANKS; layout.windows.len()], traps: vec![0.0; layout.traps.len()], crate_for: NOBODY, forge_for: NOBODY, ..default() };
-    state.phase = Phase::Night;
+    if state.phase != Phase::Lobby {
+        state.phase = Phase::Night;
+    }
     state.daylight = NIGHT_LIGHT;
     commands.insert_resource(HordeNav::build(&map, layout, 0));
 }
@@ -746,8 +783,10 @@ pub fn describe(layout: &HordeLayout, state: &HordeState, catalog: &Catalog, me:
             let current = arsenal.current as usize;
             if !state.power {
                 ("REFORGE - NEEDS POWER".to_string(), None)
-            } else if is_upgraded(catalog, current) || !arsenal.owns(current) {
+            } else if !arsenal.owns(current) {
                 ("REFORGE - BRING A STOCK GUN".to_string(), None)
+            } else if is_upgraded(catalog, current) {
+                (format!("ENHANCE {}", weapon_name(current)), None)
             } else {
                 (format!("REFORGE {}", weapon_name(current)), Some(FORGE_PRICE))
             }
@@ -808,6 +847,7 @@ pub fn give_weapon(catalog: &Catalog, survivor: &mut Survivor, arsenal: &mut Ars
 /// Authority: acts on Use and keeps track of Use being held.
 #[allow(clippy::too_many_arguments)]
 fn horde_commands(
+    time: Res<Time>,
     mut orders: EventReader<CommandEvent>,
     map: Res<Map>,
     content: Res<Content>,
@@ -821,22 +861,51 @@ fn horde_commands(
     let downed: Vec<(u8, Vec3)> = players.iter().filter(|(p, ..)| state.horde.is_down(p.id)).map(|(p, t, ..)| (p.id, t.translation)).collect();
     for order in orders.read() {
         let id = order.player;
-        match order.command {
+        if state.over() {
+            continue;
+        }
+        let enhancement = match order.command {
+            PlayerCommand::Mode(act::READY) => {
+                let h = &mut state.horde;
+                if h.rest > READY_COUNTDOWN && id < FIRST_BOT_ID
+                    && players.iter().any(|(player, _, _, _, health)| player.id == id && health.alive())
+                    && let Some(survivor) = h.survivor_mut(id).filter(|s| !s.down && !s.out)
+                {
+                    survivor.ready = !survivor.ready;
+                }
+                continue;
+            }
             PlayerCommand::Mode(act::HOLD) => {
                 horde.hold(id);
                 continue;
             }
-            PlayerCommand::Mode(act::USE) => {}
+            PlayerCommand::Mode(act::GIVE_UP) => {
+                if let Some(survivor) = state.horde.survivor_mut(id).filter(|survivor| survivor.down) {
+                    survivor.bleed = 0.0;
+                    survivor.self_revive = 0.0;
+                }
+                continue;
+            }
+            PlayerCommand::Mode(act::USE) => None,
+            PlayerCommand::EnhanceWeapon { weapon, track, count } => Some((weapon, track, count)),
             _ => continue,
-        }
-        if state.over() {
-            continue;
-        }
-        horde.hold(id);
-        let Some((_, transform, input, mut arsenal, health)) = players.iter_mut().find(|(p, ..)| p.id == id) else { continue };
+        };
+        let Some((player, transform, input, mut arsenal, health)) = players.iter_mut().find(|(p, ..)| p.id == id) else { continue };
         if !health.alive() {
             continue;
         }
+        if state.horde.is_down(id) {
+            if enhancement.is_some() {
+                continue;
+            }
+            let now = time.elapsed_secs();
+            if horde.help_requested.get(&id).is_none_or(|last| now - last >= 4.0) {
+                horde.help_requested.insert(id, now);
+                fx.write(FxEvent::notice(format!("{} NEEDS A REVIVE", player.name)));
+            }
+            continue;
+        }
+        horde.hold(id);
         let feet = transform.translation;
         let Some(what) = interaction(layout, &state.horde, id, feet, input.aim_dir(), &downed) else { continue };
         let deny = |fx: &mut EventWriter<FxEvent>, why: &str| {
@@ -848,6 +917,26 @@ fn horde_commands(
             fx.write(FxEvent::Sound { sfx: Sfx::Buy, at: Some(at) });
         };
         let h = &mut state.horde;
+        if let Some((weapon, track, count)) = enhancement {
+            let current = arsenal.current as usize;
+            if what != Interact::Forge || !h.power || arsenal.current != weapon || !is_upgraded(&content, current) || !arsenal.owns(current) {
+                deny(&mut fx, "BRING YOUR EQUIPPED REFORGED GUN TO THE PRESS");
+                continue;
+            }
+            let current_level = arsenal.weapons[current].progression.unwrap_or_default();
+            let Some(quote) = current_level.quote(track, count) else {
+                deny(&mut fx, "NO UPGRADE AT THIS PRICE");
+                continue;
+            };
+            if !h.pay(id, quote.cost) {
+                deny(&mut fx, "NOT ENOUGH POINTS");
+                continue;
+            }
+            arsenal.weapons[current].progression = Some(quote.after);
+            bought(&mut fx, feet);
+            fx.write(FxEvent::tell(id, format!("{} LEVEL {}", track.name(), quote.after.level(track))));
+            continue;
+        }
         match what {
             Interact::WallBuy(i) => {
                 let buy = layout.buys[i];
@@ -1048,6 +1137,7 @@ fn roll_crate(catalog: &Catalog, arsenal: &Arsenal, rng: &mut SimRng) -> u8 {
 fn rounds(
     time: Res<Time>,
     map: Res<Map>,
+    statics: Res<Statics>,
     content: Res<Content>,
     rules: Res<Rules>,
     mut state: ResMut<MatchState>,
@@ -1163,21 +1253,23 @@ fn rounds(
     }
 
     // Power-ups: blink out after a while, or get picked up.
-    let pickers: Vec<Vec3> = players.iter().filter(|(p, _, health, _)| health.alive() && !h.is_down(p.id)).map(|(_, t, ..)| t.translation).collect();
-    for d in &mut h.drops {
-        d.ttl -= dt;
-    }
     let mut taken = Vec::new();
-    h.drops.retain(|d| {
-        if d.ttl <= 0.0 {
-            return false;
-        }
-        if pickers.iter().any(|p| p.distance(d.at - Vec3::Y * 0.9) < 1.6) {
-            taken.push(d.kind);
-            return false;
-        }
-        true
-    });
+    if !h.drops.is_empty() {
+        let pickers: Vec<Vec3> = players.iter().filter(|(p, _, health, _)| health.alive() && !h.is_down(p.id)).map(|(_, t, ..)| t.translation).collect();
+        let closed = closed_doors(layout, h);
+        h.drops.retain_mut(|d| {
+            d.ttl -= dt;
+            if d.ttl <= 0.0 {
+                return false;
+            }
+            if pickers.iter().any(|p| p.distance_squared(d.at - Vec3::Y * 0.9) < 1.6 * 1.6
+                && clear_segment(*p + Vec3::Y * 0.9, d.at, &statics, &closed)) {
+                taken.push(d.kind);
+                return false;
+            }
+            true
+        });
+    }
     for kind in taken {
         fx.write(FxEvent::notice(format!("{} - {}", drop::NAMES[kind as usize], drop::BLURBS[kind as usize].to_uppercase())));
         fx.write(FxEvent::Sound { sfx: Sfx::Streak, at: None });
@@ -1229,20 +1321,25 @@ fn rounds(
 
     // Bots for the empty seats, once.
     let humans = players.iter().filter(|(p, ..)| p.id < FIRST_BOT_ID).count();
-    if !horde.bots {
+    if !horde.bots && !rules.no_bots {
         horde.bots = true;
-        for i in 0..(rules.team_size as usize).saturating_sub(humans.max(1)).min(3) {
+        for i in 0..usize::from(rules.team_size.min(crate::versus::COOP_SQUAD)).saturating_sub(humans) {
             let id = FIRST_BOT_ID + i as u8;
-            let name = format!("{} [BOT]", ["VEGA", "ONYX", "RIGGS"][i % 3]);
+            let name = format!("{} [BOT]", ["VEGA", "ONYX", "RIGGS", "FLINT"][i]);
             commands.spawn((player_bundle(&content, &rules, &map, id, name, 0), ids.next(), Bot::default(), HordeBot::default()));
         }
     }
 
     // The round clock.
-    let alive = husks.iter().len() as u32;
+    let mut alive = husks.iter().len() as u32;
     let squad = players.iter().count().max(1);
     let h = &mut state.horde;
     if h.rest > 0.0 {
+        let mut preparing = players.iter().filter(|(p, _, health, _)| p.id < FIRST_BOT_ID && health.alive())
+            .filter_map(|(p, _, _, _)| h.survivor(p.id).filter(|seat| !seat.out && !seat.down)).peekable();
+        if h.rest > READY_COUNTDOWN && preparing.peek().is_some() && preparing.all(|seat| seat.ready) {
+            h.rest = READY_COUNTDOWN;
+        }
         h.rest -= dt;
         h.left = 0;
         if h.rest <= 0.0 {
@@ -1250,14 +1347,18 @@ fn rounds(
             h.round += 1;
             let round = h.round;
             let size = round_size(round, squad);
+            horde.wave_size = size as u16;
+            horde.wave_started_at = time.elapsed_secs();
             horde.brutes = if round % 5 == 0 { (1 + round as u32 / 10) * (1 + squad as u32 / 3) } else { 0 };
             horde.volts = if content.enemies.len() > kind::VOLT as usize { volt_count(round, size) } else { 0 };
             horde.queue = size.saturating_sub(horde.brutes + horde.volts);
             horde.spawn_timer = 1.5;
             horde.drops = 0;
             h.left = size as u16;
+            h.cleared = None;
             for s in &mut h.survivors {
                 s.repaired = 0;
+                s.ready = false;
             }
             state.day = round as u32;
             fx.write(FxEvent::notice(match round {
@@ -1303,12 +1404,18 @@ fn rounds(
             _ => (husk_health(round), gait(round, false, &mut rng)),
         };
         spawn_husk(&mut commands, &mut ids, &content, kind, at, phase, hp, speed, &mut rng);
+        alive += 1;
         break;
     }
     let h = &mut state.horde;
     h.left = (horde.queue + horde.brutes + horde.volts + alive) as u16;
     if horde.queue + horde.brutes + horde.volts == 0 && alive == 0 {
         h.rest = REST;
+        h.cleared = Some(WaveSummary {
+            number: h.round,
+            husks: horde.wave_size,
+            seconds: (time.elapsed_secs() - horde.wave_started_at).round().max(0.0) as u32,
+        });
         fx.write(FxEvent::notice(format!("ROUND {} SURVIVED", h.round)));
         fx.write(FxEvent::Sound { sfx: Sfx::Dawn, at: None });
     }
@@ -1494,7 +1601,7 @@ fn survivors(
         }
         input.weapon = gun::PISTOL as u8;
         let mut s = s;
-        let reviver = revivers.get(&id).copied();
+        let reviver = revivers.get(&id).copied().filter(|_| s.bleed > 0.0);
         let mut up = false;
         if let Some(by) = reviver {
             let quick = state.horde.survivor(by).is_some_and(|r| r.has(perk::PATCH_UP));
@@ -1634,7 +1741,7 @@ fn husk_brains(
             }
             let player = player.clone();
             health.hp -= VOLT_PLAYER_DAMAGE;
-            fx.write(FxEvent::Hurt { player: player.id });
+            fx.write(FxEvent::Hurt { player: player.id, strength: (VOLT_PLAYER_DAMAGE / health.max.max(1.0) * 255.0).clamp(0.0, 255.0) as u8 });
             if health.hp <= 0.0 {
                 go_down(&mut state.horde, &content, &player, &mut health, &mut arsenal, solo, &mut fx);
             }
@@ -1650,11 +1757,10 @@ fn husk_brains(
     // One husk at a time climbs through a window.
     let mut climbing: Vec<u8> = husks.iter().filter_map(|(_, _, _, h, _)| if let Phase2::Climb { window, .. } = h.phase { Some(window) } else { None }).collect();
     let targets: Vec<(Entity, Vec3)> = players.iter().filter(|(_, p, _, h, _)| h.alive() && !state.horde.is_down(p.id)).map(|(e, _, t, ..)| (e, t.translation)).collect();
-    let closed: Vec<Aabb> = layout.doors.iter().enumerate().filter(|(i, _)| !state.horde.door_open(*i)).map(|(_, d)| d.aabb).collect();
+    let closed = closed_doors(layout, &state.horde);
     let free = |p: Vec3| !statics.blocked(p.x, p.z, p.y, 1.5, 0.28) && !closed.iter().any(|b| b.touches(p.x, p.z, 0.28)) && map.in_bounds(p.x, p.z);
     let mut searches = 4;
     let mut crawlers = Vec::new();
-    let mut downs: Vec<Entity> = Vec::new();
     for (entity, mut transform, mut enemy, mut husk, health) in &mut husks {
         if !health.alive() {
             continue;
@@ -1723,47 +1829,57 @@ fn husk_brains(
             Phase2::Hunt => {}
         }
 
+        // A committed swipe stays on its original target, even during a dodge.
+        let reach = def.radius + 0.75;
+        let swipe_time = if enemy.kind == kind::BRUTE { 1.0 } else { 0.72 };
+        let claw_height = if enemy.kind == kind::CRAWLER { 0.43 } else { 1.0 };
+        husk.cooldown -= dt;
+        if let Some(mut swipe) = husk.swipe {
+            let previous = swipe.progress;
+            swipe.progress += dt / swipe_time;
+            enemy.melee_progress = (swipe.progress * 255.0).round().clamp(1.0, 255.0) as u8;
+            if let Ok((_, player, target, mut health, mut arsenal)) = players.get_mut(swipe.target) {
+                let goal = target.translation;
+                if previous < SWIPE_IMPACT {
+                    face(&mut transform, (goal - here).xz(), dt);
+                }
+                if previous < SWIPE_IMPACT && swipe.progress >= SWIPE_IMPACT
+                    && health.alive() && !state.horde.is_down(player.id)
+                    && swipe_reaches(here, goal, claw_height, reach + 0.15, &statics, &closed)
+                {
+                    health.hp -= def.damage;
+                    fx.write(FxEvent::hurt(player.id, def.damage, health.max));
+                    fx.write(FxEvent::Sound { sfx: Sfx::ImpactMetal, at: Some(goal + Vec3::Y) });
+                    if health.hp <= 0.0 {
+                        go_down(&mut state.horde, &content, player, &mut health, &mut arsenal, solo, &mut fx);
+                    }
+                }
+            }
+            if swipe.progress >= 1.0 {
+                husk.swipe = None;
+                enemy.melee_progress = 0;
+            } else {
+                husk.swipe = Some(swipe);
+            }
+            continue;
+        }
+
         // Hunting: pick the nearest robot now and then.
         husk.retarget -= dt;
         if husk.retarget <= 0.0 || husk.target.is_none_or(|e| !targets.iter().any(|(t, _)| *t == e)) {
             husk.retarget = 0.6;
             husk.target = targets.iter().min_by(|a, b| a.1.distance_squared(here).total_cmp(&b.1.distance_squared(here))).map(|(e, _)| *e);
         }
-        husk.cooldown -= dt;
-        let Some(goal) = husk.target.and_then(|e| targets.iter().find(|(t, _)| *t == e)).map(|(_, p)| *p) else {
+        let Some(&(target, goal)) = husk.target.and_then(|e| targets.iter().find(|(t, _)| *t == e)) else {
             continue;
         };
         let to_goal = goal - here;
         let distance = to_goal.xz().length();
-        let reach = def.radius + 0.75;
-
-        // Claws: a wind-up, then the swipe lands if the robot is still there.
-        if husk.windup > 0.0 {
-            husk.windup -= dt;
-            face(&mut transform, to_goal.xz(), dt);
-            if husk.windup <= 0.0 {
-                husk.cooldown = def.attack_interval;
-                if distance < reach + 0.5 && to_goal.y.abs() < 1.6 {
-                    if let Some(target) = husk.target {
-                        downs.push(target);
-                        let damage = def.damage;
-                        if let Ok((_, player, _, mut health, mut arsenal)) = players.get_mut(target) {
-                            let player = player.clone();
-                            health.hp -= damage;
-                            fx.write(FxEvent::Hurt { player: player.id });
-                            fx.write(FxEvent::Sound { sfx: Sfx::ImpactMetal, at: Some(goal + Vec3::Y) });
-                            if health.hp <= 0.0 {
-                                go_down(&mut state.horde, &content, &player, &mut health, &mut arsenal, solo, &mut fx);
-                            }
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-        if distance < reach && to_goal.y.abs() < 1.4 && husk.cooldown <= 0.0 {
-            husk.windup = if enemy.kind == kind::BRUTE { 0.6 } else { 0.4 };
+        if husk.cooldown <= 0.0 && swipe_reaches(here, goal, claw_height, reach, &statics, &closed) {
+            husk.swipe = Some(Swipe { target, progress: 0.0 });
+            husk.cooldown = swipe_time * SWIPE_IMPACT + def.attack_interval;
             enemy.attacks = enemy.attacks.wrapping_add(1);
+            enemy.melee_progress = 1;
             continue;
         }
 
@@ -1775,12 +1891,12 @@ fn husk_brains(
             if (husk.path.is_empty() || husk.repath <= 0.0) && searches > 0 {
                 searches -= 1;
                 husk.repath = rng.0.range(1.2, 2.0);
-                husk.path = nav.path(here, goal).unwrap_or_default();
+                husk.path = nav.path(here, goal).unwrap_or_default().into();
             }
-            while husk.path.first().is_some_and(|p| p.xz().distance(here.xz()) < 0.6) {
-                husk.path.remove(0);
+            while husk.path.front().is_some_and(|p| p.xz().distance_squared(here.xz()) < 0.6 * 0.6) {
+                husk.path.pop_front();
             }
-            if let Some(next) = husk.path.first() {
+            if let Some(next) = husk.path.front() {
                 aim = *next;
             }
         } else {
@@ -1792,7 +1908,7 @@ fn husk_brains(
             dir = (Vec2::new(-dir.y, dir.x) * husk.dodge_side + dir * 0.4).normalize_or_zero();
         }
         let pace = if hurry { husk.speed.max(if enemy.kind == kind::CRAWLER { 1.7 } else { 3.0 }) } else { husk.speed };
-        let speed = if distance < reach + 0.3 { 0.0 } else { pace * slow };
+        let speed = if direct && distance < reach + 0.3 { 0.0 } else { pace * slow };
         let mut step = dir * speed;
         // Shoulder past other husks instead of stacking up.
         let mut push = Vec2::ZERO;
@@ -1849,7 +1965,6 @@ fn husk_brains(
             }
         }
     }
-    let _ = downs;
     // Husks that lost their legs come back on their hands.
     for (entity, at, rotation, fraction) in crawlers {
         commands.entity(entity).despawn();
@@ -1860,19 +1975,65 @@ fn husk_brains(
     }
 }
 
+fn swipe_reaches(here: Vec3, goal: Vec3, claw_height: f32, reach: f32, statics: &Statics, closed: &[Aabb]) -> bool {
+    let difference = goal - here;
+    if difference.xz().length_squared() > reach * reach || difference.y.abs() > 1.2 {
+        return false;
+    }
+    let from = here + Vec3::Y * claw_height;
+    let to = goal + Vec3::Y * claw_height.max(0.55);
+    clear_segment(from, to, statics, closed)
+}
+
+fn closed_doors(layout: &HordeLayout, state: &HordeState) -> Vec<Aabb> {
+    layout.doors.iter().enumerate().filter(|(i, _)| !state.door_open(*i)).map(|(_, door)| door.aabb).collect()
+}
+
+fn clear_segment(from: Vec3, to: Vec3, statics: &StaticWorld, closed: &[Aabb]) -> bool {
+    let offset = to - from;
+    let distance = offset.length();
+    if distance <= 1e-4 {
+        return true;
+    }
+    let direction = offset / distance;
+    statics.raycast(from, direction, distance).is_none()
+        && !closed.iter().any(|door| door.ray(from, direction, distance).is_some())
+}
+
+#[cfg(test)]
+#[test]
+fn swipe_cannot_reach_through_walls_closed_doors_or_between_floors() {
+    use oz_core::collide::StaticWorld;
+    use std::sync::Arc;
+
+    let here = Vec3::ZERO;
+    let target = Vec3::X;
+    let blocker = Aabb::new(Vec3::new(0.5, 1.0, 0.0), Vec3::new(0.1, 1.0, 0.5));
+    let clear = Statics(Arc::new(StaticWorld::new(10.0)));
+    assert!(swipe_reaches(here, target, 1.0, 1.2, &clear, &[]));
+    assert!(!swipe_reaches(here, target + Vec3::Y * 2.0, 1.0, 1.2, &clear, &[]));
+    assert!(!swipe_reaches(here, target, 1.0, 1.2, &clear, &[blocker]));
+    let mut walled = StaticWorld::new(10.0);
+    walled.add(blocker);
+    assert!(!swipe_reaches(here, target, 1.0, 1.2, &Statics(Arc::new(walled)), &[]));
+}
+
 /// Authority (before hits are applied): points, headshots, melee, crawlers, power-up drops.
 #[allow(clippy::too_many_arguments)]
 fn score_hits(
     mut hits: EventReader<Hit>,
-    content: Res<Content>,
+    map: Res<Map>,
+    statics: Res<Statics>,
+    mut nav: ResMut<HordeNav>,
     mut state: ResMut<MatchState>,
     mut rng: ResMut<SimRng>,
-    mut players: Query<(&mut Player, &Transform, &PlayerInput)>,
+    mut players: Query<(&mut Player, &Transform, &PlayerInput, &Health)>,
     mut husks: Query<(&Transform, &Enemy, &mut Health, &mut Husk), Without<Player>>,
     mut pending: Local<HashMap<Entity, f32>>,
     mut paid: Local<Vec<(Entity, u8)>>,
     mut horde: ResMut<Horde>,
 ) {
+    let Some(layout) = map.horde.as_deref() else { return };
     pending.clear();
     paid.clear();
     for hit in hits.read() {
@@ -1881,7 +2042,7 @@ fn score_hits(
         if hp <= 0.0 {
             continue;
         }
-        let shooter = hit.by.and_then(|id| players.iter().find(|(p, ..)| p.id == id).map(|(p, t, input)| (p.id, t.translation + Vec3::Y * input.eye(), input.aim_dir(), p.melee > 0.7)));
+        let shooter = hit.by.and_then(|id| players.iter().find(|(p, ..)| p.id == id).map(|(p, t, input, _)| (p.id, t.translation + Vec3::Y * input.eye(), input.aim_dir(), p.melee > 0.7)));
         let (head, legs, melee) = match shooter {
             Some((_, eye, dir, melee)) => {
                 let (head, legs) = struck_part(enemy.kind, transform, eye, dir);
@@ -1935,19 +2096,84 @@ fn score_hits(
             horde.since_drop += 1;
             let due = horde.since_drop >= drop_every(state.horde.round);
             if horde.drops < 4 && (due || rng.0.chance(if magnet { 0.07 } else { 0.035 })) {
-                horde.drops += 1;
-                horde.since_drop = 0;
-                let kind = pick_drop(horde.last_drop, &mut rng);
-                horde.last_drop = kind;
                 let at = transform.translation;
-                state.horde.drops.push(Drop { kind, at: Vec3::new(at.x, at.y.max(0.0) + 0.9, at.z), ttl: 26.0 });
+                let survivor = players.iter().filter(|(p, _, _, hp)| hp.alive() && !state.horde.is_down(p.id))
+                    .map(|(_, t, _, _)| t.translation)
+                    .min_by(|a, b| a.distance_squared(at).total_cmp(&b.distance_squared(at)));
+                if let Some(from) = survivor {
+                    let position = drop_position(at, from, &map, layout, &statics, &mut nav, &state.horde)
+                        .or_else(|| due.then(|| drop_position(from, from, &map, layout, &statics, &mut nav, &state.horde)).flatten());
+                    if let Some(at) = position {
+                        let kind = pick_drop(horde.last_drop, &mut rng);
+                        horde.last_drop = kind;
+                        horde.since_drop = 0;
+                        horde.drops += 1;
+                        state.horde.drops.push(Drop { kind, at, ttl: 26.0 });
+                    }
+                }
             }
         } else if !paid.contains(&(hit.target, id)) {
             paid.push((hit.target, id));
             state.horde.earn(id, 10);
         }
     }
-    let _ = &content;
+}
+
+fn drop_position(at: Vec3, from: Vec3, map: &GameMap, layout: &HordeLayout, statics: &StaticWorld, nav: &mut HordeNav, state: &HordeState) -> Option<Vec3> {
+    let open = layout.open_zones(state.doors);
+    let closed = closed_doors(layout, state);
+    let mut place = |offset: Vec2| {
+        let (x, z) = (at.x + offset.x, at.z + offset.y);
+        let feet = ground_under(map, statics, x, z, at.y);
+        let p = Vec3::new(x, feet, z);
+        if !map.in_bounds(x, z)
+            || !layout.zones.iter().enumerate().any(|(i, zone)| open & (1 << i) != 0 && zone.contains(p.xz()))
+            || !nav.nav.walkable(p)
+            || statics.blocked(x, z, feet, 1.4, 0.32)
+            || closed.iter().any(|door| door.touches(x, z, 0.32))
+            || (!nav.nav.line_clear(from, p) && nav.path(from, p).is_none())
+        {
+            return None;
+        }
+        Some(p + Vec3::Y * 0.9)
+    };
+    if let Some(p) = place(Vec2::ZERO) {
+        return Some(p);
+    }
+    for radius in [0.75, 1.5, 2.25, 3.0] {
+        for spoke in 0..8 {
+            let direction = Vec2::from_angle(spoke as f32 * std::f32::consts::FRAC_PI_4);
+            if let Some(p) = place(radius * direction) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+#[test]
+fn horde_drops_require_open_walkable_ground_connected_to_a_survivor() {
+    use oz_core::worldgen::{Layout, WorldRecipe};
+
+    let map = GameMap::generate(WorldRecipe::horde(Layout::CinderWorks));
+    let layout = map.horde.as_ref().unwrap();
+    let mut statics = StaticWorld::new(map.recipe.half_extent);
+    for solid in map.solids() {
+        statics.add(solid);
+    }
+    let state = HordeState::default();
+    let mut nav = HordeNav::build(&map, layout, state.doors);
+    let from = map.ground(map.spawn.x, map.spawn.y);
+    let placed = drop_position(from, from, &map, layout, &statics, &mut nav, &state).expect("the starting zone can hold drops");
+    assert!(layout.zones[0].contains(placed.xz()));
+    assert!(nav.nav.walkable(placed - Vec3::Y * 0.9));
+
+    let (x0, x1, z0, z1) = layout.zones[1].rect;
+    let closed_zone = map.ground((x0 + x1) / 2.0, (z0 + z1) / 2.0);
+    assert!(drop_position(closed_zone, from, &map, layout, &statics, &mut nav, &state).is_none());
+    let outside = Vec3::X * (map.recipe.half_extent + 10.0);
+    assert!(drop_position(outside, from, &map, layout, &statics, &mut nav, &state).is_none());
 }
 
 /// Kills between sure power-ups: often early on, less so as the rounds swell.
@@ -1999,8 +2225,8 @@ fn perk_effects(time: Res<Time>, state: Res<MatchState>, mut players: Query<(&mu
     }
 }
 
-/// Authority: bot squadmates follow the nearest human, shoot husks they can see, pick up
-/// the fallen, and board up windows near the squad when nothing needs shooting.
+/// Authority: bot squadmates defend their room, shoot husks they can see, pick up the
+/// fallen, and run errands near the squad when nothing needs shooting.
 #[allow(clippy::too_many_arguments)]
 fn horde_bots(
     time: Res<Time>,
@@ -2011,19 +2237,44 @@ fn horde_bots(
     nav: Option<ResMut<HordeNav>>,
     mut horde: ResMut<Horde>,
     mut rng: ResMut<SimRng>,
-    mut bots: Query<(&Player, &Transform, &mut PlayerInput, &mut Arsenal, &Health, &mut HordeBot), With<Bot>>,
+    mut bots: Query<(&Player, &Transform, &mut PlayerInput, &mut Arsenal, &Health, &mut HordeBot, Option<&mut crate::combat::Stunned>), With<Bot>>,
     people: Query<(&Player, &Transform, &Health), Without<HordeBot>>,
     husks: Query<(&Transform, &Enemy), With<Husk>>,
     mut orders: EventWriter<CommandEvent>,
 ) {
     let Some(mut nav) = nav else { return };
     let dt = sim_dt(&time);
-    let downed: Vec<(u8, Vec3)> = people.iter().chain(bots.iter().map(|(p, t, _, _, h, _)| (p, t, h))).filter(|(p, _, h)| h.alive() && state.horde.is_down(p.id)).map(|(p, t, _)| (p.id, t.translation)).collect();
+    let now = time.elapsed_secs();
+    let mut downed: Vec<(u8, Vec3)> = people.iter().chain(bots.iter().map(|(p, t, _, _, h, ..)| (p, t, h))).filter(|(p, _, h)| h.alive() && state.horde.is_down(p.id)).map(|(p, t, _)| (p.id, t.translation)).collect();
     let leader = people.iter().filter(|(p, _, h)| h.alive() && !state.horde.is_down(p.id)).map(|(_, t, _)| t.translation).next();
     let enemies: Vec<(Vec3, u16)> = husks.iter().map(|(t, e)| (t.translation, e.kind)).collect();
+    downed.sort_unstable_by_key(|(id, _)| *id);
+    let mut rescue = HashMap::new();
+    for &(patient, at) in &downed {
+        let human_reviver = state.horde.survivor(patient).is_some_and(|s| {
+            people.iter().any(|(player, _, health)| player.id == s.reviver && health.alive())
+        });
+        if human_reviver {
+            continue;
+        }
+        let closest = bots.iter()
+            .filter(|(p, _, _, _, h, ..)| h.alive() && !state.horde.is_down(p.id) && !rescue.contains_key(&p.id))
+            .map(|(p, t, ..)| (p.id, t.translation.distance_squared(at)))
+            .filter(|(_, distance)| *distance < 40.0 * 40.0)
+            .min_by(|(a_id, a), (b_id, b)| a.total_cmp(b).then(a_id.cmp(b_id)));
+        if let Some((bot, _)) = closest {
+            rescue.insert(bot, at);
+        }
+    }
     let round = state.horde.round;
-    for (player, transform, mut input, mut arsenal, health, mut brain) in &mut bots {
+    for (player, transform, mut input, mut arsenal, health, mut brain, stunned) in &mut bots {
         if !health.alive() {
+            input.buttons = 0;
+            input.movement = Vec2::ZERO;
+            brain.look = Default::default();
+            brain.recoil = Default::default();
+            brain.path.clear();
+            brain.unreachable = None;
             continue;
         }
         let me = transform.translation;
@@ -2032,6 +2283,26 @@ fn horde_bots(
         input.cover = 0;
         input.light = state.daylight < 0.5;
         input.stance = if down { stance::PRONE } else { stance::STAND };
+        input.interact = false;
+        input.reload_mode = ReloadMode::OnTrigger;
+        if let Some(mut stun) = stunned
+            && stun.0 > 0.0
+        {
+            stun.0 -= dt;
+            input.buttons = 0;
+            input.movement = Vec2::ZERO;
+            brain.look = Default::default();
+            brain.recoil = Default::default();
+            continue;
+        }
+        let kick = brain.recoil.step(
+            arsenal.shots, arsenal.current,
+            || content.weapons.get(arsenal.current as usize).zip(arsenal.state())
+                .map(|(gun, parts)| (gun.class, oz_core::arsenal::resolve(gun, parts, &content.attachments).recoil)),
+            input.stance, input.held(buttons::AIM), dt, (Vec2::ZERO, 0.0),
+        );
+        input.yaw -= kick.x;
+        input.pitch = (input.pitch - kick.y).clamp(-1.45, 1.45);
         let mut held = 0u8;
         // How good a gun is to a bot: its class, and better again reforged.
         let tier = |w: usize| content.weapons.get(w).map_or(0.0, |d| crate::bots::gun_value(d.class)) + if is_upgraded(&content, w) { 1.5 } else { 0.0 };
@@ -2091,13 +2362,8 @@ fn horde_bots(
             let dir = (aim - eye).normalize_or(Vec3::NEG_Z);
             let yaw = f32::atan2(-dir.x, -dir.z) + brain.aim.x;
             let pitch = dir.y.clamp(-1.0, 1.0).asin() + brain.aim.y;
-            let turn = |from: f32, to: f32, max: f32| {
-                let diff = (to - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-                from + diff.clamp(-max, max)
-            };
-            input.yaw = turn(input.yaw, yaw, dt * 7.0);
-            input.pitch = turn(input.pitch, pitch, dt * 7.0);
-            let on = ((input.yaw - yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI).abs() < 0.12;
+            let error = brain.look.steer(&mut input, yaw, pitch, 7.0, dt).abs();
+            let on = error.x < 0.12 && error.y < 0.10;
             let auto = content.weapons.get(input.weapon as usize).is_some_and(|d| d.auto());
             brain.pulse = !brain.pulse;
             if on && (auto || brain.pulse) {
@@ -2113,8 +2379,10 @@ fn horde_bots(
         // Where to go: a downed teammate, else the leader.
         let mut wish = Vec2::ZERO;
         if !down {
-            let patient = downed.iter().filter(|(id, _)| *id != player.id).min_by(|a, b| a.1.distance(me).total_cmp(&b.1.distance(me))).copied();
+            let patient = rescue.get(&player.id).copied();
             let threat = enemies.iter().any(|(p, _)| p.distance(me) < 2.5);
+            let avoid = brain.unreachable.filter(|(_, until)| *until > now).map(|(at, _)| at);
+            let available = |at: Vec3| avoid.is_none_or(|blocked| at.distance_squared(blocked) > 2.25);
             // Boards down on a window close to the squad, and nothing to shoot: fix them.
             let repair = map.horde.as_deref().filter(|_| target.is_none() && !threat).and_then(|layout| {
                 let open = layout.open_zones(state.horde.doors);
@@ -2124,7 +2392,7 @@ fn horde_bots(
                     .enumerate()
                     .filter(|(i, w)| open & (1 << w.zone) != 0 && state.horde.planks.get(*i).is_some_and(|p| *p < PLANKS))
                     .map(|(_, w)| w.inside)
-                    .filter(|at| at.distance(me) < 9.0 && leader.is_none_or(|l| l.distance(*at) < 12.0))
+                    .filter(|at| available(*at) && at.distance(me) < 9.0 && leader.is_none_or(|l| l.distance(*at) < 12.0))
                     .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)))
             });
             // Points to spend and nothing in its face: a better gun off the wall, or ammo for
@@ -2152,15 +2420,14 @@ fn horde_bots(
                         let n = Vec3::new(b.normal.x, 0.0, b.normal.y);
                         let anchor = Vec3::new(b.pos.x, b.pos.y - 1.2, b.pos.z) + n * 0.6;
                         let d = anchor.distance(me);
-                        (d < 35.0 && leader.is_none_or(|l| l.distance(anchor) < 30.0)).then_some((i, anchor, n, value - d / 20.0))
+                        (available(anchor) && d < 35.0 && leader.is_none_or(|l| l.distance(anchor) < 30.0)).then_some((i, anchor, n, value - d / 20.0))
                     })
                     .max_by(|a, b| a.3.total_cmp(&b.3))
             });
             let goal = match (patient, leader) {
-                (Some((id, at)), _) if at.distance(me) < 40.0 => {
+                (Some(at), _) if available(at) => {
                     if at.distance(me) < 1.6 && !threat {
                         horde.hold(player.id);
-                        let _ = id;
                         None
                     } else {
                         Some((at, 0.8))
@@ -2192,34 +2459,57 @@ fn horde_bots(
                         Some((at, 0.5))
                     }
                 }
-                (_, Some(at)) => Some((at, 4.0)),
+                (_, Some(at)) if available(at) => Some((at, 4.0)),
+                _ if target.is_none() => {
+                    // When the squad has no human to follow, investigate a husk's
+                    // approach and hold inside the room where it will emerge.
+                    map.horde.as_deref().and_then(|layout| {
+                        let open = layout.open_zones(state.horde.doors);
+                        let approach = enemies.iter().min_by(|a, b| a.0.distance_squared(me).total_cmp(&b.0.distance_squared(me)))?.0;
+                        layout.windows.iter().filter(|window| open & (1 << window.zone) != 0)
+                            .map(|window| window.inside - Vec3::new(window.out.x, 0.0, window.out.y) * 2.0)
+                            .filter(|at| available(*at) && nav.nav.walkable(*at))
+                            .min_by(|a, b| a.distance_squared(approach).total_cmp(&b.distance_squared(approach)))
+                            .map(|post| (post, 2.0))
+                    })
+                }
                 _ => None,
             };
             if let Some((goal, stop)) = goal
                 && goal.distance(me) > stop
             {
                 brain.repath -= dt;
-                if brain.path.is_empty() || brain.repath <= 0.0 || brain.goal.distance(goal) > 3.0 {
+                if brain.repath <= 0.0 || brain.goal.distance_squared(goal) > 3.0 * 3.0 {
                     brain.repath = 1.0;
                     brain.goal = goal;
-                    brain.path = nav.path(me, goal).unwrap_or_default();
+                    brain.path = nav.path(me, goal).unwrap_or_else(|| {
+                        brain.unreachable = Some((goal, now + 3.0));
+                        Vec::new()
+                    }).into();
                 }
-                while brain.path.first().is_some_and(|p| p.xz().distance(me.xz()) < 0.6) {
-                    brain.path.remove(0);
+                while brain.path.front().is_some_and(|p| p.xz().distance_squared(me.xz()) < 0.6 * 0.6) {
+                    brain.path.pop_front();
                 }
-                let next = brain.path.first().copied().unwrap_or(goal);
-                wish = (next - me).xz().normalize_or_zero();
+                if let Some(next) = brain.path.front().copied().or_else(|| nav.nav.line_clear(me, goal).then_some(goal)) {
+                    wish = (next - me).xz().normalize_or_zero();
+                }
             }
-            // Kite: back off husks closing in, sidestepping as it goes, shooting all the while.
+            // Back away while firing. Change sides when a wall or another husk cuts off the retreat.
             if let Some((p, _)) = enemies.iter().filter(|(p, _)| p.distance(me) < 4.5).min_by(|a, b| a.0.distance(me).total_cmp(&b.0.distance(me))) {
-                let away = (me - *p).xz().normalize_or_zero();
+                let away = (me - *p).xz().normalize_or(Vec2::X);
                 let urgency = if p.distance(me) < 2.2 { 1.5 } else { 0.8 };
                 let side = if player.id % 2 == 0 { 0.4 } else { -0.4 };
-                wish = (wish + away * urgency + away.perp() * side).normalize_or_zero();
+                let escape = (wish + away * urgency).normalize_or(away);
+                wish = [escape + away.perp() * side, escape - away.perp() * side, away.perp() * side.signum(), away.perp() * -side.signum()]
+                    .into_iter()
+                    .map(Vec2::normalize_or_zero)
+                    .find(|step| {
+                        let next = me + Vec3::new(step.x, 0.0, step.y) * 1.4;
+                        nav.nav.line_clear(me, next) && enemies.iter().all(|(enemy, _)| enemy.distance_squared(next) > 1.3 * 1.3)
+                    }).unwrap_or(escape);
             }
             if target.is_none() && wish.length() > 0.1 {
-                input.yaw = f32::atan2(-wish.x, -wish.y);
-                input.pitch *= 0.9;
+                brain.look.steer(&mut input, f32::atan2(-wish.x, -wish.y), 0.0, 6.0, dt);
             }
         }
         let local = Quat::from_rotation_y(-input.yaw) * Vec3::new(wish.x, 0.0, wish.y);

@@ -154,7 +154,7 @@ fn track_hits(
         match event {
             FxEvent::Shot { by, from, to, .. } if *by != me.id => recent.push((*from, *to, now, *by)),
             FxEvent::Explosion { at, radius } if at.distance(chest) < radius * 1.5 => recent.push((*at, chest, now, 255)),
-            FxEvent::Hurt { player } if *player == me.id => hurt = true,
+            FxEvent::Hurt { player, .. } if *player == me.id => hurt = true,
             _ => {}
         }
     }

@@ -30,8 +30,16 @@ const GEAR_PIPS: u8 = 4;
 const BLIPS: u8 = 40;
 pub(crate) const RADAR: f32 = 190.0;
 pub(crate) const RADAR_RANGE: f32 = 60.0;
+
+struct RadarContact {
+    offset: Vec2,
+    color: Color,
+    diameter: f32,
+    round: bool,
+}
 const TRACK: f32 = 260.0;
 const SCORE_TRACK: f32 = 190.0;
+const RELOAD_TRACK: f32 = 144.0;
 
 const OFF: Color = Color::srgba(0.10, 0.14, 0.17, 0.75);
 const FRAME: Color = Color::srgba(0.02, 0.04, 0.06, 0.72);
@@ -39,6 +47,12 @@ const AMBER: Color = Color::srgb(1.0, 0.80, 0.40);
 const RED: Color = Color::srgb(1.0, 0.33, 0.37);
 const TEAL: Color = Color::srgb(0.25, 0.80, 0.82);
 const CORAL: Color = Color::srgb(0.95, 0.52, 0.42);
+const BLUE: Color = Color::srgb(0.31, 0.64, 1.0);
+const GOLD: Color = Color::srgb(1.0, 0.82, 0.23);
+
+fn team_colors(alternate: bool) -> [Color; 2] {
+    if alternate { [BLUE, GOLD] } else { [TEAL, CORAL] }
+}
 const ORE: [Color; 3] = [Color::srgb(0.62, 0.65, 0.72), Color::srgb(0.90, 0.55, 0.30), Color::srgb(0.62, 0.97, 0.89)];
 
 /// Messages shown mid-screen for a few seconds.
@@ -77,6 +91,7 @@ enum Fill {
     Phase,
     ScoreA,
     ScoreB,
+    Reload,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -85,6 +100,8 @@ enum Num {
     Ammo,
     Reserve,
     Weapon,
+    WeaponStatus,
+    Reload,
     Credits,
     Ore(u8),
     Day,
@@ -101,6 +118,7 @@ enum Zone {
     Coop,
     Beacon,
     Versus,
+    Reload,
 }
 
 #[derive(Component)]
@@ -116,15 +134,40 @@ struct ScopeOverlay;
 #[derive(Component)]
 struct ScopeGlass;
 
+#[derive(Component)]
+struct ScopePower;
+
 /// One limb of the little stance figure: 0 head, 1 body, 2 legs.
 #[derive(Component, Clone, Copy)]
 struct StanceLimb(u8);
 
 #[derive(Resource)]
-struct ScopeImages([Handle<Image>; 3]);
+pub(crate) struct ScopeImages([Handle<Image>; 2]);
+
+impl ScopeImages {
+    pub(crate) fn image(&self, kind: u8) -> Handle<Image> {
+        self.0[(kind.clamp(1, 2) - 1) as usize].clone()
+    }
+}
+
+fn bake_scope_images(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    commands.insert_resource(ScopeImages([images.add(scope_image(1)), images.add(scope_image(2))]));
+}
+
+pub(crate) fn spawn_scope_mask(commands: &mut Commands, image: Handle<Image>) -> (Entity, Entity) {
+    let mut glass = Entity::PLACEHOLDER;
+    let root = commands
+        .spawn((MatchEntity, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(-45), Visibility::Hidden))
+        .with_children(|overlay| {
+            overlay.spawn((Node { flex_grow: 1.0, height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK)));
+            glass = overlay.spawn((ImageNode::new(image), Node { height: Val::Percent(100.0), aspect_ratio: Some(1.0), ..default() })).id();
+            overlay.spawn((Node { flex_grow: 1.0, height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK)));
+        }).id();
+    (root, glass)
+}
 
 /// A round scope mask: black outside the glass, a reticle inside. `kind` 1 = ACOG chevron,
-/// 2 = sniper crosshair, 3 = thermal (a white cross with a ring, on a cold blue rim).
+/// 2 = fine crosshair.
 fn scope_image(kind: u8) -> Image {
     // Fine enough that hairlines stay hairlines on a big screen.
     let size = 640usize;
@@ -138,7 +181,7 @@ fn scope_image(kind: u8) -> Image {
             if d > 0.97 {
                 rgba = [0, 0, 0, 255];
             } else if d > 0.93 {
-                rgba = if kind == 3 { [20, 40, 70, 255] } else { [18, 22, 26, 255] };
+                rgba = [18, 22, 26, 255];
             } else if d > 0.86 {
                 // Vignette inside the rim.
                 rgba = [0, 0, 0, ((d - 0.86) / 0.07 * 170.0) as u8];
@@ -151,13 +194,6 @@ fn scope_image(kind: u8) -> Image {
                 let dot = (line(dx, 1.6) || line(dy, 1.6)) && ((dx.abs().max(dy.abs()) / (c * 0.09)).fract() < 0.05) && dx.abs().max(dy.abs()) > 6.0 && d < 0.45;
                 if (post && d < 0.93) || fine || dot {
                     rgba = [8, 8, 10, 255];
-                }
-            } else if kind == 3 {
-                // A thin white cross with a gap in the middle, a ring round it, and a centre dot.
-                let cross = (line(dx, 0.6) || line(dy, 0.6)) && dx.abs().max(dy.abs()) > c * 0.08 && d < 0.93;
-                let ring = (d - 0.3).abs() < 0.003;
-                if cross || ring || d < 0.008 {
-                    rgba = [235, 245, 255, 240];
                 }
             } else if kind == 1 {
                 // An amber chevron with a fine stadia line below it.
@@ -183,16 +219,39 @@ fn scope_image(kind: u8) -> Image {
 #[derive(Component)]
 struct HurtOverlay;
 
+struct SoundPing { at: Vec3, by: Option<u8>, until: f32 }
+#[derive(Resource, Default)]
+struct SoundPings(Vec<SoundPing>);
+
+fn record_pings(time: Res<Time>, mut events: EventReader<FxEvent>, mut pings: ResMut<SoundPings>) {
+    let now = time.elapsed_secs();
+    pings.0.retain(|p| p.until > now);
+    for event in events.read() {
+        let (at, by, duration) = match *event {
+            FxEvent::Shot { from, by, quiet: false, local: false, .. } => (from, Some(by), 1.05),
+            FxEvent::Explosion { at, .. } | FxEvent::Flash { at, .. } => (at, None, 1.45),
+            _ => continue,
+        };
+        if let Some(by) = by { pings.0.retain(|p| p.by != Some(by)); }
+        if pings.0.len() == 40 { pings.0.remove(0); }
+        pings.0.push(SoundPing { at, by, until: now + duration });
+    }
+}
+
 pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Notices>()
+        app.init_resource::<SoundPings>()
+            .add_systems(OnEnter(MatchPhase::Active), |mut pings: ResMut<SoundPings>| pings.0.clear())
+            .add_systems(Update, record_pings.in_set(ClientSet::Present).before(update_shapes).run_if(in_state(MatchPhase::Active)))
+            .init_resource::<Notices>()
             .init_resource::<HandActions>()
             .init_resource::<StripActions>()
+            .add_systems(Startup, bake_scope_images)
             .add_systems(OnEnter(MatchPhase::Active), spawn_hud)
             .init_resource::<CrossAim>()
-            .add_systems(Update, ((update_text, update_strip).chain(), (aim_crosshair, update_shapes).chain(), scope_and_stance, net_stats).in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
+            .add_systems(Update, ((update_text, update_strip).chain(), (aim_crosshair, update_shapes).chain(), scope_and_stance.after(crate::view::FollowPlayer), safe_area, net_stats).in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
     }
 }
 
@@ -202,6 +261,16 @@ fn block(width: f32, height: f32, color: Color) -> impl Bundle {
 
 fn at(node: Node) -> Node {
     Node { position_type: PositionType::Absolute, ..node }
+}
+
+fn safe_area(settings: Res<crate::settings::Settings>, mut roots: Query<&mut Node, With<HudRoot>>) {
+    let inset = f32::from(settings.hud_inset);
+    for mut root in &mut roots {
+        set(&mut root.left, Val::Percent(inset));
+        set(&mut root.top, Val::Percent(inset));
+        set(&mut root.width, Val::Percent(100.0 - 2.0 * inset));
+        set(&mut root.height, Val::Percent(100.0 - 2.0 * inset));
+    }
 }
 
 fn number(parent: &mut ChildSpawnerCommands, kind: Num, size: f32, color: Color) {
@@ -220,17 +289,21 @@ fn framed(node: Node) -> impl Bundle {
     (Node { padding: UiRect::all(Val::Px(8.0)), border: UiRect::all(Val::Px(2.0)), ..node }, BackgroundColor(FRAME), BorderColor(Color::srgba(0.30, 0.40, 0.42, 0.8)))
 }
 
-fn spawn_hud(mut commands: Commands, mut notices: ResMut<Notices>, mut images: ResMut<Assets<Image>>) {
+fn spawn_hud(mut commands: Commands, mut notices: ResMut<Notices>, scopes: Res<ScopeImages>) {
     notices.0.clear();
-    let scopes = [images.add(scope_image(1)), images.add(scope_image(2)), images.add(scope_image(3))];
-    commands
-        .spawn((MatchEntity, ScopeOverlay, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(-45), Visibility::Hidden))
-        .with_children(|overlay| {
-            overlay.spawn((Node { flex_grow: 1.0, height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK)));
-            overlay.spawn((ScopeGlass, ImageNode::new(scopes[1].clone()), Node { height: Val::Percent(100.0), aspect_ratio: Some(1.0), ..default() }));
-            overlay.spawn((Node { flex_grow: 1.0, height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK)));
+    let (mask, glass) = spawn_scope_mask(&mut commands, scopes.image(2));
+    commands.entity(mask).insert(ScopeOverlay).with_children(|overlay| {
+        overlay.spawn(at(Node {
+            width: Val::Percent(100.0), bottom: Val::Percent(20.0), justify_content: JustifyContent::Center, ..default()
+        })).with_children(|line| {
+            line.spawn((
+                ScopePower, Text::new(""), TextFont { font_size: 18.0, ..default() }, TextColor(ui::TEXT),
+                Node { display: Display::None, padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)), ..default() },
+                BackgroundColor(FRAME),
+            ));
         });
-    commands.insert_resource(ScopeImages(scopes));
+    });
+    commands.entity(glass).insert(ScopeGlass);
     commands.spawn((
         MatchEntity,
         NetStats,
@@ -277,6 +350,7 @@ fn spawn_hud(mut commands: Commands, mut notices: ResMut<Notices>, mut images: R
                 number(count, Num::Ammo, 34.0, ui::TEXT);
                 number(count, Num::Reserve, 16.0, ui::DIM);
             });
+            number(panel, Num::WeaponStatus, 13.0, ui::ACCENT);
             panel.spawn(Node { width: Val::Px(AMMO_PIPS as f32 * 6.0), column_gap: Val::Px(2.0), ..default() }).with_children(|pips| {
                 for i in 0..AMMO_PIPS {
                     pips.spawn((Seg::Ammo(i), block(4.0, 11.0, OFF)));
@@ -331,27 +405,28 @@ fn spawn_hud(mut commands: Commands, mut notices: ResMut<Notices>, mut images: R
             });
         });
 
-        // Top right: radar. Up is the way you are facing.
+        // Top right: radar centered on the player or spectator subject.
         hud.spawn((
+            crate::tactical::RadarFrame,
             at(Node { right: Val::Px(20.0), top: Val::Px(18.0), width: Val::Px(RADAR), height: Val::Px(RADAR), border: UiRect::all(Val::Px(2.0)), overflow: Overflow::clip(), ..default() }),
             BackgroundColor(FRAME),
             BorderColor(Color::srgba(0.30, 0.40, 0.42, 0.8)),
         ))
         .with_children(|radar| {
-            let middle = RADAR / 2.0 - 2.0;
+            let center = || at(Node { left: Val::Percent(50.0), top: Val::Percent(50.0), width: Val::Px(0.0), height: Val::Px(0.0), ..default() });
             // The map itself, under everything else (see `tactical::minimap`).
-            radar.spawn((crate::tactical::MinimapPivot, at(Node { left: Val::Px(middle), top: Val::Px(middle), width: Val::Px(0.0), height: Val::Px(0.0), ..default() })));
-            // You: an arrow at the centre that turns with your view.
-            radar
-                .spawn((crate::tactical::RadarArrow, at(Node { left: Val::Px(middle - 5.0), top: Val::Px(middle - 5.0), width: Val::Px(10.0), height: Val::Px(10.0), ..default() })))
-                .with_children(|arrow| {
-                    arrow.spawn((at(Node { left: Val::Px(4.0), top: Val::Px(0.0), width: Val::Px(2.0), height: Val::Px(9.0), ..default() }), BackgroundColor(ui::TEXT)));
-                    arrow.spawn((at(Node { left: Val::Px(2.0), top: Val::Px(2.0), width: Val::Px(6.0), height: Val::Px(2.0), ..default() }), BackgroundColor(ui::TEXT)));
-                    arrow.spawn((at(Node { left: Val::Px(1.0), top: Val::Px(7.0), width: Val::Px(8.0), height: Val::Px(3.0), ..default() }), BackgroundColor(ui::TEXT)));
-                });
+            radar.spawn((crate::tactical::MinimapPivot, center()));
             for i in 0..BLIPS {
-                radar.spawn((Seg::Blip(i), at(Node { width: Val::Px(5.0), height: Val::Px(5.0), ..default() }), BackgroundColor(Color::NONE)));
+                radar.spawn((Seg::Blip(i), at(Node::default()), BackgroundColor(Color::NONE), BorderRadius::ZERO));
             }
+            radar.spawn(center()).with_children(|anchor| {
+                anchor.spawn((crate::tactical::RadarArrow, at(Node { left: Val::Px(-5.0), top: Val::Px(-5.0), width: Val::Px(10.0), height: Val::Px(10.0), ..default() })))
+                    .with_children(|arrow| {
+                        arrow.spawn((at(Node { left: Val::Px(4.0), top: Val::Px(0.0), width: Val::Px(2.0), height: Val::Px(9.0), ..default() }), BackgroundColor(ui::TEXT)));
+                        arrow.spawn((at(Node { left: Val::Px(2.0), top: Val::Px(2.0), width: Val::Px(6.0), height: Val::Px(2.0), ..default() }), BackgroundColor(ui::TEXT)));
+                        arrow.spawn((at(Node { left: Val::Px(1.0), top: Val::Px(7.0), width: Val::Px(8.0), height: Val::Px(3.0), ..default() }), BackgroundColor(ui::TEXT)));
+                    });
+            });
         });
 
         // Crosshair: four ticks that spread with movement and recoil.
@@ -369,9 +444,21 @@ fn spawn_hud(mut commands: Commands, mut notices: ResMut<Notices>, mut images: R
 
         spawn_strip(hud);
         let centered = |top: f32| at(Node { width: Val::Percent(100.0), top: Val::Percent(top), justify_content: JustifyContent::Center, ..default() });
+        hud.spawn((Zone::Reload, Node { display: Display::None, ..centered(73.0) })).with_children(|line| {
+            line.spawn(framed(column(4.0, AlignItems::Center))).with_children(|panel| {
+                number(panel, Num::Reload, 17.0, ui::TEXT);
+                panel.spawn(block(RELOAD_TRACK, 5.0, OFF)).with_children(|track| {
+                    track.spawn((Fill::Reload, block(0.0, 5.0, AMBER)));
+                });
+            });
+        });
         for (kind, top, size, color) in [(Num::Notice, 21.0, 21.0, ui::TEXT), (Num::Prompt, 62.0, 19.0, ui::ACCENT), (Num::Hint, 85.0, 13.0, ui::DIM)] {
             hud.spawn(centered(top)).with_children(|c| {
-                c.spawn((kind, Text::new(""), TextFont { font_size: size, ..default() }, TextColor(color), TextLayout::new_with_justify(JustifyText::Center)));
+                let hint = matches!(kind, Num::Hint);
+                let mut line = c.spawn((kind, Text::new(""), TextFont { font_size: size, ..default() }, TextColor(color), TextLayout::new_with_justify(JustifyText::Center)));
+                if hint {
+                    line.insert((BackgroundColor(Color::NONE), Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)), ..default() }));
+                }
             });
         }
     });
@@ -386,58 +473,18 @@ struct CrossRoot;
 /// shot is a blind one.
 #[derive(Resource, Default)]
 struct CrossAim {
-    offset: Vec2,
     px_per_spread: f32,
     blind: bool,
 }
 
-/// Over the shoulder in cover, shots leave the gun (held up over the top or round the edge),
-/// not the camera: the crosshair goes where that line meets something, and the spread is
-/// measured there. In first person it stays in the middle and the spread follows the FOV.
-#[allow(clippy::too_many_arguments)]
-fn aim_crosshair(
-    view: Res<ViewState>,
-    cover: Res<crate::cover::Cover>,
-    (statics, map): (Res<Statics>, Res<Map>),
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    camera: Query<(&GlobalTransform, &Camera, &Projection), With<crate::view::WorldCamera>>,
-    me: Query<(&Transform, &PlayerInput), With<LocalPlayer>>,
-    mut aim: ResMut<CrossAim>,
-    mut root: Query<&mut Node, With<CrossRoot>>,
+/// The reticle follows the viewing direction through cover transitions.
+fn aim_crosshair(view: Res<ViewState>, cover: Res<crate::cover::Cover>, windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    camera: Query<&Projection, With<crate::view::WorldCamera>>, me: Query<&PlayerInput, With<LocalPlayer>>, mut aim: ResMut<CrossAim>,
 ) {
-    let (Ok(window), Ok((eye, cam, projection)), Ok((body, input))) = (windows.single(), camera.single(), me.single()) else { return };
-    let size = Vec2::new(window.width(), window.height());
+    let (Ok(window), Ok(projection), Ok(input)) = (windows.single(), camera.single(), me.single()) else { return };
     let fov = if let Projection::Perspective(p) = projection { p.fov } else { 1.2 };
-    let over_shoulder = view.third > 0.4;
-    // Firing blind now, or would be (behind low cover the trigger goes over the top).
-    let blind = input.held(buttons::BLIND) || (over_shoulder && cover.wall.is_some_and(|w| w.low));
-    aim.blind = blind;
-    aim.offset = Vec2::ZERO;
-    aim.px_per_spread = size.y * 0.5 / (fov * 0.5).tan();
-    if over_shoulder {
-        let mut shot = *input;
-        if blind {
-            shot.buttons |= buttons::BLIND;
-        }
-        let from = oz_sim::player::shot_origin(&statics, body.translation, &shot);
-        let dir = input.aim_dir();
-        let reach = statics.raycast(from, dir, 150.0).map_or(150.0, |(d, _)| d).min(map.raycast(from, dir, 150.0)).max(0.5);
-        let hit = from + dir * reach;
-        let to_screen = |p: Vec3| cam.world_to_ndc(eye, p).filter(|n| n.z > 0.0 && n.z < 1.0).map(|n| Vec2::new(n.x, -n.y) * size * 0.5);
-        if let (Some(at), Some(edge)) = (to_screen(hit), to_screen(hit + eye.right().as_vec3() * reach)) {
-            aim.offset = at.clamp(-size * 0.45, size * 0.45);
-            aim.px_per_spread = (edge - at).length();
-        }
-    }
-    if let Ok(mut node) = root.single_mut() {
-        let (left, top) = (Val::Px((size.x * 0.5 + aim.offset.x).round()), Val::Px((size.y * 0.5 + aim.offset.y).round()));
-        if node.left != left {
-            node.left = left;
-        }
-        if node.top != top {
-            node.top = top;
-        }
-    }
+    aim.blind = input.held(buttons::BLIND) || (view.third > 0.4 && cover.wall.is_some_and(|w| w.low));
+    aim.px_per_spread = window.height() * 0.5 / (fov * 0.5).tan();
 }
 
 /// What you can do right now, as key chips stacked bottom left above your health: out of
@@ -501,7 +548,7 @@ fn update_strip(
 #[derive(Resource, Default, Clone, PartialEq)]
 struct StripActions(Vec<(String, String)>);
 
-fn set<T: PartialEq>(slot: &mut T, value: T) {
+pub(crate) fn set<T: PartialEq>(slot: &mut T, value: T) {
     if *slot != value {
         *slot = value;
     }
@@ -527,8 +574,8 @@ fn update_text(
         Res<crate::cover::Cover>,
         Res<crate::props::DoorPrompt>,
     ),
-    (players, subject): (Query<(&Health, &Arsenal, &Player, Has<LocalPlayer>)>, Res<crate::view::ViewSubject>),
-    mut texts: Query<(&Num, &mut Text, &mut TextColor)>,
+    (players, subject): (Query<(&Health, &Arsenal, &Player, &PlayerInput, &Mover, Has<LocalPlayer>)>, Res<crate::view::ViewSubject>),
+    mut texts: Query<(&Num, &mut Text, &mut TextColor, Option<&mut BackgroundColor>)>,
     mut root: Query<&mut Visibility, With<HudRoot>>,
     (hand_actions, mut strip, killcam): (Res<HandActions>, ResMut<StripActions>, Res<crate::killcam::KillCam>),
     mut shown_for: Local<f32>,
@@ -543,14 +590,34 @@ fn update_text(
         set(&mut *visibility, if matches!(*screen, Screen::None | Screen::Chat) && !killcam.playing() { Visibility::Inherited } else { Visibility::Hidden });
     }
     // The HUD follows whoever the view does (a spectated player in first person).
-    let pick = subject.0.and_then(|e| players.get(e).ok()).or_else(|| players.iter().find(|(.., local)| *local));
-    let Some((health, arsenal, player, _)) = pick else {
+    let pick = subject.0.or_else(|| spectate.enabled.then_some(spectate.target).flatten())
+        .and_then(|e| players.get(e).ok()).or_else(|| players.iter().find(|(.., local)| *local));
+    let Some((health, arsenal, player, input, mover, local)) = pick else {
         return;
     };
     *shown_for = if state.is_added() { 0.0 } else { *shown_for + dt };
     let index = arsenal.current as usize;
     let weapon = content.weapons.get(index).zip(arsenal.weapons.get(index));
-    let pending = if *role == NetRole::Client { prediction.pending } else { 0 };
+    let pending = if local && *role == NetRole::Client { prediction.pending } else { 0 };
+    let ammo = weapon.map_or(0, |(_, weapon)| weapon.ammo.saturating_sub(pending));
+    let has_reserve = weapon.is_some_and(|(def, weapon)| def.infinite_reserve || weapon.reserve > 0);
+    let reload = arsenal.reload_progress();
+    let weapon_status = if reload.is_some() {
+        String::new()
+    } else if let Some((def, weapon)) = weapon.filter(|(def, _)| def.mag > 0) {
+        let stats = resolve(def, weapon, &content.attachments);
+        if ammo == 0 {
+            if has_reserve { "EMPTY MAGAZINE" } else { "OUT OF AMMO" }.to_string()
+        } else if f32::from(ammo) <= (f32::from(stats.mag) * 0.25).max(1.0) {
+            "LOW AMMO".to_string()
+        } else if stats.brace_bonus(input.brace_support(mover.speed, mover.grounded)).is_some() {
+            "BRACED".to_string()
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
 
     use crate::bindings::Action;
     let key = |action| settings.bindings.label(action);
@@ -585,7 +652,7 @@ fn update_text(
         } else if let Some((_, kind)) = nearby.0 {
             chips.push((use_key.clone(), content.stations.get(kind as usize).map_or("STATION", |s| s.name).to_string()));
         }
-        if weapon.is_some_and(|(def, owned)| def.mag > 0 && owned.ammo == 0 && arsenal.reload <= 0.0) {
+        if weapon.is_some_and(|(def, _)| def.mag > 0) && ammo == 0 && has_reserve && reload.is_none() {
             chips.push((if controls.gamepad { "X".into() } else { key(Action::Reload) }, "RELOAD".into()));
         }
         chips.extend(hand_actions.0.iter().cloned());
@@ -634,7 +701,13 @@ fn update_text(
             key(Action::Sprint)
         )
     };
-    let watching = format!("SPECTATING  {}      [V] BACK TO YOUR PLAYER", spectate.name);
+    let watching = if controls.gamepad {
+        format!("SPECTATING  {}    D-PAD LEFT / RIGHT SWITCH    Y CAMERA    START PAUSE", spectate.name)
+    } else if spectate.observing {
+        format!("SPECTATING  {}    LEFT / RIGHT SWITCH    B CAMERA    ESC PAUSE", spectate.name)
+    } else {
+        format!("SPECTATING  {}    LEFT / RIGHT SWITCH    B CAMERA    V RETURN", spectate.name)
+    };
     let hint = if spectate.enabled {
         watching.as_str()
     } else if *shown_for > 30.0 {
@@ -645,28 +718,25 @@ fn update_text(
         help.as_str()
     };
 
-    for (kind, mut text, mut color) in &mut texts {
+    for (kind, mut text, mut color, backdrop) in &mut texts {
+        if let Some(mut backdrop) = backdrop {
+            let watching = spectate.enabled && !spectate.name.is_empty();
+            set(&mut backdrop.0, if watching { FRAME } else { Color::NONE });
+            set(&mut color.0, if watching { ui::TEXT } else { ui::DIM });
+        }
         if matches!(kind, Num::Ammo) {
             // Amber when the magazine runs low, red when it is empty.
-            let tint = weapon.map_or(ui::TEXT, |(def, owned)| {
-                let left = owned.ammo.saturating_sub(pending);
-                if def.mag == 0 {
-                    ui::TEXT
-                } else if left == 0 {
-                    ui::WARN
-                } else if (left as f32) <= (def.mag as f32 * 0.25).max(1.0) {
-                    Color::srgb(1.0, 0.75, 0.2)
-                } else {
-                    ui::TEXT
-                }
-            });
+            let tint = if reload.is_some() || weapon_status.is_empty() { ui::TEXT } else if ammo == 0 { ui::WARN } else { AMBER };
             if color.0 != tint {
                 color.0 = tint;
             }
         }
+        if matches!(kind, Num::WeaponStatus) {
+            set(&mut color.0, if reload.is_some() || weapon_status == "BRACED" { ui::ACCENT } else if ammo == 0 { ui::WARN } else { AMBER });
+        }
         let wanted = match kind {
             Num::Health => format!("{:.0}", health.hp.max(0.0)),
-            Num::Ammo => weapon.map_or(String::new(), |(def, owned)| if def.mag == 0 { String::new() } else { owned.ammo.saturating_sub(pending).to_string() }),
+            Num::Ammo => weapon.map_or(String::new(), |(def, _)| if def.mag == 0 { String::new() } else { ammo.to_string() }),
             Num::Reserve => weapon.map_or(String::new(), |(def, owned)| {
                 if def.mag == 0 {
                     String::new()
@@ -677,11 +747,21 @@ fn update_text(
                 }
             }),
             Num::Weapon => weapon.map_or(String::new(), |(def, _)| def.name.to_string()),
+            Num::WeaponStatus => weapon_status.clone(),
+            Num::Reload => weapon.map_or("RELOADING", |(def, _)| {
+                use oz_core::arsenal::{GunClass, ReloadStyle};
+                if def.reload_style != ReloadStyle::Single { "RELOADING" }
+                else if def.class == GunClass::Shotgun { "LOADING SHELL" }
+                else { "LOADING ROUND" }
+            }).to_string(),
             Num::Credits => state.stock.credits.to_string(),
             Num::Ore(ore) => state.stock.ore[*ore as usize].to_string(),
             Num::Day => format!("{:02}", state.day),
-            Num::ScoreA => state.scores[0].to_string(),
-            Num::ScoreB => state.scores[1].to_string(),
+            Num::ScoreA | Num::ScoreB => {
+                let team = usize::from(matches!(kind, Num::ScoreB));
+                set(&mut color.0, team_colors(settings.blue_gold_markers)[team]);
+                state.scores[team].to_string()
+            }
             Num::Notice => notices.0.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join("\n"),
             Num::Prompt => prompt.clone(),
             Num::Hint => hint.to_string(),
@@ -702,15 +782,16 @@ fn update_shapes(
     enemies: Query<&Transform, With<Enemy>>,
     others: Query<(&Transform, &Player, &Health), Without<LocalPlayer>>,
     stations: Query<&Transform, With<Station>>,
-    mut segments: Query<(&Seg, &mut BackgroundColor, &mut Node), (Without<Fill>, Without<Zone>)>,
+    mut segments: Query<(&Seg, &mut BackgroundColor, &mut Node, Option<&mut BorderRadius>), (Without<Fill>, Without<Zone>)>,
     mut fills: Query<(&Fill, &mut Node, &mut BackgroundColor), (Without<Seg>, Without<Zone>)>,
     mut zones: Query<(&Zone, &mut Node), (Without<Seg>, Without<Fill>)>,
     mut hurt: Query<&mut BackgroundColor, (With<HurtOverlay>, Without<Seg>, Without<Fill>)>,
-    mut wave_size: Local<u32>,
-    (killcam, statics, map, aim): (Res<crate::killcam::KillCam>, Res<Statics>, Res<Map>, Res<CrossAim>),
+    (mut wave_size, mut contacts, pings): (Local<u32>, Local<Vec<RadarContact>>, Res<SoundPings>),
+    (killcam, statics, map, aim, settings): (Res<crate::killcam::KillCam>, Res<Statics>, Res<Map>, Res<CrossAim>, Res<crate::settings::Settings>),
 ) {
-    let pick = subject.0.and_then(|e| players.get(e).ok()).or_else(|| players.iter().find(|(.., local)| *local));
-    let Some((health, arsenal, me, transform, input, mover, _)) = pick else {
+    let pick = subject.0.or_else(|| spectate.enabled.then_some(spectate.target).flatten())
+        .and_then(|e| players.get(e).ok()).or_else(|| players.iter().find(|(.., local)| *local));
+    let Some((health, arsenal, me, transform, input, mover, local)) = pick else {
         return;
     };
     if let Ok(mut overlay) = hurt.single_mut() {
@@ -721,18 +802,21 @@ fn update_shapes(
         let color = if in_menu || killcam.playing() {
             Color::NONE
         } else if view.blind > 0.0 {
-            // A flashbang whites the screen out, then fades.
-            Color::srgba(1.0, 1.0, 0.96, view.blind.min(1.0).powf(0.7))
+            let opacity = view.blind.min(1.0).powf(0.7);
+            if settings.dark_flashbangs { Color::srgba(0.02, 0.02, 0.03, opacity) } else { Color::srgba(1.0, 1.0, 0.96, opacity) }
         } else {
-            Color::srgba(0.8, 0.05, 0.05, (view.hurt * 0.16 + low * 0.6).min(0.32))
+            let warmth = if state.burning_players.contains(&me.id) { 0.045 } else { 0.0 };
+            Color::srgba(0.8, 0.05 + 2.0 * warmth, 0.05, (view.hurt * 0.075 + low * 0.5 + warmth).min(0.25))
         };
         set(&mut overlay.0, color);
     }
+    let reload = arsenal.reload_progress();
     for (zone, mut node) in &mut zones {
         let on = match zone {
             Zone::Coop => !rules.pvp && !rules.horde,
             Zone::Beacon => state.objective_max > 0.0,
             Zone::Versus => rules.pvp,
+            Zone::Reload => reload.is_some() && health.alive(),
         };
         set(&mut node.display, if on { Display::Flex } else { Display::None });
     }
@@ -748,35 +832,44 @@ fn update_shapes(
         (state.timer / 12.0).clamp(0.0, 1.0)
     };
     let limit = rules.score_limit.max(1) as f32;
+    let palette = team_colors(settings.blue_gold_markers);
     for (fill, mut node, mut color) in &mut fills {
         let (width, tint) = match fill {
             Fill::Phase => (TRACK * phase_fraction, if night { RED } else { AMBER }),
-            Fill::ScoreA => (SCORE_TRACK * (state.scores[0] as f32 / limit).min(1.0), TEAL),
-            Fill::ScoreB => (SCORE_TRACK * (state.scores[1] as f32 / limit).min(1.0), CORAL),
+            Fill::ScoreA => (SCORE_TRACK * (state.scores[0] as f32 / limit).min(1.0), palette[0]),
+            Fill::ScoreB => (SCORE_TRACK * (state.scores[1] as f32 / limit).min(1.0), palette[1]),
+            Fill::Reload => (RELOAD_TRACK * reload.unwrap_or(0.0), AMBER),
         };
         set(&mut node.width, Val::Px(width.round()));
         set(&mut color.0, tint);
     }
 
-    // Radar contacts, rotated so "up" is forward.
-    // North-up, like the map under it: your marker turns, the world does not.
-    let (forward, right) = (Vec2::NEG_Y, Vec2::X);
+    let radar = crate::tactical::RadarLayout::new(&settings, input.yaw);
     let here = transform.translation.xz();
-    let mut contacts: Vec<(Vec2, Color)> = Vec::with_capacity(BLIPS as usize);
-    let mut contact = |at: Vec3, color: Color, range: f32| {
+    contacts.clear();
+    let mut contact = |at: Vec3, color: Color, range: f32, diameter: f32, round: bool| {
         let offset = at.xz() - here;
-        if offset.length() < range && contacts.len() < BLIPS as usize {
-            contacts.push((Vec2::new(offset.dot(right), offset.dot(forward)) / RADAR_RANGE, color));
+        if offset.length_squared() < range.min(radar.range).powi(2) && contacts.len() < BLIPS as usize {
+            contacts.push(RadarContact { offset: radar.project(offset), color, diameter, round });
         }
     };
     let team = (me.team as usize).min(1);
     let uav = state.uav[team] > 0.0;
     let sweep = state.sweep[team] > 0.0;
     let tracker = matches!(oz_sim::player::perk(&content, me), Some(PerkEffect::Tracker));
+    let mut perks = [None; 256];
+    for entry in &state.roster {
+        perks[usize::from(entry.id)] = content.perks.get(entry.perk as usize).map(|perk| perk.effect);
+    }
+    for ping in pings.0.iter().rev() {
+        if ping.by == Some(me.id) { continue; }
+        let color = ping.by.and_then(|id| state.roster.iter().find(|r| r.id == id)).map_or(AMBER, |r| palette[usize::from(r.team.min(1))]);
+        contact(ping.at, color, radar.range, if ping.by.is_some() { 7.0 } else { 9.0 }, true);
+    }
     for (other, player, other_health) in &others {
-        if other_health.alive() {
+        if other_health.alive() && player.id != me.id {
             let friend = player.team == me.team;
-            let effect = state.roster.iter().find(|r| r.id == player.id).and_then(|r| content.perks.get(r.perk as usize)).map(|p| p.effect);
+            let effect = perks[usize::from(player.id)];
             let (ghost, silent) = (matches!(effect, Some(PerkEffect::Ghost)), matches!(effect, Some(PerkEffect::Quiet)));
             let loud = player.flags & oz_sim::player::flags::LOUD != 0;
             let on_feet = player.flags & oz_sim::player::flags::STANCE == 0;
@@ -792,14 +885,20 @@ fn update_shapes(
             } else {
                 16.0
             };
-            contact(other.translation, if player.team == 0 { TEAL } else { CORAL }, range);
+            let downed = friend && (state.is_downed(player.id) || rules.horde && state.horde.is_down(player.id));
+            let color = if downed {
+                if settings.blue_gold_markers { Color::WHITE } else { AMBER }
+            } else {
+                palette[usize::from(player.team.min(1))]
+            };
+            contact(other.translation, color, range, if downed { 8.0 } else { 5.0 }, !friend);
         }
     }
     for station in &stations {
-        contact(station.translation, AMBER, RADAR_RANGE);
+        contact(station.translation, AMBER, RADAR_RANGE, 4.0, false);
     }
     for enemy in &enemies {
-        contact(enemy.translation, RED, RADAR_RANGE);
+        contact(enemy.translation, if settings.blue_gold_markers { GOLD } else { RED }, RADAR_RANGE, 5.0, true);
     }
     // An enemy EMP: the radar shows nothing but drifting static.
     if rules.pvp && state.emp[team] > 0.0 {
@@ -808,21 +907,22 @@ fn update_shapes(
         for k in 0..7 {
             let a = (t.floor() * 1.7 + k as f32 * 2.399).sin() * 43_758.545;
             let b = (t.floor() * 2.3 + k as f32 * 1.618).cos() * 12_345.678;
-            contacts.push((Vec2::new(a.fract(), b.fract()) * 0.9, Color::srgba(0.7, 0.75, 0.8, 0.5)));
+            contacts.push(RadarContact {
+                offset: Vec2::new(a.fract(), b.fract()) * radar.center() * 0.9,
+                color: Color::srgba(0.7, 0.75, 0.8, 0.5), diameter: 4.0, round: false,
+            });
         }
     }
 
     let index = arsenal.current as usize;
     let weapon = content.weapons.get(index).zip(arsenal.weapons.get(index));
-    let (mag, ammo, reload) = weapon.map_or((0, 0, 0.0), |(def, owned)| {
-        let stats = resolve(def, owned, &content.attachments);
-        let pending = if *role == NetRole::Client { prediction.pending } else { 0 };
-        (if def.mag == 0 { 0 } else { stats.mag }, owned.ammo.saturating_sub(pending), if arsenal.reload > 0.0 { 1.0 - arsenal.reload / stats.reload.max(0.01) } else { 0.0 })
+    let (mag, ammo) = weapon.map_or((0, 0), |(def, owned)| {
+        let stats = resolve(def, owned, &content.attachments).with_support(input.brace_support(mover.speed, mover.grounded));
+        let pending = if local && *role == NetRole::Client { prediction.pending } else { 0 };
+        (if def.mag == 0 { 0 } else { stats.mag }, owned.ammo.saturating_sub(pending))
     });
     let pips = mag.min(AMMO_PIPS as u16) as f32;
-    let lit_pips = if reload > 0.0 {
-        reload * pips
-    } else if mag > 0 {
+    let lit_pips = if mag > 0 {
         (ammo as f32 / mag as f32 * pips).ceil()
     } else {
         0.0
@@ -853,16 +953,17 @@ fn update_shapes(
     let cone = if aim.blind { (cone * oz_sim::weapons::BLIND_SPREAD).max(oz_sim::weapons::BLIND_MIN_SPREAD) } else { cone };
     let gap = 3.0 + (cone * aim.px_per_spread).min(220.0) + view.recoil * 9.0 + if view.hit > 0.0 { if view.head_hit || view.limb_hit > 0.0 { 7.0 } else { 3.0 } } else { 0.0 };
     // Over a player: the crosshair takes their team colour, so you never shoot a friend by mistake.
-    let eye = transform.translation + Vec3::Y * input.eye();
-    let aim = input.aim_dir();
-    let under = others
-        .iter()
-        .filter(|(_, _, h)| h.alive())
-        .filter_map(|(t, p, _)| oz_sim::combat::ray_sphere(eye, aim, t.translation + Vec3::Y * 1.0, 0.55).filter(|d| *d < 90.0).map(|d| (d, p.team)))
-        // Only someone you can actually see: never through a wall, a floor or a hill.
-        .filter(|(d, _)| statics.raycast(eye, aim, *d).is_none() && map.raycast(eye, aim, *d) >= *d - 0.1)
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, team)| team);
+    let show_cross = health.alive() && view.ads < 0.85 && !spectate.enabled;
+    let under = (show_cross && view.hit <= 0.0 && rules.pvp && matches!(*screen, Screen::None | Screen::Chat)).then(|| {
+        let eye = transform.translation + Vec3::Y * input.eye();
+        let aim = input.aim_dir();
+        others.iter().filter(|(_, _, h)| h.alive())
+            .filter_map(|(t, p, _)| oz_sim::combat::ray_sphere(eye, aim, t.translation + Vec3::Y * 1.0, 0.55).filter(|d| *d < 90.0).map(|d| (d, p.team)))
+            // Only someone you can actually see: never through a wall, a floor or a hill.
+            .filter(|(d, _)| statics.raycast(eye, aim, *d).is_none() && map.raycast(eye, aim, *d) >= *d - 0.1)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, team)| team)
+    }).flatten();
     let cross_color = if view.hit > 0.0 {
         // Kills are red, headshots and severed limbs white-hot, plain hits amber.
         if view.kill {
@@ -874,15 +975,15 @@ fn update_shapes(
         }
     } else {
         match under {
+            Some(team) if rules.pvp && settings.blue_gold_markers => palette[usize::from(team.min(1))],
             // Green never means "shoot": friends are green whichever team you are on.
             Some(team) if rules.pvp && team == me.team => ui::GOOD,
             Some(_) if rules.pvp => RED,
-            _ => ui::TEXT,
+            _ => crate::settings::Settings::CROSSHAIRS[settings.crosshair as usize].1,
         }
     };
-    let show_cross = health.alive() && view.ads < 0.85 && !spectate.enabled;
 
-    for (segment, mut color, mut node) in &mut segments {
+    for (segment, mut color, mut node, radius) in &mut segments {
         let tint = match *segment {
             Seg::Health(i) => {
                 if i < health_lit {
@@ -901,9 +1002,7 @@ fn update_shapes(
             Seg::Ammo(i) => {
                 set(&mut node.display, if (i as f32) < pips { Display::Flex } else { Display::None });
                 if (i as f32) < lit_pips {
-                    if reload > 0.0 {
-                        ui::ACCENT
-                    } else if ammo as f32 <= mag as f32 * 0.25 {
+                    if ammo as f32 <= mag as f32 * 0.25 {
                         RED
                     } else {
                         AMBER
@@ -921,11 +1020,16 @@ fn update_shapes(
                 CORAL
             }
             Seg::Blip(i) => match contacts.get(i as usize) {
-                Some((offset, tint)) => {
-                    let half = RADAR / 2.0 - 4.0;
-                    set(&mut node.left, Val::Px((half + offset.x * half - 1.0).round()));
-                    set(&mut node.top, Val::Px((half - offset.y * half - 1.0).round()));
-                    *tint
+                Some(contact) => {
+                    let start = radar.center() - contact.diameter * 0.5;
+                    set(&mut node.left, Val::Px((start + contact.offset.x).round()));
+                    set(&mut node.top, Val::Px((start + contact.offset.y).round()));
+                    set(&mut node.width, Val::Px(contact.diameter));
+                    set(&mut node.height, Val::Px(contact.diameter));
+                    if let Some(mut radius) = radius {
+                        set(&mut *radius, if contact.round { BorderRadius::MAX } else { BorderRadius::ZERO });
+                    }
+                    contact.color
                 }
                 None => Color::NONE,
             },
@@ -993,23 +1097,27 @@ fn scope_and_stance(
     (players, subject): (Query<(&PlayerInput, Has<LocalPlayer>)>, Res<crate::view::ViewSubject>),
     mut overlay: Query<&mut Visibility, With<ScopeOverlay>>,
     mut glass: Query<&mut ImageNode, With<ScopeGlass>>,
+    mut power: Query<(&mut Text, &mut Node), (With<ScopePower>, Without<StanceLimb>)>,
     mut limbs: Query<(&StanceLimb, &mut Node)>,
     killcam: Res<crate::killcam::KillCam>,
 ) {
-    // A replay looking down the killer's scope shows its glass too.
     // A replay looking down the killer's scope shows its glass too (the view fills `scoped`
     // from the recording), also behind the end-of-match screen.
     let replay = killcam.playing() && view.scoped > 0.5;
     if let Ok(mut visibility) = overlay.single_mut() {
-        let wanted = if replay || (view.scoped > 0.5 && *screen == Screen::None) { Visibility::Inherited } else { Visibility::Hidden };
+        let wanted = if replay || (view.scoped > 0.5 && matches!(*screen, Screen::None | Screen::Theater)) { Visibility::Inherited } else { Visibility::Hidden };
         set(&mut *visibility, wanted);
     }
     if let (Ok(mut glass), Some(images)) = (glass.single_mut(), images) {
         let kind = view.scope_kind;
-        let handle = &images.0[(kind.clamp(1, 3) - 1) as usize];
+        let handle = &images.0[(kind.clamp(1, 2) - 1) as usize];
         if glass.image != *handle {
             glass.image = handle.clone();
         }
+    }
+    if let Ok((mut text, mut node)) = power.single_mut() {
+        set(&mut text.0, view.scope_power.map_or(String::new(), |zoom| format!("{zoom}X")));
+        set(&mut node.display, if view.scope_power.is_some() { Display::Flex } else { Display::None });
     }
     let pick = subject.0.and_then(|e| players.get(e).ok()).or_else(|| players.iter().find(|(_, local)| *local));
     let Some((input, _)) = pick else { return };
@@ -1034,10 +1142,11 @@ fn scope_and_stance(
 }
 
 /// Frame rate and ping in the corner, when switched on in Settings.
-fn net_stats(time: Res<Time<Real>>, settings: Res<crate::settings::Settings>, role: Res<NetRole>, ping: Res<oz_sim::net::Ping>, mut text: Query<&mut Text, With<NetStats>>, mut fps: Local<f32>) {
-    let Ok(mut text) = text.single_mut() else {
+fn net_stats(time: Res<Time<Real>>, settings: Res<crate::settings::Settings>, role: Res<NetRole>, ping: Res<oz_sim::net::Ping>, mut text: Query<(&mut Text, &mut Node), With<NetStats>>, mut fps: Local<f32>) {
+    let Ok((mut text, mut node)) = text.single_mut() else {
         return;
     };
+    set(&mut node.right, Val::Px(crate::tactical::RadarLayout::new(&settings, 0.0).size + 32.0));
     let dt = time.delta_secs().max(1e-4);
     *fps += (1.0 / dt - *fps) * 0.05;
     let wanted = if !settings.net_stats {

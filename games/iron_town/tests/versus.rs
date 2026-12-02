@@ -2,6 +2,7 @@
 
 use bevy::{prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy};
 use iron_town::{IronTownPlugin, deathmatch_rules};
+use oz_sim::{bots::{Noise, Noises}, breakables::Blasts, session::Relaunch};
 use oz_sim::{net, prelude::*};
 use std::time::{Duration, Instant};
 
@@ -37,6 +38,177 @@ fn teams(app: &mut App) -> [(usize, usize); 2] {
         if bot { out[player.team as usize].1 += 1 } else { out[player.team as usize].0 += 1 }
     }
     out
+}
+
+#[test]
+fn host_can_watch_a_bot_match_and_take_a_player_slot_afterward() {
+    let mut app = app();
+    let mut rules = deathmatch_rules(83);
+    rules.team_size = 2;
+    start(&mut app, MatchSetup::offline(rules, "WATCHER"));
+    let original_map = app.world().resource::<Map>().0.clone();
+    lobby(&mut app, LobbyAction::Observe);
+    assert!(std::sync::Arc::ptr_eq(&original_map, &app.world().resource::<Map>().0));
+    assert_eq!(app.world().resource::<LocalObserver>().0.name, "WATCHER");
+    assert_eq!(teams(&mut app), [(0, 2), (0, 2)]);
+    assert!(app.world().resource::<MatchState>().roster.iter().all(|player| player.bot));
+
+    lobby(&mut app, LobbyAction::Start);
+    for _ in 0..(6.0 / FRAME) as usize {
+        app.update();
+    }
+    assert_eq!(phase(&app), Phase::Live);
+    lobby(&mut app, LobbyAction::Observe);
+    assert_eq!(teams(&mut app), [(0, 2), (0, 2)], "the observer cannot enter a live game");
+    lobby(&mut app, LobbyAction::EndMatch);
+    for _ in 0..20 {
+        app.update();
+    }
+    assert_eq!(phase(&app), Phase::Lobby);
+    assert_eq!(app.world().resource::<LocalObserver>().0.name, "WATCHER");
+    lobby(&mut app, LobbyAction::Observe);
+    assert!(!app.world().contains_resource::<LocalObserver>());
+    assert_eq!(teams(&mut app), [(1, 1), (0, 2)]);
+    assert_eq!(local_player(&mut app).1, "WATCHER");
+}
+
+#[test]
+fn an_observing_host_keeps_guests_in_their_private_lobby() {
+    let (mut host, mut guest) = (app(), app());
+    let mut rules = deathmatch_rules(84);
+    rules.team_size = 2;
+    start(&mut host, net::host_setup(rules, "WATCHER", "127.0.0.1:0", false).unwrap());
+    lobby(&mut host, LobbyAction::Observe);
+    let NetLink::Host(link) = host.world().resource::<NetLink>() else { panic!("missing host connection") };
+    let address = link.host.local_addr().unwrap();
+    net::join(&mut guest.world_mut().commands(), &address.to_string(), "GUEST");
+    guest.world_mut().flush();
+    pump(&mut host, &mut guest, "guest joins the observing host", |host, guest| {
+        guest.world().get_resource::<MatchState>().is_some_and(|state| state.roster.len() == 4)
+            && host.world().resource::<MatchState>().roster.iter().any(|entry| entry.name == "GUEST")
+    });
+    let seat = local_player(&mut guest);
+    assert!(seat.0 > 0);
+    assert!(!host.world().resource::<MatchState>().roster.iter().any(|entry| entry.id == 0));
+    lobby(&mut host, LobbyAction::Start);
+    pump(&mut host, &mut guest, "match starts under the observer", |host, guest| phase(host) == Phase::Live && phase(guest) == Phase::Live);
+    lobby(&mut host, LobbyAction::EndMatch);
+    pump(&mut host, &mut guest, "guest and observer return to the lobby", |host, guest| {
+        phase(host) == Phase::Lobby && phase(guest) == Phase::Lobby && host.world().contains_resource::<LocalObserver>()
+    });
+    assert_eq!(local_player(&mut guest), seat);
+    let NetLink::Host(link) = host.world().resource::<NetLink>() else { panic!("missing host connection after match") };
+    assert_eq!(link.host.local_addr().unwrap(), address);
+}
+
+#[test]
+fn private_code_spectators_watch_together_and_switch_seats_only_in_the_lobby() {
+    use oz_net::rendezvous::MemoryBoard;
+    use std::sync::Arc;
+
+    let (mut host, mut guest, mut other) = (app(), app(), app());
+    let mut rules = deathmatch_rules(85);
+    rules.team_size = 2;
+    let board = Arc::new(MemoryBoard::default());
+    start(&mut host, net::host_setup_with(rules, "HOST", "127.0.0.1:0", false, Some(board.clone())).unwrap());
+    lobby(&mut host, LobbyAction::Observe);
+    let NetLink::Host(link) = host.world().resource::<NetLink>() else { panic!("missing host connection") };
+    let address = link.host.local_addr().unwrap();
+    let code = link.join_code().unwrap();
+    net::join_code_with_role(&mut guest.world_mut().commands(), &code, "WATCH ONE", 7, net::JoinRole::Spectator, board);
+    guest.world_mut().flush();
+    net::join_as_role(&mut other.world_mut().commands(), &address.to_string(), "WATCH TWO", 8, net::JoinRole::Spectator);
+    other.world_mut().flush();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while [&guest, &other].iter().any(|client| client.world().resource::<net::ObserverList>().0 != ["HOST", "WATCH ONE", "WATCH TWO"]) {
+        assert!(Instant::now() < deadline, "spectators never received the lobby list");
+        host.update();
+        guest.update();
+        other.update();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(host.world().resource::<NetLink>().remote_guests(), 2);
+    assert_eq!(host.world().resource::<NetLink>().remote_players(), 0);
+    assert_eq!(teams(&mut host), [(0, 2), (0, 2)]);
+    let seat = guest.world().resource::<LocalObserver>().0.clone();
+    assert_eq!(seat.name, "WATCH ONE");
+    assert!(other.world().contains_resource::<LocalObserver>());
+    let request = |app: &mut App, action| {
+        app.world_mut().send_event(CommandEvent { player: seat.id, command: PlayerCommand::Lobby(action) });
+    };
+    let original_map = host.world().resource::<Map>().0.clone();
+    request(&mut guest, LobbyAction::Observe);
+    pump(&mut host, &mut guest, "guest takes a player slot", |host, guest| {
+        host.world().resource::<NetLink>().remote_players() == 1 && !guest.world().contains_resource::<LocalObserver>()
+    });
+    assert_eq!(local_player(&mut guest).0, seat.id);
+    request(&mut guest, LobbyAction::Observe);
+    pump(&mut host, &mut guest, "guest frees the player slot", |host, guest| {
+        host.world().resource::<NetLink>().remote_players() == 0 && guest.world().contains_resource::<LocalObserver>()
+    });
+    assert!(Arc::ptr_eq(&original_map, &host.world().resource::<Map>().0));
+    assert_eq!(teams(&mut host), [(0, 2), (0, 2)]);
+
+    request(&mut guest, LobbyAction::Start);
+    for _ in 0..12 {
+        guest.update();
+        host.update();
+    }
+    assert_eq!(host.world().resource::<MatchState>().countdown, 0.0);
+    lobby(&mut host, LobbyAction::Start);
+    pump(&mut host, &mut guest, "observer sees the bot match start", |host, guest| phase(host) == Phase::Live && phase(guest) == Phase::Live);
+    let watched = {
+        let world = host.world_mut();
+        let mut bots = world.query_filtered::<(&Player, &mut Arsenal, &mut Health), With<Bot>>();
+        let (bot, mut arsenal, mut health) = bots.iter_mut(world).next().unwrap();
+        let slot = usize::from(arsenal.current);
+        arsenal.weapons[slot].reserve = 173;
+        health.max = 135.0;
+        health.hp = 135.0;
+        bot.id
+    };
+    let NetLink::Client(link) = &mut *guest.world_mut().resource_mut::<NetLink>() else { panic!("missing guest connection") };
+    link.watch_subject(Some(watched));
+    pump(&mut host, &mut guest, "observer sees the host's current ammunition and armor", |_, guest| {
+        let world = guest.world_mut();
+        world.query::<(&Player, &Arsenal, &Health)>().iter(world).any(|(player, arsenal, health)| {
+            player.id == watched && health.max == 135.0 && arsenal.state().is_some_and(|weapon| weapon.reserve == 173)
+        })
+    });
+    request(&mut guest, LobbyAction::Observe);
+    for _ in 0..12 {
+        guest.update();
+        host.update();
+    }
+    assert_eq!(teams(&mut host), [(0, 2), (0, 2)]);
+    assert!(guest.world().contains_resource::<LocalObserver>());
+    lobby(&mut host, LobbyAction::EndMatch);
+    pump(&mut host, &mut guest, "observer keeps the private lobby", |host, guest| phase(host) == Phase::Lobby && phase(guest) == Phase::Lobby);
+    let NetLink::Client(link) = guest.world().resource::<NetLink>() else { panic!("guest disconnected") };
+    assert_eq!(link.code.as_deref(), Some(code.as_str()));
+    assert_eq!(guest.world().resource::<LocalObserver>().0, seat);
+
+    host.world_mut().resource_mut::<Relaunch>().0 = Some(iron_town::ranked_rules(85));
+    pump(&mut host, &mut guest, "observers are seated when the lobby switches to ranked", |host, guest| {
+        host.world().resource::<Rules>().ranked && guest.world().resource::<Rules>().ranked
+            && !guest.world().contains_resource::<LocalObserver>()
+    });
+    assert_eq!(local_player(&mut guest).0, seat.id);
+}
+
+#[test]
+fn ranked_lobbies_refuse_guest_spectators() {
+    let (mut host, mut guest) = (app(), app());
+    start(&mut host, net::host_setup(iron_town::ranked_rules(86), "HOST", "127.0.0.1:0", false).unwrap());
+    let NetLink::Host(link) = host.world().resource::<NetLink>() else { panic!("missing host connection") };
+    let address = link.host.local_addr().unwrap();
+    net::join_as_role(&mut guest.world_mut().commands(), &address.to_string(), "WATCHER", 9, net::JoinRole::Spectator);
+    guest.world_mut().flush();
+    pump(&mut host, &mut guest, "ranked observer is refused", |_, guest| {
+        *guest.world().resource::<net::JoinStatus>() == net::JoinStatus::Failed("SPECTATORS ARE UNAVAILABLE IN THIS MODE".into())
+    });
+    assert_eq!(host.world().resource::<NetLink>().remote_guests(), 0);
+    assert!(!guest.world().contains_resource::<LocalObserver>());
 }
 
 #[test]
@@ -120,6 +292,142 @@ fn bots_navigate_the_town() {
 }
 
 #[test]
+fn deaths_in_team_deathmatch_respawn_at_varied_clear_spots() {
+    let mut app = app();
+    let mut rules = deathmatch_rules(11);
+    rules.team_size = 1;
+    start(&mut app, MatchSetup::offline(rules, "TEST"));
+    lobby(&mut app, LobbyAction::Start);
+    run_for(&mut app, 5.5);
+    assert_eq!(phase(&app), Phase::Live);
+    let map = app.world().resource::<Map>().0.clone();
+    let statics = app.world().resource::<Statics>().0.clone();
+    let enemy_at = map.ground(0.0, 0.0);
+    {
+        let world = app.world_mut();
+        let enemy = world.query_filtered::<Entity, With<Bot>>().single(world).unwrap();
+        world.entity_mut(enemy).remove::<Bot>().get_mut::<Transform>().unwrap().translation = enemy_at;
+    }
+    let mut positions: Vec<Vec3> = Vec::new();
+    for _ in 0..6 {
+        {
+            let world = app.world_mut();
+            let mut local = world.query_filtered::<(&mut Health, &mut Player), With<LocalPlayer>>();
+            let (mut health, mut player) = local.single_mut(world).unwrap();
+            health.hp = 0.0;
+            player.respawn = 0.03;
+        }
+        app.update();
+        let world = app.world_mut();
+        let mut local = world.query_filtered::<(&Player, &Health, &Transform), With<LocalPlayer>>();
+        let (player, health, transform) = local.single(world).unwrap();
+        let at = transform.translation;
+        assert!(health.alive() && player.protect > 0.0);
+        assert!(at.distance(enemy_at) >= 10.0 && !oz_sim::player::in_enemy_base(&map, player.team, at));
+        assert!(!statics.blocked(at.x, at.z, at.y, stance::height(stance::STAND), 0.3));
+        if positions.iter().all(|before| before.distance(at) > 8.0) {
+            positions.push(at);
+        }
+    }
+    assert!(positions.len() >= 4, "respawns clustered at {positions:?}");
+}
+
+#[test]
+fn killstreaks_repeat_and_only_valid_confirmation_consumes_the_reward() {
+    use oz_sim::killstreak::{Airstrike, reward};
+    let mut app = app();
+    let mut rules = deathmatch_rules(9);
+    rules.no_bots = true;
+    start(&mut app, MatchSetup::offline(rules, "TEST"));
+    lobby(&mut app, LobbyAction::Start);
+    run_for(&mut app, 6.0);
+    {
+        let world = app.world_mut();
+        let mut local = world.query_filtered::<&mut Player, With<LocalPlayer>>();
+        local.single_mut(world).unwrap().streaks = [reward::ARTILLERY, 0, 0];
+        let mut state = world.resource_mut::<MatchState>();
+        state.credits.extend([0; 18]);
+        state.support_credits.extend([0; 3]);
+    }
+    app.update();
+    let read = |app: &mut App| {
+        let world = app.world_mut();
+        let player = world.query_filtered::<&Player, With<LocalPlayer>>().single(world).unwrap();
+        (player.streak, player.streak_progress, player.rewards)
+    };
+    let (total, progress, rewards) = read(&mut app);
+    assert_eq!((total, progress), (21, 18));
+    assert_eq!(rewards, [reward::ARTILLERY, reward::ARTILLERY, 0]);
+    let confirm = |app: &mut App, reward, at| {
+        app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::TargetStreak { reward, at } });
+        app.update();
+    };
+    confirm(&mut app, reward::UAV, Some(Vec2::ZERO));
+    confirm(&mut app, reward::ARTILLERY, Some(Vec2::splat(1000.0)));
+    confirm(&mut app, reward::ARTILLERY, None);
+    assert_eq!(read(&mut app).2, rewards);
+    let target = Vec2::new(12.0, -18.0);
+    confirm(&mut app, reward::ARTILLERY, Some(target));
+    let world = app.world_mut();
+    let strike = world.query::<&Airstrike>().single(world).unwrap();
+    assert_eq!(strike.at.xz(), target);
+    assert!(strike.barrage);
+    assert_eq!(read(&mut app).2, [reward::ARTILLERY, 0, 0]);
+
+    let world = app.world_mut();
+    world.query_filtered::<&mut Player, With<LocalPlayer>>().single_mut(world).unwrap().rewards = [reward::AIRSTRIKE, 0, 0];
+    let call = |app: &mut App, direction| {
+        app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::TargetAirstrike { at: target, direction } });
+        app.update();
+    };
+    call(&mut app, Vec2::ZERO);
+    assert_eq!(read(&mut app).2, [reward::AIRSTRIKE, 0, 0]);
+    let direction = Vec2::new(0.8, -0.6);
+    call(&mut app, direction);
+    let world = app.world_mut();
+    let strike = world.query::<&Airstrike>().iter(world).find(|strike| !strike.barrage).unwrap();
+    assert_eq!(strike.at.xz(), target);
+    assert!(strike.dir.xz().distance(direction) < 0.0001);
+    assert_eq!(read(&mut app).2, [0; 3]);
+}
+
+#[test]
+fn the_attack_drone_missile_responds_to_aim_during_descent() {
+    let mut app = app();
+    let mut rules = deathmatch_rules(9);
+    rules.no_bots = true;
+    start(&mut app, MatchSetup::offline(rules, "TEST"));
+    lobby(&mut app, LobbyAction::Start);
+    run_for(&mut app, 6.0);
+    let world = app.world_mut();
+    let (mut player, mut input) = world.query_filtered::<(&mut Player, &mut PlayerInput), With<LocalPlayer>>().single_mut(world).unwrap();
+    player.rewards = [oz_sim::killstreak::reward::DRONE, 0, 0];
+    input.yaw = 0.0;
+    world.send_event(CommandEvent { player: 0, command: PlayerCommand::UseStreak });
+    run_for(&mut app, 1.4);
+
+    let world = app.world_mut();
+    assert_eq!(world.resource::<MatchState>().missile_guidance, [0]);
+    let mut rockets = world.query::<&Projectile>();
+    assert_eq!(rockets.single(world).unwrap().velocity.x, 0.0);
+    let mut local = world.query_filtered::<&mut PlayerInput, With<LocalPlayer>>();
+    let mut input = local.single_mut(world).unwrap();
+    input.buttons = buttons::AIM;
+    input.yaw = -std::f32::consts::FRAC_PI_2;
+    input.pitch = -0.12;
+    run_for(&mut app, 0.2);
+
+    let velocity = rockets.single(app.world()).unwrap().velocity;
+    assert!(velocity.x > 2.0 && velocity.y < 0.0, "the missile should turn toward the reticle while falling: {velocity}");
+    local.single_mut(app.world_mut()).unwrap().buttons = 0;
+    run_for(&mut app, 0.1);
+    assert_eq!(rockets.single(app.world()).unwrap().velocity, velocity);
+    run_for(&mut app, 4.0);
+    assert!(rockets.iter(app.world()).next().is_none());
+    assert!(app.world().resource::<MatchState>().missile_guidance.is_empty());
+}
+
+#[test]
 fn loadouts_apply_with_perks_and_free_attachments() {
     let mut app = app();
     start(&mut app, MatchSetup::offline(deathmatch_rules(8), "TEST"));
@@ -129,7 +437,7 @@ fn loadouts_apply_with_perks_and_free_attachments() {
     };
     // The client switches to its new primary as it sends the class.
     app.world_mut().query_filtered::<&mut PlayerInput, With<LocalPlayer>>().single_mut(app.world_mut()).unwrap().weapon = 2;
-    order(&mut app, PlayerCommand::Loadout(Loadout { primary: 2, secondary: 0, perk: 1, gear: 1, parts: None, streaks: [0; 3], vision: 0 }));
+    order(&mut app, PlayerCommand::Loadout(Loadout { primary: 2, secondary: 0, perk: 1, gear: 1, parts: None, streaks: [0; 3] }));
     // A suppressor on the shotgun, then a sniper scope it must refuse.
     order(&mut app, PlayerCommand::EquipPart { weapon: 2, slot: 1, variant: 2 });
     order(&mut app, PlayerCommand::EquipPart { weapon: 2, slot: 0, variant: 4 });
@@ -141,7 +449,7 @@ fn loadouts_apply_with_perks_and_free_attachments() {
     assert_eq!(arsenal.weapons[2].equipped[1], 2, "attachments are free in versus");
     assert_eq!(arsenal.weapons[2].equipped[0], 0, "shotguns cannot take sniper scopes");
     // Same weapon twice is not a class.
-    order(&mut app, PlayerCommand::Loadout(Loadout { primary: 3, secondary: 3, perk: 0, gear: 0, parts: None, streaks: [0; 3], vision: 0 }));
+    order(&mut app, PlayerCommand::Loadout(Loadout { primary: 3, secondary: 3, perk: 0, gear: 0, parts: None, streaks: [0; 3] }));
     let world = app.world_mut();
     assert_eq!(world.query_filtered::<&Arsenal, With<LocalPlayer>>().single(world).unwrap().current, 2);
 }
@@ -213,6 +521,51 @@ fn guests_see_every_player_where_the_host_has_them() {
         assert_eq!(team, seen_team, "player {id} is on the wrong team for the guest");
         assert!(at.distance(*seen_at) < 3.0, "player {id} (team {team}) is at {at} on the host but {seen_at} for the guest");
     }
+}
+
+#[test]
+fn a_late_guest_gets_the_hosts_equipped_weapon_and_injuries_on_spawn() {
+    let (mut host, mut client) = (app(), app());
+    start(&mut host, net::host_setup(deathmatch_rules(77), "HOST", "127.0.0.1:0", false).unwrap());
+    let NetLink::Host(link) = host.world().resource::<NetLink>() else { panic!("not hosting") };
+    let addr = link.host.local_addr().unwrap().to_string();
+    let leg = oz_sim::player::limb::LEFT_LEG;
+    let carbine = oz_core::kit::gun::CARBINE as u8;
+    let parts = {
+        let world = host.world_mut();
+        let optic = oz_core::arsenal::slot::OPTIC;
+        let variable = world.resource::<Content>().attachments[optic].iter()
+            .position(|part| part.name == "VARIABLE 12X").unwrap() as u8;
+        let mut local = world.query_filtered::<(&mut Player, &mut PlayerInput, &mut Arsenal), With<LocalPlayer>>();
+        let (mut player, mut input, mut arsenal) = local.single_mut(world).unwrap();
+        player.lost = leg;
+        input.weapon = u8::MAX; // Requesting an unavailable slot leaves the carbine equipped.
+        input.light = true;
+        input.buttons = buttons::AIM;
+        input.zoom_step = 2;
+        arsenal.current = carbine;
+        arsenal.weapons[carbine as usize].equipped[optic] = variable;
+        arsenal.weapons[carbine as usize].equipped
+    };
+
+    let world = client.world_mut();
+    net::join(&mut world.commands(), &addr, "GUEST");
+    world.flush();
+    pump(&mut host, &mut client, "host first appears on the guest", |_, client| {
+        let world = client.world_mut();
+        let mut visible = world.query::<(&Player, &PlayerInput)>();
+        let Some((player, input)) = visible.iter(world).find(|(player, _)| player.id == 0) else {
+            return false;
+        };
+        assert_eq!(player.lost, leg);
+        assert!(input.light);
+        assert!(input.held(buttons::AIM));
+        assert_eq!(input.zoom_step, 2);
+        assert_eq!(input.weapon, carbine);
+        let entry = world.resource::<MatchState>().roster.iter().find(|entry| entry.id == 0).unwrap();
+        assert_eq!((entry.weapon, entry.parts), (carbine, parts));
+        true
+    });
 }
 
 fn count_players(app: &mut App) -> usize {
@@ -381,6 +734,21 @@ fn a_dropped_guest_reconnects_into_the_same_seat() {
     assert_eq!(again, id, "came back with a different id");
     let guests: Vec<(u8, u16, u16)> = host.world_mut().query_filtered::<&Player, Without<Bot>>().iter(host.world()).filter(|p| p.id != 0).map(|p| (p.team, p.kills, p.deaths)).collect();
     assert_eq!(guests, vec![(team, 7, 2)], "the seat was not restored exactly once");
+
+    // A guest who misses a relaunch can still join, with fresh match state.
+    drop(second);
+    let mut idle = app();
+    pump(&mut host, &mut idle, "the guest leaves", |host, _| !names(host).iter().any(|name| name == "GUEST"));
+    let old_seed = rules_of(&host).recipe.seed;
+    lobby(&mut host, LobbyAction::NewMap);
+    pump(&mut host, &mut idle, "the host starts a fresh lobby", |host, _| {
+        *host.world().resource::<State<MatchPhase>>().get() == MatchPhase::Active && rules_of(host).recipe.seed != old_seed
+    });
+    let fresh_id = connect(&mut host, &mut idle);
+    let world = host.world_mut();
+    let mut players = world.query::<&Player>();
+    let fresh = players.iter(world).find(|player| player.id == fresh_id).unwrap();
+    assert_eq!((fresh.kills, fresh.deaths), (0, 0));
 }
 
 #[test]
@@ -448,7 +816,7 @@ fn a_class_saved_in_the_lobby_is_used_at_kickoff() {
         app.update();
     }
     let gear = app.world().resource::<Content>().gear.len() as u8 - 1;
-    let loadout = Loadout { primary: oz_core::kit::gun::SHOTGUN as u8, secondary: oz_core::kit::gun::PISTOL as u8, perk: 1, gear, parts: None, streaks: [0; 3], vision: 0 };
+    let loadout = Loadout { primary: oz_core::kit::gun::SHOTGUN as u8, secondary: oz_core::kit::gun::PISTOL as u8, perk: 1, gear, parts: None, streaks: [0; 3] };
     app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::Loadout(loadout) });
     app.update();
     lobby(&mut app, LobbyAction::Start);
@@ -458,6 +826,42 @@ fn a_class_saved_in_the_lobby_is_used_at_kickoff() {
     let (player, arsenal) = app.world_mut().query_filtered::<(&Player, &Arsenal), With<LocalPlayer>>().single(app.world()).map(|(p, a)| (p.clone(), a.clone())).unwrap();
     assert_eq!((player.perk, player.gear), (1, gear));
     assert!(arsenal.owns(oz_core::kit::gun::SHOTGUN));
+}
+
+#[test]
+fn the_helios_fires_a_straight_rocket_from_a_saved_class() {
+    let mut app = app();
+    let mut rules = deathmatch_rules(8);
+    rules.no_bots = true;
+    start(&mut app, MatchSetup::offline(rules, "TEST"));
+    let weapon = iron_town::ROCKET_LAUNCHER as u8;
+    let loadout = Loadout { primary: weapon, secondary: oz_core::kit::gun::PISTOL as u8, perk: 0, gear: 0, parts: None, streaks: [0; 3] };
+    app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::Loadout(loadout) });
+    app.update();
+    lobby(&mut app, LobbyAction::Start);
+    run_for(&mut app, 6.0);
+
+    let world = app.world_mut();
+    let open = world.resource::<Map>().0.ground(0.0, 0.0) + Vec3::Y * 6.0;
+    let mut local = world.query_filtered::<(&Arsenal, &mut PlayerInput, &mut Transform), With<LocalPlayer>>();
+    let (arsenal, mut input, _) = local.single_mut(world).unwrap();
+    assert!(arsenal.owns(usize::from(weapon)));
+    input.weapon = weapon;
+    run_for(&mut app, 0.8);
+
+    let (arsenal, mut input, mut transform) = local.single_mut(app.world_mut()).unwrap();
+    assert_eq!(arsenal.current, weapon);
+    assert_eq!(arsenal.weapons[usize::from(weapon)].ammo, 1);
+    input.pitch = 0.5;
+    input.buttons = buttons::FIRE;
+    transform.translation = open;
+    app.update();
+
+    let world = app.world_mut();
+    let rocket = world.query::<&Projectile>().single(world).expect("the launcher fires a rocket");
+    assert_eq!(rocket.gravity, 0.0);
+    assert!((rocket.velocity.length() - 52.0).abs() < 0.01);
+    assert_eq!(rocket.splash, 5.0);
 }
 
 #[test]
@@ -755,6 +1159,110 @@ fn run_for(app: &mut App, seconds: f32) {
     }
 }
 
+#[test]
+fn reload_modes_use_the_right_input_and_never_fire_a_held_semi_auto_trigger() {
+    let mut game = app();
+    let mut rules = deathmatch_rules(22);
+    rules.no_bots = true;
+    start(&mut game, MatchSetup::offline(rules, "RELOAD CHECK"));
+    lobby(&mut game, LobbyAction::Start);
+    run_for(&mut game, 6.0);
+    assert_eq!(phase(&game), Phase::Live);
+    let world = game.world_mut();
+    let player = world.query_filtered::<Entity, With<LocalPlayer>>().single(world).unwrap();
+    let weapon = oz_core::kit::gun::REVOLVER;
+    assert_eq!(ReloadMode::default(), ReloadMode::OnEmpty);
+
+    for mode in [ReloadMode::OnEmpty, ReloadMode::OnTrigger, ReloadMode::Manual] {
+        let world = game.world_mut();
+        let mut input = world.get_mut::<PlayerInput>(player).unwrap();
+        input.weapon = weapon as u8;
+        input.buttons = 0;
+        input.reload_mode = mode;
+        let mut arsenal = world.get_mut::<Arsenal>(player).unwrap();
+        arsenal.weapons[weapon].owned = true;
+        arsenal.weapons[weapon].ammo = 1;
+        arsenal.weapons[weapon].reserve = 2;
+        let shots_before = arsenal.shots;
+        run_for(&mut game, 0.65);
+        game.world_mut().get_mut::<PlayerInput>(player).unwrap().buttons = buttons::FIRE;
+        game.update();
+        let arsenal = game.world().get::<Arsenal>(player).unwrap();
+        assert_eq!(arsenal.shots, shots_before + 1);
+        assert_eq!(arsenal.weapons[weapon].ammo, 0);
+        assert_eq!(arsenal.reload > 0.0, mode == ReloadMode::OnEmpty);
+
+        if mode != ReloadMode::OnEmpty {
+            game.world_mut().get_mut::<PlayerInput>(player).unwrap().buttons = 0;
+            run_for(&mut game, 0.6);
+            assert_eq!(game.world().get::<Arsenal>(player).unwrap().reload, 0.0);
+            game.world_mut().get_mut::<PlayerInput>(player).unwrap().buttons = buttons::FIRE;
+            game.update();
+            assert_eq!(game.world().get::<Arsenal>(player).unwrap().reload > 0.0, mode == ReloadMode::OnTrigger);
+        }
+        if mode == ReloadMode::Manual {
+            game.world_mut().get_mut::<PlayerInput>(player).unwrap().buttons |= buttons::RELOAD;
+            game.update();
+            assert!(game.world().get::<Arsenal>(player).unwrap().reload > 0.0);
+        }
+        run_for(&mut game, 3.0);
+        let arsenal = game.world().get::<Arsenal>(player).unwrap();
+        assert_eq!(arsenal.shots, shots_before + 1, "held trigger fired after {mode:?} reload");
+        assert_eq!(arsenal.weapons[weapon].ammo, 2);
+        assert_eq!(arsenal.weapons[weapon].reserve, 0);
+        assert_eq!(arsenal.reload, 0.0);
+    }
+}
+
+#[test]
+fn interrupting_a_shell_reload_keeps_inserted_rounds_and_consumes_the_reload_press() {
+    let mut game = app();
+    let mut rules = deathmatch_rules(22);
+    rules.no_bots = true;
+    start(&mut game, MatchSetup::offline(rules, "TUBE CHECK"));
+    lobby(&mut game, LobbyAction::Start);
+    run_for(&mut game, 6.0);
+    let world = game.world_mut();
+    let player = world.query_filtered::<Entity, With<LocalPlayer>>().single(world).unwrap();
+    let weapon = oz_core::kit::gun::SHOTGUN;
+    let mut input = world.get_mut::<PlayerInput>(player).unwrap();
+    input.weapon = weapon as u8;
+    input.reload_mode = ReloadMode::Manual;
+    let mut arsenal = world.get_mut::<Arsenal>(player).unwrap();
+    arsenal.weapons[weapon].owned = true;
+    arsenal.weapons[weapon].ammo = 1;
+    arsenal.weapons[weapon].reserve = 3;
+    run_for(&mut game, 0.6);
+
+    let mut events = game.world().resource::<Events<FxEvent>>().get_cursor_current();
+    let mut shell_clicks = 0;
+    let clicks = |event: &&FxEvent| matches!(event, FxEvent::Sound { sfx: oz_core::synth::Sfx::ShellInsert, .. });
+    game.world_mut().get_mut::<PlayerInput>(player).unwrap().buttons = buttons::RELOAD;
+    for _ in 0..30 {
+        game.update();
+        shell_clicks += events.read(game.world().resource::<Events<FxEvent>>()).filter(clicks).count();
+        if game.world().get::<Arsenal>(player).unwrap().weapons[weapon].ammo == 2 {
+            break;
+        }
+    }
+    let arsenal = game.world().get::<Arsenal>(player).unwrap();
+    assert_eq!(arsenal.weapons[weapon].ammo, 2);
+    assert_eq!(shell_clicks, 1, "each inserted round makes one sound");
+    assert!(arsenal.reload > 0.0, "the next shell should be in progress");
+
+    game.world_mut().get_mut::<PlayerInput>(player).unwrap().buttons |= buttons::FIRE;
+    for _ in 0..(1.8 / FRAME) as usize {
+        game.update();
+        shell_clicks += events.read(game.world().resource::<Events<FxEvent>>()).filter(clicks).count();
+    }
+    let arsenal = game.world().get::<Arsenal>(player).unwrap();
+    assert_eq!(shell_clicks, 1, "the interrupted round was never seated");
+    assert_eq!(arsenal.shots, 1);
+    assert_eq!(arsenal.weapons[weapon].ammo, 1);
+    assert_eq!(arsenal.weapons[weapon].reserve, 2);
+    assert_eq!(arsenal.reload, 0.0, "a held reload button restarted the interrupted reload");
+}
+
 fn rules_of(app: &App) -> Rules {
     app.world().resource::<Rules>().clone()
 }
@@ -1002,6 +1510,35 @@ fn lobby_settings_change_the_match() {
 }
 
 #[test]
+fn town_size_is_preserved_during_lobby_edits_and_applied_at_kickoff() {
+    use oz_core::worldgen::Layout;
+    let mut app = app();
+    let mut rules = deathmatch_rules(5);
+    rules.lobby_all_modes = true;
+    rules.no_bots = true;
+    start(&mut app, MatchSetup::offline(rules, "TEST"));
+    let previous = app.world().resource::<Map>().0.clone();
+    let choice = |app: &App| app.world().resource::<MatchState>().selected_rules(app.world().resource::<Rules>()).recipe.clone();
+
+    lobby(&mut app, LobbyAction::MapSize(1));
+    assert_eq!(choice(&app).layout, Layout::SmallTown);
+    lobby(&mut app, LobbyAction::NewMap);
+    assert_ne!(choice(&app).seed, previous.recipe.seed);
+    assert_eq!(choice(&app).layout, Layout::SmallTown);
+    lobby(&mut app, LobbyAction::MapKind);
+    assert_eq!(choice(&app).layout, Layout::Crossroads);
+    lobby(&mut app, LobbyAction::MapKind);
+    assert_eq!(choice(&app).layout, Layout::SmallTown);
+    assert!(std::sync::Arc::ptr_eq(&previous, &app.world().resource::<Map>().0));
+
+    lobby(&mut app, LobbyAction::Start);
+    run_for(&mut app, 7.0);
+    assert_eq!(phase(&app), Phase::Live);
+    let map = &app.world().resource::<Map>().0;
+    assert!(map.arena < previous.arena && map.recipe.half_extent < previous.recipe.half_extent);
+}
+
+#[test]
 fn a_timed_match_ends_on_the_clock_and_the_rematch_starts_clean() {
     let mut app = app();
     let mut rules = deathmatch_rules(9);
@@ -1033,6 +1570,376 @@ fn a_timed_match_ends_on_the_clock_and_the_rematch_starts_clean() {
     assert_eq!(local_player(&mut app).1, "TEST");
 }
 
+#[test]
+fn restarting_clears_transient_match_queues() {
+    let mut app = app();
+    start(&mut app, MatchSetup::offline(deathmatch_rules(9), "TEST"));
+
+    for seed in [10, 11] {
+        let rules = deathmatch_rules(seed);
+        let world = app.world_mut();
+        world.resource_mut::<Noises>().0.push(Noise { at: Vec3::ZERO, radius: 10.0, team: 0, shout: false });
+        world.resource_mut::<Blasts>().0.push((Vec3::ZERO, 10.0));
+        world.resource_mut::<Relaunch>().0 = Some(deathmatch_rules(99));
+        world.send_event(CommandEvent { player: 0, command: PlayerCommand::Lobby(LobbyAction::Start) });
+        world.send_event(FxEvent::Flash { at: Vec3::ZERO, radius: 8.0, seconds: 2.0 });
+        world.resource_mut::<NextState<MatchPhase>>().set(MatchPhase::None);
+        app.update();
+
+        let world = app.world();
+        assert!(world.resource::<Noises>().0.is_empty());
+        assert!(world.resource::<Blasts>().0.is_empty());
+        assert!(world.resource::<Relaunch>().0.is_none());
+        assert!(world.resource::<Events<CommandEvent>>().is_empty());
+        assert!(world.resource::<Events<FxEvent>>().is_empty());
+
+        start(&mut app, MatchSetup::offline(rules, "TEST"));
+        assert_eq!(phase(&app), Phase::Lobby);
+        assert_eq!(rules_of(&app).recipe.seed, seed);
+    }
+}
+
+#[test]
+fn selecting_a_transport_map_size_keeps_the_map_family_and_waits_for_start() {
+    use oz_core::worldgen::{Layout, MapSize, Weather};
+    let mut app = app();
+    let mut rules = deathmatch_rules(5);
+    rules.lobby_all_modes = true;
+    rules.no_bots = true;
+    rules.recipe = WorldRecipe::preset(Layout::Shipyard, Biome::IronShoals, Weather::Clear);
+    start(&mut app, MatchSetup::offline(rules, "TEST"));
+    let original = app.world().resource::<Map>().0.clone();
+    let selected_layout = |app: &App| {
+        let choice = app.world().resource::<MatchState>().next_map;
+        oz_sim::versus::choice_layout(choice)
+    };
+
+    lobby(&mut app, LobbyAction::MapSize(-1));
+    assert_eq!(selected_layout(&app), Layout::ShipyardSmall);
+    lobby(&mut app, LobbyAction::MapSize(-1));
+    assert_eq!(selected_layout(&app), Layout::ShipyardLarge);
+    assert!(std::sync::Arc::ptr_eq(&original, &app.world().resource::<Map>().0));
+
+    lobby(&mut app, LobbyAction::Start);
+    run_for(&mut app, 6.0);
+    assert_eq!(phase(&app), Phase::Live);
+    let map = app.world().resource::<Map>();
+    assert_eq!(map.recipe.layout, Layout::ShipyardLarge);
+    assert_eq!(map.recipe.layout.size(), MapSize::Large);
+    assert!(map.arena > original.arena);
+}
+
+#[test]
+fn space_station_respawns_stay_on_reachable_interior_decks() {
+    use oz_core::worldgen::{Layout, Weather};
+    let mut app = app();
+    let mut rules = deathmatch_rules(27);
+    rules.no_bots = true;
+    rules.respawn_seconds = 1.0;
+    rules.recipe = WorldRecipe::preset(Layout::SpaceStation, Biome::IronShoals, Weather::Clear);
+    start(&mut app, MatchSetup::offline(rules, "STATION CHECK"));
+    lobby(&mut app, LobbyAction::Start);
+    run_for(&mut app, 6.0);
+    let world = app.world_mut();
+    let player = world.query_filtered::<Entity, With<LocalPlayer>>().single(world).unwrap();
+    let home = world.get::<Transform>(player).unwrap().translation;
+    let height = stance::height(stance::STAND);
+    assert!(world.resource::<Map>().allows_spawn(home, height));
+    let mut positions = Vec::new();
+    for _ in 0..36 {
+        app.world_mut().get_mut::<Health>(player).unwrap().hp = 0.0;
+        run_for(&mut app, 1.4);
+        let world = app.world();
+        assert!(world.get::<Health>(player).unwrap().alive());
+        let at = world.get::<Transform>(player).unwrap().translation;
+        assert!(world.resource::<Map>().allows_spawn(at, height), "spawn escaped the station at {at}");
+        assert!(world.resource::<oz_sim::nav::Nav>().reaches(home, at), "spawn is stranded at {at}");
+        if !positions.contains(&at) {
+            positions.push(at);
+        }
+    }
+    assert!(positions.len() > 1, "the map should still vary interior respawns");
+}
+
+#[test]
+fn switching_modes_restores_each_modes_lobby_options() {
+    let mut app = app();
+    start(&mut app, MatchSetup::offline(deathmatch_rules(9), "TEST"));
+    let options = |app: &App| {
+        let rules = rules_of(app);
+        (rules.mode, rules.team_size, rules.score_limit, rules.respawn_seconds)
+    };
+
+    lobby(&mut app, LobbyAction::TeamSize(-1));
+    lobby(&mut app, LobbyAction::ScoreLimit(1));
+    lobby(&mut app, LobbyAction::Respawn(1));
+    let deathmatch = options(&app);
+    lobby(&mut app, LobbyAction::Mode(1));
+    run_for(&mut app, 2.0);
+    assert_eq!(options(&app).0, 1);
+
+    lobby(&mut app, LobbyAction::TeamSize(1));
+    lobby(&mut app, LobbyAction::ScoreLimit(-1));
+    lobby(&mut app, LobbyAction::Respawn(-1));
+    let scavenge = options(&app);
+    lobby(&mut app, LobbyAction::Mode(-1));
+    run_for(&mut app, 2.0);
+    assert_eq!(options(&app), deathmatch);
+
+    lobby(&mut app, LobbyAction::Mode(1));
+    run_for(&mut app, 2.0);
+    assert_eq!(options(&app), scavenge);
+}
+
+#[test]
+fn casual_team_revives_separate_incapacitation_from_death() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = app();
+    let mut rules = deathmatch_rules(9);
+    rules.team_size = 2;
+    start(&mut app, MatchSetup::offline(rules, "TEST"));
+    assert!(rules_of(&app).team_revives);
+    lobby(&mut app, LobbyAction::TeamRevives);
+    assert!(!rules_of(&app).team_revives);
+    lobby(&mut app, LobbyAction::TeamRevives);
+    assert!(rules_of(&app).team_revives);
+    lobby(&mut app, LobbyAction::Start);
+    run_for(&mut app, 6.0);
+    assert_eq!(phase(&app), Phase::Live);
+    let ally = {
+        let world = app.world_mut();
+        let mut players = world.query::<(Entity, &Player, &Transform)>();
+        let at = players.iter(world).find(|(_, p, _)| p.id == 0).unwrap().2.translation;
+        let bots: Vec<_> = players.iter(world).filter(|(_, p, _)| p.id != 0).map(|(entity, player, _)| (entity, player.team)).collect();
+        for &(entity, _) in &bots {
+            world.entity_mut(entity).remove::<Bot>();
+        }
+        let ally = bots.iter().find(|(_, team)| *team == 0).unwrap().0;
+        world.get_mut::<Transform>(ally).unwrap().translation = at + Vec3::X * 0.75;
+        ally
+    };
+    let damage = |app: &mut App| {
+        app.world_mut().run_system_once(
+            |mut local: Query<(&mut Player, &mut Health), With<LocalPlayer>>, mut state: ResMut<MatchState>, mut fx: EventWriter<FxEvent>| {
+                let (mut player, mut health) = local.single_mut().unwrap();
+                player.protect = 0.0;
+                oz_sim::player::damage_player(&mut health, &mut player, 130.0, Some(("ENEMY", 1, 1)), &mut state, &mut fx)
+            },
+        ).unwrap()
+    };
+    assert!(!damage(&mut app));
+    let state = app.world().resource::<MatchState>();
+    assert!(state.is_downed(0));
+    assert_eq!(state.scores, [0, 0]);
+
+    app.world_mut().get_mut::<PlayerInput>(ally).unwrap().interact = true;
+    run_for(&mut app, 3.5);
+    assert!(!app.world().resource::<MatchState>().is_downed(0));
+    assert_eq!(app.world().resource::<MatchState>().scores, [0, 0]);
+    assert!(damage(&mut app), "a revived player cannot be downed again in the same life");
+    assert_eq!(app.world().resource::<MatchState>().scores, [0, 1]);
+}
+
+#[test]
+fn a_downed_guest_can_give_up_and_credits_the_original_attacker() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let (mut host, mut client) = (app(), app());
+    let mut rules = deathmatch_rules(9);
+    rules.team_revives = true;
+    rules.no_bots = true;
+    start(&mut host, net::host_setup(rules, "HOST", "127.0.0.1:0", false).unwrap());
+    let NetLink::Host(link) = host.world().resource::<NetLink>() else { panic!("not hosting") };
+    let addr = link.host.local_addr().unwrap().to_string();
+    net::join(&mut client.world_mut().commands(), &addr, "GUEST");
+    client.world_mut().flush();
+    pump(&mut host, &mut client, "the guest joins", |_, client| {
+        *client.world().resource::<State<MatchPhase>>().get() == MatchPhase::Active
+    });
+    let (guest, _, team) = local_player(&mut client);
+    assert_eq!(team, 1);
+    client.world_mut().send_event(CommandEvent { player: guest, command: PlayerCommand::Lobby(LobbyAction::SwitchTeam) });
+    pump(&mut host, &mut client, "the guest joins the host's team", |_, client| local_player(client).2 == 0);
+    lobby(&mut host, LobbyAction::Start);
+    pump(&mut host, &mut client, "the match starts", |host, client| phase(host) == Phase::Live && phase(client) == Phase::Live);
+
+    host.world_mut().run_system_once(
+        |mut guests: Query<(&mut Player, &mut Health), Without<LocalPlayer>>, mut state: ResMut<MatchState>, mut fx: EventWriter<FxEvent>| {
+            let (mut player, mut health) = guests.single_mut().unwrap();
+            player.protect = 0.0;
+            assert!(!oz_sim::player::damage_player(&mut health, &mut player, 200.0, Some(("OPPONENT", 1, 200)), &mut state, &mut fx));
+        },
+    ).unwrap();
+    pump(&mut host, &mut client, "the guest receives their incapacitation", |_, client| {
+        client.world().resource::<MatchState>().is_downed(guest)
+    });
+    client.world_mut().send_event(CommandEvent { player: guest, command: PlayerCommand::GiveUp });
+    pump(&mut host, &mut client, "the guest confirms death", |host, client| {
+        host.world().resource::<MatchState>().scores == [0, 1]
+            && !client.world().resource::<MatchState>().is_downed(guest)
+    });
+}
+
+#[test]
+fn a_guest_receives_fire_ignition_spread_and_expiry() {
+    use oz_core::{collide::{Aabb, StaticWorld}, material::Material};
+    use std::sync::Arc;
+
+    let (mut host, mut client) = (app(), app());
+    let mut rules = deathmatch_rules(9);
+    rules.no_bots = true;
+    start(&mut host, net::host_setup(rules, "HOST", "127.0.0.1:0", false).unwrap());
+    let NetLink::Host(link) = host.world().resource::<NetLink>() else { panic!("not hosting") };
+    let addr = link.host.local_addr().unwrap().to_string();
+    net::join(&mut client.world_mut().commands(), &addr, "GUEST");
+    client.world_mut().flush();
+    pump(&mut host, &mut client, "the guest joins", |_, client| {
+        *client.world().resource::<State<MatchPhase>>().get() == MatchPhase::Active
+    });
+    lobby(&mut host, LobbyAction::Start);
+    pump(&mut host, &mut client, "the match starts", |host, client| phase(host) == Phase::Live && phase(client) == Phase::Live);
+
+    let map = host.world().resource::<Map>().0.clone();
+    let firing_point = map.ground(0.0, 0.0);
+    let wall = firing_point + Vec3::new(0.0, 1.1, -4.0);
+    let mut statics = StaticWorld::new(map.recipe.half_extent);
+    statics.add_surface(Aabb::new(wall, Vec3::new(0.5, 1.2, 0.09)), Material::Wood);
+    statics.add_surface(Aabb::new(wall + Vec3::X * 1.55, Vec3::new(0.3, 1.2, 0.09)), Material::Wood);
+    {
+        let world = host.world_mut();
+        world.insert_resource(Statics(Arc::new(statics)));
+        let mut local = world.query_filtered::<(&mut Transform, &mut PlayerInput, &mut Arsenal, &mut Player), With<LocalPlayer>>();
+        let (mut transform, mut input, mut arsenal, mut player) = local.single_mut(world).unwrap();
+        transform.translation = firing_point;
+        input.yaw = 0.0;
+        input.pitch = 0.0;
+        input.buttons = buttons::FIRE | buttons::AIM;
+        player.protect = 0.0;
+        let current = arsenal.current as usize;
+        input.weapon = arsenal.current;
+        arsenal.weapons[current].equipped[slot::AMMO] = 3;
+    }
+    pump(&mut host, &mut client, "the wooden wall ignites", |_, client| client.world().resource::<MatchState>().fires.len() == 1);
+    {
+        let world = host.world_mut();
+        let mut local = world.query_filtered::<(&mut Transform, &mut PlayerInput), With<LocalPlayer>>();
+        let (mut transform, mut input) = local.single_mut(world).unwrap();
+        input.buttons = 0;
+        transform.translation = map.ground(0.0, -3.55);
+    }
+    pump(&mut host, &mut client, "the host catches fire and takes damage", |host, client| {
+        let world = host.world_mut();
+        let health = world.query_filtered::<&Health, With<LocalPlayer>>().single(world).unwrap();
+        health.hp < health.max && client.world().resource::<MatchState>().burning_players.contains(&0)
+    });
+    let mut burn_events = host.world().resource::<Events<FxEvent>>().get_cursor_current();
+    {
+        let world = host.world_mut();
+        world.query_filtered::<&mut Transform, With<LocalPlayer>>().single_mut(world).unwrap().translation = firing_point;
+    }
+    let health = |app: &mut App| {
+        let world = app.world_mut();
+        world.query_filtered::<&Health, With<LocalPlayer>>().single(world).unwrap().hp
+    };
+    let hp_at_ignition = health(&mut host);
+    for _ in 0..10 {
+        host.update();
+        client.update();
+        assert!(!burn_events.read(host.world().resource::<Events<FxEvent>>()).any(|event| {
+            matches!(event, FxEvent::Hurt { player: 0, .. })
+        }), "burn ticks must not trigger the shot reaction");
+    }
+    assert!(health(&mut host) < hp_at_ignition, "the relocated host still takes burn damage");
+    pump(&mut host, &mut client, "the fire reaches the next wooden surface", |_, client| client.world().resource::<MatchState>().fires.len() == 2);
+    pump(&mut host, &mut client, "the fires and player burn expire", |_, client| {
+        let state = client.world().resource::<MatchState>();
+        state.fires.is_empty() && state.burning_players.is_empty()
+    });
+}
+
+#[test]
+fn one_private_lobby_can_play_horde_and_return_to_versus() {
+    use oz_core::worldgen::{Biome, Layout, Weather, WorldRecipe};
+
+    let (mut host, mut client) = (app(), app());
+    let mut rules = deathmatch_rules(9);
+    rules.lobby_all_modes = true;
+    rules.no_bots = true;
+    rules.recipe = WorldRecipe::preset(Layout::Shipyard, Biome::IronShoals, Weather::Clear);
+    start(&mut host, net::host_setup(rules, "HOST", "127.0.0.1:0", false).unwrap());
+    let NetLink::Host(link) = host.world().resource::<NetLink>() else { panic!("not hosting") };
+    let addr = link.host.local_addr().unwrap().to_string();
+    let epoch = link.epoch;
+    let host_world = host.world().resource::<Map>().0.clone();
+    net::join(&mut client.world_mut().commands(), &addr, "GUEST");
+    client.world_mut().flush();
+    pump(&mut host, &mut client, "the guest joins Shipyard", |_, client| {
+        *client.world().resource::<State<MatchPhase>>().get() == MatchPhase::Active && phase(client) == Phase::Lobby
+    });
+    let guest = local_player(&mut client).0;
+    let selected = |app: &App| app.world().resource::<MatchState>().selected_rules(app.world().resource::<Rules>()).clone();
+    lobby(&mut host, LobbyAction::Mode(-1));
+    pump(&mut host, &mut client, "both sides see the Horde choice", |host, client| {
+        selected(host).horde && selected(client).horde && phase(client) == Phase::Lobby && local_player(client).2 == 0
+    });
+    assert_eq!(local_player(&mut client).0, guest);
+    lobby(&mut host, LobbyAction::Map(1));
+    pump(&mut host, &mut client, "the host switches Horde maps", |host, client| {
+        selected(host).recipe.layout == Layout::Blackfen && selected(client).recipe.layout == Layout::Blackfen && phase(client) == Phase::Lobby
+    });
+    for _ in 0..300 {
+        host.update();
+        client.update();
+    }
+    assert_eq!(host.world().resource::<MatchState>().horde.round, 0, "the lobby does not start waves");
+    assert_eq!(rules_of(&host).recipe.layout, Layout::Shipyard);
+    assert_eq!(rules_of(&client).recipe.layout, Layout::Shipyard);
+    assert!(std::sync::Arc::ptr_eq(&host_world, &host.world().resource::<Map>().0), "editing settings rebuilt the host world");
+    assert!(matches!(host.world().resource::<NetLink>(), NetLink::Host(link) if link.epoch == epoch), "editing settings reloaded the lobby");
+    lobby(&mut host, LobbyAction::Start);
+    pump(&mut host, &mut client, "the Horde match starts on both sides", |host, client| {
+        phase(host) == Phase::Night && phase(client) == Phase::Night
+    });
+    assert_eq!(rules_of(&host).recipe.layout, Layout::Blackfen);
+    assert_eq!(rules_of(&client).recipe.layout, Layout::Blackfen);
+    assert!(matches!(host.world().resource::<NetLink>(), NetLink::Host(link) if link.epoch == epoch.wrapping_add(1)), "starting a different mode loaded once");
+    let ready = PlayerCommand::Mode(oz_sim::zombies::act::READY);
+    host.world_mut().send_event(CommandEvent { player: 0, command: ready.clone() });
+    pump(&mut host, &mut client, "a guest sees the host readied up", |_, client| {
+        client.world().resource::<MatchState>().horde.survivor(0).is_some_and(|seat| seat.ready)
+    });
+    assert!(host.world().resource::<MatchState>().horde.rest > oz_sim::zombies::READY_COUNTDOWN, "one vote cannot rush the squad");
+    client.world_mut().send_event(CommandEvent { player: guest, command: ready });
+    pump(&mut host, &mut client, "both players see the shortened countdown", |host, client| {
+        [host, client].into_iter().all(|app| {
+            let horde = &app.world().resource::<MatchState>().horde;
+            horde.survivor(guest).is_some_and(|s| s.ready) && horde.rest <= oz_sim::zombies::READY_COUNTDOWN
+        })
+    });
+    pump(&mut host, &mut client, "the readiness votes reset when the wave begins", |host, client| {
+        [host, client].into_iter().all(|app| {
+            let horde = &app.world().resource::<MatchState>().horde;
+            horde.round == 1 && horde.survivors.iter().all(|s| !s.ready)
+        })
+    });
+    lobby(&mut host, LobbyAction::ReturnToLobby);
+    pump(&mut host, &mut client, "the Horde match returns everyone to the lobby", |host, client| {
+        phase(host) == Phase::Lobby && phase(client) == Phase::Lobby && rules_of(client).recipe.layout == Layout::Shipyard
+    });
+    lobby(&mut host, LobbyAction::Mode(1));
+    pump(&mut host, &mut client, "Shipyard and the original guest seat are restored", |host, client| {
+        selected(host).recipe.layout == Layout::Shipyard && selected(client).recipe.layout == Layout::Shipyard
+            && phase(client) == Phase::Lobby && local_player(client) == (guest, "GUEST".to_string(), 1)
+    });
+    assert_eq!(rules_of(&host).recipe.layout, Layout::Shipyard);
+    lobby(&mut host, LobbyAction::Start);
+    pump(&mut host, &mut client, "both sides start a versus match on Shipyard", |host, client| {
+        phase(host) == Phase::Live && phase(client) == Phase::Live
+            && rules_of(host).recipe.layout == Layout::Shipyard && rules_of(client).recipe.layout == Layout::Shipyard
+    });
+}
+
 /// Runs host and guest together until `done` holds (or fails after 30 s).
 fn pump(host: &mut App, client: &mut App, what: &str, mut done: impl FnMut(&mut App, &mut App) -> bool) {
     let started = Instant::now();
@@ -1044,6 +1951,120 @@ fn pump(host: &mut App, client: &mut App, what: &str, mut done: impl FnMut(&mut 
             return;
         }
         assert!(started.elapsed() < Duration::from_secs(30), "timed out waiting for: {what}");
+    }
+}
+
+#[test]
+fn the_host_applies_the_guests_reload_preference_and_replicates_the_result() {
+    let (mut host, mut guest) = (app(), app());
+    let mut rules = deathmatch_rules(25);
+    rules.no_bots = true;
+    rules.team_size = 1;
+    start(&mut host, net::host_setup(rules, "HOST", "127.0.0.1:0", false).unwrap());
+    let NetLink::Host(link) = host.world().resource::<NetLink>() else { panic!("not hosting") };
+    let addr = link.host.local_addr().unwrap().to_string();
+    net::join(&mut guest.world_mut().commands(), &addr, "GUEST");
+    guest.world_mut().flush();
+    pump(&mut host, &mut guest, "the guest joins", |_, guest| {
+        *guest.world().resource::<State<MatchPhase>>().get() == MatchPhase::Active
+    });
+    lobby(&mut host, LobbyAction::Start);
+    pump(&mut host, &mut guest, "the match starts", |host, guest| phase(host) == Phase::Live && phase(guest) == Phase::Live);
+
+    let id = local_player(&mut guest).0;
+    let guest_world = guest.world_mut();
+    let local = guest_world.query_filtered::<Entity, With<LocalPlayer>>().single(guest_world).unwrap();
+    let host_world = host.world_mut();
+    let remote = host_world.query::<(Entity, &Player)>().iter(host_world).find_map(|(entity, player)| (player.id == id).then_some(entity)).unwrap();
+    let weapon = oz_core::kit::gun::PISTOL;
+    for mode in [ReloadMode::Manual, ReloadMode::OnTrigger, ReloadMode::OnEmpty] {
+        let mut input = guest.world_mut().get_mut::<PlayerInput>(local).unwrap();
+        input.weapon = weapon as u8;
+        input.buttons = 0;
+        input.reload_mode = mode;
+        pump(&mut host, &mut guest, "the host receives the guest's preference", |host, _| {
+            let arsenal = host.world().get::<Arsenal>(remote).unwrap();
+            let input = host.world().get::<PlayerInput>(remote).unwrap();
+            input.reload_mode == mode && input.buttons == 0 && arsenal.current == weapon as u8 && arsenal.cooldown <= 0.0
+        });
+        let mut arsenal = host.world_mut().get_mut::<Arsenal>(remote).unwrap();
+        arsenal.weapons[weapon].ammo = 1;
+        let shots_before = arsenal.shots;
+        guest.world_mut().get_mut::<PlayerInput>(local).unwrap().buttons = buttons::FIRE;
+        pump(&mut host, &mut guest, "the last shot and its reload state replicate", |_, guest| {
+            guest.world().get::<Arsenal>(local).unwrap().shots == shots_before + 1
+        });
+        let state = guest.world().get::<Arsenal>(local).unwrap();
+        assert_eq!(state.weapons[weapon].ammo, 0);
+        assert_eq!(state.reload > 0.0, mode == ReloadMode::OnEmpty);
+
+        if mode == ReloadMode::OnTrigger {
+            guest.world_mut().get_mut::<PlayerInput>(local).unwrap().buttons = 0;
+            pump(&mut host, &mut guest, "the trigger is released", |host, _| !host.world().get::<Arsenal>(remote).unwrap().trigger);
+            guest.world_mut().get_mut::<PlayerInput>(local).unwrap().buttons = buttons::FIRE;
+        } else if mode == ReloadMode::Manual {
+            guest.world_mut().get_mut::<PlayerInput>(local).unwrap().buttons |= buttons::RELOAD;
+        }
+        pump(&mut host, &mut guest, "the guest receives the reload progress", |_, guest| guest.world().get::<Arsenal>(local).unwrap().reload > 0.0);
+        pump(&mut host, &mut guest, "the guest receives the filled magazine", |_, guest| {
+            let arsenal = guest.world().get::<Arsenal>(local).unwrap();
+            arsenal.reload == 0.0 && arsenal.weapons[weapon].ammo > 0
+        });
+        assert_eq!(host.world().get::<Arsenal>(remote).unwrap().shots, shots_before + 1);
+    }
+}
+
+#[test]
+fn muzzle_flash_and_report_replicate_independently() {
+    let (mut host, mut guest) = (app(), app());
+    let mut rules = deathmatch_rules(26);
+    rules.no_bots = true;
+    rules.team_size = 1;
+    start(&mut host, net::host_setup(rules, "HOST", "127.0.0.1:0", false).unwrap());
+    let NetLink::Host(link) = host.world().resource::<NetLink>() else { panic!("not hosting") };
+    let address = link.host.local_addr().unwrap().to_string();
+    net::join(&mut guest.world_mut().commands(), &address, "GUEST");
+    guest.world_mut().flush();
+    pump(&mut host, &mut guest, "the guest joins", |_, guest| {
+        *guest.world().resource::<State<MatchPhase>>().get() == MatchPhase::Active
+    });
+    lobby(&mut host, LobbyAction::Start);
+    pump(&mut host, &mut guest, "the match starts", |host, guest| phase(host) == Phase::Live && phase(guest) == Phase::Live);
+
+    let world = host.world_mut();
+    let shooter = world.query_filtered::<Entity, With<LocalPlayer>>().single(world).unwrap();
+    let weapon = oz_core::kit::gun::CARBINE;
+    let muzzle = oz_core::arsenal::slot::MUZZLE;
+    let parts: Vec<_> = world.resource::<Content>().attachments[muzzle].iter().map(|part| part.name).collect();
+    let sound = world.resource::<Content>().weapons[weapon].sound;
+    let mut input = world.get_mut::<PlayerInput>(shooter).unwrap();
+    input.weapon = weapon as u8;
+    input.pitch = 1.3;
+
+    for (part, size, quiet) in [("NONE", 100, false), ("FLASH HIDER", 25, false), ("SUPPRESSOR", 0, true)] {
+        host.world_mut().get_mut::<PlayerInput>(shooter).unwrap().buttons = 0;
+        pump(&mut host, &mut guest, "the weapon is ready to fire", |host, _| {
+            let arsenal = host.world().get::<Arsenal>(shooter).unwrap();
+            arsenal.current == weapon as u8 && arsenal.cooldown == 0.0 && !arsenal.trigger
+        });
+        let mut arsenal = host.world_mut().get_mut::<Arsenal>(shooter).unwrap();
+        arsenal.weapons[weapon].equipped[muzzle] = parts.iter().position(|&name| name == part).unwrap() as u8;
+        arsenal.loud = 0.0;
+        let mut events = guest.world().resource::<Events<FxEvent>>().get_cursor_current();
+        host.world_mut().get_mut::<PlayerInput>(shooter).unwrap().buttons = buttons::FIRE;
+        host.update();
+        host.world_mut().get_mut::<PlayerInput>(shooter).unwrap().buttons = 0;
+        pump(&mut host, &mut guest, "the guest receives the shot", |_, guest| {
+            events.read(guest.world().resource::<Events<FxEvent>>()).any(|event| {
+                if let FxEvent::Shot { by: 0, muzzle_flash, quiet: silent, sound: shot_sound, .. } = event {
+                    assert_eq!((*muzzle_flash, *silent, *shot_sound), (size, quiet, sound));
+                    true
+                } else {
+                    false
+                }
+            })
+        });
+        assert_eq!(host.world().get::<Arsenal>(shooter).unwrap().loud > 0.0, !quiet);
     }
 }
 
@@ -1150,6 +2171,85 @@ fn host_and_guest_play_match_after_match_and_always_come_back_to_the_same_lobby(
 }
 
 #[test]
+fn reliable_updates_following_a_relaunch_survive_the_transition() {
+    let (mut host, mut client) = (app(), app());
+    start(&mut host, net::host_setup(deathmatch_rules(15), "HOST", "127.0.0.1:0", false).unwrap());
+    let NetLink::Host(link) = host.world().resource::<NetLink>() else { panic!("not hosting") };
+    let addr = link.host.local_addr().unwrap().to_string();
+    let old_epoch = link.epoch;
+    net::join(&mut client.world_mut().commands(), &addr, "GUEST");
+    client.world_mut().flush();
+    pump(&mut host, &mut client, "the guest joins", |_, client| {
+        *client.world().resource::<State<MatchPhase>>().get() == MatchPhase::Active
+    });
+
+    // The guest has yet to poll for the relaunch. Queue a reliable effect in the new match.
+    lobby(&mut host, LobbyAction::NewMap);
+    run_for(&mut host, 2.0);
+    let NetLink::Host(link) = &mut *host.world_mut().resource_mut::<NetLink>() else { panic!("not hosting") };
+    assert_ne!(old_epoch, link.epoch);
+    link.host.broadcast(&net::S2C::Fx {
+        epoch: link.epoch,
+        effects: vec![FxEvent::Chat { name: "HOST".into(), text: "NEW LOBBY".into() }],
+    });
+    link.host.flush();
+    let mut cursor = client.world().resource::<Events<FxEvent>>().get_cursor_current();
+    pump(&mut host, &mut client, "reliable effect arrives after the new world loads", |host, client| {
+        if cursor.read(client.world().resource::<Events<FxEvent>>()).any(|event| {
+            matches!(event, FxEvent::Chat { text, .. } if text == "NEW LOBBY")
+        }) {
+            assert_eq!(rules_of(client), rules_of(host));
+            return true;
+        }
+        false
+    });
+}
+
+#[test]
+fn team_signals_go_to_teammates_only() {
+    use oz_sim::comms::Signal;
+    let (mut host, mut enemy, mut ally) = (app(), app(), app());
+    let mut rules = deathmatch_rules(15);
+    rules.team_size = 2;
+    rules.no_bots = true;
+    start(&mut host, net::host_setup(rules, "HOST", "127.0.0.1:0", false).unwrap());
+    let NetLink::Host(link) = host.world().resource::<NetLink>() else { panic!("not hosting") };
+    let addr = link.host.local_addr().unwrap().to_string();
+    net::join(&mut enemy.world_mut().commands(), &addr, "ENEMY");
+    enemy.world_mut().flush();
+    pump(&mut host, &mut enemy, "the opposing guest joins", |_, guest| {
+        *guest.world().resource::<State<MatchPhase>>().get() == MatchPhase::Active
+    });
+    assert_eq!(local_player(&mut enemy).2, 1);
+    net::join(&mut ally.world_mut().commands(), &addr, "ALLY");
+    ally.world_mut().flush();
+    pump(&mut host, &mut ally, "the teammate joins", |_, guest| {
+        *guest.world().resource::<State<MatchPhase>>().get() == MatchPhase::Active
+    });
+    assert_eq!(local_player(&mut ally).2, 0);
+
+    lobby(&mut host, LobbyAction::Start);
+    pump(&mut host, &mut ally, "the match starts", |host, ally| phase(host) == Phase::Live && phase(ally) == Phase::Live);
+    let mut ally_events = ally.world().resource::<Events<FxEvent>>().get_cursor_current();
+    let mut enemy_events = enemy.world().resource::<Events<FxEvent>>().get_cursor_current();
+    host.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::Signal(Signal::Ping) });
+    pump(&mut host, &mut ally, "the teammate receives the ping", |_, ally| {
+        ally_events.read(ally.world().resource::<Events<FxEvent>>()).any(|event| {
+            matches!(event, FxEvent::TeamSignal { team: 0, by: 0, signal: Signal::Ping, at } if at.is_finite())
+        })
+    });
+    host.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::Chat("everyone gets this".into()) });
+    pump(&mut host, &mut enemy, "the opponent receives public chat", |_, enemy| {
+        let mut chat = false;
+        for event in enemy_events.read(enemy.world().resource::<Events<FxEvent>>()) {
+            assert!(!matches!(event, FxEvent::TeamSignal { .. }));
+            chat |= matches!(event, FxEvent::Chat { text, .. } if text == "EVERYONE GETS THIS");
+        }
+        chat
+    });
+}
+
+#[test]
 fn host_and_guest_change_maps_modes_and_names_together() {
     use oz_core::worldgen::Layout;
     let (mut host, mut client) = (app(), app());
@@ -1192,8 +2292,37 @@ fn host_and_guest_change_maps_modes_and_names_together() {
     assert!(names(&host).contains(&"HOST2".to_string()));
     assert!(matches!(client.world().resource::<NetLink>(), NetLink::Client(_)), "the guest stays connected");
 
-    // Terrorist hunt: every human joins the squad, hostiles hold the station.
-    // Horde, search and destroy and domination sit between terrorist hunt and team deathmatch.
+    // A command queued before the map change must not affect the new lobby.
+    if let NetLink::Client(link) = &mut *client.world_mut().resource_mut::<NetLink>() {
+        let previous = link.epoch.wrapping_sub(1);
+        for (epoch, message) in [(previous, "previous match"), (link.epoch, "current match")] {
+            link.client.send(&net::C2S::Command { epoch, command: PlayerCommand::Chat(message.into()) });
+        }
+        link.client.flush();
+    }
+    if let NetLink::Host(link) = &mut *host.world_mut().resource_mut::<NetLink>() {
+        link.host.broadcast(&net::S2C::Fx {
+            epoch: link.epoch.wrapping_sub(1),
+            effects: vec![FxEvent::Chat { name: "HOST".into(), text: "PREVIOUS EFFECT".into() }],
+        });
+        link.host.flush();
+    }
+    let mut effects = client.world().resource::<Events<FxEvent>>().get_cursor_current();
+    pump(&mut host, &mut client, "only current match chat reaches the guest", |_, client| {
+        let mut current_received = false;
+        for event in effects.read(client.world().resource::<Events<FxEvent>>()) {
+            if let FxEvent::Chat { text, .. } = event {
+                assert_ne!(text, "PREVIOUS MATCH");
+                assert_ne!(text, "PREVIOUS EFFECT");
+                current_received |= text == "CURRENT MATCH";
+            }
+        }
+        current_received
+    });
+
+    // Terrorist hunt: everyone keeps their seat while the game reuses the same map.
+    let host_map = host.world().resource::<Map>().0.clone();
+    let client_map = client.world().resource::<Map>().0.clone();
     step_mode(&mut host, -4);
     pump(&mut host, &mut client, "both switch to the hunt", |host, client| {
         rules_of(host).hunt && rules_of(client) == rules_of(host) && client.world().resource::<Map>().recipe == host.world().resource::<Map>().recipe && local_player(client).2 == 0
@@ -1204,10 +2333,12 @@ fn host_and_guest_change_maps_modes_and_names_together() {
         teams(host)[0].0 == 2 && count_players(client) == count_players(host) && teams(host)[1].1 == hostiles
     });
     assert_eq!(client.world().resource::<Map>().recipe.layout, Layout::SpaceStation);
+    assert!(std::sync::Arc::ptr_eq(&host_map, &host.world().resource::<Map>().0));
+    assert!(std::sync::Arc::ptr_eq(&client_map, &client.world().resource::<Map>().0));
 
     // Guests edit their class in the lobby too, and the host applies it to them at once.
     let gear = host.world().resource::<Content>().gear.len() as u8 - 1;
-    let loadout = Loadout { primary: oz_core::kit::gun::SHOTGUN as u8, secondary: oz_core::kit::gun::PISTOL as u8, perk: 1, gear, parts: None, streaks: [0; 3], vision: 0 };
+    let loadout = Loadout { primary: oz_core::kit::gun::SHOTGUN as u8, secondary: oz_core::kit::gun::PISTOL as u8, perk: 1, gear, parts: None, streaks: [0; 3] };
     client.world_mut().send_event(CommandEvent { player: guest_id, command: PlayerCommand::Loadout(loadout) });
     pump(&mut host, &mut client, "the host applies the guest's class", |host, _| {
         let world = host.world_mut();
@@ -1217,6 +2348,22 @@ fn host_and_guest_change_maps_modes_and_names_together() {
     // And the match starts for both.
     lobby(&mut host, LobbyAction::Start);
     pump(&mut host, &mut client, "the match starts for the guest", |_, client| client.world().resource::<MatchState>().phase == Phase::Live);
+    // Only the host can end the match. The guest remains connected through the return.
+    client.world_mut().send_event(CommandEvent { player: guest_id, command: PlayerCommand::Lobby(LobbyAction::ReturnToLobby) });
+    client.world_mut().send_event(CommandEvent { player: guest_id, command: PlayerCommand::Chat("still playing".into()) });
+    let mut events = host.world().resource::<Events<FxEvent>>().get_cursor_current();
+    pump(&mut host, &mut client, "the guest cannot end the match", |host, _| {
+        let events = events.read(host.world().resource::<Events<FxEvent>>());
+        assert_eq!(phase(host), Phase::Live);
+        events.into_iter().any(|event| matches!(event, FxEvent::Chat { text, .. } if text == "STILL PLAYING"))
+    });
+    lobby(&mut host, LobbyAction::ReturnToLobby);
+    pump(&mut host, &mut client, "both return to the same lobby", |host, client| {
+        phase(host) == Phase::Lobby && phase(client) == Phase::Lobby
+            && *client.world().resource::<State<MatchPhase>>().get() == MatchPhase::Active
+            && names(host).contains(&"HOST2".to_string())
+    });
+    assert_eq!(local_player(&mut client).0, guest_id);
 }
 
 #[test]
@@ -1427,7 +2574,7 @@ fn hardline_bandolier_and_the_other_new_perks_do_what_they_say() {
     // Bandolier: one more piece of gear every life.
     let bandolier = perk_index(&app, "BANDOLIER");
     let count = app.world().resource::<oz_sim::session::Content>().gear[1].count;
-    app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::Loadout(Loadout { primary: 2, secondary: 0, perk: bandolier, gear: 1, parts: None, streaks: [0; 3], vision: 0 }) });
+    app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::Loadout(Loadout { primary: 2, secondary: 0, perk: bandolier, gear: 1, parts: None, streaks: [0; 3] }) });
     app.update();
     let me = app.world_mut().query_filtered::<&Player, With<LocalPlayer>>().single(app.world()).unwrap().clone();
     assert_eq!((me.perk, me.gear_left), (bandolier, count + 1));

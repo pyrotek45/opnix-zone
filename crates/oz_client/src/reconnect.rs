@@ -79,8 +79,8 @@ fn retry(time: Res<Time<Real>>, lost: Option<Res<LostHost>>, joining: Option<Res
     reconnect.wait = GAP;
     // A code goes back through the board, so both routers are punched again.
     match &lost.code {
-        Some(code) => net::join_code(&mut commands, code, lost.name.clone(), lost.token),
-        None => net::join_as(&mut commands, &lost.address, lost.name.clone(), lost.token),
+        Some(code) => net::join_code_role(&mut commands, code, lost.name.clone(), lost.token, lost.role),
+        None => net::join_as_role(&mut commands, &lost.address, lost.name.clone(), lost.token, lost.role),
     }
     dirty.0 = true;
 }

@@ -7,7 +7,7 @@
 //! Every room is walled and roofed, so there is no way out to the "outside". The sky is never
 //! seen; viewports on the hull walls are painted starfields.
 
-use super::{COVER_HEIGHT, Clutter, ClutterKind, DOOR_HEIGHT, DOOR_WIDTH, Prop, PropKind, STOREY, WINDOW_SILL, World, shapes::rects_minus};
+use super::{COVER_HEIGHT, Clutter, ClutterKind, DOOR_HEIGHT, DOOR_WIDTH, MapLight, Prop, PropKind, STOREY, WINDOW_SILL, World, shapes::rects_minus};
 use crate::{collide::Aabb, model::Paint, rng::Rng};
 use glam::{Vec2, Vec3};
 use std::f32::consts::TAU;
@@ -82,6 +82,7 @@ impl World {
             self.bay(rng, g, s);
             self.connectors(rng, g, s);
         }
+        self.station_lighting(g);
         self.team_bases(78.0, 0.0, Paint::Steel);
         // Everywhere inside: the ring, the rooms, the hub and its balconies, the corridors, the bays.
         let (ox, oz) = RING_OUT;
@@ -175,6 +176,7 @@ impl World {
         let (hx, hz) = HUB_HALF;
         let slab = |world: &mut World, (x0, x1, z0, z1): (f32, f32, f32, f32), top: f32| {
             world.solid(Aabb::span(Vec3::new(x0, top, z0), Vec3::new(x1, top + 0.3, z1)), Paint::Dark);
+            world.spawn_volumes.push(Aabb::span(Vec3::new(x0, g, z0), Vec3::new(x1, top, z1)));
             // Light panels underneath.
             let mut x = x0 + 2.5;
             while x < x1 - 1.0 {
@@ -197,6 +199,31 @@ impl World {
             }
             let (a, b) = (s * (BAY_X.0 - 0.2), s * (BAY_X.1 + 0.2));
             slab(self, (a.min(b), a.max(b), -BAY_Z - 0.2, BAY_Z + 0.2), g + BAY);
+        }
+    }
+
+    fn station_lighting(&mut self, g: f32) {
+        let mut fixture = |x: f32, z: f32, roof: f32, paint: Paint, range: f32| {
+            let at = Vec3::new(x, g + roof, z);
+            self.decor(Aabb::new(at - Vec3::Y * 0.12, Vec3::new(1.5, 0.12, 0.33)), Paint::Iron);
+            self.decor(Aabb::new(at - Vec3::Y * 0.24, Vec3::new(1.36, 0.035, 0.23)), paint);
+            self.lights.push(MapLight { at: at - Vec3::Y * 0.4, paint, intensity: range * 24_000.0, range });
+        };
+        for side in [-1.0f32, 1.0] {
+            let bay = if side < 0.0 { Paint::Blue } else { Paint::Spark };
+            for z in [-12.0, 0.0, 12.0] {
+                fixture(side * 73.0, z, BAY, bay, 19.0);
+            }
+            for z in [-7.0, 7.0] {
+                fixture(side * 64.0, z, BAY, Paint::White, 18.0);
+            }
+            for z in [-SIDE_Z, 0.0, SIDE_Z] {
+                fixture(side * 46.0, z, ROOM, if z == 0.0 { Paint::Glow } else { Paint::Aether }, 10.0);
+            }
+            for x in [-25.0, -10.0, 10.0, 25.0] {
+                fixture(x, side * 27.4, ROOM, Paint::White, 10.5);
+            }
+            fixture(0.0, side * 5.2, HUB, Paint::Aether, 17.0);
         }
     }
 
@@ -422,6 +449,9 @@ impl World {
         self.decor(Aabb::span(Vec3::new(ship.x + s * 5.0 - 0.02, g + 1.0, ship.y - 1.0), Vec3::new(ship.x + s * 5.0 + 0.02, g + 2.8, ship.y + 1.0)), Paint::Spark);
         // Cargo: containers and crates, fuel tanks.
         let cargo_z = -ship.y;
+        // Shuttle service desks beside the loading route, clear of the middle airlock.
+        self.console(Vec2::new(s * 72.0, ship.y * 0.43), Vec2::new(-s, 0.0), g);
+        self.console(Vec2::new(s * 82.0, cargo_z * 0.49), Vec2::new(-s, 0.0), g);
         let levels = if rng.chance(0.5) { 2 } else { 1 };
         self.container(rng, Vec2::new(s * 79.0, cargo_z), true, levels);
         self.container(rng, Vec2::new(s * 67.0, cargo_z * 1.1), true, 1);

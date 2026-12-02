@@ -119,10 +119,14 @@ pub enum Sfx {
     PowerDown,
     /// A heavy metal body hitting the ground.
     BodyFall,
+    /// A quiet crackle from heat on a player.
+    BurnSizzle,
+    /// A cartridge seats under the loading gate.
+    ShellInsert,
 }
 
 /// Where a sound is heard, which changes how it sounds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Space {
     /// Outdoors, nearby: the plain sound with a slap-back echo off the town.
     Open,
@@ -149,6 +153,7 @@ impl Sfx {
             Sfx::EnemyShot,
             Sfx::EnemyDeath,
             Sfx::Hurt,
+            Sfx::BurnSizzle,
             Sfx::UiMove,
             Sfx::UiAccept,
             Sfx::UiDeny,
@@ -177,6 +182,7 @@ impl Sfx {
             Sfx::Cloth,
             Sfx::MagOut,
             Sfx::MagIn,
+            Sfx::ShellInsert,
             Sfx::Bolt,
             Sfx::Shell,
             Sfx::Whizz,
@@ -220,7 +226,7 @@ impl Sfx {
             Sfx::Step | Sfx::StepSoft | Sfx::StepHeavy | Sfx::StepWood => 6,
             Sfx::Shot(_) | Sfx::Crawl | Sfx::ImpactDirt | Sfx::ImpactConcrete | Sfx::ImpactMetal | Sfx::Whizz | Sfx::Shell => 3,
             Sfx::Explosion | Sfx::Ricochet | Sfx::Debris | Sfx::Thunder | Sfx::HitTick | Sfx::Rumble | Sfx::Crack | Sfx::BodyFall => 2,
-            Sfx::Clink => 3,
+            Sfx::Clink | Sfx::Hurt | Sfx::BurnSizzle => 3,
             _ => 1,
         }
     }
@@ -561,6 +567,17 @@ fn modeled(sfx: Sfx, take: u32) -> Option<Vec<f32>> {
             thump(&mut out, 0.0, 2850.0 * tone, 2850.0 * tone, 0.014, 0.18);
             thump(&mut out, 0.0, 420.0, 220.0, 0.018, 0.35);
         }
+        // A strike on robot armor: a short plate tick over a damped body impact.
+        Sfx::Hurt => {
+            burst(&mut out, &mut rng, 0.0, 0.0008, 0.011, &[Biquad::bandpass(1700.0 * tone, 1.5)], 0.72);
+            thump(&mut out, 0.001, 152.0 * tone, 66.0, 0.032, 0.44);
+            thump(&mut out, 0.004, 620.0 * tone, 580.0 * tone, 0.027, 0.13);
+            grains(&mut out, &mut rng, 0.011, 0.019, 3, (1400.0, 3200.0), 0.2);
+        }
+        Sfx::BurnSizzle => {
+            burst(&mut out, &mut rng, 0.0, 0.018, 0.048, &[Biquad::bandpass(1880.0 * tone, 1.1), Biquad::lowpass(3300.0)], 0.48);
+            grains(&mut out, &mut rng, 0.02, 0.12, 9, (950.0, 2800.0), 0.2);
+        }
         // Kill confirm: a heavy thunk you feel, then a two-note chime.
         Sfx::KillConfirm => {
             thump(&mut out, 0.0, 170.0, 52.0, 0.08, 0.95);
@@ -666,8 +683,8 @@ fn render_voices(sfx: Sfx, take: u32) -> Vec<f32> {
             }
         },
         Sfx::Reload => {
-            add(Voice { seconds: 0.05, freq: (900.0, 500.0), tone: 0.3, noise: 0.6, bright: 0.8, decay: 9.0, gain: 0.5, ..B }, 0.0);
-            add(Voice { seconds: 0.07, freq: (500.0, 800.0), tone: 0.3, noise: 0.6, bright: 0.7, decay: 9.0, gain: 0.5, ..B }, 0.22);
+            add(Voice { seconds: 0.105, freq: (520.0, 230.0), tone: 0.24, noise: 0.88, bright: 0.23, attack: 0.008, decay: 4.5, gain: 0.62, ..B }, 0.0);
+            add(Voice { seconds: 0.048, freq: (1850.0, 1290.0), tone: 0.5, noise: 0.74, bright: 0.84, decay: 7.5, gain: 0.43, ..B }, 0.045);
         }
         Sfx::DryFire => add(Voice { seconds: 0.04, freq: (1200.0, 800.0), tone: 0.2, noise: 0.5, bright: 0.9, decay: 10.0, gain: 0.4, ..B }, 0.0),
         Sfx::Hit => add(Voice { seconds: 0.06, freq: (1500.0, 900.0), tone: 0.6, square: true, decay: 8.0, gain: 0.35, ..B }, 0.0),
@@ -713,7 +730,6 @@ fn render_voices(sfx: Sfx, take: u32) -> Vec<f32> {
         Sfx::EnemyDeath => {
             add(Voice { seconds: 0.35, freq: (520.0, 60.0), tone: 0.7, square: true, noise: 0.5, bright: 0.4, decay: 5.0, gain: 0.5, ..B }, 0.0);
         }
-        Sfx::Hurt => add(Voice { seconds: 0.22, freq: (190.0, 80.0), noise: 0.6, bright: 0.3, decay: 5.0, ..B }, 0.0),
         Sfx::UiMove => add(Voice { seconds: 0.035, freq: (700.0, 700.0), square: true, decay: 4.0, gain: 0.18, ..B }, 0.0),
         Sfx::UiAccept => {
             add(Voice { seconds: 0.06, freq: (660.0, 660.0), square: true, decay: 4.0, gain: 0.22, ..B }, 0.0);
@@ -779,16 +795,20 @@ fn render_voices(sfx: Sfx, take: u32) -> Vec<f32> {
             }
         }
         Sfx::MagOut => {
-            add(Voice { seconds: 0.03, freq: (1800.0, 1200.0), tone: 0.3, noise: 0.7, bright: 0.9, decay: 10.0, gain: 0.35, ..B }, 0.0);
-            add(Voice { seconds: 0.12, freq: (600.0, 300.0), tone: 0.2, noise: 0.5, bright: 0.5, decay: 6.0, gain: 0.25, ..B }, 0.03);
+            add(Voice { seconds: 0.055, freq: (1900.0, 1230.0), tone: 0.45, noise: 0.8, bright: 0.8, decay: 7.8, gain: 0.53, ..B }, 0.0);
+            add(Voice { seconds: 0.145, freq: (750.0, 280.0), tone: 0.19, noise: 0.86, bright: 0.42, attack: 0.01, decay: 4.2, gain: 0.55, ..B }, 0.028);
         }
         Sfx::MagIn => {
-            add(Voice { seconds: 0.05, freq: (700.0, 400.0), tone: 0.3, noise: 0.8, bright: 0.7, decay: 9.0, gain: 0.45, ..B }, 0.0);
-            add(Voice { seconds: 0.03, freq: (2600.0, 2000.0), tone: 0.4, noise: 0.6, bright: 0.95, decay: 10.0, gain: 0.35, ..B }, 0.06);
+            add(Voice { seconds: 0.095, freq: (430.0, 205.0), tone: 0.64, noise: 0.9, bright: 0.42, decay: 6.0, gain: 0.83, ..B }, 0.0);
+            add(Voice { seconds: 0.044, freq: (2400.0, 2020.0), tone: 0.62, noise: 0.56, bright: 0.95, decay: 7.0, gain: 0.49, ..B }, 0.026);
+        }
+        Sfx::ShellInsert => {
+            add(Voice { seconds: 0.047, freq: (1080.0, 610.0), tone: 0.25, noise: 0.82, bright: 0.62, attack: 0.004, decay: 3.7, gain: 0.64, ..B }, 0.0);
+            add(Voice { seconds: 0.07, freq: (1670.0, 1520.0), tone: 0.73, noise: 0.72, bright: 0.86, decay: 7.8, gain: 0.8, ..B }, 0.036);
         }
         Sfx::Bolt => {
-            add(Voice { seconds: 0.06, freq: (1200.0, 700.0), tone: 0.4, noise: 0.7, bright: 0.85, decay: 8.0, gain: 0.4, ..B }, 0.0);
-            add(Voice { seconds: 0.06, freq: (800.0, 1500.0), tone: 0.4, noise: 0.7, bright: 0.85, decay: 8.0, gain: 0.4, ..B }, 0.12);
+            add(Voice { seconds: 0.084, freq: (1430.0, 630.0), tone: 0.33, noise: 0.92, bright: 0.72, decay: 4.5, gain: 0.53, ..B }, 0.0);
+            add(Voice { seconds: 0.092, freq: (1000.0, 405.0), tone: 0.54, noise: 1.01, bright: 0.7, decay: 7.0, gain: 0.78, ..B }, 0.081);
         }
         Sfx::Shell => {
             for (i, f) in [3100.0, 2700.0, 3300.0].into_iter().enumerate() {
@@ -855,7 +875,7 @@ fn render_voices(sfx: Sfx, take: u32) -> Vec<f32> {
         }
         Sfx::Surf | Sfx::NightDrone | Sfx::Rain | Sfx::Wind | Sfx::Birds | Sfx::RocketFly | Sfx::DroneBuzz => return render_loop(sfx),
         // Modelled in `modeled`.
-        Sfx::HitTick | Sfx::KillConfirm | Sfx::Rumble | Sfx::Crack | Sfx::KillHeadshot | Sfx::Clink | Sfx::PowerDown | Sfx::BodyFall => {}
+        Sfx::HitTick | Sfx::KillConfirm | Sfx::Rumble | Sfx::Crack | Sfx::KillHeadshot | Sfx::Clink | Sfx::PowerDown | Sfx::BodyFall | Sfx::Hurt | Sfx::BurnSizzle => {}
     }
     // Gunshots get a chest thump and everything loud gets a slap-back echo, so
     // the island sounds like a place rather than a sample player.
@@ -971,6 +991,15 @@ fn render_loop(sfx: Sfx) -> Vec<f32> {
 
 /// 16-bit mono WAV file bytes.
 pub fn wav(samples: &[f32]) -> Vec<u8> {
+    pcm_wav(samples, 1)
+}
+
+/// Wraps interleaved left and right samples in a WAV container.
+pub fn stereo_wav(samples: &[f32]) -> Vec<u8> {
+    pcm_wav(samples, 2)
+}
+
+fn pcm_wav(samples: &[f32], channels: u16) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut bytes = Vec::with_capacity(44 + data_len as usize);
     bytes.extend_from_slice(b"RIFF");
@@ -978,10 +1007,10 @@ pub fn wav(samples: &[f32]) -> Vec<u8> {
     bytes.extend_from_slice(b"WAVEfmt ");
     bytes.extend_from_slice(&16u32.to_le_bytes());
     bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    bytes.extend_from_slice(&1u16.to_le_bytes()); // mono
+    bytes.extend_from_slice(&channels.to_le_bytes());
     bytes.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    bytes.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
-    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&(SAMPLE_RATE * u32::from(channels) * 2).to_le_bytes());
+    bytes.extend_from_slice(&(channels * 2).to_le_bytes());
     bytes.extend_from_slice(&16u16.to_le_bytes());
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&data_len.to_le_bytes());

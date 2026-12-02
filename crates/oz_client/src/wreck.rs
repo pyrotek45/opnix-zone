@@ -17,6 +17,7 @@ use crate::{
     avatar::{PlayerRobot, RobotParts, Rig},
 };
 use bevy::prelude::*;
+use oz_core::arsenal::GunClass;
 use oz_sim::{player::limb, prelude::*};
 
 pub const HIDE_HEAD: u8 = 16;
@@ -33,6 +34,43 @@ pub struct Debris {
     radius: f32,
 }
 
+#[derive(Clone, Copy)]
+struct Wound {
+    victim: u8,
+    by: u8,
+    limb: u8,
+    killed: bool,
+    head: bool,
+    blast: bool,
+}
+
+#[derive(Default)]
+struct Impacts {
+    wounds: Vec<Wound>,
+    shots: Vec<(u8, Vec3, Vec3)>,
+    blasts: Vec<(Vec3, f32)>,
+}
+
+impl Impacts {
+    fn source(&self, wound: Wound, chest: Vec3) -> Option<Vec3> {
+        if wound.blast {
+            return self.blasts.iter().filter_map(|&(at, radius)| {
+                let distance = chest.distance_squared(at);
+                (distance <= radius * radius).then_some((distance, at))
+            }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, at)| at);
+        }
+        self.shots.iter().filter_map(|&(by, from, to)| {
+            if by != wound.by {
+                return None;
+            }
+            let trace = to - from;
+            let fraction = ((chest - from).dot(trace) / trace.length_squared().max(1e-5)).clamp(0.0, 1.0);
+            let distance = chest.distance_squared(from + trace * fraction);
+            (distance < 2.25).then_some((distance, from))
+        }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, from)| from)
+    }
+}
+
 pub struct WreckPlugin;
 
 impl Plugin for WreckPlugin {
@@ -42,12 +80,13 @@ impl Plugin for WreckPlugin {
 }
 
 /// One part to throw: which mesh, from which joint, and how hard.
-fn throw(commands: &mut Commands, art: &Art, baked: &Baked, from: &GlobalTransform, velocity: Vec3, seed: u32) {
+fn throw(commands: &mut Commands, art: &Art, baked: &Baked, from: &GlobalTransform, velocity: Vec3, seed: u32, reduced: bool) {
     let mut transform = from.compute_transform();
     transform.scale = Vec3::ONE;
     let r = |k: u32| (((seed.wrapping_mul(2654435761).wrapping_add(k * 40503)) >> 8) % 1000) as f32 / 500.0 - 1.0;
     let spin = Vec3::new(r(1), r(2), r(3)) * 9.0;
-    let entity = commands.spawn((MatchEntity, Debris { velocity, spin, life: DEBRIS_SECONDS, radius: 0.12 }, transform)).id();
+    let (velocity, spin, life) = if reduced { (velocity * 0.4, spin * 0.55, 10.0) } else { (velocity, spin, DEBRIS_SECONDS) };
+    let entity = commands.spawn((MatchEntity, Debris { velocity, spin, life, radius: 0.12 }, transform)).id();
     art.spawn(commands, entity, baked);
 }
 
@@ -56,32 +95,47 @@ fn break_apart(
     mut commands: Commands,
     mut events: EventReader<FxEvent>,
     art: Res<Art>,
+    settings: Res<crate::settings::Settings>,
     parts: Option<Res<RobotParts>>,
     mut robots: Query<(&mut Rig, &Player, &Transform), With<PlayerRobot>>,
     joints: Query<&GlobalTransform>,
     debris: Query<Entity, With<Debris>>,
+    fighters: Query<(&Player, &Transform, &PlayerInput)>,
+    content: Res<Content>,
+    statics: Res<Statics>,
+    mut impacts: Local<Impacts>,
 ) {
     let Some(parts) = parts else { return };
     // Keep the pile bounded: the oldest pieces go first.
+    let cap: usize = if settings.reduced_debris { 32 } else { MAX_DEBRIS };
     let count = debris.iter().len();
-    if count > MAX_DEBRIS {
-        for entity in debris.iter().take(count - MAX_DEBRIS) {
-            commands.entity(entity).try_despawn();
+    for entity in debris.iter().take(count.saturating_sub(cap)) {
+        commands.entity(entity).try_despawn();
+    }
+    let mut remaining = cap.saturating_sub(count);
+    impacts.wounds.clear();
+    impacts.shots.clear();
+    impacts.blasts.clear();
+    for event in events.read() {
+        match *event {
+            FxEvent::LimbLost { player, limb, by } => impacts.wounds.push(Wound { victim: player, by, limb, killed: false, head: false, blast: false }),
+            FxEvent::Killed { victim, by, head, blast } => impacts.wounds.push(Wound { victim, by, limb: 0, killed: true, head, blast }),
+            FxEvent::Shot { by, from, to, local: false, .. } => impacts.shots.push((by, from, to)),
+            FxEvent::Explosion { at, radius } => impacts.blasts.push((at, radius)),
+            _ => {}
         }
     }
-    let positions: Vec<(u8, Vec3)> = robots.iter().map(|(_, p, t)| (p.id, t.translation)).collect();
-    for event in events.read() {
-        let (victim, killer, limbs, head, blast) = match event {
-            FxEvent::LimbLost { player, limb, by } => (*player, *by, *limb, false, false),
-            FxEvent::Killed { victim, by, head, blast } => (*victim, *by, 0, *head, *blast),
-            _ => continue,
-        };
-        let killed = matches!(event, FxEvent::Killed { .. });
+    for &wound in &impacts.wounds {
+        let Wound { victim, by: killer, limb: limbs, killed, head, blast } = wound;
         let Some((mut rig, player, transform)) = robots.iter_mut().find(|(_, p, _)| p.id == victim) else { continue };
         let m = &parts.teams[(rig.team as usize).min(parts.teams.len() - 1)];
-        // Push away from whoever did it.
-        let from = positions.iter().find(|(id, _)| *id == killer).map_or(transform.translation - transform.forward().as_vec3(), |(_, at)| *at);
-        let push = (transform.translation - from).with_y(0.0).normalize_or(Vec3::X);
+        let shooter = fighters.iter().find(|(player, ..)| player.id == killer);
+        let chest = transform.translation + Vec3::Y * 0.9;
+        let from = impacts.source(wound, chest).or_else(|| shooter.map(|(_, at, _)| at.translation))
+            .unwrap_or(chest - transform.forward().as_vec3());
+        let push = (chest - from).with_y(0.0).normalize_or(transform.back().as_vec3());
+        let shotgun = shooter.and_then(|(_, _, input)| content.weapons.get(usize::from(input.weapon))).is_some_and(|def| def.class == GunClass::Shotgun);
+        let range = chest.distance(from);
         let seed = victim as u32 * 7919 + killer as u32 * 31 + player.deaths as u32;
         let up = Vec3::Y;
         // Limbs as (joint, mesh) pairs.
@@ -96,18 +150,22 @@ fn break_apart(
         };
         let mut thrown: Vec<(Entity, &Baked, Vec3)> = Vec::new();
         if limbs != 0 {
+            let impulse = if shotgun { 4.0 } else { 2.5 };
             for (joint, baked) in limb_parts(limbs) {
-                thrown.push((joint, baked, push * 2.5 + up * 2.0));
+                thrown.push((joint, baked, push * impulse + up * 2.0));
             }
         }
         let mut hide = 0;
         if killed {
             rig.fall = Vec3::new(push.dot(transform.right().as_vec3()), 0.0, push.dot(transform.back().as_vec3()));
-            // How it goes down: thrown back from close range, slumping from a headshot, crumpling otherwise.
-            let range = transform.translation.distance(from);
+            let knockback = shotgun && range < 12.0 && !settings.reduced_debris;
+            let travel = (1.8 - range * 0.1).clamp(0.55, 1.8);
+            rig.knockback_travel = if knockback {
+                statics.raycast(chest, push, travel + 0.35).map_or(travel, |(distance, _)| (distance - 0.35).max(0.0))
+            } else { 0.0 };
             rig.death = if head {
                 crate::avatar::death::SLUMP
-            } else if range < 6.0 {
+            } else if knockback {
                 crate::avatar::death::KNOCKBACK
             } else {
                 crate::avatar::death::CRUMPLE
@@ -121,9 +179,10 @@ fn break_apart(
                         all.extend(limb_parts(bit));
                     }
                 }
+                let force = (9.0 / (2.2 + range)).clamp(0.8, 2.5);
                 for (i, (joint, baked)) in all.into_iter().enumerate() {
                     let angle = i as f32 * 2.4 + seed as f32;
-                    let out = Vec3::new(angle.cos(), 0.0, angle.sin()) * 4.0 + push * 3.0 + up * (5.0 + (i % 3) as f32 * 1.5);
+                    let out = Vec3::new(angle.cos(), 0.0, angle.sin()) * 3.0 + push * (force * 3.0) + up * (3.5 + (i % 3) as f32 * 1.5 + force);
                     thrown.push((joint, baked, out));
                 }
             } else if head {
@@ -142,9 +201,10 @@ fn break_apart(
             }
             rig.hidden |= hide;
         }
-        for (i, (joint, baked, velocity)) in thrown.into_iter().enumerate() {
+        for (i, (joint, baked, velocity)) in thrown.into_iter().take(remaining).enumerate() {
             if let Ok(global) = joints.get(joint) {
-                throw(&mut commands, &art, baked, global, velocity, seed.wrapping_add(i as u32 * 97));
+                throw(&mut commands, &art, baked, global, velocity, seed.wrapping_add(i as u32 * 97), settings.reduced_debris);
+                remaining -= 1;
             }
         }
     }
@@ -158,26 +218,27 @@ fn show_parts(mut robots: Query<(&mut Rig, &Player, &Health), With<PlayerRobot>>
             rig.hidden = 0;
         }
         let gone = player.lost | rig.hidden;
-        let all = gone & HIDE_ALL != 0;
-        let mut set = |entity: Entity, hidden: bool| {
+        visible_parts(&rig, gone, |entity, hidden| {
             if let Ok(mut v) = visibility.get_mut(entity) {
                 let wanted = if hidden { Visibility::Hidden } else { Visibility::Inherited };
                 if *v != wanted {
                     *v = wanted;
                 }
             }
-        };
-        set(rig.body, all);
-        set(rig.head, gone & HIDE_HEAD != 0);
-        set(rig.arms[0], gone & limb::LEFT_ARM != 0);
-        set(rig.arms[1], gone & limb::RIGHT_ARM != 0);
-        // With no arms left, the gun drops too.
-        set(rig.gun, gone & limb::ARMS == limb::ARMS);
-        for side in 0..2 {
-            let off = gone & [limb::LEFT_LEG, limb::RIGHT_LEG][side] != 0;
-            set(rig.thighs[side], off);
-            set(rig.shins[side], off);
-        }
+        });
+    }
+}
+
+pub(crate) fn visible_parts(rig: &Rig, gone: u8, mut set: impl FnMut(Entity, bool)) {
+    set(rig.body, gone & HIDE_ALL != 0);
+    set(rig.head, gone & HIDE_HEAD != 0);
+    set(rig.arms[0], gone & limb::LEFT_ARM != 0);
+    set(rig.arms[1], gone & limb::RIGHT_ARM != 0);
+    set(rig.gun, gone & limb::ARMS == limb::ARMS);
+    for side in 0..2 {
+        let off = gone & [limb::LEFT_LEG, limb::RIGHT_LEG][side] != 0;
+        set(rig.thighs[side], off);
+        set(rig.shins[side], off);
     }
 }
 
@@ -200,13 +261,20 @@ fn tumble(time: Res<Time>, map: Res<Map>, statics: Res<Statics>, mut commands: C
         let step = debris.velocity * dt;
         // Walls: bounce off.
         let length = step.length();
-        if length > 1e-4
-            && statics.raycast(from, step / length, length + debris.radius).is_some() {
-                debris.velocity = Vec3::new(-debris.velocity.x * 0.4, debris.velocity.y, -debris.velocity.z * 0.4);
-                debris.spin *= 0.6;
-                continue;
-            }
         let mut to = from + step;
+        if length > 1e-4 {
+            let direction = step / length;
+            if let Some((distance, index)) = statics.raycast(from, direction, length + debris.radius) {
+                let contact = from + direction * distance;
+                let normal = statics.aabb(index).map_or(-direction, |bounds| bounds.face_normal(contact));
+                let into = debris.velocity.dot(normal);
+                if into < 0.0 {
+                    debris.velocity = (debris.velocity - normal * (1.55 * into)) * 0.72;
+                    debris.spin *= 0.6;
+                    to = contact + normal * (debris.radius + 0.01);
+                }
+            }
+        }
         let ground = map.height(to.x, to.z).max(statics.support(to.x, to.z, from.y + 0.2)) + debris.radius;
         if to.y <= ground {
             to.y = ground;
@@ -225,5 +293,25 @@ fn tumble(time: Res<Time>, map: Res<Map>, statics: Res<Statics>, mut commands: C
         transform.translation = to;
         let spin = debris.spin * dt;
         transform.rotate(Quat::from_euler(EulerRot::XYZ, spin.x, spin.y, spin.z));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effects_choose_the_matching_trace_or_the_nearby_blast() {
+        let victim = Vec3::new(0.0, 0.9, 0.0);
+        let shot = victim + Vec3::X * 3.0;
+        let blast = victim - Vec3::Z * 2.0;
+        let effects = Impacts {
+            shots: vec![(13, victim + Vec3::Z * 2.0, victim), (11, shot, victim), (11, shot + Vec3::Z * 6.0, victim + Vec3::Z * 6.0)],
+            blasts: vec![(victim + Vec3::X * 3.5, 2.0), (blast, 4.0)],
+            ..default()
+        };
+        let wound = Wound { victim: 12, by: 11, limb: 0, killed: true, head: false, blast: false };
+        assert_eq!(effects.source(wound, victim), Some(shot));
+        assert_eq!(effects.source(Wound { blast: true, ..wound }, victim), Some(blast));
     }
 }

@@ -55,7 +55,7 @@ impl Tier {
 }
 
 /// What a pickup gives.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Loot {
     Weapon { index: u8, parts: [u8; SLOT_COUNT], ammo: u16, reserve: u16 },
     Ammo,
@@ -67,7 +67,7 @@ pub enum Loot {
 }
 
 /// Something lying on the ground to take.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pickup {
     pub loot: Loot,
     /// Dropped by a fallen player: gone after this many seconds. Placed loot does not expire.

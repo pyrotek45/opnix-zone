@@ -163,7 +163,7 @@ fn events(time: Res<Time>, mut fx: EventReader<FxEvent>, players: Query<(&Player
     let playing = cam.playing();
     if playing != *was_playing {
         *was_playing = playing;
-        write(&format!("[{now:8.2}] kill cam {}{}", if playing { "starts, replaying from " } else { "ends" }, cam.replay_clock().map_or(String::new(), |c| format!("{c:.2}"))));
+        write(&format!("[{now:8.2}] kill cam {} {:?}", if playing { "starts" } else { "ends" }, cam.replay_subject()));
     }
 }
 
@@ -253,7 +253,7 @@ fn mark_issue(
     if let Some(state) = &state {
         out.push(format!("-- match: phase {:?} scores {:?} --", state.phase, state.scores));
     }
-    out.push(format!("-- kill cam: playing {} clock {:?} --", cam.playing(), cam.replay_clock()));
+    out.push(format!("-- replay: playing {} subject {:?} clock {:?} --", cam.playing(), cam.replay_subject(), cam.replay_clock()));
     out.push("-- players --".to_string());
     for (player, transform, input, health, arsenal, bot, local) in &players {
         let gun = arsenal.and_then(|a| {

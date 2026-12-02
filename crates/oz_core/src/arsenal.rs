@@ -421,6 +421,31 @@ impl WeaponDef {
     }
 }
 
+/// One selectable magnification and its configured field of view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZoomStep {
+    pub power: u8,
+    pub fov: f32,
+}
+
+/// The sort of rest an attachment can use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Bracing {
+    #[default]
+    None,
+    Bipod,
+    GripPod,
+}
+
+/// The rest available to an operator who is holding aim and staying still.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BraceSupport {
+    #[default]
+    None,
+    Crouched,
+    Firm,
+}
+
 /// What one attachment does. Multipliers default to 1; `fov` overrides when non-zero.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StatMods {
@@ -440,14 +465,19 @@ pub struct StatMods {
     pub weight: f32,
     /// Hides the shooter from enemy radar and muffles the report.
     pub quiet: bool,
-    /// 1 = magnified sight overlay, 2 = full sniper scope, 3 = thermal scope (enemies glow).
+    /// Visible muzzle flash size as a percentage of the bare muzzle.
+    pub muzzle_flash: u8,
+    /// 1 = magnified sight overlay, 2 = full crosshair scope.
     pub scope: u8,
+    /// First entry is the optic's default power.
+    pub zoom_steps: &'static [ZoomStep],
+    pub bracing: Bracing,
 }
 
 impl StatMods {
     pub const NONE: StatMods = StatMods {
         damage: 1.0, capacity: 1.0, reload: 1.0, recoil: 1.0, spread: 1.0, hipfire: 1.0, range: 1.0, fov: 0.0, handling: 1.0, weight: 0.0,
-        quiet: false, scope: 0,
+        quiet: false, muzzle_flash: 100, scope: 0, zoom_steps: &[], bracing: Bracing::None,
     };
 }
 
@@ -601,6 +631,8 @@ pub struct WeaponState {
     /// Bitmask of purchased variants per slot (the standard part is always owned).
     pub purchased: [u16; SLOT_COUNT],
     pub mods: [Option<(ModKind, u8)>; MOD_SLOTS],
+    #[serde(default)]
+    pub progression: Option<crate::weapon_progression::WeaponProgression>,
 }
 
 impl WeaponState {
@@ -641,7 +673,7 @@ impl WeaponState {
 }
 
 fn default_state() -> WeaponState {
-    WeaponState { owned: false, ammo: 0, reserve: 0, equipped: [0; SLOT_COUNT], purchased: [0; SLOT_COUNT], mods: [None; MOD_SLOTS] }
+    WeaponState { owned: false, ammo: 0, reserve: 0, equipped: [0; SLOT_COUNT], purchased: [0; SLOT_COUNT], mods: [None; MOD_SLOTS], progression: None }
 }
 
 /// Final numbers for one weapon after attachments, ammunition and mods.
@@ -668,7 +700,9 @@ pub struct Resolved {
     /// Kilograms, with the fitted parts.
     pub weight: f32,
     pub quiet: bool,
+    pub muzzle_flash: u8,
     pub scope: u8,
+    pub zoom_steps: &'static [ZoomStep],
     pub pierce: bool,
     pub burn: f32,
     pub tracer: Paint,
@@ -682,9 +716,37 @@ pub struct Resolved {
     pub scavenge: f32,
     /// Objective repair per hit.
     pub repair: f32,
+    pub bracing: Bracing,
+}
+
+impl Resolved {
+    pub fn brace_bonus(&self, support: BraceSupport) -> Option<(f32, f32)> {
+        match (self.bracing, support) {
+            (Bracing::Bipod, BraceSupport::Firm) => Some((0.82, 0.82)),
+            (Bracing::GripPod, BraceSupport::Crouched | BraceSupport::Firm) => Some((0.84, 0.90)),
+            _ => None,
+        }
+    }
+
+    pub fn with_support(mut self, support: BraceSupport) -> Self {
+        if let Some((recoil, spread)) = self.brace_bonus(support) {
+            self.recoil *= recoil;
+            self.spread *= spread;
+        }
+        self
+    }
+
+    pub fn zoom_at(&self, step: u8) -> Option<ZoomStep> {
+        self.zoom_steps.get(usize::from(step)).or_else(|| self.zoom_steps.first()).copied()
+    }
+
+    pub fn ads_fov_at(&self, step: u8) -> f32 {
+        self.zoom_at(step).map_or(self.ads_fov, |zoom| zoom.fov)
+    }
 }
 
 pub fn resolve(def: &WeaponDef, state: &WeaponState, table: &AttachmentTable) -> Resolved {
+    use crate::weapon_progression::UpgradeTrack;
     let mut m = StatMods::NONE;
     if def.frame.is_some() {
         for (slot, variants) in table.iter().enumerate().take(slot::AMMO) {
@@ -699,7 +761,14 @@ pub fn resolve(def: &WeaponDef, state: &WeaponState, table: &AttachmentTable) ->
             m.handling *= part.mods.handling;
             m.weight += part.mods.weight;
             m.quiet |= part.mods.quiet;
+            m.muzzle_flash = m.muzzle_flash.min(part.mods.muzzle_flash);
             m.scope = m.scope.max(part.mods.scope);
+            if slot == slot::UNDER {
+                m.bracing = part.mods.bracing;
+            }
+            if slot == slot::OPTIC {
+                m.zoom_steps = part.mods.zoom_steps;
+            }
             if part.mods.fov > 0.0 {
                 m.fov = part.mods.fov;
             }
@@ -707,14 +776,16 @@ pub fn resolve(def: &WeaponDef, state: &WeaponState, table: &AttachmentTable) ->
     }
     let ammo = ammo_for(def.caliber).get(state.equipped[slot::AMMO] as usize).copied().unwrap_or(STANDARD);
     let level = |kind| state.mod_level(kind) as f32;
+    let progression = state.progression.unwrap_or_default();
+    let upgraded = |track| progression.multiplier(track);
     Resolved {
-        damage: def.damage * m.damage * ammo.damage * (1.0 + 0.2 * level(ModKind::Heavy)),
+        damage: def.damage * m.damage * ammo.damage * (1.0 + 0.2 * level(ModKind::Heavy)) * upgraded(UpgradeTrack::Firepower),
         pellets: ammo.pellets.unwrap_or(def.pellets).max(1),
-        mag: ((def.mag as f32 * m.capacity).ceil() as u16).max(if def.mag == 0 { 0 } else { 1 }),
-        interval: def.interval / (1.0 + 0.15 * level(ModKind::Capacitor)),
-        reload: def.reload * m.reload,
+        mag: ((def.mag as f32 * m.capacity * upgraded(UpgradeTrack::Capacity)).ceil() as u16).max(if def.mag == 0 { 0 } else { 1 }),
+        interval: def.interval / (1.0 + 0.15 * level(ModKind::Capacitor)) * upgraded(UpgradeTrack::Cadence),
+        reload: def.reload * m.reload * upgraded(UpgradeTrack::Reload),
         recoil: def.recoil * m.recoil,
-        spread: def.spread * m.spread * m.hipfire * ammo.spread,
+        spread: def.spread * m.spread * m.hipfire * ammo.spread * upgraded(UpgradeTrack::Accuracy),
         ads_spread: def.ads_spread / m.hipfire.max(0.1),
         range: def.range * m.range * ammo.range,
         // Explosive weapons scale their blast; bullets gain a small one.
@@ -722,10 +793,12 @@ pub fn resolve(def: &WeaponDef, state: &WeaponState, table: &AttachmentTable) ->
         ads_fov: if m.fov > 0.0 { m.fov } else { def.ads_fov },
         length: muzzle_distance(def, &state.equipped),
         sight: sight_height(def, &state.equipped),
-        handling: m.handling,
+        handling: m.handling * upgraded(UpgradeTrack::Handling),
         weight: (def.weight + m.weight).max(0.1),
         quiet: m.quiet,
+        muzzle_flash: if m.quiet || def.mag == 0 || def.mode == FireMode::Beam { 0 } else { m.muzzle_flash },
         scope: m.scope,
+        zoom_steps: m.zoom_steps,
         pierce: ammo.pierce,
         burn: ammo.burn,
         tracer: ammo.tracer,
@@ -734,6 +807,7 @@ pub fn resolve(def: &WeaponDef, state: &WeaponState, table: &AttachmentTable) ->
         venom: 5.0 * level(ModKind::Venom),
         scavenge: 1.5 * level(ModKind::Scavenger),
         repair: 0.8 * level(ModKind::Repair),
+        bracing: m.bracing,
     }
 }
 
@@ -777,8 +851,12 @@ pub fn standard_attachments() -> AttachmentTable {
             part("ACOG 3X", "Magnified mid-range sight", 160, StatMods { fov: 34.0, spread: 0.82, handling: 0.9, scope: 1, weight: 0.45, ..B }, except(&[Pistol, Launcher])),
             part("SNIPER SCOPE 8X", "Long glass for long shots", 230, StatMods { fov: 13.0, spread: 0.6, handling: 0.78, scope: 2, weight: 0.8, ..B }, long),
             part("MARKSMAN 6X", "Mid-long glass, quicker to settle than the 8x", 190, StatMods { fov: 19.0, spread: 0.68, handling: 0.84, scope: 2, weight: 0.6, ..B }, only(&[Rifle, Sniper, Lmg])),
-            part("VARIABLE 12X", "Huge zoom for the longest lanes; slow and heavy", 280, StatMods { fov: 8.0, spread: 0.52, handling: 0.7, scope: 2, weight: 1.15, ..B }, long),
-            part("THERMAL 4X", "Enemies glow hot through smoke and shadow", 260, StatMods { fov: 28.0, spread: 0.84, handling: 0.84, scope: 3, weight: 0.95, ..B }, only(&[Rifle, Sniper, Lmg])),
+            part("VARIABLE 12X", "Switch between 6x, 8x and 12x while aiming", 280, StatMods {
+                fov: 8.0, spread: 0.52, handling: 0.7, scope: 2, weight: 1.15,
+                zoom_steps: &[ZoomStep { power: 12, fov: 8.0 }, ZoomStep { power: 6, fov: 19.0 }, ZoomStep { power: 8, fov: 13.0 }],
+                ..B
+            }, long),
+            part("COMPACT 4X", "Compact mid-range glass with a fine crosshair", 260, StatMods { fov: 28.0, spread: 0.84, handling: 0.84, scope: 2, weight: 0.95, ..B }, only(&[Rifle, Sniper, Lmg])),
             part("HYBRID 4X", "Magnified glass with a canted red dot for close work", 210, StatMods { fov: 30.0, spread: 0.84, hipfire: 0.9, handling: 0.88, scope: 1, weight: 0.65, ..B }, except(&[Pistol, Launcher])),
         ],
         vec![
@@ -786,7 +864,7 @@ pub fn standard_attachments() -> AttachmentTable {
             part("COMPENSATOR", "Tames vertical kick", 90, StatMods { recoil: 0.74, weight: 0.12, ..B }, except(&[Launcher])),
             part("SUPPRESSOR", "Off the radar, quieter, less range", 140, StatMods { range: 0.88, quiet: true, weight: 0.35, ..B }, except(&[Launcher])),
             part("MUZZLE BRAKE", "Less recoil, tighter groups", 110, StatMods { recoil: 0.84, spread: 0.92, weight: 0.18, ..B }, except(&[Launcher])),
-            part("FLASH HIDER", "Steadier follow-up shots", 70, StatMods { spread: 0.9, recoil: 0.94, weight: 0.08, ..B }, except(&[Launcher])),
+            part("FLASH HIDER", "75% smaller flash. Normal report and radar.", 70, StatMods { muzzle_flash: 25, weight: 0.08, ..B }, except(&[Launcher])),
             part("HEAVY SUPPRESSOR", "Silent with full range, but long and heavy", 200, StatMods { quiet: true, recoil: 0.88, handling: 0.88, weight: 0.7, ..B }, only(&[Rifle, Sniper, Lmg])),
             part("CHOKE", "Squeezes the pellet spread for reach", 80, StatMods { spread: 0.7, range: 1.22, weight: 0.1, ..B }, only(&[Shotgun])),
         ],
@@ -802,9 +880,9 @@ pub fn standard_attachments() -> AttachmentTable {
             part("NONE", "Nothing under the barrel", 0, B, GUNS),
             part("VERTICAL GRIP", "Strong recoil control", 80, StatMods { recoil: 0.76, handling: 0.96, weight: 0.15, ..B }, except(&[Pistol, Launcher])),
             part("ANGLED GRIP", "Faster aim, some control", 95, StatMods { recoil: 0.9, handling: 1.12, weight: 0.12, ..B }, except(&[Pistol, Launcher])),
-            part("BIPOD", "Steady from cover and prone", 120, StatMods { recoil: 0.82, spread: 0.82, handling: 0.9, weight: 0.45, ..B }, only(&[Rifle, Sniper, Lmg])),
+            part("BIPOD", "Hold aim still in cover or prone to brace", 120, StatMods { bracing: Bracing::Bipod, handling: 0.9, weight: 0.45, ..B }, only(&[Rifle, Sniper, Lmg])),
             part("TACTICAL LASER", "Tight hip fire", 100, StatMods { hipfire: 0.65, weight: 0.1, ..B }, except(&[Launcher])),
-            part("GRIP POD", "A grip that unfolds into short legs", 140, StatMods { recoil: 0.8, spread: 0.9, handling: 0.93, weight: 0.35, ..B }, only(&[Rifle, Sniper, Lmg])),
+            part("GRIP POD", "Light recoil control, braces while aiming from a crouch or cover", 140, StatMods { bracing: Bracing::GripPod, recoil: 0.95, handling: 0.93, weight: 0.35, ..B }, only(&[Rifle, Sniper, Lmg])),
             part("HAND STOP", "A light stop: a little control, quicker hands", 60, StatMods { recoil: 0.94, handling: 1.06, weight: 0.05, ..B }, except(&[Pistol, Launcher])),
         ],
         vec![
@@ -845,6 +923,27 @@ pub fn stretch(class: GunClass) -> f32 {
 /// Height of the surface sights and optics mount on: the receiver top, a carry handle, or the rail over a top magazine.
 fn deck_height(frame: &GunFrame) -> f32 {
     frame.height * 0.5 + if frame.carry { 0.06 } else if frame.mag == MagShape::Top { 0.045 } else { 0.0 }
+}
+
+fn barrel_bore(frame: &GunFrame, equipped: &[u8; SLOT_COUNT]) -> f32 {
+    frame.bore * if equipped[slot::BARREL] == 3 { 1.35 } else { 1.0 }
+}
+
+fn iron_height(frame: &GunFrame, equipped: &[u8; SLOT_COUNT]) -> f32 {
+    let bore = barrel_bore(frame, equipped);
+    let barrel_clearance: f32 = match frame.barrel_shape {
+        BarrelShape::Rotary => 2.25,
+        BarrelShape::Rails => 1.3,
+        BarrelShape::Shroud => 1.15,
+        _ => 1.0,
+    };
+    let muzzle_clearance = match equipped[slot::MUZZLE] {
+        2 => 1.1,
+        5 => 1.35,
+        _ => 1.0,
+    };
+    let clear = frame.height * 0.12 + bore * barrel_clearance.max(muzzle_clearance) + 0.022;
+    (deck_height(frame) + 0.055).max(clear)
 }
 
 /// Grip to muzzle, including any muzzle device.
@@ -902,12 +1001,12 @@ pub fn sight_line(def: &WeaponDef, equipped: &[u8; SLOT_COUNT]) -> SightLine {
     let deck = deck_height(&f);
     let r = f.receiver * stretch(def.class);
     match equipped[slot::OPTIC] as usize {
-        // The notch is cut down to `deck + 0.055` and the post comes up to the same line.
+        // Both iron sight tips sit on the same line.
         0 => {
             let front = BACK - r;
             let zf = front - barrel_length(&f, def.class, equipped) * 0.82;
-            let y = deck + 0.055;
-            SightLine { rear: Vec3::new(0.0, y, BACK - 0.04), aim: Vec3::new(0.0, y, zf), optic: false }
+            let y = iron_height(&f, equipped);
+            SightLine { rear: Vec3::new(0.0, y, BACK - r * 0.28), aim: Vec3::new(0.0, y, zf), optic: false }
         }
         i => {
             let (dy, dz, back) = OPTIC_MARK[i.min(OPTIC_MARK.len() - 1)];
@@ -928,7 +1027,7 @@ pub fn assemble(def: &WeaponDef, equipped: &[u8; SLOT_COUNT]) -> BlockModel {
     let bore_y = h * 0.12;
     let barrel = barrel_length(&f, def.class, equipped);
     let tip = front - barrel;
-    let bore = f.bore * if v(slot::BARREL) == 3 { 1.35 } else { 1.0 };
+    let bore = barrel_bore(&f, equipped);
     let deck = deck_height(&f);
     let bullpup = f.layout == GunLayout::Bullpup;
     let revolver = f.mag == MagShape::Cylinder;
@@ -1232,17 +1331,17 @@ pub fn assemble(def: &WeaponDef, equipped: &[u8; SLOT_COUNT]) -> BlockModel {
     m = match v(slot::OPTIC) {
         0 => {
             let zf = front - barrel * 0.82;
-            let post = deck + 0.055 - bore_y;
-            m = m
-                // A tight rear notch and a slim front post: a precise sight picture.
-                .cube(Paint::Dark, [0.014, deck + 0.03, BACK - 0.04], [0.012, 0.05, 0.02])
-                .cube(Paint::Dark, [-0.014, deck + 0.03, BACK - 0.04], [0.012, 0.05, 0.02])
-                .cube(Paint::Glow, [0.0, deck + 0.052, zf], [0.006, 0.006, 0.008]);
-            if f.carry {
-                m.plate(Paint::Dark, 0.0, [bore_y + bore * 0.4, zf + 0.02], [deck + 0.045, zf], 0.016, 0.02)
-            } else {
-                m.cube(Paint::Dark, [0.0, bore_y + post * 0.5, zf], [0.008, post, 0.016])
-            }
+            let tip_y = iron_height(&f, equipped);
+            let rear_z = BACK - r * 0.28;
+            let rear_height = tip_y - deck - 0.004;
+            let mark_height = 0.006;
+            let post_height = tip_y - mark_height - bore_y;
+            m
+                .cube(Paint::Dark, [0.0, deck + 0.006, rear_z], [0.034, 0.012, 0.018])
+                .cube(Paint::Dark, [0.012, tip_y - rear_height * 0.5, rear_z], [0.006, rear_height, 0.016])
+                .cube(Paint::Dark, [-0.012, tip_y - rear_height * 0.5, rear_z], [0.006, rear_height, 0.016])
+                .cube(Paint::Dark, [0.0, bore_y + post_height * 0.5, zf], [0.007, post_height, 0.014])
+                .cube(Paint::Glow, [0.0, tip_y - mark_height * 0.5, zf], [0.006, mark_height, 0.012])
         }
         1 => m
             .cube(Paint::Dark, [0.0, yb + 0.01, z0], [0.05, 0.02, 0.07])
@@ -1312,7 +1411,7 @@ pub fn assemble(def: &WeaponDef, equipped: &[u8; SLOT_COUNT]) -> BlockModel {
             .rotated([0.0, 0.0, 90.0])
             .cylinder(Paint::Blue, [0.0, yb + 0.066, z0 - 0.372], [0.1, 0.004, 0.1])
             .rotated([90.0, 0.0, 0.0]),
-        // Thermal: a boxy housing with a big germanium lens, a battery pod and a glowing rear screen.
+        // Compact 4x scope: a short housing and a protected adjustment dial.
         7 => m
             .cube(Paint::Dark, [0.0, yb + 0.01, z0], [0.04, 0.02, 0.1])
             .cube(Paint::Steel, [0.0, yb + 0.058, z0 - 0.01], [0.072, 0.078, 0.2])
@@ -1351,7 +1450,18 @@ pub fn assemble(def: &WeaponDef, equipped: &[u8; SLOT_COUNT]) -> BlockModel {
             .cylinder(Paint::Metal, [0.0, bore_y, tip - 0.02], [bore * 2.2, 0.015, bore * 2.2])
             .rotated([90.0, 0.0, 0.0]),
         3 => m.cube(Paint::Metal, [0.0, bore_y, tip - 0.035], [bore * 2.6, bore * 1.4, 0.07]).cube(Paint::Dark, [0.0, bore_y, tip - 0.035], [bore * 2.7, bore * 0.4, 0.02]),
-        4 => m.cone(Paint::Dark, [0.0, bore_y, tip - 0.05], [bore * 1.9, 0.1, bore * 1.9]).rotated([90.0, 0.0, 0.0]),
+        4 => {
+            // An open, slotted shroud. The grouped barrels share a wider collar.
+            let span = if single { 1.8 } else { 2.8 } * bore;
+            m = m.cube(Paint::Dark, [0.0, bore_y, tip - 0.014], [span, bore * 1.55, 0.036]);
+            for side in [-1.0, 1.0] {
+                let x = side * span * 0.41;
+                for y in [-0.37, 0.37] {
+                    m = m.cube(Paint::Steel, [x, bore_y + bore * y, tip - 0.054], [bore * 0.24, bore * 0.28, 0.086]);
+                }
+            }
+            m
+        }
         // A long, fat can with a vented collar.
         5 => m
             .cylinder(Paint::Dark, [0.0, bore_y, tip - 0.18], [bore * 2.6, 0.36, bore * 2.6])
@@ -1444,18 +1554,25 @@ pub fn assemble(def: &WeaponDef, equipped: &[u8; SLOT_COUNT]) -> BlockModel {
             m.cube(plate, [0.0, y, z], [w * 0.6 * fat, 0.018, 0.095]).rotated([30.0, 0.0, 0.0]).anim(Anim::Mag)
         }
         MagShape::Drum => {
-            let (yd, zd) = if slide { (gy - 0.1, 0.04) } else { (mag_top - 0.12, zm) };
-            m.cube(Paint::Metal, [0.0, yd + 0.09, zd], [w * 0.5, 0.06, 0.08])
+            let (feed, z) = if slide { (gy + 0.04, 0.04) } else { (mag_top + 0.01, zm) };
+            let diameter = 0.20 * size.sqrt().clamp(0.85, 1.25);
+            let depth = 0.09;
+            let y = feed - diameter * 0.5 - 0.025;
+            // The two faces point along the gun. The neck seats in the magazine well.
+            m = m.cube(Paint::Metal, [0.0, feed - 0.025, z], [w * 0.54, 0.064, depth * 0.82])
                 .anim(Anim::Mag)
-                .cylinder(Paint::Metal, [0.0, yd, zd], [0.2, 0.09, 0.2])
-                .rotated([0.0, 0.0, 90.0])
-                .anim(Anim::Mag)
-                .cylinder(plate, [0.0, yd, zd], [0.08, 0.095, 0.08])
-                .rotated([0.0, 0.0, 90.0])
-                .anim(Anim::Mag)
-                .cylinder(Paint::Dark, [0.0, yd, zd], [0.205, 0.02, 0.205])
-                .rotated([0.0, 0.0, 90.0])
-                .anim(Anim::Mag)
+                .cylinder(Paint::Iron, [0.0, y, z], [diameter, depth, diameter])
+                .rotated([90.0, 0.0, 0.0]).anim(Anim::Mag);
+            for side in [-1.0, 1.0] {
+                let face = z + side * depth * 0.49;
+                m = m.cylinder(Paint::Dark, [0.0, y, face], [diameter * 1.035, 0.012, diameter * 1.035])
+                    .rotated([90.0, 0.0, 0.0]).anim(Anim::Mag)
+                    .cylinder(Paint::Steel, [0.0, y, face + side * 0.008], [diameter * 0.78, 0.010, diameter * 0.78])
+                    .rotated([90.0, 0.0, 0.0]).anim(Anim::Mag)
+                    .cylinder(plate, [0.0, y, face + side * 0.017], [diameter * 0.24, 0.012, diameter * 0.24])
+                    .rotated([90.0, 0.0, 0.0]).anim(Anim::Mag);
+            }
+            m
         }
         MagShape::Tube => {
             let len = (barrel * 0.85 * size).min(barrel);
@@ -1667,6 +1784,26 @@ fn fine_detail(mut m: BlockModel, f: &GunFrame, class: GunClass, (w, h, r, mid, 
     m
 }
 
+/// Fits the small visual pieces that indicate a weapon's Horde enhancement tier.
+pub fn assemble_enhanced(def: &WeaponDef, equipped: &[u8; SLOT_COUNT], appearance: u8) -> BlockModel {
+    let model = assemble(def, equipped);
+    let Some(frame) = def.frame.filter(|_| appearance > 0) else { return model };
+    let grade = appearance.min(5);
+    let color = [Paint::Glow, Paint::Green, Paint::Blue, Paint::Violet, Paint::White][(grade - 1) as usize];
+    let length = frame.receiver * stretch(def.class);
+    let mut model = model;
+    for side in [-1.0, 1.0] {
+        let x = side * frame.width * 0.51;
+        let center = BACK - length * 0.49;
+        model = model.cube(Paint::Iron, [x, frame.height * 0.12, center], [0.018, frame.height * 0.37, length * 0.46]);
+        for cell in 0..grade {
+            let z = center + (2.0 - cell as f32) * length * 0.078;
+            model = model.cube(color, [x + side * 0.010, frame.height * 0.12, z], [0.009, frame.height * 0.16, length * 0.052]);
+        }
+    }
+    model
+}
+
 /// A cheek riser on the comb and a short rear monopod under the butt.
 fn marksman_stock(m: BlockModel, furniture: Paint, w: f32, comb_y: f32, comb_z: f32, foot_y: f32, foot_z: f32) -> BlockModel {
     m.cube(furniture, [0.0, comb_y, comb_z], [w * 0.62, 0.03, 0.15])
@@ -1678,6 +1815,49 @@ fn marksman_stock(m: BlockModel, furniture: Paint, w: f32, comb_y: f32, comb_z: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iron_posts_and_rear_notches_line_up_across_the_catalog() {
+        for weapon in crate::kit::standard_guns().iter().filter(|weapon| weapon.frame.is_some()) {
+            let frame = weapon.frame.unwrap();
+            for equipped in [[0; SLOT_COUNT], {
+                let mut heavy = [0; SLOT_COUNT];
+                heavy[slot::BARREL] = 3;
+                heavy[slot::MUZZLE] = 5;
+                heavy
+            }] {
+                let model = assemble(weapon, &equipped);
+                let height = sight_height(weapon, &equipped);
+                let front = BACK - frame.receiver * stretch(weapon.class) - barrel_length(&frame, weapon.class, &equipped) * 0.82;
+                let tip = model.parts.iter().find(|part| part.paint == Paint::Glow && (part.pos.z - front).abs() < 0.0001 && part.pos.x == 0.0).unwrap();
+                assert!((tip.pos.y + tip.size.y * 0.5 - height).abs() < 0.0001, "{}", weapon.name);
+                for side in [-1.0, 1.0] {
+                    let rear = model.parts.iter().find(|part| part.paint == Paint::Dark
+                        && (part.pos.x - side * 0.012).abs() < 0.0001
+                        && (part.pos.z - (BACK - frame.receiver * stretch(weapon.class) * 0.28)).abs() < 0.0001
+                        && part.pos.y > deck_height(&frame)).unwrap();
+                    assert!((rear.pos.y + rear.size.y * 0.5 - height).abs() < 0.0001, "{}", weapon.name);
+                    assert!(rear.pos.x.abs() - rear.size.x * 0.5 > tip.size.x * 0.5, "{}", weapon.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn drum_magazine_faces_point_along_the_weapon_on_factory_and_fitted_drums() {
+        use crate::{kit::{gun, standard_guns}, model::Shape};
+        let guns = standard_guns();
+        for (weapon, magazine) in [(gun::DRUM_SMG, 0), (gun::CARBINE, 2), (gun::PISTOL, 2)] {
+            let mut equipped = guns[weapon].defaults;
+            equipped[slot::MAGAZINE] = magazine;
+            let model = assemble(&guns[weapon], &equipped);
+            let wheels: Vec<_> = model.parts.iter().filter(|part| part.shape == Shape::Cylinder && part.anim == Anim::Mag).collect();
+            assert_eq!(wheels.len(), 7, "{}", guns[weapon].name);
+            for wheel in wheels {
+                assert!((wheel.rot * glam::Vec3::Y).dot(glam::Vec3::Z).abs() > 0.999);
+            }
+        }
+    }
 
     fn rifle() -> WeaponDef {
         WeaponDef {

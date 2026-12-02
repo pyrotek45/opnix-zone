@@ -3,6 +3,7 @@
 //! the handful of boxes near them.
 
 use glam::{Vec2, Vec3, Vec3Swizzles};
+use crate::material::Material;
 
 /// How high a walker can step up without jumping (stairs, kerbs, low rubble).
 pub const STEP: f32 = 0.45;
@@ -37,6 +38,19 @@ impl Aabb {
 
     pub fn bottom(&self) -> f32 {
         self.center.y - self.half.y
+    }
+
+    /// Outward normal of the face at a ray's contact point.
+    pub fn face_normal(&self, contact: Vec3) -> Vec3 {
+        let relative = (contact - self.center) / self.half.max(Vec3::splat(1e-3));
+        let magnitude = relative.abs();
+        if magnitude.x >= magnitude.y && magnitude.x >= magnitude.z {
+            Vec3::X * relative.x.signum()
+        } else if magnitude.y >= magnitude.z {
+            Vec3::Y * relative.y.signum()
+        } else {
+            Vec3::Z * relative.z.signum()
+        }
     }
 
     /// Does the footprint (XZ) come within `radius` of a point?
@@ -98,6 +112,7 @@ pub struct StaticWorld {
     /// Under a ramp: not stood on (see [`Ramp`]).
     covered: Vec<bool>,
     ramps: Vec<Ramp>,
+    materials: Vec<Material>,
     cell: f32,
     half: f32,
     side: usize,
@@ -108,7 +123,7 @@ impl StaticWorld {
     pub fn new(half_extent: f32) -> Self {
         let cell = 4.0;
         let side = (2.0 * half_extent / cell).ceil() as usize + 1;
-        Self { boxes: Vec::new(), covered: Vec::new(), ramps: Vec::new(), cell, half: half_extent, side, cells: vec![Vec::new(); side * side] }
+        Self { boxes: Vec::new(), covered: Vec::new(), ramps: Vec::new(), materials: Vec::new(), cell, half: half_extent, side, cells: vec![Vec::new(); side * side] }
     }
 
     fn coord(&self, v: f32) -> usize {
@@ -128,6 +143,10 @@ impl StaticWorld {
     }
 
     pub fn add(&mut self, aabb: Aabb) {
+        self.add_surface(aabb, Material::default());
+    }
+
+    pub fn add_surface(&mut self, aabb: Aabb, material: Material) {
         let index = self.boxes.len() as u32;
         let (min, max) = (aabb.min(), aabb.max());
         for z in self.coord(min.z)..=self.coord(max.z) {
@@ -136,6 +155,7 @@ impl StaticWorld {
             }
         }
         self.boxes.push(aabb);
+        self.materials.push(material);
         self.covered.push(false);
     }
 
@@ -222,8 +242,16 @@ impl StaticWorld {
         self.boxes.get(index)
     }
 
+    pub fn material(&self, index: usize) -> Option<Material> {
+        self.materials.get(index).copied()
+    }
+
     /// First box along a ray: (distance, box index).
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max: f32) -> Option<(f32, usize)> {
+        self.raycast_except(origin, dir, max, None)
+    }
+
+    pub fn raycast_except(&self, origin: Vec3, dir: Vec3, max: f32, excluded: Option<usize>) -> Option<(f32, usize)> {
         let mut best: Option<(f32, usize)> = None;
         let step = self.cell * 0.5;
         let steps = (max / step).ceil() as usize;
@@ -243,6 +271,9 @@ impl StaticWorld {
             for z in cz.saturating_sub(1)..=(cz + 1).min(self.side - 1) {
                 for x in cx.saturating_sub(1)..=(cx + 1).min(self.side - 1) {
                     for &index in &self.cells[z * self.side + x] {
+                        if Some(index as usize) == excluded {
+                            continue;
+                        }
                         if let Some((enter, _)) = self.boxes[index as usize].ray(origin, dir, max)
                             && best.is_none_or(|(d, _)| enter < d) {
                                 best = Some((enter, index as usize));

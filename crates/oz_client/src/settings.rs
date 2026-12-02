@@ -1,6 +1,7 @@
 //! Persistent player options, stored as `key=value` lines in the user's config folder.
 
 use bevy::prelude::*;
+use oz_sim::player::ReloadMode;
 use std::{fs, path::PathBuf};
 
 #[derive(Resource, Clone, Debug, PartialEq)]
@@ -17,15 +18,37 @@ pub struct Settings {
     pub pixel_size: u32,
     pub dither: bool,
     pub shadows: bool,
+    pub camera_shake: f32,
+    pub head_bob: f32,
+    pub dark_flashbangs: bool,
     pub fullscreen: bool,
     pub vsync: bool,
     pub volume: f32,
+    pub effects_volume: f32,
+    pub ambience_volume: f32,
+    pub announcer_volume: f32,
+    pub quiet_mix: bool,
+    pub sound_captions: bool,
     /// Combat effects: full (hit-stop, big shakes, every particle) or reduced (calmer, cheaper).
     pub full_effects: bool,
     /// Controller aim assist (slowdown over targets and a gentle pull while moving).
     pub aim_assist: bool,
     /// Right-stick response: dynamic (fine near the centre, quick at the edge) or standard.
     pub dynamic_curve: bool,
+    pub move_deadzone: f32,
+    pub look_deadzone: f32,
+    pub toggle_aim: bool,
+    pub reload_mode: ReloadMode,
+    pub auto_swap: bool,
+    pub vibration: f32,
+    pub ui_scale: f32,
+    pub hud_inset: u8,
+    pub blue_gold_markers: bool,
+    pub minimap_size: u8,
+    pub minimap_zoom: u8,
+    pub minimap_heading: bool,
+    pub reduced_debris: bool,
+    pub crosshair: u8,
     pub callsign: String,
     pub last_address: String,
     pub bindings: crate::bindings::Bindings,
@@ -50,12 +73,34 @@ impl Default for Settings {
             pixel_size: 3,
             dither: true,
             shadows: true,
+            camera_shake: 1.0,
+            head_bob: 1.0,
+            dark_flashbangs: false,
             fullscreen: false,
             vsync: true,
             volume: 0.8,
+            effects_volume: 1.0,
+            ambience_volume: 1.0,
+            announcer_volume: 1.0,
+            quiet_mix: false,
+            sound_captions: false,
             full_effects: true,
             aim_assist: true,
             dynamic_curve: true,
+            move_deadzone: 0.06,
+            look_deadzone: 0.10,
+            toggle_aim: false,
+            reload_mode: ReloadMode::OnEmpty,
+            auto_swap: false,
+            vibration: 0.6,
+            ui_scale: 1.0,
+            hud_inset: 0,
+            blue_gold_markers: false,
+            minimap_size: 1,
+            minimap_zoom: 0,
+            minimap_heading: false,
+            reduced_debris: false,
+            crosshair: 0,
             callsign: "OPERATOR".into(),
             last_address: "127.0.0.1".into(),
             bindings: Default::default(),
@@ -102,12 +147,38 @@ impl Settings {
                 "pixel_size" => s.pixel_size = number.unwrap_or(3.0).clamp(1.0, 6.0) as u32,
                 "dither" => s.dither = flag,
                 "shadows" => s.shadows = flag,
+                "camera_shake" => s.camera_shake = number.unwrap_or(1.0).clamp(0.0, 1.0),
+                "head_bob" => s.head_bob = number.unwrap_or(1.0).clamp(0.0, 1.0),
+                "dark_flashbangs" => s.dark_flashbangs = flag,
                 "fullscreen" => s.fullscreen = flag,
                 "vsync" => s.vsync = flag,
                 "volume" => s.volume = number.unwrap_or(0.8).clamp(0.0, 1.0),
+                "effects_volume" => s.effects_volume = number.unwrap_or(1.0).clamp(0.0, 1.0),
+                "ambience_volume" => s.ambience_volume = number.unwrap_or(1.0).clamp(0.0, 1.0),
+                "announcer_volume" => s.announcer_volume = number.unwrap_or(1.0).clamp(0.0, 1.0),
+                "quiet_mix" => s.quiet_mix = flag,
+                "sound_captions" => s.sound_captions = flag,
                 "effects" => s.full_effects = value != "reduced",
                 "aim_assist" => s.aim_assist = value != "off",
                 "stick_curve" => s.dynamic_curve = value != "standard",
+                "move_deadzone" => s.move_deadzone = number.unwrap_or(0.06).clamp(0.04, 0.45),
+                "look_deadzone" => s.look_deadzone = number.unwrap_or(0.10).clamp(0.04, 0.45),
+                "toggle_aim" => s.toggle_aim = flag,
+                "reload_mode" => {
+                    if let Some(&(mode, _, _)) = Self::RELOAD_MODES.iter().find(|(_, key, _)| *key == value) {
+                        s.reload_mode = mode;
+                    }
+                }
+                "auto_swap" => s.auto_swap = flag,
+                "vibration" => s.vibration = number.unwrap_or(0.6).clamp(0.0, 1.0),
+                "ui_scale" => s.ui_scale = number.unwrap_or(1.0).clamp(0.9, 1.25),
+                "hud_inset" => s.hud_inset = value.parse::<u8>().unwrap_or(0).min(8),
+                "blue_gold_markers" => s.blue_gold_markers = flag,
+                "minimap_size" => s.minimap_size = value.parse::<u8>().unwrap_or(1).min(2),
+                "minimap_zoom" => s.minimap_zoom = value.parse::<u8>().unwrap_or(0).min(2),
+                "minimap_heading" => s.minimap_heading = flag,
+                "reduced_debris" => s.reduced_debris = flag,
+                "crosshair" => s.crosshair = value.parse::<u8>().unwrap_or(0).min(3),
                 "callsign" => s.callsign = sanitize(value, 16),
                 "last_address" => s.last_address = sanitize(value, 64),
                 "token" => s.token = value.parse().unwrap_or(0),
@@ -117,6 +188,7 @@ impl Settings {
                 _ => s.bindings.load_line(key, value),
             }
         }
+        s.bindings.keep_scope_binding_unique();
         s.ensure_token();
         s
     }
@@ -154,15 +226,44 @@ impl Settings {
             self.last_address
         );
         let text = text + &format!("effects={}\n", if self.full_effects { "full" } else { "reduced" });
+        let text = text + &format!(
+            "effects_volume={}\nambience_volume={}\nannouncer_volume={}\nquiet_mix={}\nsound_captions={}\n",
+            self.effects_volume, self.ambience_volume, self.announcer_volume, self.quiet_mix, self.sound_captions,
+        );
+        let text = text + &format!("camera_shake={}\nhead_bob={}\ndark_flashbangs={}\n", self.camera_shake, self.head_bob, self.dark_flashbangs);
         let text = text + &format!("aim_assist={}\nstick_curve={}\n", if self.aim_assist { "on" } else { "off" }, if self.dynamic_curve { "dynamic" } else { "standard" });
         let text = text + &format!("lobby_mode={}\nlobby_map={}\n", self.lobby_mode, self.lobby_map);
+        let text = text + &format!("minimap_size={}\nminimap_zoom={}\nminimap_heading={}\nhud_inset={}\nblue_gold_markers={}\n",
+            self.minimap_size, self.minimap_zoom, self.minimap_heading, self.hud_inset, self.blue_gold_markers);
+        let text = text + &format!(
+            "move_deadzone={}\nlook_deadzone={}\ntoggle_aim={}\nvibration={}\nui_scale={}\nreduced_debris={}\ncrosshair={}\n",
+            self.move_deadzone, self.look_deadzone, self.toggle_aim, self.vibration, self.ui_scale, self.reduced_debris, self.crosshair,
+        );
         let text = text + &format!("token={}\n", self.token) + &self.bindings.save_lines();
+        let text = text + &format!("reload_mode={}\nauto_swap={}\n", Self::RELOAD_MODES[self.reload_mode as usize].1, self.auto_swap);
         let text = text + &self.classes.iter().map(|c| format!("class={c}\n")).collect::<String>();
         if let Some(dir) = path.parent() {
             let _ = fs::create_dir_all(dir);
         }
         let _ = fs::write(path, text);
     }
+}
+
+impl Settings {
+    pub const RELOAD_MODES: [(ReloadMode, &'static str, &'static str); 3] = [
+        (ReloadMode::OnEmpty, "on-empty", "ON EMPTY"),
+        (ReloadMode::OnTrigger, "on-trigger", "ON TRIGGER"),
+        (ReloadMode::Manual, "manual", "MANUAL"),
+    ];
+
+    pub const CROSSHAIRS: [(&'static str, Color); 4] = [
+        ("WHITE", Color::srgb(0.95, 0.98, 0.96)),
+        ("CYAN", Color::srgb(0.25, 1.0, 0.95)),
+        ("YELLOW", Color::srgb(1.0, 0.9, 0.2)),
+        ("MAGENTA", Color::srgb(1.0, 0.4, 0.9)),
+    ];
+
+
 }
 
 pub fn sanitize(text: &str, max: usize) -> String {

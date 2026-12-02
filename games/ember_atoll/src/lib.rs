@@ -42,6 +42,8 @@ pub fn frontier_rules(seed: u64) -> Rules {
         domination: false,
         bomb: false,
         horde: false,
+        team_revives: false,
+        lobby_all_modes: false,
     }
 }
 
@@ -69,6 +71,8 @@ pub fn horde_rules(seed: u64) -> Rules {
         domination: false,
         bomb: false,
         horde: false,
+        team_revives: false,
+        lobby_all_modes: false,
     }
 }
 

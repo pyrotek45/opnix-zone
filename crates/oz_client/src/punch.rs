@@ -378,7 +378,7 @@ fn react(
     mut commands: Commands,
     art: Res<Art>,
     mats: Option<Res<Mats>>,
-    (settings, map): (Res<Settings>, Res<Map>),
+    (settings, map, role): (Res<Settings>, Res<Map>, Res<NetRole>),
     (mut punch, mut popups): (ResMut<Punch>, ResMut<Popups>),
     mut view: ResMut<ViewState>,
     mut sounds: EventWriter<PlaySfx>,
@@ -408,7 +408,7 @@ fn react(
     let mut last_hurt: Option<u8> = None;
     for event in events.read() {
         match event {
-            FxEvent::Shot { by, from, to, beam, quiet, .. } => {
+            FxEvent::Shot { by, from, to, beam, muzzle_flash, local: predicted, .. } => {
                 let dir = (*to - *from).normalize_or(Vec3::NEG_Z);
                 if *by == me {
                     punch.last_shot = Some((*from, *to, now));
@@ -426,9 +426,11 @@ fn react(
                 } else {
                     rigs.iter().find(|(_, p)| p.id == *by).and_then(|(rig, _)| joints.get(rig.gun).ok()).map(|g| g.translation() + g.forward().as_vec3() * 0.55)
                 };
-                if let Some(muzzle) = muzzle.filter(|_| !*quiet) {
-                    let mine = *by == me;
-                    let size = if mine && view.third < 0.4 { 0.05 } else if mine { 0.1 } else { 0.16 };
+                let mine = *by == me;
+                let echo = mine && *role == NetRole::Client && !*predicted;
+                if let Some(muzzle) = muzzle.filter(|_| *muzzle_flash > 0 && !echo) {
+                    let intensity = f32::from(*muzzle_flash) * 0.01;
+                    let size = if mine && view.third < 0.4 { 0.05 } else if mine { 0.1 } else { 0.16 } * intensity;
                     for k in 0..2 {
                         let roll = kit.rng.range(0.0, TAU) + k as f32 * FRAC_PI_2;
                         let arm = Quat::from_rotation_arc(Vec3::Z, dir) * Quat::from_rotation_z(roll);
@@ -443,7 +445,7 @@ fn react(
                     }
                     kit.flash(muzzle + dir * size, size * 1.3, 0.05);
                     if !mine && full && camera.translation.distance(muzzle) < 35.0 {
-                        kit.light(muzzle, Color::srgb(1.0, 0.75, 0.4), 120_000.0, 7.0, 0.05, flare_count);
+                        kit.light(muzzle, Color::srgb(1.0, 0.75, 0.4), 120_000.0 * intensity.powi(2), 7.0 * intensity.sqrt(), 0.05, flare_count);
                         flare_count += 1;
                     }
                     if !mine && let Some((rig, _)) = rigs.iter().find(|(_, p)| p.id == *by)
@@ -469,11 +471,8 @@ fn react(
                     }
                 }
             }
-            FxEvent::Hurt { player } => {
+            FxEvent::Hurt { player, .. } => {
                 last_hurt = Some(*player);
-                if *player == me && full {
-                    punch.aberration = punch.aberration.max(0.35);
-                }
             }
             FxEvent::HitMarker { player, kill, head } if *player == me => {
                 // Which robot, and where on it.
@@ -922,7 +921,7 @@ fn flinch(time: Res<Time>, mut flinches: ResMut<Flinches>, rigs: Query<(&Rig, &P
 }
 
 /// Edge glow and colour fringing on the world camera's post-process.
-fn screen_pulse(time: Res<Time>, settings: Res<Settings>, mut punch: ResMut<Punch>, mut cameras: Query<&mut Retro, With<WorldCamera>>, mut view: ResMut<ViewState>) {
+fn screen_pulse(time: Res<Time>, settings: Res<Settings>, cam: Res<crate::killcam::KillCam>, mut punch: ResMut<Punch>, mut cameras: Query<&mut Retro, With<WorldCamera>>, mut view: ResMut<ViewState>) {
     let dt = time.delta_secs().min(0.05);
     punch.edge_a = (punch.edge_a - dt * 1.6 * punch.edge_a.max(0.15)).max(0.0);
     punch.aberration = (punch.aberration - dt * 2.4 * punch.aberration.max(0.2)).max(0.0);
@@ -932,17 +931,23 @@ fn screen_pulse(time: Res<Time>, settings: Res<Settings>, mut punch: ResMut<Punc
         view.shake = view.shake.min(0.9);
     }
     for mut retro in &mut cameras {
-        retro.aberration = punch.aberration;
+        retro.aberration = if cam.playing() { 0.0 } else { punch.aberration };
         retro.edge_r = punch.edge.x;
         retro.edge_g = punch.edge.y;
         retro.edge_b = punch.edge.z;
-        retro.edge_a = punch.edge_a;
+        retro.edge_a = if cam.playing() { 0.0 } else { punch.edge_a };
     }
 }
 
 /// The kill hit-stop: the world camera stops drawing for a few frames, so the
 /// last frame holds on screen while the game (and the HUD) runs on.
-fn hit_stop(time: Res<Time>, mut punch: ResMut<Punch>, mut cameras: Query<&mut Camera, With<WorldCamera>>) {
+fn hit_stop(time: Res<Time>, cam: Res<crate::killcam::KillCam>, mut punch: ResMut<Punch>, mut cameras: Query<&mut Camera, With<WorldCamera>>) {
+    if cam.playing() {
+        punch.stop = 0.0;
+        punch.stop_frames = 0;
+        punch.frozen = false;
+        return;
+    }
     let dt = time.delta_secs();
     punch.stop_cool = (punch.stop_cool - dt).max(0.0);
     // Hold for the planned time, but at least two frames and never more than eight.
@@ -1236,7 +1241,8 @@ fn demo(
     mut bodies: Query<(&mut Player, &Transform, &mut Health), Without<LocalPlayer>>,
     cameras: Query<&Transform, With<WorldCamera>>,
     bits: Query<(), With<Bit>>,
-    mut clock: Local<(f32, f32, u32, f32, u32)>,
+    mut clock: Local<(f32, f32, f32, u32)>,
+    mut frame_times: Local<Vec<f32>>,
     mut enabled: Local<Option<bool>>,
     mut watch: Local<(f32, Option<(Vec3, f32)>)>,
 ) {
@@ -1245,17 +1251,25 @@ fn demo(
         return;
     }
     let dt = time.delta_secs();
-    let (blast, hit, frames, fps_t, step) = &mut *clock;
+    let (blast, hit, fps_t, step) = &mut *clock;
     *blast += dt;
     *hit += dt;
-    *frames += 1;
-    *fps_t += dt;
+    if dt > 0.0 {
+        frame_times.push(dt * 1000.0);
+        *fps_t += dt;
+    }
     if *fps_t >= 5.0 {
         let yaw = local.single().map_or(-1.0, |(_, input)| input.yaw);
         let eye = cameras.single().map_or(Vec3::ZERO, |c| c.translation);
         let enemies = bodies.iter().filter(|(_, _, h)| h.alive()).map(|(_, t, _)| t.translation.distance(eye) as i32).collect::<Vec<_>>();
-        info!("juice demo: {:.0} fps, {} punch particles, yaw {yaw:.2}, others alive at {enemies:?} m", *frames as f32 / *fps_t, bits.iter().len());
-        *frames = 0;
+        frame_times.sort_unstable_by(f32::total_cmp);
+        let frames = frame_times.len();
+        let percentile = |percent: usize| frame_times[(frames * percent).div_ceil(100) - 1];
+        info!(
+            "juice demo: {:.0} fps, frame time p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, {} punch particles, yaw {yaw:.2}, others alive at {enemies:?} m",
+            frames as f32 / *fps_t, percentile(50), percentile(95), percentile(99), bits.iter().len()
+        );
+        frame_times.clear();
         *fps_t = 0.0;
     }
     let (Ok((me, mut input)), Ok(camera)) = (local.single_mut(), cameras.single()) else { return };
@@ -1296,7 +1310,7 @@ fn demo(
             *step += 1;
             let head = *step % 5 == 0;
             let at = transform.translation + Vec3::Y * if head { 1.75 } else { 1.1 };
-            fx.write(FxEvent::Shot { by: me.id, sound: 3, from: eye, to: at, beam: false, tracer: Paint::Glow, quiet: false, local: true });
+            fx.write(FxEvent::Shot { by: me.id, sound: 3, from: eye, to: at, beam: false, tracer: Paint::Glow, quiet: false, muzzle_flash: 100, local: true });
             victim.last_hit = if head { oz_sim::player::part::HEAD } else { oz_sim::player::part::TORSO };
             let amount = if head { 22.0 } else { 7.0 };
             if oz_sim::player::damage_player(&mut health, &mut victim, amount, Some((&me.name, me.team, me.id)), &mut state, &mut fx) {
@@ -1364,7 +1378,7 @@ fn clinks(projectiles: Query<(Entity, &Transform, &Projectile)>, time: Res<Time>
     }
     let mut seen = HashMap::default();
     for (entity, transform, shot) in &projectiles {
-        if !matches!(shot.look, ShotLook::Grenade | ShotLook::Canister) {
+        if !shot.look.is_grenade() {
             continue;
         }
         let at = transform.translation;

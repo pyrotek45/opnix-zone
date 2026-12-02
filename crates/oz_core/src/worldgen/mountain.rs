@@ -143,6 +143,11 @@ impl World {
         let rise = (hi - lo) / n as f32;
         let front = b - 1.6;
         let foot = front - n as f32 * STEP_RUN;
+        for side in [-1.0, 1.0] {
+            let at = Vec3::new(s + side * 1.73, lo, foot - 0.65);
+            self.solid(Aabb::new(at + Vec3::Y * 0.58, Vec3::new(0.08, 0.62, 0.08)), Paint::Iron);
+            self.decor(Aabb::new(at + Vec3::Y * 1.09, Vec3::new(0.081, 0.11, 0.081)), Paint::Spark);
+        }
         for k in 0..n {
             let z1 = front - (n - 1 - k) as f32 * STEP_RUN;
             let top = lo + (k + 1) as f32 * rise;
@@ -636,6 +641,9 @@ impl World {
         for (dx, dz, open) in [(-10.5, 4.0, 2), (10.5, 0.0, 1)] {
             self.sandbags(pad + Vec2::new(dx, dz), Vec2::new(1.4, 2.0), open);
         }
+        // Ground crew stores just beyond the landing pad.
+        self.freight_pallet(pad.x - 5.5, pad.y + 11.0, Paint::Steel);
+        self.freight_pallet(pad.x + 2.0, pad.y + 12.5, Paint::Wood);
         // A lookout tower on each flank for the long shots.
         self.building_plan(rng, Vec2::new(82.0, z + 12.0), Vec2::new(3.3, 3.0), 4, &Plan { walls: Some(Paint::Wood), roof: Roof::Flat, furnish: Furnish::Plain, ..Plan::default() });
         self.building_plan(rng, Vec2::new(-82.0, z + 12.0), Vec2::new(3.3, 3.0), 4, &Plan { walls: Some(Paint::Wood), roof: Roof::Flat, furnish: Furnish::Plain, ..Plan::default() });

@@ -34,6 +34,7 @@ pub mod bushes;
 pub mod career;
 pub mod chat;
 pub mod clipboard;
+mod comms;
 pub mod cover;
 pub mod debuglog;
 pub mod devshots;
@@ -42,6 +43,7 @@ pub mod fx;
 pub mod gunsmith;
 pub mod hud;
 pub mod input;
+pub mod use_action;
 pub mod juice;
 pub mod killcam;
 pub mod launch;
@@ -50,7 +52,6 @@ pub mod lobby;
 pub mod menu;
 pub mod naming;
 pub mod objectives;
-pub mod optics;
 pub mod predict;
 pub mod qol;
 pub mod props;
@@ -62,11 +63,13 @@ pub mod settings;
 pub mod showroom;
 pub mod spectate;
 pub mod stations;
+pub mod theater;
 pub mod tactical;
 pub mod tags;
 pub mod typeface;
 pub mod ui;
 pub mod view;
+mod weapon_upgrades;
 pub mod wreck;
 pub mod zombies_hud;
 
@@ -101,8 +104,8 @@ impl Plugin for ClientPlugin {
                 })
                 .set(ImagePlugin::default_nearest())
                 .set(bevy::log::LogPlugin { custom_layer: debuglog::log_layer, ..default() }),
-        )
-        .insert_resource(settings)
+        );
+        app.insert_resource(settings)
         .insert_resource(GameTitle(self.title.clone()))
         .configure_sets(Update, ClientSet::Input.before(oz_sim::SimSet::Receive))
         .configure_sets(Update, ClientSet::Present.after(oz_sim::SimSet::Send))
@@ -131,11 +134,11 @@ impl Plugin for ClientPlugin {
             spectate::SpectatePlugin,
             predict::PredictPlugin,
             chat::ChatPlugin,
+            comms::CommsPlugin,
             tags::TagsPlugin,
             juice::JuicePlugin,
             wreck::WreckPlugin,
             ambient::AmbientPlugin,
-            optics::OpticsPlugin,
             props::PropsPlugin,
             tactical::TacticalPlugin,
         ));

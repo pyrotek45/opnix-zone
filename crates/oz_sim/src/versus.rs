@@ -123,6 +123,9 @@ pub const COOP_SQUAD: u8 = 4;
 
 /// Which of the [`MAPS`] these rules play.
 pub fn map_choice(rules: &Rules) -> u8 {
+    if rules.horde {
+        return MAPS + Layout::HORDE.iter().position(|layout| *layout == rules.recipe.layout).unwrap_or(0) as u8;
+    }
     let themes = Theme::ALL.len() as u8;
     match rules.recipe.layout {
         Layout::Town => rules.map.min(themes),
@@ -131,6 +134,9 @@ pub fn map_choice(rules: &Rules) -> u8 {
 }
 
 pub fn map_title(choice: u8) -> &'static str {
+    if choice >= MAPS {
+        return Layout::HORDE.get((choice - MAPS) as usize).unwrap_or(&Layout::CinderWorks).title();
+    }
     let themes = Theme::ALL.len() as u8;
     match choice {
         0 => "RANDOM TOWN",
@@ -142,6 +148,10 @@ pub fn map_title(choice: u8) -> &'static str {
 /// The world for a map choice. Towns roll their streets from `seed`; fixed maps only take
 /// their weather from it.
 pub fn map_recipe(choice: u8, seed: u64, biome: Biome) -> WorldRecipe {
+    if choice >= MAPS {
+        let layout = Layout::HORDE.get((choice - MAPS) as usize).copied().unwrap_or(Layout::CinderWorks);
+        return WorldRecipe::horde(layout);
+    }
     let themes = Theme::ALL.len() as u8;
     // Kept well below the top so the themed search can never run off the end.
     let seed = seed & 0xFFFF_FFFF_FFFF;
@@ -274,8 +284,11 @@ pub fn rules_for_mode(modes: &Modes, mode: u8, current: &Rules, humans: [usize; 
     let def = modes.0.get(mode as usize).filter(|m| m.playable)?;
     let mut rules = (def.rules)(current.recipe.seed);
     rules.mode = mode;
-    rules.recipe = current.recipe;
-    rules.map = current.map;
+    if current.pvp && rules.pvp {
+        rules.recipe = current.recipe;
+        rules.map = current.map;
+    }
+    rules.lobby_all_modes = current.lobby_all_modes;
     rules.difficulty = current.difficulty;
     rules.time_limit = current.time_limit;
     rules.no_bots = current.no_bots;
@@ -287,6 +300,35 @@ pub fn rules_for_mode(modes: &Modes, mode: u8, current: &Rules, humans: [usize; 
 fn humans_needed(rules: &Rules, humans: [usize; 2]) -> u8 {
     let needed = if rules.hunt { humans[0] + humans[1] } else { humans[0].max(humans[1]) };
     needed.min(MAX_TEAM as usize) as u8
+}
+
+/// Match choices that a host can revisit when switching lobby modes.
+#[derive(Resource, Default)]
+pub struct LobbyModeSettings(bevy::platform::collections::HashMap<u8, ModeSettings>);
+
+struct ModeSettings {
+    team_size: u8,
+    score_limit: u32,
+    respawn_seconds: f32,
+    team_revives: bool,
+}
+
+impl LobbyModeSettings {
+    fn remember(&mut self, rules: &Rules) {
+        self.0.insert(rules.mode, ModeSettings {
+            team_size: rules.team_size, score_limit: rules.score_limit,
+            respawn_seconds: rules.respawn_seconds, team_revives: rules.team_revives,
+        });
+    }
+
+    fn restore(&self, rules: &mut Rules, humans: [usize; 2]) {
+        if let Some(saved) = self.0.get(&rules.mode) {
+            rules.team_size = saved.team_size.max(humans_needed(rules, humans));
+            rules.score_limit = saved.score_limit;
+            rules.respawn_seconds = saved.respawn_seconds;
+            rules.team_revives = saved.team_revives && crate::revival::supported(rules);
+        }
+    }
 }
 
 /// Terrorist hunt: how many hostiles hold the map for a squad of `squad`. Smaller outdoor
@@ -349,21 +391,23 @@ pub fn update_roster(
     content: Res<Content>,
     rules: Option<Res<Rules>>,
     mut state: ResMut<MatchState>,
-    mut players: Query<(&mut Player, &Health, &PlayerInput, &mut Arsenal, Has<Bot>, Has<crate::session::Loading>)>,
+    mut players: Query<(&mut Player, &Health, &mut Arsenal, Has<Bot>, Has<crate::session::Loading>)>,
     mut fx: EventWriter<FxEvent>,
 ) {
     let pvp = rules.is_some_and(|r| r.pvp);
-    for id in std::mem::take(&mut state.credits) {
-        if let Some((mut player, _, _, mut arsenal, ..)) = players.iter_mut().find(|(p, ..)| p.id == id) {
+    let player_kills = std::mem::take(&mut state.credits).into_iter().map(|id| (id, true));
+    let support_kills = std::mem::take(&mut state.support_credits).into_iter().map(|id| (id, false));
+    for (id, earns_reward) in player_kills.chain(support_kills) {
+        if let Some((mut player, _, mut arsenal, ..)) = players.iter_mut().find(|(p, ..)| p.id == id) {
             player.kills += 1;
             if pvp {
-                player.streak += 1;
-                let chosen = player.streaks;
-                let hardline = crate::killstreak::hardline(&content, &player);
-                let streak = player.streak;
-                for def in crate::killstreak::STREAKS.iter().filter(|s| crate::killstreak::kills_needed(s, hardline) == streak && chosen.contains(&s.id)) {
-                    crate::killstreak::push(&mut player.rewards, def.id);
-                    fx.write(FxEvent::Streak { player: id, reward: def.id });
+                player.streak = player.streak.saturating_add(1);
+                if earns_reward && let Some(progress) = player.streak_progress.checked_add(1) {
+                    player.streak_progress = progress;
+                    if let Some(def) = crate::killstreak::earned_at(&player.streaks, progress, crate::killstreak::hardline(&content, &player)) {
+                        crate::killstreak::push(&mut player.rewards, def.id);
+                        fx.write(FxEvent::Streak { player: id, reward: def.id });
+                    }
                 }
             }
             // Scavengers pull spare rounds off whoever they drop.
@@ -379,7 +423,7 @@ pub fn update_roster(
     }
     let mut roster: Vec<RosterEntry> = players
         .iter()
-        .map(|(p, health, input, arsenal, bot, loading)| RosterEntry {
+        .map(|(p, health, arsenal, bot, loading)| RosterEntry {
             loading,
             id: p.id,
             name: p.name.clone(),
@@ -390,9 +434,10 @@ pub fn update_roster(
             kills: p.kills,
             deaths: p.deaths,
             ping: p.ping,
-            weapon: input.weapon,
-            parts: arsenal.weapons.get(input.weapon as usize).map_or([0; oz_core::arsenal::SLOT_COUNT], |w| w.equipped),
+            weapon: arsenal.current,
+            parts: arsenal.state().map_or([0; oz_core::arsenal::SLOT_COUNT], |w| w.equipped),
             perk: p.perk,
+            weapon_appearance: arsenal.state().and_then(|w| w.progression).map_or(0, |p| p.appearance()),
         })
         .collect();
     roster.sort_by_key(|entry| (entry.team, entry.bot, entry.id));
@@ -425,6 +470,10 @@ pub fn fill_teams(
     players: Query<(Entity, &Player, Has<Bot>)>,
     statics: Res<crate::session::Statics>,
 ) {
+    let selected = state.selected_rules(&rules);
+    if selected.mode != rules.mode {
+        return;
+    }
     let squad = state.team_size.max(1);
     // Ids handed out this frame are not in the query yet, so track them too.
     let mut taken: Vec<u8> = players.iter().map(|(_, player, _)| player.id).collect();
@@ -433,7 +482,7 @@ pub fn fill_teams(
         let humans = members.iter().filter(|(.., bot)| !bot).count();
         let wanted = if rules.hunt && team == 1 {
             hunt_hostiles(&rules, squad)
-        } else if rules.no_bots {
+        } else if selected.no_bots {
             humans
         } else {
             squad as usize
@@ -470,7 +519,9 @@ pub fn run_versus(
     mut orders: EventReader<CommandEvent>,
     mut players: Query<(&mut Player, &mut Health, &mut Transform, &mut Arsenal, &mut PlayerInput, Option<&Bot>)>,
     mut fx: EventWriter<FxEvent>,
-    (modes, mut rng, mut relaunch, mut back): (Res<Modes>, ResMut<SimRng>, ResMut<Relaunch>, ResMut<LobbyReturn>),
+    loading: Query<(), With<crate::session::Loading>>,
+    observer: Option<Res<crate::session::LocalObserver>>,
+    (modes, mut rng, mut relaunch, mut back, mut mode_settings): (Res<Modes>, ResMut<SimRng>, ResMut<Relaunch>, ResMut<LobbyReturn>, ResMut<LobbyModeSettings>),
 ) {
     let humans_now = |players: &Query<(&mut Player, &mut Health, &mut Transform, &mut Arsenal, &mut PlayerInput, Option<&Bot>)>| {
         let mut humans = [0; 2];
@@ -482,18 +533,25 @@ pub fn run_versus(
         humans
     };
     let dt = sim_dt(&time);
+    let planning = rules.lobby_all_modes && state.phase == Phase::Lobby;
+    let mut selected = state.selected_rules(&rules).clone();
     // Time of day: fixed, or a cycle that runs through the match.
-    state.clock += dt;
-    state.daylight = match state.time_mode {
-        0 => 1.0,
-        1 => 0.45,
-        2 => 0.0,
-        _ => (0.5 + 0.6 * (state.clock / DAY_CYCLE * std::f32::consts::TAU).cos()).clamp(0.0, 1.0),
-    };
+    if !rules.horde {
+        state.clock += dt;
+        state.daylight = match state.time_mode {
+            0 => 1.0,
+            1 => 0.45,
+            2 => 0.0,
+            _ => (0.5 + 0.6 * (state.clock / DAY_CYCLE * std::f32::consts::TAU).cos()).clamp(0.0, 1.0),
+        };
+    }
     for order in orders.read() {
         let PlayerCommand::Lobby(action) = order.command else {
             continue;
         };
+        if planning && state.countdown > 0.0 {
+            continue;
+        }
         let host = order.player == 0;
         match action {
             LobbyAction::ToggleReady => {
@@ -502,26 +560,38 @@ pub fn run_versus(
                 }
             }
             LobbyAction::Start if host && state.phase == Phase::Lobby && state.countdown <= 0.0 && state.change_in <= 0.0 && relaunch.0.is_none() => {
+                if observer.is_some() && selected.no_bots && humans_now(&players) == [0, 0] {
+                    continue;
+                }
                 // Nobody is left behind: wait for every guest still building the world.
+                state.countdown = COUNTDOWN;
                 let loading: Vec<&str> = state.roster.iter().filter(|r| r.loading).map(|r| r.name.as_str()).collect();
                 if loading.is_empty() {
-                    state.countdown = COUNTDOWN;
                     fx.write(FxEvent::Sound { sfx: Sfx::UiAccept, at: None });
                 } else {
                     fx.write(FxEvent::tell(0, format!("WAITING FOR {} TO LOAD IN", loading.join(", "))));
                 }
             }
-            LobbyAction::SwitchTeam if state.phase == Phase::Lobby => {
+            LobbyAction::ReturnToLobby if host && (matches!(state.phase, Phase::Live | Phase::Won) || (rules.horde && matches!(state.phase, Phase::Night | Phase::Lost))) => {
+                relaunch.0 = Some(rules.clone());
+            }
+            LobbyAction::TeamRevives if host && state.phase == Phase::Lobby && crate::revival::supported(&selected) => {
+                selected.team_revives = !selected.team_revives;
+                state.team_revives = selected.team_revives;
+            }
+            LobbyAction::SwitchTeam if state.phase == Phase::Lobby && selected.pvp => {
                 let humans_on = |team: u8, players: &Query<(&mut Player, &mut Health, &mut Transform, &mut Arsenal, &mut PlayerInput, Option<&Bot>)>| {
                     players.iter().filter(|(p, .., bot)| p.team == team && bot.is_none()).count()
                 };
-                if let Some(current) = players.iter().find(|(p, ..)| p.id == order.player).map(|(p, ..)| p.team).filter(|_| !rules.hunt) {
+                if let Some(current) = players.iter().find(|(p, ..)| p.id == order.player).map(|(p, ..)| p.team).filter(|_| !selected.hunt) {
                     let other = 1 - current.min(1);
                     if humans_on(other, &players) < state.team_size as usize
                         && let Some((mut player, _, mut transform, ..)) = players.iter_mut().find(|(p, ..)| p.id == order.player)
                     {
                         player.team = other;
-                        transform.translation = crate::player::spawn_point(&map, player.id, Some(other));
+                        if rules.pvp {
+                            transform.translation = crate::player::spawn_point(&map, player.id, Some(other));
+                        }
                     }
                 }
             }
@@ -532,22 +602,22 @@ pub fn run_versus(
             LobbyAction::Weather(step) if host && state.phase == Phase::Lobby => {
                 state.weather_mode = (state.weather_mode as i32 + step as i32).rem_euclid(WEATHER_MODES.len() as i32) as u8;
                 state.weather = match state.weather_mode {
-                    0 | 5 => rules.recipe.weather,
+                    0 | 5 => selected.recipe.weather,
                     n => oz_core::worldgen::Weather::ALL[(n - 1) as usize],
                 };
             }
             LobbyAction::TeamSize(step) if host && state.phase == Phase::Lobby => {
                 // A co-op pick sizes its squad; versus teams fit the map (but every human keeps a seat).
-                let cap = if coop_mode(&modes, state.next_mode).is_some() { COOP_SQUAD } else { team_cap(map_size(&rules)).max(humans_needed(&rules, humans_now(&players))) };
+                let cap = if coop_mode(&modes, state.next_mode).is_some() { COOP_SQUAD } else { team_cap(map_size(&selected)).max(humans_needed(&selected, humans_now(&players))) };
                 let size = (state.team_size as i32 + step as i32).clamp(1, cap as i32) as u8;
                 state.team_size = size;
-                rules.team_size = size;
+                selected.team_size = size;
             }
-            // Mode and map: the pick shows at once, and the lobby reloads on it once it settles.
             LobbyAction::Mode(step) if host && state.phase == Phase::Lobby && state.countdown <= 0.0 => {
                 let choices = lobby_modes(&modes);
                 if !choices.is_empty() {
                     let was_coop = coop_mode(&modes, state.next_mode).is_some();
+                    mode_settings.remember(&selected);
                     let at = choices.iter().position(|m| *m == state.next_mode).unwrap_or(0);
                     state.next_mode = choices[(at as i32 + step as i32).rem_euclid(choices.len() as i32) as usize];
                     // Co-op picks choose from their own maps; back to versus, the lobby's map again.
@@ -560,7 +630,7 @@ pub fn run_versus(
                     let coop_now = coop_mode(&modes, state.next_mode).is_some();
                     if coop_now {
                         state.team_size = state.team_size.min(COOP_SQUAD);
-                        rules.team_size = state.team_size;
+                        selected.team_size = state.team_size;
                     }
                     // The teams follow the mode at once: a co-op pick puts every human on the
                     // squad, back to versus deals them out to both teams again.
@@ -591,12 +661,18 @@ pub fn run_versus(
                 state.next_map = other_kind(state.next_map);
                 state.change_in = SETTLE;
             }
-            // The size of a random town (a set map has its own size).
-            LobbyAction::MapSize(step) if host && state.phase == Phase::Lobby && state.countdown <= 0.0 && coop_mode(&modes, state.next_mode).is_none() && is_random_map(state.next_map) => {
+            LobbyAction::MapSize(step) if host && state.phase == Phase::Lobby && state.countdown <= 0.0 && coop_mode(&modes, state.next_mode).is_none() => {
                 let at = MapSize::ALL.iter().position(|s| *s == choice_size(state.next_map)).unwrap_or(2);
                 let size = MapSize::ALL[(at as i32 + step as i32).rem_euclid(MapSize::ALL.len() as i32) as usize];
-                state.next_map = random_maps_of_size(size)[0];
-                state.change_in = SETTLE;
+                if is_random_map(state.next_map) {
+                    state.next_map = random_maps_of_size(size)[0];
+                    state.change_in = SETTLE;
+                } else if let Some(layout) = choice_layout(state.next_map).transport_size(size)
+                    && let Some(index) = Layout::VERSUS.iter().position(|candidate| *candidate == layout)
+                {
+                    state.next_map = Theme::ALL.len() as u8 + index as u8;
+                    state.change_in = SETTLE;
+                }
             }
             // A random town rolls new streets; a set map is the same every time.
             LobbyAction::NewMap if host && state.phase == Phase::Lobby && state.countdown <= 0.0 && coop_mode(&modes, state.next_mode).is_none() && is_random_map(state.next_map) => {
@@ -604,18 +680,18 @@ pub fn run_versus(
                 state.change_in = state.change_in.max(0.2);
             }
             LobbyAction::ScoreLimit(step) if host && state.phase == Phase::Lobby => {
-                rules.score_limit = step_value(&SCORE_LIMITS, rules.score_limit, step);
+                selected.score_limit = step_value(&SCORE_LIMITS, selected.score_limit, step);
             }
             LobbyAction::TimeLimit(step) if host && state.phase == Phase::Lobby => {
-                rules.time_limit = step_value(&TIME_LIMITS, rules.time_limit, step);
+                selected.time_limit = step_value(&TIME_LIMITS, selected.time_limit, step);
             }
             LobbyAction::BotSkill(step) if host && state.phase == Phase::Lobby => {
-                let at = (skill_index(rules.difficulty) as i32 + step as i32).clamp(0, BOT_SKILLS.len() as i32 - 1);
-                rules.difficulty = BOT_SKILLS[at as usize].1;
+                let at = (skill_index(selected.difficulty) as i32 + step as i32).clamp(0, BOT_SKILLS.len() as i32 - 1);
+                selected.difficulty = BOT_SKILLS[at as usize].1;
             }
-            LobbyAction::Bots if host && state.phase == Phase::Lobby => rules.no_bots = !rules.no_bots,
+            LobbyAction::Bots if host && state.phase == Phase::Lobby => selected.no_bots = !selected.no_bots,
             LobbyAction::Respawn(step) if host && state.phase == Phase::Lobby => {
-                rules.respawn_seconds = step_value(&RESPAWNS, rules.respawn_seconds, step);
+                selected.respawn_seconds = step_value(&RESPAWNS, selected.respawn_seconds, step);
             }
             // The host calls it: everyone back to the same lobby (as after the results, but now).
             LobbyAction::EndMatch if host && matches!(state.phase, Phase::Live | Phase::Won) && relaunch.0.is_none() => {
@@ -625,19 +701,36 @@ pub fn run_versus(
         }
     }
 
-    // The host's mode / map pick has settled: reload the lobby on it. A co-op pick waits in
-    // the lobby until the host starts it.
+    // Menu-hosted private lobbies stage settings without tearing down the world.
+    // Standalone scenario lobbies can still rebuild a selected map immediately.
+    if !planning && *rules != selected {
+        *rules = selected.clone();
+    }
     if state.phase == Phase::Lobby && state.change_in > 0.0 {
-        state.change_in -= dt;
+        state.change_in = if planning { 0.0 } else { state.change_in - dt };
         if state.change_in <= 0.0 && coop_mode(&modes, state.next_mode).is_some() {
             state.change_in = 0.0;
             state.reroll = false;
+            if planning && let Some(mut next) = coop_rules(&modes, state.next_mode, state.next_map, state.team_size, rules.difficulty, rules.recipe.seed) {
+                mode_settings.restore(&mut next, humans_now(&players));
+                next.team_size = next.team_size.min(COOP_SQUAD);
+                next.no_bots = selected.no_bots;
+                selected = next;
+            }
         } else if state.change_in <= 0.0 {
             state.change_in = 0.0;
             let humans = humans_now(&players);
-            let mut next = if state.next_mode != rules.mode { rules_for_mode(&modes, state.next_mode, &rules, humans) } else { Some(rules.clone()) };
+            let base = if selected.pvp { &selected } else { &*rules };
+            let mut next = if state.next_mode != base.mode {
+                rules_for_mode(&modes, state.next_mode, base, humans).map(|mut next| {
+                    mode_settings.restore(&mut next, humans);
+                    next
+                })
+            } else {
+                Some(base.clone())
+            };
             if let Some(next) = &mut next
-                && (state.next_map != map_choice(&rules) || state.reroll)
+                && (state.next_map != map_choice(next) || state.reroll)
             {
                 let seed = rng.0.next_u64();
                 // A fresh roll of a fixed map gets new colours instead of new streets.
@@ -646,13 +739,17 @@ pub fn run_versus(
                 next.recipe = map_recipe(state.next_map, seed, biome);
                 next.map = if state.next_map > Theme::ALL.len() as u8 { 0 } else { state.next_map };
                 // A smaller map takes smaller teams (every human keeps a seat).
-                if map_size(next) != map_size(&rules) {
+                if map_size(next) != map_size(&selected) {
                     let cap = team_cap(map_size(next)).max(humans_needed(next, humans));
                     next.team_size = next.team_size.min(cap);
                 }
             }
             state.reroll = false;
             match next {
+                Some(next) if planning => {
+                    state.team_size = next.team_size;
+                    selected = next;
+                }
                 Some(next) if next != *rules => relaunch.0 = Some(next),
                 _ => {
                     state.next_mode = rules.mode;
@@ -662,12 +759,18 @@ pub fn run_versus(
         }
     }
 
+    if planning {
+        state.lobby_rules = (selected != *rules).then_some(selected.clone());
+    }
     match state.phase {
         Phase::Lobby if rules.hunt && state.countdown <= 0.0 => {
             state.hostiles = players.iter().filter(|(p, ..)| p.team == 1).count() as u16;
             state.lives = HUNT_LIVES;
         }
         Phase::Lobby if state.countdown > 0.0 => {
+            if !loading.is_empty() {
+                return;
+            }
             let before = state.countdown.ceil();
             state.countdown -= dt;
             if state.countdown.ceil() < before && state.countdown > 0.0 {
@@ -677,14 +780,26 @@ pub fn run_versus(
                 // A co-op pick: its own match starts, and the lobby waits for everyone to come back.
                 state.countdown = 0.0;
                 let seed = rng.0.next_u64();
-                if let Some(coop) = coop_rules(&modes, state.next_mode, state.next_map, state.team_size, rules.difficulty, seed) {
+                let coop = if planning && !selected.pvp && selected.mode == state.next_mode {
+                    Some(selected.clone())
+                } else {
+                    coop_rules(&modes, state.next_mode, state.next_map, state.team_size, selected.difficulty, seed)
+                };
+                if let Some(coop) = coop {
                     let teams = players.iter().filter(|(.., bot)| bot.is_none()).map(|(p, ..)| (p.id, p.team)).collect();
                     back.0 = Some(SavedLobby { rules: rules.clone(), pick: (state.next_mode, state.next_map), teams });
                     relaunch.0 = Some(coop);
                 }
+            } else if state.countdown <= 0.0 && planning && (selected.mode != rules.mode || selected.recipe != rules.recipe) {
+                state.countdown = 0.05;
+                relaunch.0 = Some(selected);
             } else if state.countdown <= 0.0 {
+                if planning {
+                    *rules = selected;
+                    state.lobby_rules = None;
+                }
                 state.countdown = 0.0;
-                state.phase = Phase::Live;
+                state.phase = if rules.horde { Phase::Night } else { Phase::Live };
                 state.scores = [0, 0];
                 state.kills = 0;
                 state.clock = 0.0;
@@ -701,7 +816,8 @@ pub fn run_versus(
                         transform.translation = bot.post;
                     }
                 }
-                fx.write(FxEvent::notice(if rules.hunt { "CLEAR THE MAP" } else { "FIGHT" }));
+                let message = if rules.horde { "SURVIVE THE HORDE" } else if rules.hunt { "CLEAR THE MAP" } else { "FIGHT" };
+                fx.write(FxEvent::notice(message));
                 fx.write(FxEvent::Sound { sfx: Sfx::Horn, at: None });
             }
         }
@@ -815,7 +931,7 @@ pub fn back_to_lobby(
     }
     let mut go = false;
     for order in orders.read() {
-        go |= order.player == 0 && matches!(order.command, PlayerCommand::Lobby(LobbyAction::BackToLobby | LobbyAction::EndMatch));
+        go |= order.player == 0 && matches!(order.command, PlayerCommand::Lobby(LobbyAction::BackToLobby | LobbyAction::EndMatch | LobbyAction::ReturnToLobby));
     }
     if state.over() {
         if !*armed {

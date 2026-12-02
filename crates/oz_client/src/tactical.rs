@@ -37,7 +37,10 @@ pub struct Hands {
     pub since_melee: f32,
 }
 
-/// The radar's map layer: north up, the map image inside it slides so you stay centred.
+#[derive(Component)]
+pub(crate) struct RadarFrame;
+
+/// The map scrolls and rotates around the center of the radar.
 #[derive(Component)]
 pub struct MinimapPivot;
 
@@ -46,8 +49,34 @@ pub struct MinimapPivot;
 pub struct RadarArrow;
 
 #[derive(Component)]
-struct MinimapImage {
-    extent: f32,
+pub(crate) struct MinimapImage {
+    pub(crate) extent: f32,
+}
+
+pub(crate) struct RadarLayout {
+    pub size: f32,
+    pub range: f32,
+    pub rotation: f32,
+}
+
+impl RadarLayout {
+    pub fn new(settings: &Settings, yaw: f32) -> Self {
+        let size = [146.0, crate::hud::RADAR, 234.0][usize::from(settings.minimap_size.min(2))];
+        let zoom = [1.0, 1.5, 2.0][usize::from(settings.minimap_zoom.min(2))];
+        Self { size, range: crate::hud::RADAR_RANGE / zoom, rotation: if settings.minimap_heading { yaw } else { 0.0 } }
+    }
+
+    pub fn center(&self) -> f32 {
+        self.size * 0.5 - 2.0
+    }
+
+    pub fn pixels_per_meter(&self) -> f32 {
+        (self.center() - 2.0) / self.range
+    }
+
+    pub fn project(&self, offset: Vec2) -> Vec2 {
+        Vec2::from_angle(self.rotation).rotate(offset) * self.pixels_per_meter()
+    }
 }
 
 #[derive(Component)]
@@ -79,17 +108,43 @@ struct LedgeArrow;
 #[derive(Resource, Default)]
 struct Ledge(Option<Vec3>);
 
+#[derive(Component)]
+struct SoundCaptions;
+
+#[derive(Component)]
+struct ObjectFocusLabel;
+
+#[derive(Component)]
+struct ObjectFocusOutline;
+
+struct FocusCandidate<'a> {
+    at: Vec3,
+    label: &'a str,
+    tint: Color,
+    reach: f32,
+    clearance: f32,
+}
+
+struct Caption {
+    sound: &'static str,
+    direction: &'static str,
+    starts: f32,
+    ends: f32,
+}
+
 pub struct TacticalPlugin;
 
 impl Plugin for TacticalPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Hands>()
+            .init_resource::<PickupModels>()
             .init_resource::<Lamp>()
             .init_resource::<Ledge>()
             .add_systems(Update, (toggles, share_lamp).chain().in_set(ClientSet::Input).after(crate::input::ReadDevices).run_if(in_state(MatchPhase::Active)))
             .add_systems(OnEnter(MatchPhase::Active), (spawn, |mut hands: ResMut<Hands>| *hands = Hands { since_throw: 9.0, since_cancel: 9.0, since_melee: 9.0, ..default() }))
             .add_systems(Update, track_hands.in_set(ClientSet::Input).after(crate::input::DrivePlayer).run_if(in_state(MatchPhase::Active)))
-            .add_systems(Update, ((update, loot_prompt, supply_prompt, point_at_ledge).chain(), minimap, dress_loot, spin_loot, sway_chutes, crate_state).in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
+            .add_systems(Update, show_sound_captions.in_set(ClientSet::Present).after(crate::fx::GameSounds).run_if(in_state(MatchPhase::Active)))
+            .add_systems(Update, ((update, loot_prompt, supply_prompt, point_at_ledge).chain(), minimap, dress_loot, focus_objects, spin_loot, sway_chutes, crate_state).in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
     }
 }
 
@@ -152,6 +207,33 @@ fn track_hands(
 }
 
 fn spawn(mut commands: Commands) {
+    commands.spawn((
+        MatchEntity, ObjectFocusLabel, Visibility::Hidden, GlobalZIndex(-20),
+        Text::new(""), TextFont { font_size: 15.0, ..default() }, TextColor(ui::TEXT), TextShadow::default(),
+        TextLayout::new_with_justify(JustifyText::Center),
+        Node {
+            position_type: PositionType::Absolute, width: Val::Px(240.0),
+            margin: UiRect { top: Val::Px(-32.0), left: Val::Px(-120.0), ..default() },
+            ..default()
+        },
+    ));
+    commands.spawn((
+        MatchEntity, ObjectFocusOutline, Visibility::Hidden, GlobalZIndex(-21), BorderColor(ui::ACCENT),
+        Node {
+            position_type: PositionType::Absolute, width: Val::Px(18.0), height: Val::Px(18.0),
+            margin: UiRect { top: Val::Px(-9.0), left: Val::Px(-9.0), ..default() },
+            border: UiRect::all(Val::Px(1.0)), ..default()
+        },
+    ));
+    commands.spawn((MatchEntity, Visibility::Inherited, Node {
+        position_type: PositionType::Absolute, width: Val::Percent(100.0), bottom: Val::Percent(22.0),
+        justify_content: JustifyContent::Center, ..default()
+    })).with_children(|root| {
+        root.spawn((SoundCaptions, Visibility::Hidden, Text::new(""), TextFont { font_size: 16.0, ..default() },
+            TextColor(ui::TEXT), TextLayout::new_with_justify(JustifyText::Center),
+            BackgroundColor(Color::srgba(0.025, 0.04, 0.06, 0.92)),
+            Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(6.0)), ..default() }));
+    });
     // Killstreaks: bottom right, above the ammo counter.
     commands
         .spawn((
@@ -224,6 +306,168 @@ fn spawn(mut commands: Commands) {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn focus_objects(
+    screen: Res<Screen>, content: Res<Content>, map: Res<Map>, statics: Res<Statics>,
+    cam: Res<crate::killcam::KillCam>, spectate: Res<crate::spectate::Spectate>,
+    local: Query<&Health, With<LocalPlayer>>,
+    camera: Query<(&Camera, &GlobalTransform), With<crate::view::WorldCamera>>,
+    pickups: Query<(&Transform, &oz_sim::loot::Pickup)>,
+    (nearby, stations): (Res<crate::stations::Nearby>, Query<&Transform, With<Station>>),
+    door: Res<crate::props::DoorPrompt>,
+    mut labels: Query<(&mut Node, &mut Text, &mut Visibility), (With<ObjectFocusLabel>, Without<ObjectFocusOutline>)>,
+    mut outlines: Query<(&mut Node, &mut BorderColor, &mut Visibility), (With<ObjectFocusOutline>, Without<ObjectFocusLabel>)>,
+) {
+    use oz_sim::loot::Loot;
+    let (Ok((mut label_node, mut text, mut label_visibility)), Ok((mut outline_node, mut border, mut outline_visibility))) =
+        (labels.single_mut(), outlines.single_mut()) else { return };
+    let target = (|| {
+        if *screen != Screen::None || cam.playing() || spectate.enabled || !local.single().ok()?.alive() {
+            return None;
+        }
+        let (camera, pose) = camera.single().ok()?;
+        let eye = pose.translation();
+        let facing = pose.forward();
+        let pickups = pickups.iter().filter_map(|(at, pickup)| {
+            let label = match pickup.loot {
+                Loot::Weapon { index, .. } => content.weapons.get(index as usize)?.name,
+                Loot::Gear(index) => content.gear.get(index as usize)?.name,
+                Loot::Ammo => "AMMUNITION",
+                Loot::Armor => "ARMOR",
+                Loot::Supply { uses: 0, .. } => "EMPTY SUPPLY CRATE",
+                Loot::Supply { .. } => "SUPPLY CRATE",
+            };
+            let tint = match pickup.loot {
+                Loot::Weapon { .. } | Loot::Armor => ui::ACCENT,
+                Loot::Gear(_) | Loot::Ammo | Loot::Supply { .. } => ui::GOOD,
+            };
+            Some(FocusCandidate { at: at.translation + Vec3::Y * 0.32, label, tint, reach: 5.5, clearance: 0.25 })
+        });
+        let station = nearby.0.and_then(|(entity, kind)| {
+            let at = stations.get(entity).ok()?.translation + Vec3::Y * 1.0;
+            let label = content.stations.get(kind as usize)?.name;
+            Some(FocusCandidate { at, label, tint: ui::ACCENT, reach: 4.0, clearance: 0.55 })
+        });
+        let door = door.0.and_then(|(index, _)| map.doors.get(index)).map(|door| FocusCandidate {
+            at: door.center + Vec3::Y * 1.0, label: "DOOR", tint: ui::ACCENT, reach: 4.0, clearance: 0.25,
+        });
+        let mut best = None;
+        for candidate in pickups.chain(station).chain(door) {
+            let delta = candidate.at - eye;
+            let distance_squared = delta.length_squared();
+            if !(0.01..=candidate.reach * candidate.reach).contains(&distance_squared) {
+                continue;
+            }
+            let distance = distance_squared.sqrt();
+            let ray = delta / distance;
+            let alignment = facing.dot(ray);
+            let score = alignment - distance_squared * 0.0005;
+            if alignment < 0.977 || best.as_ref().is_some_and(|(_, _, _, previous)| *previous >= score) {
+                continue;
+            }
+            let reach = distance - candidate.clearance;
+            if reach > 0.0 && (map.raycast(eye, ray, reach) < reach || statics.raycast(eye, ray, reach).is_some()) {
+                continue;
+            }
+            let Some(uv) = camera.world_to_viewport(pose, candidate.at).ok().zip(camera.logical_viewport_size()).map(|(pixel, size)| pixel / size) else { continue };
+            if uv.min_element() >= 0.0 && uv.max_element() <= 1.0 {
+                best = Some((uv, candidate.label, candidate.tint, score));
+            }
+        }
+        best
+    })();
+    let Some((uv, name, tint, _)) = target else {
+        *label_visibility = Visibility::Hidden;
+        *outline_visibility = Visibility::Hidden;
+        return;
+    };
+    *label_visibility = Visibility::Inherited;
+    *outline_visibility = Visibility::Inherited;
+    for node in [&mut *label_node, &mut *outline_node] {
+        node.left = Val::Percent(uv.x * 100.0);
+        node.top = Val::Percent(uv.y * 100.0);
+    }
+    border.0 = tint;
+    if text.0 != name {
+        text.0 = name.to_owned();
+    }
+}
+
+fn show_sound_captions(
+    time: Res<Time<Real>>, settings: Res<Settings>, screen: Res<Screen>, state: Res<MatchState>,
+    local: Query<(&Player, &PlayerInput, &Transform, &Health), With<LocalPlayer>>,
+    mut sounds: EventReader<crate::fx::PlaySfx>,
+    mut recent: Local<std::collections::VecDeque<Caption>>,
+    mut caption: Query<(&mut Text, &mut Visibility), With<SoundCaptions>>,
+) {
+    let Ok((mut text, mut visibility)) = caption.single_mut() else { return };
+    let player = local.single().ok().filter(|(_, _, _, health)| health.alive());
+    let enabled = settings.sound_captions && state.phase != Phase::Lobby && matches!(*screen, Screen::None | Screen::Chat);
+    let Some((player, input, pose, _)) = player.filter(|_| enabled) else {
+        recent.clear();
+        sounds.clear();
+        *visibility = Visibility::Hidden;
+        return;
+    };
+    let now = time.elapsed_secs();
+    recent.retain(|cue| cue.ends > now);
+    for event in sounds.read() {
+        if event.shooter == Some(player.id) || event.volume < 0.08 {
+            continue;
+        }
+        let (sound, range) = match event.sfx {
+            Sfx::Shot(_) | Sfx::EnemyShot => ("Gunfire", 72.0),
+            Sfx::Explosion | Sfx::Rumble | Sfx::Crack => ("Explosion", 85.0),
+            Sfx::Step | Sfx::StepWood | Sfx::StepHeavy | Sfx::Land => ("Footsteps", 14.0),
+            Sfx::StepSoft | Sfx::Crawl => ("Footsteps", 6.0),
+            Sfx::Growl => ("Husk growl", 26.0),
+            Sfx::Clink => ("Grenade landing", 24.0),
+            Sfx::DoorOpen | Sfx::DoorBreak => ("Door", 20.0),
+            Sfx::Jet => ("Aircraft", 120.0),
+            Sfx::Alarm => ("Alarm", 85.0),
+            _ => continue,
+        };
+        let direction = if let Some(at) = event.at {
+            let offset = at - pose.translation;
+            if offset.length_squared() > range * range {
+                continue;
+            }
+            let local = (Quat::from_rotation_y(-input.yaw) * offset).xz();
+            if local.length_squared() < 0.6 * 0.6 {
+                ""
+            } else if local.x.abs() > local.y.abs() {
+                if local.x > 0.0 { "right" } else { "left" }
+            } else if local.y > 0.0 {
+                "behind"
+            } else {
+                "ahead"
+            }
+        } else {
+            ""
+        };
+        let starts = now + event.delay;
+        let ends = starts + 1.7;
+        if let Some(cue) = recent.iter_mut().find(|cue| cue.sound == sound && cue.direction == direction) {
+            cue.ends = ends;
+        } else {
+            if recent.len() >= 3 {
+                recent.pop_front();
+            }
+            recent.push_back(Caption { sound, direction, starts, ends });
+        }
+    }
+    let caption = recent.iter().filter(|cue| cue.starts <= now).map(|cue| {
+        if cue.direction.is_empty() { cue.sound.to_owned() } else { format!("{}  ·  {}", cue.sound, cue.direction) }
+    }).collect::<Vec<_>>().join("\n");
+    let shown = if caption.is_empty() { Visibility::Hidden } else { Visibility::Inherited };
+    if *visibility != shown {
+        *visibility = shown;
+    }
+    if text.0 != caption {
+        text.0 = caption;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn update(
     controls: Res<Controls>,
     settings: Res<Settings>,
@@ -291,9 +535,9 @@ fn update(
             }
         }
         let hardline = killstreak::hardline(&content, player);
-        let next = player.streaks.iter().filter_map(|id| killstreak::def(*id)).filter(|d| killstreak::kills_needed(d, hardline) > player.streak).min_by_key(|d| killstreak::kills_needed(d, hardline));
+        let next = killstreak::next_reward(&player.streaks, player.streak_progress, hardline);
         let mut progress = match next {
-            Some(def) => format!("STREAK {}   NEXT: {} IN {}", player.streak, def.name, killstreak::kills_needed(def, hardline) - player.streak),
+            Some((def, kills)) => format!("STREAK {}   NEXT: {} IN {}", player.streak, def.name, kills),
             None => format!("STREAK {}", player.streak),
         };
         // What the eyes in the sky are doing for (or against) your team right now.
@@ -353,6 +597,9 @@ fn update(
         }
         (false, 0.0, ui::TEXT, String::new())
     };
+    if playing && state.missile_guidance.contains(&player.id) {
+        offered.push((if controls.gamepad { "LT".to_string() } else { key(Action::Aim) }, "AIM TO GUIDE DRONE MISSILE".into()));
+    }
     if actions.0 != offered {
         actions.0 = offered;
     }
@@ -398,11 +645,12 @@ const MAP_RES: f32 = 2.0;
 /// low cover, team bases and ladders.
 fn bake_minimap(map: &oz_core::worldgen::World) -> (Image, f32) {
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-    let extent = map.recipe.half_extent.min(110.0);
-    let size = (extent * 2.0 * MAP_RES) as usize;
+    let extent = map.recipe.half_extent.max(1.0);
+    let size = ((extent * 2.0 * MAP_RES) as usize).clamp(4, 640);
+    let pixels_per_meter = size as f32 / (extent * 2.0);
     let mut pixels = vec![0u8; size * size * 4];
     let mut fill = |x0: f32, z0: f32, x1: f32, z1: f32, color: [u8; 4]| {
-        let to = |v: f32| (((v + extent) * MAP_RES).floor().max(0.0) as usize).min(size - 1);
+        let to = |v: f32| (((v + extent) * pixels_per_meter).floor().max(0.0) as usize).min(size - 1);
         for v in to(z0)..=to(z1) {
             for u in to(x0)..=to(x1) {
                 let i = (v * size + u) * 4;
@@ -458,23 +706,55 @@ fn bake_minimap(map: &oz_core::worldgen::World) -> (Image, f32) {
     (image, extent)
 }
 
-/// Keeps the radar's map under the blips (north up, centred on you) and turns your arrow.
+#[cfg(test)]
+mod radar_tests {
+    use super::*;
+
+    #[test]
+    fn minimap_zoom_and_heading_apply_to_world_offsets() {
+        let mut settings = Settings::default();
+        let yaw_west = std::f32::consts::FRAC_PI_2;
+        let west = Vec2::new(-10.0, 0.0);
+        let north_up = RadarLayout::new(&settings, yaw_west);
+        assert_eq!(north_up.project(west), Vec2::new(-10.0 * north_up.pixels_per_meter(), 0.0));
+
+        settings.minimap_zoom = 2;
+        settings.minimap_heading = true;
+        let heading_up = RadarLayout::new(&settings, yaw_west);
+        assert_eq!(heading_up.range, north_up.range * 0.5);
+        let ahead = heading_up.project(west);
+        assert!(ahead.x.abs() < 0.0001);
+        assert!((ahead.y + north_up.project(west).length() * 2.0).abs() < 0.0001);
+    }
+}
+
+/// Keeps world geometry aligned with the radar's contacts and player arrow.
 fn minimap(
     mut commands: Commands,
     map: Res<Map>,
     mut images: ResMut<Assets<Image>>,
-    players: Query<(&Transform, &PlayerInput, &Player), (With<LocalPlayer>, Without<MinimapPivot>, Without<RadarArrow>)>,
-    pivots: Query<(Entity, Option<&Children>), With<MinimapPivot>>,
-    mut arrows: Query<&mut Transform, (With<RadarArrow>, Without<LocalPlayer>)>,
+    players: Query<(&Transform, &PlayerInput, &Player, Has<LocalPlayer>), (Without<MinimapPivot>, Without<RadarArrow>)>,
+    mut pivots: Query<(Entity, Option<&Children>, &mut Transform), (With<MinimapPivot>, Without<RadarArrow>)>,
+    mut arrows: Query<&mut Transform, (With<RadarArrow>, Without<MinimapPivot>)>,
     mut layers: Query<(&MinimapImage, &mut Node)>,
+    mut frames: Query<&mut Node, (With<RadarFrame>, Without<MinimapImage>)>,
     (state, rules): (Res<MatchState>, Res<Rules>),
+    (settings, spectate, subject): (Res<Settings>, Res<crate::spectate::Spectate>, Res<crate::view::ViewSubject>),
 ) {
-    let Ok((pivot, children)) = pivots.single() else { return };
-    let Ok((me, input, player)) = players.single() else { return };
+    let Ok((pivot, children, mut pivot_pose)) = pivots.single_mut() else { return };
+    let target = subject.0.or_else(|| spectate.enabled.then_some(spectate.target).flatten());
+    let pick = target.and_then(|entity| players.get(entity).ok()).or_else(|| players.iter().find(|(.., local)| *local));
+    let Some((me, input, player, _)) = pick else { return };
+    let radar = RadarLayout::new(&settings, input.yaw);
+    if let Ok(mut frame) = frames.single_mut() {
+        crate::hud::set(&mut frame.width, Val::Px(radar.size));
+        crate::hud::set(&mut frame.height, Val::Px(radar.size));
+    }
     // An enemy EMP blanks the map under the radar too.
     let jammed = rules.pvp && state.emp[(player.team as usize).min(1)] > 0.0;
     let shown = if jammed { Display::None } else { Display::Flex };
-    let scale = (crate::hud::RADAR / 2.0 - 4.0) / crate::hud::RADAR_RANGE;
+    let scale = radar.pixels_per_meter();
+    crate::hud::set(&mut pivot_pose.rotation, Quat::from_rotation_z(radar.rotation));
     if children.is_none_or(|c| c.is_empty()) {
         let (image, extent) = bake_minimap(&map.0);
         let handle = images.add(image);
@@ -488,12 +768,15 @@ fn minimap(
         return;
     }
     for mut arrow in &mut arrows {
-        arrow.rotation = Quat::from_rotation_z(-input.yaw);
+        crate::hud::set(&mut arrow.rotation, Quat::from_rotation_z(radar.rotation - input.yaw));
     }
     for (layer, mut node) in &mut layers {
         if node.display != shown {
             node.display = shown;
         }
+        let side = Val::Px(layer.extent * 2.0 * scale);
+        crate::hud::set(&mut node.width, side);
+        crate::hud::set(&mut node.height, side);
         let left = Val::Px(-(me.translation.x + layer.extent) * scale);
         let top = Val::Px(-(me.translation.z + layer.extent) * scale);
         if node.left != left || node.top != top {
@@ -507,22 +790,128 @@ fn minimap(
 #[derive(Component)]
 pub struct LootSpin;
 
-/// Models for scavenge loot: the real gun with its parts, or a box, plates or a crate.
+#[derive(Resource, Default)]
+pub(crate) struct PickupModels(std::collections::HashMap<GearAppearance, crate::art::Baked>);
+
+impl PickupModels {
+    pub(crate) fn get(&mut self, gear: GearAppearance, art: &crate::art::Art, meshes: &mut Assets<Mesh>) -> &crate::art::Baked {
+        self.0.entry(gear).or_insert_with(|| art.bake(&gear.model(), meshes))
+    }
+}
+
+fn ammo_case() -> BlockModel {
+    let mut model = BlockModel::new()
+        .cube(Paint::Dark, [0.0, 0.07, 0.0], [0.61, 0.14, 0.4])
+        .cube(Paint::Green, [0.0, 0.15, 0.178], [0.61, 0.15, 0.048])
+        .cube(Paint::Green, [0.0, 0.15, -0.178], [0.61, 0.15, 0.048])
+        .cube(Paint::Iron, [-0.285, 0.15, 0.0], [0.045, 0.17, 0.39])
+        .cube(Paint::Iron, [0.285, 0.15, 0.0], [0.045, 0.17, 0.39])
+        .cube(Paint::Dark, [0.0, 0.12, 0.23], [0.16, 0.065, 0.09])
+        .cube(Paint::Gold, [0.0, 0.08, 0.0], [0.39, 0.055, 0.414])
+        .cube(Paint::Gold, [0.0, 0.16, -0.205], [0.32, 0.065, 0.016]);
+    for x in [-0.19, -0.065, 0.065, 0.19] {
+        model = model.cylinder(Paint::Gold, [x, 0.18, 0.02], [0.095, 0.25, 0.095]).rotated([90.0, 0.0, 0.0])
+            .cone(Paint::Copper, [x, 0.18, -0.135], [0.092, 0.10, 0.092]).rotated([-90.0, 0.0, 0.0]);
+    }
+    model
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum GearAppearance {
+    Frag,
+    Smoke,
+    Flash,
+    Mine,
+    Stim,
+    Knife,
+    Ammo,
+    Armor,
+}
+
+impl From<&GearKind> for GearAppearance {
+    fn from(kind: &GearKind) -> Self {
+        match kind {
+            GearKind::Frag { .. } => Self::Frag,
+            GearKind::Smoke { .. } => Self::Smoke,
+            GearKind::Flash { .. } => Self::Flash,
+            GearKind::Mine { .. } => Self::Mine,
+            GearKind::Stim { .. } => Self::Stim,
+            GearKind::Knife { .. } => Self::Knife,
+            GearKind::Ammo { .. } => Self::Ammo,
+        }
+    }
+}
+
+impl GearAppearance {
+    fn model(self) -> BlockModel {
+        let body = BlockModel::new();
+        match self {
+            Self::Frag => {
+                let mut frag = body.cylinder(Paint::Dark, [0.0, 0.20, 0.0], [0.29, 0.31, 0.29]);
+                for (y, width) in [(0.095, 0.30), (0.18, 0.35), (0.265, 0.34), (0.34, 0.26)] {
+                    frag = frag.cylinder(Paint::Shell, [0.0, y, 0.0], [width, 0.068, width]);
+                }
+                frag.cylinder(Paint::Iron, [0.0, 0.405, 0.0], [0.14, 0.105, 0.14])
+                    .cube(Paint::Steel, [0.055, 0.458, 0.0], [0.24, 0.045, 0.072])
+                    .segment(Paint::Steel, [0.16, 0.45, 0.0], [0.214, 0.17, 0.0], 0.046)
+                    .segment(Paint::Gold, [-0.058, 0.43, 0.013], [-0.164, 0.45, 0.013], 0.025)
+                    .segment(Paint::Gold, [-0.164, 0.45, 0.013], [-0.199, 0.396, 0.013], 0.026)
+                    .segment(Paint::Gold, [-0.199, 0.396, 0.013], [-0.14, 0.365, 0.013], 0.026)
+                    .segment(Paint::Gold, [-0.14, 0.365, 0.013], [-0.11, 0.41, 0.013], 0.026)
+            }
+            Self::Smoke | Self::Flash => {
+                let (paint, band) = if self == Self::Smoke { (Paint::Teal, Paint::White) } else { (Paint::Steel, Paint::Gold) };
+                body.cylinder(paint, [0.0, 0.24, 0.0], [0.24, 0.43, 0.24])
+                    .cylinder(band, [0.0, 0.31, 0.0], [0.247, 0.055, 0.247])
+                    .cylinder(band, [0.0, 0.168, 0.0], [0.247, 0.024, 0.247])
+                    .cylinder(Paint::Dark, [0.0, 0.065, 0.0], [0.25, 0.07, 0.25])
+                    .cylinder(Paint::Dark, [0.0, 0.444, 0.0], [0.25, 0.065, 0.25])
+                    .segment(Paint::Iron, [0.02, 0.48, 0.0], [0.143, 0.33, 0.0], 0.04)
+            }
+            Self::Mine => body
+                .cylinder(Paint::Iron, [0.0, 0.075, 0.0], [0.59, 0.14, 0.59])
+                .cylinder(Paint::Teal, [0.0, 0.158, 0.0], [0.49, 0.045, 0.49])
+                .cylinder(Paint::Dark, [0.0, 0.19, 0.0], [0.21, 0.055, 0.21])
+                .cylinder(Paint::Red, [0.0, 0.232, 0.0], [0.10, 0.025, 0.10]),
+            Self::Stim => body
+                .cylinder(Paint::Aether, [0.0, 0.18, 0.0], [0.17, 0.28, 0.17]).rotated([0.0, 0.0, -27.0])
+                .segment(Paint::Steel, [-0.105, 0.0, 0.0], [-0.034, 0.24, 0.0], 0.042)
+                .cylinder(Paint::White, [0.066, 0.31, 0.0], [0.17, 0.05, 0.17]).rotated([0.0, 0.0, -27.0])
+                .cylinder(Paint::Iron, [-0.07, 0.055, 0.0], [0.16, 0.05, 0.16]).rotated([0.0, 0.0, -27.0]),
+            Self::Knife => body
+                .cube(Paint::Dark, [-0.18, 0.10, 0.0], [0.22, 0.08, 0.10])
+                .cube(Paint::Iron, [-0.045, 0.10, 0.0], [0.046, 0.075, 0.16])
+                .cube(Paint::Metal, [0.083, 0.10, 0.0], [0.24, 0.039, 0.101])
+                .shard(Paint::Bone, [0.221, 0.10, 0.0], [0.185, 0.04, 0.103]),
+            Self::Ammo => ammo_case(),
+            Self::Armor => body
+                .cube(Paint::Dark, [0.0, 0.24, 0.0], [0.55, 0.42, 0.15])
+                .shard(Paint::Steel, [0.0, 0.27, -0.07], [0.53, 0.50, 0.14])
+                .cube(Paint::Iron, [-0.16, 0.448, 0.0], [0.13, 0.13, 0.17])
+                .cube(Paint::Iron, [0.16, 0.448, 0.0], [0.13, 0.13, 0.17])
+                .cube(Paint::Blue, [0.0, 0.32, -0.14], [0.22, 0.046, 0.014])
+                .cube(Paint::Blue, [0.0, 0.23, -0.14], [0.14, 0.038, 0.014]),
+        }
+    }
+}
+
+/// Models for weapons and gear left on the ground.
 fn dress_loot(
     mut commands: Commands,
     art: Res<crate::art::Art>,
     content: Res<Content>,
     mut guns: ResMut<crate::avatar::GunCache>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut models: ResMut<PickupModels>,
     added: Query<(Entity, &oz_sim::loot::Pickup), Added<oz_sim::loot::Pickup>>,
 ) {
     use oz_sim::loot::Loot;
     for (entity, pickup) in &added {
         let baked = match pickup.loot {
             Loot::Weapon { index, parts, .. } => guns.get(&art, &mut meshes, &content, index, parts),
-            Loot::Ammo => Some(art.bake(&BlockModel::new().cube(Paint::Green, [0.0, 0.18, 0.0], [0.55, 0.32, 0.32]).cube(Paint::Gold, [0.0, 0.36, 0.0], [0.3, 0.05, 0.12]).cube(Paint::Dark, [0.0, 0.18, -0.165], [0.4, 0.08, 0.01]), &mut meshes)),
-            Loot::Armor => Some(art.bake(&BlockModel::new().cube(Paint::Steel, [0.0, 0.32, 0.0], [0.5, 0.6, 0.12]).cube(Paint::Dark, [0.0, 0.32, -0.07], [0.36, 0.42, 0.02]).cube(Paint::Aether, [0.0, 0.5, -0.085], [0.2, 0.05, 0.01]), &mut meshes)),
-            Loot::Gear(_) => Some(art.bake(&BlockModel::new().cube(Paint::Rust, [0.0, 0.15, 0.0], [0.45, 0.3, 0.45]).cylinder(Paint::Iron, [0.0, 0.38, 0.0], [0.14, 0.18, 0.14]).cube(Paint::Gold, [0.0, 0.15, -0.23], [0.3, 0.06, 0.01]), &mut meshes)),
+            Loot::Ammo => Some(models.get(GearAppearance::Ammo, &art, &mut meshes).clone()),
+            Loot::Armor => Some(models.get(GearAppearance::Armor, &art, &mut meshes).clone()),
+            Loot::Gear(index) => content.gear.get(index as usize).map(|gear| models.get(GearAppearance::from(&gear.kind), &art, &mut meshes).clone()),
             Loot::Supply { .. } => {
                 // A banded wooden crate with a medical cross, and a parachute over it while it falls.
                 // An open-topped box (dark inside), a lid that comes off once it is empty, and
@@ -541,11 +930,7 @@ fn dress_loot(
                 let lid = BlockModel::new().cube(Paint::Wood, [0.0, 0.87, 0.0], [1.04, 0.06, 0.84]).cube(Paint::Iron, [0.0, 0.905, 0.0], [0.2, 0.02, 0.84]);
                 let chute = BlockModel::new()
                     .cone(Paint::Coral, [0.0, 4.2, 0.0], [3.4, 1.3, 3.4])
-                    .cylinder(Paint::Bone, [0.0, 3.62, 0.0], [3.3, 0.06, 3.3])
-                    .segment(Paint::Bone, [0.45, 0.84, 0.35], [1.55, 3.6, 1.2], 0.02)
-                    .segment(Paint::Bone, [-0.45, 0.84, 0.35], [-1.55, 3.6, 1.2], 0.02)
-                    .segment(Paint::Bone, [0.45, 0.84, -0.35], [1.55, 3.6, -1.2], 0.02)
-                    .segment(Paint::Bone, [-0.45, 0.84, -0.35], [-1.55, 3.6, -1.2], 0.02);
+                    .cylinder(Paint::Bone, [0.0, 3.62, 0.0], [3.3, 0.06, 3.3]);
                 commands.entity(entity).insert(Visibility::Inherited);
                 let crate_root = commands.spawn((Transform::default(), Visibility::Inherited, ChildOf(entity))).id();
                 art.spawn(&mut commands, crate_root, &art.bake(&body, &mut meshes));
@@ -563,6 +948,17 @@ fn dress_loot(
                 }
                 let canopy = commands.spawn((Parachute, Transform::default(), Visibility::Inherited, ChildOf(entity))).id();
                 art.spawn(&mut commands, canopy, &art.bake(&chute, &mut meshes));
+                for (x, z) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                    commands.spawn((
+                        ChuteRope { crate_anchor: Vec3::new(x * 0.45, 0.84, z * 0.35), canopy_anchor: Vec3::new(x * 1.10, 3.61, z * 1.10) },
+                        Mesh3d(art.primitive(Shape::Cube)),
+                        MeshMaterial3d(art.paint(Paint::Bone)),
+                        Transform::default(),
+                        Visibility::Hidden,
+                        bevy::pbr::NotShadowCaster,
+                        ChildOf(entity),
+                    ));
+                }
                 continue;
             }
         };
@@ -572,11 +968,16 @@ fn dress_loot(
         if let Some(baked) = baked {
             art.spawn(&mut commands, spin, &baked);
         }
-        // A glowing ring on the ground so loot reads at a glance.
+        let paint = match pickup.loot {
+            Loot::Weapon { .. } => Paint::Glow,
+            Loot::Ammo => Paint::Spark,
+            Loot::Armor => Paint::Blue,
+            _ => Paint::Aether,
+        };
         commands.spawn((
             Mesh3d(art.primitive(Shape::Cylinder)),
-            MeshMaterial3d(art.paint(if matches!(pickup.loot, Loot::Weapon { .. }) { Paint::Glow } else { Paint::Aether })),
-            Transform::from_xyz(0.0, 0.02, 0.0).with_scale(Vec3::new(0.9, 0.02, 0.9)),
+            MeshMaterial3d(art.paint(paint)),
+            Transform::from_xyz(0.0, 0.02, 0.0).with_scale(Vec3::new(0.44, 0.02, 0.44)),
             bevy::pbr::NotShadowCaster,
             ChildOf(entity),
         ));
@@ -586,6 +987,12 @@ fn dress_loot(
 /// A falling supply crate's canopy: swaying on the way down, packed away once it lands.
 #[derive(Component)]
 struct Parachute;
+
+#[derive(Component)]
+struct ChuteRope {
+    crate_anchor: Vec3,
+    canopy_anchor: Vec3,
+}
 
 /// A supply crate's lid (off once it is empty) and its lights, one per resupply left.
 #[derive(Component)]
@@ -637,19 +1044,39 @@ fn supply_prompt(
     }
 }
 
-fn sway_chutes(time: Res<Time>, map: Res<Map>, statics: Res<oz_sim::session::Statics>, crates: Query<(&Transform, &Children), (With<oz_sim::loot::Pickup>, Without<Parachute>)>, mut chutes: Query<(&mut Transform, &mut Visibility), With<Parachute>>) {
+fn sway_chutes(
+    time: Res<Time>,
+    map: Res<Map>,
+    statics: Res<oz_sim::session::Statics>,
+    crates: Query<(&Transform, &Children), (With<oz_sim::loot::Pickup>, Without<Parachute>, Without<ChuteRope>)>,
+    mut chutes: Query<(&mut Transform, &mut Visibility), (With<Parachute>, Without<ChuteRope>)>,
+    mut ropes: Query<(&ChuteRope, &mut Transform, &mut Visibility), Without<Parachute>>,
+) {
     let t = time.elapsed_secs();
+    let rotation = Quat::from_rotation_z((t * 1.3).sin() * 0.08) * Quat::from_rotation_x((t * 0.9).cos() * 0.06);
     for (at, children) in &crates {
         let p = at.translation;
         let ground = map.height(p.x, p.z).max(statics.support(p.x, p.z, p.y + 0.3));
         let falling = p.y - ground > 0.15;
+        let wanted = if falling { Visibility::Inherited } else { Visibility::Hidden };
         for child in children.iter() {
             if let Ok((mut transform, mut visibility)) = chutes.get_mut(child) {
-                let wanted = if falling { Visibility::Inherited } else { Visibility::Hidden };
                 if *visibility != wanted {
                     *visibility = wanted;
                 }
-                transform.rotation = Quat::from_rotation_z((t * 1.3).sin() * 0.08) * Quat::from_rotation_x((t * 0.9).cos() * 0.06);
+                transform.rotation = rotation;
+            }
+            if let Ok((rope, mut transform, mut visibility)) = ropes.get_mut(child) {
+                if *visibility != wanted {
+                    *visibility = wanted;
+                }
+                if falling {
+                    let top = rotation * rope.canopy_anchor;
+                    let line = top - rope.crate_anchor;
+                    transform.translation = rope.crate_anchor + line * 0.5;
+                    transform.rotation = Quat::from_rotation_arc(Vec3::Y, line.normalize());
+                    transform.scale = Vec3::new(0.023, line.length(), 0.023);
+                }
             }
         }
     }
@@ -688,7 +1115,7 @@ fn loot_prompt(
             _ => None,
         });
     let Some(name) = near else { return };
-    if controls.interact {
+    if controls.interact && matches!(controls.use_target, crate::use_action::UseTarget::Pickup(_)) {
         orders.write(CommandEvent { player: me.id, command: PlayerCommand::Pickup });
     }
     let key = if controls.gamepad { "X".to_string() } else { settings.bindings.label(Action::Interact) };

@@ -31,10 +31,10 @@ for game in "${GAMES[@]}"; do
   if command -v cargo-zigbuild >/dev/null; then
     # Only the sonames of ALSA / udev / wayland are linked; the player's own copies load at run time.
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,--allow-shlib-undefined" \
-      cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31 -p "$game" --bins
+      cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu.2.31 -p "$game" --bins
     bin=target/x86_64-unknown-linux-gnu/release
   else
-    cargo build --release -p "$game" --bins
+    cargo build --locked --release -p "$game" --bins
     bin=target/release
   fi
   dir="target/appimage/$name.AppDir"

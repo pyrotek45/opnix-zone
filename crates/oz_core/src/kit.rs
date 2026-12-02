@@ -1175,7 +1175,7 @@ mod tests {
     fn stronger_optics_zoom_further_and_long_glass_stays_on_long_guns() {
         let table = standard_attachments();
         let optic = |name: &str| table[slot::OPTIC].iter().find(|a| a.name == name).unwrap();
-        let ladder = ["ACOG 3X", "HYBRID 4X", "THERMAL 4X", "MARKSMAN 6X", "SNIPER SCOPE 8X", "VARIABLE 12X"];
+        let ladder = ["ACOG 3X", "HYBRID 4X", "COMPACT 4X", "MARKSMAN 6X", "SNIPER SCOPE 8X", "VARIABLE 12X"];
         for pair in ladder.windows(2) {
             assert!(optic(pair[1]).mods.fov < optic(pair[0]).mods.fov, "{} must zoom further than {}", pair[1], pair[0]);
         }
@@ -1184,9 +1184,49 @@ mod tests {
             assert!(classes & GunClass::Sniper.bit() != 0 && classes & GunClass::Rifle.bit() != 0);
             assert!(classes & (GunClass::Pistol.bit() | GunClass::Smg.bit() | GunClass::Shotgun.bit() | GunClass::Launcher.bit()) == 0, "{long}");
         }
-        assert_eq!(optic("THERMAL 4X").mods.scope, 3);
+        assert_eq!(optic("COMPACT 4X").mods.scope, 2);
         // Every slot fits a u16 purchase mask.
         assert!(table.iter().all(|slot| slot.len() <= 16));
+    }
+
+    #[test]
+    fn variable_scope_selects_its_optical_field_of_view_without_changing_weapon_stats() {
+        let guns = standard_guns();
+        let gun = &guns[gun::SNIPER];
+        let table = standard_attachments();
+        let mut weapon = WeaponState::fresh(gun);
+        let fixed = resolve(gun, &weapon, &table);
+        assert_eq!(fixed.zoom_at(1), None);
+        assert_eq!(fixed.ads_fov_at(1), fixed.ads_fov);
+        let variable = table[slot::OPTIC].iter().position(|optic| optic.name == "VARIABLE 12X").unwrap();
+        weapon.equipped[slot::OPTIC] = variable as u8;
+        let resolved = resolve(gun, &weapon, &table);
+        assert_eq!([0, 1, 2].map(|step| resolved.zoom_at(step).unwrap().power), [12, 6, 8]);
+        assert_eq!([0, 1, 2].map(|step| resolved.ads_fov_at(step)), [8.0, 19.0, 13.0]);
+        assert_eq!(resolved.ads_fov_at(u8::MAX), resolved.ads_fov);
+        assert_eq!(resolved.damage, fixed.damage);
+        assert_eq!(resolved.interval, fixed.interval);
+        assert_eq!(resolved.reload, fixed.reload);
+    }
+
+    #[test]
+    fn the_flash_hider_reduces_visible_flash_without_quieting_the_shot() {
+        let guns = standard_guns();
+        let gun = &guns[gun::CARBINE];
+        let table = standard_attachments();
+        let mut weapon = WeaponState::fresh(gun);
+        let bare = resolve(gun, &weapon, &table);
+        let fit = |name: &str| table[slot::MUZZLE].iter().position(|part| part.name == name).unwrap() as u8;
+        weapon.equipped[slot::MUZZLE] = fit("FLASH HIDER");
+        let hider = resolve(gun, &weapon, &table);
+        assert_eq!((bare.muzzle_flash, hider.muzzle_flash), (100, 25));
+        assert!(!hider.quiet);
+        assert_eq!((hider.damage, hider.range, hider.spread, hider.recoil), (bare.damage, bare.range, bare.spread, bare.recoil));
+
+        weapon.equipped[slot::MUZZLE] = fit("SUPPRESSOR");
+        let suppressor = resolve(gun, &weapon, &table);
+        assert!(suppressor.quiet);
+        assert_eq!(suppressor.muzzle_flash, 0);
     }
 
     #[test]

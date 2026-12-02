@@ -35,7 +35,6 @@ pub enum Theme {
 }
 
 /// Where the team bases sit.
-pub(crate) const BASE_X: f32 = 104.0;
 
 impl Theme {
     pub const ALL: [Theme; 5] = [Theme::Suburbs, Theme::DesertOutpost, Theme::Farmland, Theme::Industrial, Theme::WoodsPark];
@@ -131,7 +130,8 @@ impl World {
     /// Building sites decided before the ground is shaped, so the ground is flat under them.
     pub(super) fn plan_flats(&self) -> Vec<(Vec2, f32)> {
         let mut rng = Rng::new(self.recipe.seed ^ 0x0005_17E5);
-        let mut flats = vec![(Vec2::new(-BASE_X, 0.0), 20.0), (Vec2::new(BASE_X, 0.0), 20.0)];
+        let base = self.town_base_x();
+        let mut flats = vec![(Vec2::new(-base, 0.0), 20.0), (Vec2::new(base, 0.0), 20.0)];
         match self.theme {
             Some(Theme::DesertOutpost) => {
                 flats.push((Vec2::ZERO, 30.0));
@@ -227,7 +227,11 @@ impl World {
     }
 
     fn base_clear(&self, p: Vec2, margin: f32) -> bool {
-        !(p.x.abs() > BASE_X - 12.0 - margin && p.y.abs() < 20.0 + margin)
+        !(p.x.abs() > self.town_base_x() - 12.0 - margin && p.y.abs() < 20.0 + margin)
+    }
+
+    fn town_base_x(&self) -> f32 {
+        self.arena - 8.0
     }
 
     // --- Suburbs ----------------------------------------------------------------------------
@@ -998,12 +1002,13 @@ impl World {
             Theme::WoodsPark => Paint::Wood,
             _ => Paint::Concrete,
         };
-        self.team_bases(BASE_X, 0.0, cover);
+        let base = self.town_base_x();
+        self.team_bases(base, 0.0, cover);
         // Tents at the bases in the outpost; a hut or a shed elsewhere would block the spawns.
         if theme == Theme::DesertOutpost {
             for s in [-1.0f32, 1.0] {
                 for dz in [-15.0, 15.0] {
-                    let p = Vec2::new(s * (BASE_X + 4.0), dz);
+                    let p = Vec2::new(s * (base + 4.0), dz);
                     self.building_plan(rng, p, Vec2::new(2.4, 1.9), 1, &Plan { walls: Some(Paint::Leaf), roof: Roof::Hip(Paint::Leaf), windows: false, ladder: false, furnish: Furnish::Bare, floor_paint: Paint::Sand, ..Plan::default() });
                 }
             }

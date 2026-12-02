@@ -16,7 +16,7 @@
 //!   `step_wood.wav`, `explosion.wav`... - and add `_2`, `_3` for extra takes.
 //!   See [`file_name`] for the names.
 
-use crate::{fx::PlaySfx, settings::Settings, view::WorldCamera};
+use crate::{ClientSet, fx::PlaySfx, settings::Settings, view::WorldCamera};
 use bevy::{
     audio::{DefaultSpatialScale, SpatialScale, Volume},
     platform::collections::HashMap,
@@ -28,6 +28,22 @@ use oz_core::{
 };
 use oz_sim::prelude::*;
 
+const SOUND_REACH: f32 = 160.0;
+const SPATIAL_SCALE: f32 = 1.0 / 12.0;
+const EAR_SPAN: f32 = 0.35;
+const AMBIENCE_LAYERS: [Sfx; 4] = [Sfx::Surf, Sfx::NightDrone, Sfx::Rain, Sfx::Wind];
+
+fn dynamic_gain(sound: Sfx, quiet: bool) -> f32 {
+    if quiet && matches!(sound, Sfx::Shot(_) | Sfx::EnemyShot | Sfx::Explosion | Sfx::Rumble | Sfx::Crack | Sfx::Jet | Sfx::Thunder | Sfx::Alarm) {
+        0.54
+    } else {
+        1.0
+    }
+}
+
+#[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct RecordAudio;
+
 #[derive(Resource)]
 struct SoundBank {
     clips: HashMap<(Sfx, Space), Vec<Handle<AudioSource>>>,
@@ -36,20 +52,29 @@ struct SoundBank {
 }
 
 #[derive(Component)]
-struct Ambience(Sfx);
+struct Ambience(usize);
+
+#[derive(Resource, Default)]
+struct AmbientLevels([f32; AMBIENCE_LAYERS.len()]);
 
 /// A looping sound attached to a moving thing (a rocket's motor, a drone's rotors).
 #[derive(Component)]
 pub struct Engine;
+
+#[derive(Component)]
+struct EngineLoop;
 
 pub struct AudioFxPlugin;
 
 impl Plugin for AudioFxPlugin {
     fn build(&self, app: &mut App) {
         // Full volume within about 12 m, then inverse-square falloff.
-        app.insert_resource(DefaultSpatialScale(SpatialScale::new(1.0 / 12.0)))
+        app.insert_resource(DefaultSpatialScale(SpatialScale::new(SPATIAL_SCALE)))
+            .init_resource::<AmbientLevels>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (play, ambience, thunder, engines, listen));
+            .configure_sets(Update, RecordAudio.in_set(ClientSet::Present).after(crate::view::FollowPlayer).after(crate::fx::GameSounds))
+            .add_systems(Update, play.in_set(RecordAudio))
+            .add_systems(Update, (ambience, thunder, engines, engine_volume, listen));
     }
 }
 
@@ -115,8 +140,8 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>) {
             clips.insert((sfx, *space), takes);
         }
     }
-    for sfx in [Sfx::Surf, Sfx::NightDrone, Sfx::Rain, Sfx::Wind, Sfx::Birds] {
-        commands.spawn((Ambience(sfx), AudioPlayer::new(clips[&(sfx, Space::Open)][0].clone()), PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0))));
+    for (layer, sfx) in AMBIENCE_LAYERS.into_iter().enumerate() {
+        commands.spawn((Ambience(layer), AudioPlayer::new(clips[&(sfx, Space::Open)][0].clone()), PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0))));
     }
     commands.insert_resource(SoundBank { clips, last: HashMap::default() });
 }
@@ -124,7 +149,7 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>) {
 /// The camera hears: give it ears.
 fn listen(mut commands: Commands, cameras: Query<Entity, (With<WorldCamera>, Without<SpatialListener>)>) {
     for camera in &cameras {
-        commands.entity(camera).insert(SpatialListener::new(0.35));
+        commands.entity(camera).insert(SpatialListener::new(EAR_SPAN));
     }
 }
 
@@ -140,6 +165,26 @@ struct MatchSound;
 fn indoors(statics: &Statics, at: Vec3) -> bool {
     statics.raycast(at + Vec3::Y * 0.3, Vec3::Y, 9.0).is_some()
 }
+
+fn acoustics(sfx: Sfx, at: Option<Vec3>, ears: Option<Vec3>, distance: f32, statics: Option<&Statics>, ears_inside: bool) -> (Space, f32) {
+    let occluded = match (at, ears, statics) {
+        (Some(at), Some(ears), Some(statics)) if distance > 2.0 => {
+            let span = at + Vec3::Y * 0.6 - ears;
+            statics.raycast(ears, span / distance.max(1e-3), distance - 0.8).is_some()
+        }
+        _ => false,
+    };
+    let space = if !sfx.spatial_variants() {
+        Space::Open
+    } else if distance > 45.0 || (occluded && distance > 15.0) {
+        Space::Far
+    } else {
+        let inside = at.zip(statics).map_or(ears_inside, |(at, statics)| indoors(statics, at));
+        if inside { Space::Room } else { Space::Open }
+    };
+    (space, if occluded { 0.55 } else { 1.0 })
+}
+
 
 #[allow(clippy::too_many_arguments)]
 fn play(
@@ -180,7 +225,7 @@ fn play(
 
     for (_, event) in due {
         let distance = event.at.zip(ears).map_or(0.0, |(at, ears)| at.distance(ears));
-        if distance > 160.0 {
+        if distance > SOUND_REACH {
             continue;
         }
         let bucket = event.at.map_or((0, 0), |at| ((at.x / 4.0) as i32, (at.z / 4.0) as i32));
@@ -188,31 +233,13 @@ fn play(
         if bank.last.get(&key).is_some_and(|last| now - last < 0.035) {
             continue;
         }
-        // Where is it heard? Far away, behind a wall, in a room or in the open.
-        let occluded = match (event.at, ears, statics.as_deref()) {
-            (Some(at), Some(ears), Some(statics)) if distance > 2.0 => {
-                let span = at + Vec3::Y * 0.6 - ears;
-                statics.raycast(ears, span / distance.max(1e-3), distance - 0.8).is_some()
-            }
-            _ => false,
-        };
-        let space = if !event.sfx.spatial_variants() {
-            Space::Open
-        } else if distance > 45.0 || (occluded && distance > 15.0) {
-            Space::Far
-        } else {
-            let inside = match (event.at, statics.as_deref()) {
-                (Some(at), Some(statics)) => indoors(statics, at),
-                _ => ears_inside,
-            };
-            if inside { Space::Room } else { Space::Open }
-        };
+        let (space, muffle) = acoustics(event.sfx, event.at, ears, distance, statics.as_deref(), ears_inside);
         let Some(takes) = bank.clips.get(&(event.sfx, space)).or_else(|| bank.clips.get(&(event.sfx, Space::Open))) else { continue };
         *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let clip = takes[(*seed >> 16) as usize % takes.len()].clone();
+        let take = (*seed >> 16) as usize % takes.len();
+        let clip = takes[take].clone();
         bank.last.insert(key, now);
 
-        let muffle = if occluded { 0.55 } else { 1.0 };
         // Nothing plays at exactly the same level twice.
         let musical = matches!(event.sfx, Sfx::UiMove | Sfx::UiAccept | Sfx::UiDeny | Sfx::Buy | Sfx::Dawn | Sfx::Horn | Sfx::Kill | Sfx::Streak | Sfx::Medal | Sfx::Headshot);
         // Level and pitch from their own scrambles of the seed, so they never move together.
@@ -227,13 +254,15 @@ fn play(
         // Feet are quieter than they were, and no two land alike.
         let level = if musical { 1.0 } else if footstep(event.sfx) { 0.6 * (1.0 + jitter * 0.6) } else { 1.0 + jitter * 0.25 };
         // 0.7 of headroom so a firefight's many layers do not clip when they stack.
-        let gain = 0.7 * event.volume * level * settings.volume * muffle * (1.0 - deafened * 0.85);
-        if gain < 0.01 {
-            continue;
-        }
+        let gain = 0.7 * event.volume * level * muffle * (1.0 - deafened * 0.85);
         // A little random pitch stops repeated sounds from feeling machine-stamped.
         let wobble = mix(0xa3c5);
         let speed = event.pitch * if musical { 1.0 } else { 1.0 + wobble * if footstep(event.sfx) { 0.22 } else { 0.12 } };
+        let group = if event.sfx == Sfx::Thunder { settings.ambience_volume } else { settings.effects_volume };
+        let gain = gain * settings.volume * group * dynamic_gain(event.sfx, settings.quiet_mix);
+        if gain < 0.01 {
+            continue;
+        }
         let playback = PlaybackSettings::DESPAWN.with_volume(Volume::Linear(gain)).with_speed(speed);
         match event.at {
             Some(at) if distance > 0.5 => {
@@ -247,46 +276,47 @@ fn play(
     bank.last.retain(|_, at| now - *at < 1.0);
 }
 
+
+fn ambient_levels(day: f32, weather: Weather, inside: bool, deafened: f32) -> [f32; AMBIENCE_LAYERS.len()] {
+    let roof: f32 = if inside { 0.35 } else { 1.0 };
+    let rain = if weather == Weather::Rain { 0.55 * roof.max(0.5) } else { 0.0 };
+    let wind = match weather {
+        Weather::Rain | Weather::Overcast => 0.35 * roof,
+        Weather::Fog => 0.22 * roof,
+        Weather::Clear => 0.1 * roof,
+    };
+    [0.22 * roof, (1.0 - day) * 0.4, rain, wind].map(|gain| gain * (1.0 - deafened * 0.8))
+}
+
+
+
+
+
 #[allow(clippy::too_many_arguments)]
 fn ambience(
     time: Res<Time<Real>>,
     settings: Res<Settings>,
     state: Option<Res<MatchState>>,
-    rules: Option<Res<Rules>>,
     statics: Option<Res<Statics>>,
     phase: Res<State<MatchPhase>>,
     view: Option<Res<crate::view::ViewState>>,
     listener: Query<&Transform, With<WorldCamera>>,
     mut loops: Query<(&Ambience, &mut AudioSink)>,
-    mut levels: Local<HashMap<Sfx, f32>>,
+    mut levels: ResMut<AmbientLevels>,
     screen: Res<crate::ui::Screen>,
 ) {
     // The world is only heard while you are in it, not behind a menu.
     let playing = *phase.get() == MatchPhase::Active && matches!(*screen, crate::ui::Screen::None | crate::ui::Screen::Chat);
-    let day = state.as_ref().filter(|_| playing).map_or(1.0, |state| state.daylight);
-    let weather = if playing { state.as_ref().map_or(Weather::Clear, |s| s.weather) } else { Weather::Clear };
-    let _ = &rules;
     let inside = listener.single().ok().zip(statics.as_deref()).is_some_and(|(t, s)| indoors(s, t.translation - Vec3::Y * 1.5));
     let deafened = view.map_or(0.0, |v| v.blind.min(1.0));
-    let roof = if inside { 0.35 } else { 1.0 };
-    let dt = time.delta_secs();
+    let wanted = state.filter(|_| playing).map_or([0.0; AMBIENCE_LAYERS.len()], |state| ambient_levels(state.daylight, state.weather, inside, deafened));
+    let blend = 1.0 - (-time.delta_secs() * 2.0).exp();
+    for (level, wanted) in levels.0.iter_mut().zip(wanted) {
+        *level += (wanted - *level) * blend;
+    }
     for (ambience, mut sink) in &mut loops {
-        let wanted = match ambience.0 {
-            Sfx::Surf => if playing { 0.22 * roof } else { 0.0 },
-            Sfx::NightDrone => (1.0 - day) * 0.4,
-            Sfx::Rain => if weather == Weather::Rain { 0.55 * roof.max(0.5) } else { 0.0 },
-            Sfx::Wind => match weather {
-                Weather::Rain | Weather::Overcast => 0.35 * roof,
-                Weather::Fog => 0.22 * roof,
-                Weather::Clear => if playing { 0.1 * roof } else { 0.0 },
-            },
-            // The bird chirps came out as an endless beeping: off.
-            _ => 0.0,
-        } * (1.0 - deafened * 0.8);
-        // Glide between levels so walking indoors softens the world instead of cutting it.
-        let level = levels.entry(ambience.0).or_insert(0.0);
-        *level += (wanted - *level) * (1.0 - (-dt * 2.0).exp());
-        sink.set_volume(Volume::Linear(*level * settings.volume));
+        let level = levels.0[ambience.0];
+        sink.set_volume(Volume::Linear(level * settings.volume * settings.ambience_volume));
     }
 }
 
@@ -312,7 +342,15 @@ fn engines(mut commands: Commands, bank: Res<SoundBank>, settings: Res<Settings>
             _ => continue,
         };
         let Some(clip) = bank.clips.get(&(sfx, Space::Open)).and_then(|t| t.first()).cloned() else { continue };
-        commands.entity(entity).insert(Engine).with_child((AudioPlayer::new(clip), PlaybackSettings::LOOP.with_volume(Volume::Linear(0.5 * settings.volume)).with_spatial(true), Transform::IDENTITY));
+        let volume = 0.5 * settings.volume * settings.effects_volume;
+        commands.entity(entity).insert(Engine).with_child((EngineLoop, AudioPlayer::new(clip), PlaybackSettings::LOOP.with_volume(Volume::Linear(volume)).with_spatial(true), Transform::IDENTITY));
+    }
+}
+
+fn engine_volume(settings: Res<Settings>, mut loops: Query<&mut SpatialAudioSink, With<EngineLoop>>) {
+    let gain = 0.5 * settings.volume * settings.effects_volume;
+    for mut sink in &mut loops {
+        sink.set_volume(Volume::Linear(gain));
     }
 }
 
@@ -327,4 +365,5 @@ mod tests {
         assert_eq!(file_name(Sfx::Explosion), "explosion");
         assert_eq!(file_name(Sfx::ImpactConcrete), "impact_concrete");
     }
+
 }

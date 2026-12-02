@@ -13,7 +13,7 @@
 
 use crate::{ClientSet, ui::Screen};
 use bevy::prelude::*;
-use oz_core::arsenal::{Action, FireMode, resolve};
+use oz_core::arsenal::{Action, FireMode, ReloadStyle, WeaponState, resolve};
 use oz_sim::prelude::*;
 
 #[derive(Resource, Default)]
@@ -24,6 +24,8 @@ pub struct Prediction {
     pub pending: u16,
     cooldown: f32,
     trigger: bool,
+    reload_held: bool,
+    reload_wait: f32,
     gear_latch: bool,
     /// A grenade cooking in hand (seconds).
     cook: Option<f32>,
@@ -37,7 +39,7 @@ impl Plugin for PredictPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Prediction>()
             .add_systems(OnEnter(MatchPhase::Active), |mut prediction: ResMut<Prediction>| *prediction = Prediction::default())
-            .add_systems(Update, predict.in_set(ClientSet::Input).after(crate::input::ReadDevices).run_if(in_state(MatchPhase::Active)))
+            .add_systems(Update, predict.in_set(ClientSet::Input).after(crate::input::DrivePlayer).run_if(in_state(MatchPhase::Active)))
             .add_systems(Update, (fly_ghosts, hide_echoes).in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
     }
 }
@@ -45,12 +47,13 @@ impl Plugin for PredictPlugin {
 #[allow(clippy::too_many_arguments)]
 fn predict(
     time: Res<Time>,
-    role: Res<NetRole>,
+    (role, ping): (Res<NetRole>, Res<oz_sim::net::Ping>),
     screen: Res<Screen>,
     content: Res<Content>,
     map: Res<Map>,
     statics: Res<Statics>,
     state: Res<MatchState>,
+    solids: Query<(&Transform, &Solid), Or<(With<Structure>, With<oz_sim::breakables::Door>, With<oz_sim::breakables::ClutterPiece>)>>,
     mut prediction: ResMut<Prediction>,
     players: Query<(&Player, &Transform, &PlayerInput, &Arsenal, &Health), With<LocalPlayer>>,
     mut fx: EventWriter<FxEvent>,
@@ -67,9 +70,9 @@ fn predict(
     let look = input.look();
     let dir = look * Vec3::NEG_Z;
 
-    // Thrown gear leaves the hand the moment it is let go (after cooking); the host's copy stays hidden for us.
+    // Knives leave on press. Other thrown gear leaves on release after cooking.
     let gear_held = input.held(buttons::GEAR) && *screen == Screen::None;
-    let live = health.alive() && state.phase != Phase::Lobby && !state.over();
+    let live = health.alive() && !state.is_downed(player.id) && state.phase != Phase::Lobby && !state.over();
     let template = content.gear.get(player.gear as usize).and_then(|gear| oz_sim::combat::throw(&gear.kind, dir).map(|t| (t, matches!(gear.kind, GearKind::Knife { .. }))));
     if gear_held && !p.gear_latch && player.gear_left > 0 && live && template.is_some() && p.cook.is_none() {
         p.cook = Some(0.0);
@@ -78,15 +81,15 @@ fn predict(
     if let Some(cooked) = p.cook {
         let cooked = cooked + time.delta_secs();
         p.cook = Some(cooked);
-        if input.held(buttons::RELOAD) || !live {
+        if !live {
             p.cook = None;
         } else if let Some(((_, shot), knife)) = template {
             let blast = !knife && matches!(shot.effect, oz_sim::combat::Impact::Blast);
-            if !gear_held || (blast && cooked >= shot.life) {
+            if !knife && input.held(buttons::RELOAD) {
                 p.cook = None;
-                if gear_held {
-                    // Cooked off in the hand: the host's blast says it all.
-                } else {
+            } else if knife || !gear_held || (blast && cooked >= shot.life) {
+                p.cook = None;
+                if knife || !gear_held {
                     let life = if knife { shot.life } else { (shot.life - cooked).max(0.03) };
                     commands.spawn((MatchEntity, Ghost, Projectile { owner: Some(player.id), life, ..shot }, Transform::from_translation(eye + dir * 0.7)));
                 }
@@ -101,6 +104,7 @@ fn predict(
     }
     p.pending = p.total.saturating_sub(arsenal.shots).min(u16::MAX as u32) as u16;
     p.cooldown = (p.cooldown - time.delta_secs()).max(0.0);
+    p.reload_wait = (p.reload_wait - time.delta_secs()).max(0.0);
 
     let index = input.weapon as usize;
     let (Some(def), Some(weapon)) = (content.weapons.get(index), arsenal.weapons.get(index)) else {
@@ -109,13 +113,29 @@ fn predict(
     let held = input.held(buttons::FIRE) && *screen == Screen::None;
     let pulled = held && !p.trigger;
     p.trigger = held;
-    let blocked = !health.alive() || arsenal.reload > 0.0 || !weapon.owned || state.over() || state.phase == Phase::Lobby || input.weapon != arsenal.current;
+    let reload_held = input.held(buttons::RELOAD);
+    let reload_pressed = reload_held && !p.reload_held;
+    p.reload_held = reload_held;
     let wants = p.burst > 0 || (held && (def.auto() || pulled));
     let ammo = weapon.ammo.saturating_sub(p.pending);
-    if blocked || !wants || p.cooldown > 0.0 || (def.mag > 0 && ammo == 0) {
-        if blocked {
-            p.burst = 0;
+    let interrupts_reload = def.reload_style == ReloadStyle::Single && pulled && ammo > 0;
+    let blocked = !live || !weapon.owned || input.weapon != arsenal.current || p.cook.is_some()
+        || input.held(buttons::MELEE);
+    if blocked || arsenal.reload > 0.0 {
+        p.reload_wait = 0.0;
+    }
+    if blocked || (arsenal.reload > 0.0 && !interrupts_reload) {
+        p.burst = 0;
+        return;
+    }
+    if reload_pressed && p.burst == 0 {
+        let stats = resolve(def, weapon, &content.attachments);
+        if oz_sim::weapons::can_reload(def, &stats, &WeaponState { ammo, ..*weapon }) {
+            // Wait for the host's reload state before predicting another shot.
+            p.reload_wait = 0.12 + f32::from(ping.0).min(900.0) * 0.001;
         }
+    }
+    if p.reload_wait > 0.0 || !wants || p.cooldown > 0.0 || (def.mag > 0 && ammo == 0) {
         return;
     }
     let stats = resolve(def, weapon, &content.attachments);
@@ -132,6 +152,9 @@ fn predict(
     p.total = p.total.wrapping_add(1);
     if def.mag > 0 {
         p.pending = p.pending.saturating_add(1);
+        if ammo == 1 {
+            p.burst = 0;
+        }
     }
 
     // Draw the shot where it would go; the host decides what it actually hits.
@@ -154,12 +177,17 @@ fn predict(
         FireMode::Beam => 7.5,
         FireMode::Hitscan => oz_sim::weapons::MAX_RANGE,
     };
-    let mut end = map.raycast(eye, dir, reach);
-    if let Some((d, _)) = statics.raycast(eye, dir, end) {
-        end = end.min(d);
-    }
+    let end = if def.mode == FireMode::Hitscan {
+        let boxes = solids.iter().map(|(transform, solid)| oz_core::collide::Aabb::new(solid.center(transform), solid.half));
+        oz_sim::weapons::bullet_path(&map, &statics, boxes, eye, dir, reach, stats.pierce).reach
+    } else {
+        oz_sim::weapons::obstruction(&map, &statics, &solids, eye, dir, reach)
+    };
     let from = eye + look * Vec3::new(0.16, -0.13, -(0.4 + stats.length * 0.62));
-    fx.write(FxEvent::Shot { by: player.id, sound: def.sound, from, to: eye + dir * end, beam: def.mode == FireMode::Beam, tracer: stats.tracer, quiet: stats.quiet, local: true });
+    fx.write(FxEvent::Shot {
+        by: player.id, sound: def.sound, from, to: eye + dir * end, beam: def.mode == FireMode::Beam,
+        tracer: stats.tracer, quiet: stats.quiet, muzzle_flash: stats.muzzle_flash, local: true,
+    });
 }
 
 /// A locally predicted projectile: pure visuals, flown until it would land.

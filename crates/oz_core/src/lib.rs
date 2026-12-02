@@ -22,10 +22,12 @@ pub mod collide;
 pub mod content;
 pub mod economy;
 pub mod kit;
+pub mod material;
 pub mod model;
 pub mod noise;
 pub mod rng;
 pub mod synth;
+pub mod weapon_progression;
 
 pub mod worldgen;
 

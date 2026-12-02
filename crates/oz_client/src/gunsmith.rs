@@ -167,7 +167,7 @@ pub fn build_gunsmith(
         })
         .with_children(|top| {
             ui::label(top, "GUNSMITH", 30.0, ui::TEXT);
-            ui::sized_button(top, order, format!("<  {}  >", def.name), Act::Weapon(1), Some(Act::Weapon(-1)), Val::Auto);
+            ui::sized_button(top, order, def.name, Act::Weapon(1), Some(Act::Weapon(-1)), Val::Auto);
             ui::label(top, def.class.name(), 15.0, ui::ACCENT);
             ui::label(top, format!("{:.1} KG", carried_weight(def, &owned.equipped, &content.attachments)), 15.0, ui::DIM);
             if !free {
@@ -247,7 +247,7 @@ pub fn build_gunsmith(
         .with_children(|bottom| {
             let hint = if controls.gamepad { "RIGHT STICK ROTATE    LB / RB SLOT    A FIT    B BACK" } else { "DRAG THE GUN TO ROTATE    HOVER TO PREVIEW    CLICK TO FIT    ESC BACK" };
             ui::label(bottom, hint, 13.0, ui::DIM);
-            ui::sized_button(bottom, order, "DONE", Act::Back, None, Val::Px(120.0));
+            ui::sized_button(bottom, order, "BACK", Act::Back, None, Val::Px(120.0));
         });
     });
 }

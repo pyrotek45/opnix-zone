@@ -11,6 +11,7 @@ use crate::{
     view::{ViewState, WorldCamera},
 };
 use bevy::{pbr::NotShadowCaster, prelude::*};
+use oz_core::material::Material;
 use oz_sim::prelude::*;
 
 const MAX_PARTICLES: usize = 500;
@@ -58,11 +59,13 @@ pub struct PlaySfx {
     pub delay: f32,
     /// Playback speed: above 1 is higher (hit ticks climb as a burst lands).
     pub pitch: f32,
+    /// The shooter, so their recorded POV hears the report at the weapon.
+    pub(crate) shooter: Option<u8>,
 }
 
 impl PlaySfx {
     pub fn new(sfx: Sfx, at: Option<Vec3>) -> Self {
-        Self { sfx, at, volume: 1.0, delay: 0.0, pitch: 1.0 }
+        Self { sfx, at, volume: 1.0, delay: 0.0, pitch: 1.0, shooter: None }
     }
 
     /// A non-positional interface sound.
@@ -89,9 +92,12 @@ impl Plugin for FxPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<PlaySfx>()
             .init_resource::<DeathInfo>()
-            .add_systems(Update, (spawn_effects, smoulder, tick_particles, night_calls, dress_smoke, swell_smoke, churn_puffs).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
+            .add_systems(Update, (spawn_effects.in_set(GameSounds), smoulder, dress_fire, burn_feedback, tick_particles, night_calls, dress_smoke, swell_smoke, churn_puffs).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
     }
 }
+
+#[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct GameSounds;
 
 struct Spawner<'a, 'w, 's> {
     commands: &'a mut Commands<'w, 's>,
@@ -153,6 +159,7 @@ fn spawn_effects(
     let rumble = |at: Vec3, power: f32| (power / (1.0 + camera.translation.distance(at) * 0.12)).min(1.6);
     let rng = rng.get_or_insert_with(|| Rng::new(0x5eed));
     let mut fx = Spawner { commands: &mut commands, art: &art, rng, budget: MAX_PARTICLES.saturating_sub(particles.iter().len()) };
+    let mut hit = 0;
     for event in events.read() {
         match event {
             FxEvent::Shot { by, local, .. } if *role == NetRole::Client && *by == me && !*local => {
@@ -187,7 +194,7 @@ fn spawn_effects(
                     }
                 }
             }
-            FxEvent::Shot { by, sound, from, to, beam, tracer, quiet, .. } => {
+            FxEvent::Shot { by, sound, from, to, beam, tracer, quiet, muzzle_flash, .. } => {
                 // Tracers leave the real muzzle: our viewmodel's, or the shooter robot's gun.
                 let muzzle = if *by == me && view.muzzle != Vec3::ZERO && view.third < 0.4 {
                     Some(camera.translation + camera.rotation * view.muzzle)
@@ -195,9 +202,8 @@ fn spawn_effects(
                     rigs.iter().find(|(_, p)| p.id == *by).and_then(|(rig, _)| joints.get(rig.gun).ok()).map(|g| g.translation() + g.forward().as_vec3() * 0.55)
                 };
                 let from = &muzzle.unwrap_or(*from);
-                if *by != me && !*quiet && !*beam {
-                    // Their muzzle flash, big enough to spot a shooter by.
-                    let size = Vec3::new(0.18, 0.18, 0.35);
+                if *by != me && *muzzle_flash > 0 && !*beam {
+                    let size = Vec3::new(0.18, 0.18, 0.35) * (f32::from(*muzzle_flash) * 0.01);
                     let flare = Transform::from_translation(*from).looking_to(*to - *from, Vec3::Y).with_scale(size);
                     fx.particle(Shape::Shard, Paint::Spark, flare, Particle { velocity: Vec3::ZERO, gravity: 0.0, life: 0.05, initial: 0.05, size, grow: 1.5 });
                 }
@@ -295,24 +301,29 @@ fn spawn_effects(
                         fx.particle(Shape::Cube, Paint::Gold, Transform::from_translation(port).with_scale(size), Particle { velocity, gravity: 9.8, life: 0.6, initial: 0.6, size, grow: 0.0 });
                     }
                 }
-                sounds.write(PlaySfx { volume: if *quiet { 0.3 } else { 1.0 }, ..PlaySfx::new(Sfx::Shot(*sound), (*by != me).then_some(*from)) });
+                sounds.write(PlaySfx { shooter: Some(*by), volume: if *quiet { 0.3 } else { 1.0 }, ..PlaySfx::new(Sfx::Shot(*sound), (*by != me).then_some(*from)) });
                 if !*beam {
                     // Where it lands: dirt, a wall, or a robot.
                     let ground = to.y - map.height(to.x, to.z) < 0.2;
                     let robot = bodies.iter().any(|(_, t)| (t.translation + Vec3::Y).distance(*to) < 0.9);
                     let dir = (*to - *from).normalize_or(Vec3::NEG_Z);
-                    let solid = ground || statics.raycast(*to - dir * 0.3, dir, 0.6).is_some_and(|(d, _)| (d - 0.3).abs() < 0.12);
+                    let material = statics
+                        .raycast(*to - dir * 0.3, dir, 0.6)
+                        .filter(|(d, _)| (d - 0.3).abs() < 0.12)
+                        .and_then(|(_, index)| statics.material(index));
                     let (impact, volume) = if robot {
                         (Sfx::ImpactMetal, 0.7)
-                    } else if ground {
+                    } else if matches!(material, Some(Material::Metal | Material::Armored)) {
+                        (Sfx::ImpactMetal, 0.55)
+                    } else if ground || matches!(material, Some(Material::Vegetation | Material::Wood)) {
                         (Sfx::ImpactDirt, 0.5)
                     } else {
                         (Sfx::ImpactConcrete, 0.55)
                     };
-                    if robot || solid {
+                    if robot || ground || material.is_some() {
                         sounds.write(PlaySfx::new(impact, Some(*to)).quiet(volume));
                     }
-                    if !robot && solid && !ground && fx.rng.chance(0.14) {
+                    if !robot && matches!(material, Some(Material::Metal | Material::Armored | Material::Masonry)) && fx.rng.chance(0.14) {
                         sounds.write(PlaySfx::new(Sfx::Ricochet, Some(*to)).quiet(0.45));
                     }
                     // Rounds that pass close by snap past your head.
@@ -473,11 +484,7 @@ fn spawn_effects(
                 view.limb_hit = 0.35;
                 sounds.write(PlaySfx::new(Sfx::Medal, None));
             }
-            FxEvent::Hurt { player } if *player == me => {
-                view.hurt = 1.0;
-                view.shake += 0.7;
-                sounds.write(PlaySfx::new(Sfx::Hurt, None));
-            }
+            FxEvent::Hurt { player, strength } if *player == me => hit = hit.max(*strength),
             FxEvent::Sound { sfx, at } => {
                 sounds.write(PlaySfx::new(*sfx, *at));
             }
@@ -488,6 +495,18 @@ fn spawn_effects(
             _ => {}
         }
     }
+    if hit > 0 {
+        let weight = hit_weight(hit);
+        view.hurt = view.hurt.max(weight);
+        if hit > 3 && view.hurt_sound <= 0.0 {
+            sounds.write(PlaySfx::new(Sfx::Hurt, None).quiet(0.32 + 0.4 * weight));
+            view.hurt_sound = 0.075;
+        }
+    }
+}
+
+pub(crate) fn hit_weight(strength: u8) -> f32 {
+    (strength as f32 / 90.0).min(1.0).sqrt()
 }
 
 /// Now and then something out in the dark calls to the others.
@@ -631,5 +650,63 @@ fn smoulder(time: Res<Time>, map: Res<Map>, state: Res<MatchState>, art: Res<Art
             ));
             budget -= 1;
         }
+    }
+}
+
+fn dress_fire(
+    time: Res<Time>,
+    state: Res<MatchState>,
+    art: Res<Art>,
+    mut commands: Commands,
+    particles: Query<(), With<Particle>>,
+    players: Query<(&Player, &Transform, Has<LocalPlayer>, &Health)>,
+    cameras: Query<&Transform, With<WorldCamera>>,
+    mut wait: Local<f32>,
+    mut rng: Local<Option<Rng>>,
+) {
+    if state.fires.is_empty() && state.burning_players.is_empty() {
+        return;
+    }
+    *wait -= time.delta_secs();
+    if *wait > 0.0 {
+        return;
+    }
+    *wait = 0.12;
+    let Ok(camera) = cameras.single() else { return };
+    let burning = players.iter().filter_map(|(player, transform, local, health)| {
+        (health.alive() && state.burning_players.contains(&player.id))
+            .then_some(transform.translation + Vec3::Y * if local { 0.35 } else { 0.9 })
+    });
+    let rng = rng.get_or_insert_with(|| Rng::new(0xf1ae));
+    let mut fx = Spawner { commands: &mut commands, art: &art, rng, budget: MAX_PARTICLES.saturating_sub(particles.iter().len()).min(44) };
+    for at in state.fires.iter().map(|fire| fire.at).chain(burning) {
+        let distance = at.distance_squared(camera.translation);
+        if distance > 70.0 * 70.0 || fx.budget == 0 {
+            continue;
+        }
+        let jitter = Vec3::new(fx.rng.range(-0.18, 0.18), 0.0, fx.rng.range(-0.18, 0.18));
+        let size = Vec3::splat(fx.rng.range(0.18, 0.35));
+        let paint = if fx.rng.chance(0.45) { Paint::Spark } else { Paint::Glow };
+        fx.particle(Shape::Shard, paint, Transform::from_translation(at + jitter).with_scale(size), Particle { velocity: Vec3::Y * 1.8, gravity: 0.0, life: 0.38, initial: 0.38, size, grow: 0.0 });
+        if distance < 35.0 * 35.0 && fx.rng.chance(0.45) {
+            let size = Vec3::splat(0.23);
+            fx.particle(Shape::Shard, Paint::Dark, Transform::from_translation(at + jitter + Vec3::Y * 0.38).with_scale(size), Particle { velocity: Vec3::Y * 1.2, gravity: 0.0, life: 1.2, initial: 1.2, size, grow: 1.7 });
+        }
+    }
+}
+
+fn burn_feedback(
+    time: Res<Time>, state: Res<MatchState>, screen: Res<crate::ui::Screen>, cam: Res<crate::killcam::KillCam>,
+    local: Query<&Player, With<LocalPlayer>>, mut sounds: EventWriter<PlaySfx>, mut cooldown: Local<f32>,
+) {
+    let burning = local.single().is_ok_and(|player| state.burning_players.contains(&player.id));
+    if !burning || *screen != crate::ui::Screen::None || cam.playing() {
+        *cooldown = 0.0;
+        return;
+    }
+    *cooldown -= time.delta_secs();
+    if *cooldown <= 0.0 {
+        sounds.write(PlaySfx::ui(Sfx::BurnSizzle).quiet(0.26));
+        *cooldown = 0.68;
     }
 }

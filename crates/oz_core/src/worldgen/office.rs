@@ -82,6 +82,11 @@ impl World {
             self.solid(Aabb::span(Vec3::new(x - 0.15, g, Z0 - 2.85), Vec3::new(x + 0.15, g + 2.9, Z0 - 2.55)), Paint::Steel);
         }
         self.decor(Aabb::span(Vec3::new(-4.0, g + 3.15, Z0 - 0.4), Vec3::new(4.0, g + 3.9, Z0 - 0.3)), Paint::Blue);
+        for x in [-4.2, 0.0, 4.2] {
+            let at = Vec3::new(x, g + 2.85, Z0 - 1.6);
+            self.decor(Aabb::new(at, Vec3::new(0.95, 0.04, 0.17)), Paint::Spark);
+            self.lights.push(super::MapLight { at: at - Vec3::Y * 0.15, paint: Paint::Spark, intensity: 76_000.0, range: 8.0 });
+        }
 
         // Stairs, and the floors with their holes.
         let mut holes: Vec<Vec<(f32, f32, f32, f32)>> = vec![Vec::new(); FLOORS as usize + 1];
@@ -419,6 +424,9 @@ impl World {
             self.props.push(Prop { kind: PropKind::Lamp, pos: Vec3::new(x + 12.0, self.height(x + 12.0, -39.0), -39.0), yaw: 0.0, scale: 1.0 });
         }
         // The plaza to the north.
+        for x in [-42.0, 42.0] {
+            self.waiting_shelter(x, -42.0);
+        }
         self.plaza_at(rng, Vec2::new(0.0, 40.0));
         for s in [-1.0f32, 1.0] {
             self.low_wall(Vec2::new(s * 14.0, 30.0), Vec2::new(s * 14.0, 50.0), COVER_HEIGHT, 0.6, Paint::Bone);

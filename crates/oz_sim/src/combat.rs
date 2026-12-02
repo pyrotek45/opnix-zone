@@ -216,7 +216,7 @@ pub enum Impact {
 /// Thrown grenades and canisters bounce and roll until their fuse runs out instead of
 /// going off where they first land.
 pub fn bounces(shot: &Projectile) -> bool {
-    matches!(shot.look, ShotLook::Grenade | ShotLook::Canister) && !matches!(shot.effect, Impact::Mine { .. })
+    shot.look.is_grenade()
 }
 
 /// One step of a bouncing throw: falls, glances off walls, skips along the ground and
@@ -232,11 +232,7 @@ pub fn bounce_step(map: &oz_core::worldgen::World, statics: &oz_core::collide::S
         if let Some((d, index)) = statics.raycast(at, dir, length + RADIUS) {
             // Off a wall (or the underside of something): reflect about the face it hit.
             let hit = at + dir * d;
-            let normal = statics.aabb(index).map_or(-dir, |b| {
-                let rel = (hit - b.center) / b.half.max(Vec3::splat(1e-3));
-                let a = rel.abs();
-                if a.x >= a.y && a.x >= a.z { Vec3::X * rel.x.signum() } else if a.y >= a.z { Vec3::Y * rel.y.signum() } else { Vec3::Z * rel.z.signum() }
-            });
+            let normal = statics.aabb(index).map_or(-dir, |bounds| bounds.face_normal(hit));
             let into = shot.velocity.dot(normal);
             if into < 0.0 {
                 shot.velocity -= normal * into * 1.45;
@@ -274,12 +270,12 @@ pub fn throw(kind: &oz_core::content::GearKind, dir: Vec3) -> Option<(Vec3, Proj
         // A long fuse: throw it far, bank it off walls, let it roll in (cooking shortens it).
         GearKind::Frag { damage, radius } => (Impact::Blast, damage, radius, 19.0, 13.0, 4.5, ShotLook::Grenade),
         GearKind::Smoke { radius, seconds } => (Impact::Smoke { radius, seconds }, 0.0, 0.0, 17.0, 13.0, 2.5, ShotLook::Canister),
-        GearKind::Flash { radius, seconds } => (Impact::Flash { radius, seconds }, 0.0, 0.0, 18.0, 13.0, 2.2, ShotLook::Canister),
-        GearKind::Mine { damage, radius } => (Impact::Mine { damage, radius }, 0.0, 0.0, 7.0, 13.0, 3.0, ShotLook::Grenade),
-        GearKind::Knife { damage } => (Impact::Blast, damage, 0.0, 38.0, 2.0, 1.2, ShotLook::Knife),
+        GearKind::Flash { radius, seconds } => (Impact::Flash { radius, seconds }, 0.0, 0.0, 18.0, 13.0, 2.2, ShotLook::FlashCanister),
+        GearKind::Mine { damage, radius } => (Impact::Mine { damage, radius }, 0.0, 0.0, 7.0, 13.0, 3.0, ShotLook::Mine),
+        GearKind::Knife { damage } => (Impact::Blast, damage, 0.0, 32.0, 36.0, 0.65, ShotLook::Knife),
         GearKind::Stim { .. } | GearKind::Ammo { .. } => return None,
     };
-    let velocity = dir * speed + if gravity > 5.0 { Vec3::Y * 4.5 } else { Vec3::ZERO };
+    let velocity = dir * speed + if look == ShotLook::Knife { Vec3::ZERO } else { Vec3::Y * 4.5 };
     Some((velocity, Projectile { velocity, gravity, damage, splash, look, owner: None, team: 0, life, effect }))
 }
 
@@ -369,7 +365,7 @@ pub fn blast_players<F: bevy::ecs::query::QueryFilter>(
                 let leg = if player.id % 2 == 0 { crate::player::part::LEFT_LEG } else { crate::player::part::RIGHT_LEG };
                 crate::player::wound_limb(&mut player, leg, 999.0, owner, fx);
             }
-            damage_player(&mut health, &mut player, amount, Some((&name, team, owner)), state, fx);
+            crate::player::damage_with_reward_credit(&mut health, &mut player, amount, Some((&name, team, owner)), !from_above, state, fx);
             player.last_hit = crate::player::part::TORSO;
         }
     }
@@ -401,7 +397,7 @@ pub fn fly_projectiles(
     mut state: ResMut<MatchState>,
     mut ids: ResMut<crate::net::NetIds>,
     mut commands: Commands,
-    mut shots: Query<(Entity, &mut Transform, &mut Projectile)>,
+    mut shots: Query<(Entity, &mut Transform, &mut Projectile, Has<crate::killstreak::GuidedMissile>)>,
     mut players: Query<(&Transform, &mut Health, &mut Player), (Without<Projectile>, Without<Structure>)>,
     mut structures: Query<(&Transform, &Solid, &mut Health), (With<Structure>, Without<Projectile>, Without<Player>)>,
     bots: Query<(Entity, &Transform, &crate::player::PlayerInput), (With<crate::bots::Bot>, Without<Projectile>)>,
@@ -411,7 +407,7 @@ pub fn fly_projectiles(
 ) {
     let dt = sim_dt(&time);
     let core = map.ground(map.core.x, map.core.y) + Vec3::Y * 1.5;
-    for (entity, mut transform, mut shot) in &mut shots {
+    for (entity, mut transform, mut shot, guided) in &mut shots {
         // Grenades and canisters bounce about until the fuse is spent, then go off where they lie.
         if bounces(&shot) && shot.life - dt > 0.0 {
             shot.life -= dt;
@@ -461,21 +457,27 @@ pub fn fly_projectiles(
             if rules.pvp {
                 // Direct hit, or caught in the blast when it lands.
                 let name = state.roster.iter().find(|r| r.id == owner).map_or(String::new(), |r| r.name.clone());
-                let mut direct = None;
-                for (target, mut health, mut player) in &mut players {
-                    if let Some(d) = ray_sphere(from, dir, target.translation + Vec3::Y * 1.0, 0.6).filter(|d| *d <= wall)
-                        && player.team != shot.team && health.alive() {
-                        if harmful {
-                            damage_player(&mut health, &mut player, shot.damage, Some((&name, shot.team, owner)), &mut state, &mut fx);
-                        }
-                        direct = Some(player.id);
-                        impact = Some(from + dir * d);
+                let direct = players.iter()
+                    .filter(|(_, health, player)| player.team != shot.team && health.alive())
+                    .filter_map(|(target, _, player)| {
+                        ray_sphere(from, dir, target.translation + Vec3::Y, 0.6)
+                            .filter(|distance| *distance <= wall)
+                            .map(|distance| (player.id, distance))
+                    })
+                    .min_by(|(_, a), (_, b)| a.total_cmp(b));
+                if let Some((id, distance)) = direct {
+                    impact = Some(from + dir * distance);
+                    if harmful && let Some((_, mut health, mut player)) = players.iter_mut().find(|(_, _, player)| player.id == id) {
+                        // A direct knife hit drops a combatant. Horde enemies still take the catalog damage above.
+                        let damage = if shot.look == ShotLook::Knife { health.hp } else { shot.damage };
+                        let earns_reward = !guided && !matches!(shot.look, ShotLook::Bomb | ShotLook::Shell);
+                        crate::player::damage_with_reward_credit(&mut health, &mut player, damage, Some((&name, shot.team, owner)), earns_reward, &mut state, &mut fx);
                     }
                 }
                 if let (Some(at), true) = (impact, harmful && shot.splash > 0.0) {
                     // Bombs and shells from the sky cannot reach anyone with a roof over them.
-                    let from_above = matches!(shot.look, ShotLook::Bomb | ShotLook::Shell);
-                    blast_players(&statics, &content, &mut state, &mut fx, &mut players, at, shot.splash, shot.damage, shot.team, owner, direct, from_above);
+                    let from_above = guided || matches!(shot.look, ShotLook::Bomb | ShotLook::Shell);
+                    blast_players(&statics, &content, &mut state, &mut fx, &mut players, at, shot.splash, shot.damage, shot.team, owner, direct.map(|(id, _)| id), from_above);
                 }
             }
         } else {
@@ -592,13 +594,13 @@ pub fn tick_smoke(time: Res<Time>, mut commands: Commands, mut smokes: Query<(En
 }
 
 /// Spawns a projectile entity. Used by weapons and enemies alike.
-pub fn spawn_projectile(commands: &mut Commands, ids: &mut crate::net::NetIds, at: Vec3, projectile: Projectile) {
+pub fn spawn_projectile(commands: &mut Commands, ids: &mut crate::net::NetIds, at: Vec3, projectile: Projectile) -> Entity {
     commands.spawn((
         MatchEntity,
         ids.next(),
         projectile,
         Transform::from_translation(at).looking_to(projectile.velocity.normalize_or(Vec3::NEG_Z), Vec3::Y),
-    ));
+    )).id()
 }
 
 /// Applies queued hits: damage, mod effects, kills, rewards.

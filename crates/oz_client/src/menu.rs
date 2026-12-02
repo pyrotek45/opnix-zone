@@ -28,6 +28,10 @@ use oz_sim::{
 
 const THREATS: [(&str, f32); 4] = [("RECRUIT", 0.75), ("STANDARD", 1.0), ("VETERAN", 1.35), ("NIGHTMARE", 1.8)];
 
+/// Keep the main menu focused on hosting or joining. A game opts in at startup.
+#[derive(Resource)]
+pub struct LobbyFirstMenu;
+
 #[derive(Resource)]
 pub struct MenuState {
     pub mode: usize,
@@ -39,7 +43,10 @@ pub struct MenuState {
     pub threat: usize,
     pub team_size: u8,
     editing: Option<Field>,
+    replace_address_on_type: bool,
     status: String,
+    settings_back: Screen,
+    lineup_back: Screen,
     /// Games answering on the local network, and the search in progress.
     found: Vec<oz_net::lan::Found>,
     searching: bool,
@@ -51,7 +58,11 @@ struct Search(oz_net::lan::Finder);
 
 impl Default for MenuState {
     fn default() -> Self {
-        Self { mode: 0, biome: 0, weather: 0, layout: 0, threat: 1, team_size: 2, editing: None, status: String::new(), found: Vec::new(), searching: false }
+        Self {
+            mode: 0, biome: 0, weather: 0, layout: 0, threat: 1, team_size: 2,
+            editing: None, replace_address_on_type: false, status: String::new(), settings_back: Screen::Main, lineup_back: Screen::Main,
+            found: Vec::new(), searching: false,
+        }
     }
 }
 
@@ -73,6 +84,7 @@ impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MenuState>()
             .init_resource::<JoinStatus>()
+            .add_systems(Startup, initialize_host_setup.run_if(resource_exists::<LobbyFirstMenu>))
             .add_systems(OnEnter(MatchPhase::Active), enter_match.in_set(EnterMatch))
             .add_systems(OnExit(MatchPhase::Active), |mut screen: ResMut<Screen>, pending: Res<PendingMatch>| {
                 // A lobby reloading on new rules stays on screen; leaving goes back to the menu.
@@ -88,17 +100,29 @@ impl Plugin for MenuPlugin {
                     ui::clear_screen,
                     build_menu,
                     crate::stations::build_station,
+                    crate::weapon_upgrades::build,
                     crate::loadout::build_loadout,
                     crate::gunsmith::build_gunsmith,
                     crate::lobby::build_lobby,
                     crate::naming::build_name,
                     crate::bindings::build_controls,
+                    crate::theater::build,
                     ui::finish_rebuild,
                 )
                     .chain()
                     .in_set(BuildScreens)
                     .in_set(ClientSet::Present),
             );
+    }
+}
+
+fn initialize_host_setup(modes: Res<Modes>, mut menu: ResMut<MenuState>, mut settings: ResMut<Settings>) {
+    if let Some(mode) = modes.0.get(menu.mode) {
+        let biome = (mode.rules)(0).recipe.biome;
+        menu.biome = Biome::ALL.iter().position(|candidate| *candidate == biome).unwrap_or(0);
+    }
+    if settings.last_address == "127.0.0.1" {
+        settings.last_address.clear();
     }
 }
 
@@ -109,7 +133,7 @@ fn enter_match(mut screen: ResMut<Screen>, relaunched: Res<Relaunched>, rules: O
     let coop = rules.is_some_and(|rules| !rules.pvp);
     if !relaunched.0 || coop {
         *screen = Screen::None;
-    } else if !matches!(*screen, Screen::Loadout | Screen::Gunsmith { .. } | Screen::Name | Screen::Settings | Screen::Controls) {
+    } else if !screen.is_settings() && !matches!(*screen, Screen::Loadout | Screen::Gunsmith { .. } | Screen::Name) {
         *screen = Screen::Lobby;
         // The rows may shift (a hunt has no SWITCH TEAM); keep the cursor on the same one.
         request.0 = focused.0.clone();
@@ -189,9 +213,18 @@ fn type_text(mut keys: EventReader<KeyboardInput>, held: Res<ButtonInput<KeyCode
             Field::Address => (&mut settings.last_address, 64),
         };
         match &event.logical_key {
-            Key::Character(typed) => *text = sanitize(&format!("{text}{typed}"), max),
+            Key::Character(typed) => {
+                if std::mem::take(&mut menu.replace_address_on_type) {
+                    text.clear();
+                }
+                *text = sanitize(&format!("{text}{typed}"), max);
+            }
             Key::Backspace => {
-                text.pop();
+                if std::mem::take(&mut menu.replace_address_on_type) {
+                    text.clear();
+                } else {
+                    text.pop();
+                }
             }
             Key::Enter | Key::Tab => menu.editing = None,
             _ => continue,
@@ -220,6 +253,9 @@ fn watch_match(
     mut last_phase: Local<Option<Phase>>,
     mut last_second: Local<i32>,
 ) {
+    if *screen == Screen::Theater {
+        return;
+    }
     let active = *phase.get() == MatchPhase::Active;
     let lost = active && state.as_ref().is_some_and(|state| state.over());
     if lost && !*shown && *screen == Screen::None {
@@ -231,7 +267,7 @@ fn watch_match(
         // Versus: the lobby is home between matches.
         Some(Phase::Lobby) if matches!(*screen, Screen::None | Screen::GameOver) => *screen = Screen::Lobby,
         // The match started: everyone drops in, wherever they were in the menus.
-        Some(Phase::Live) if *last_phase == Some(Phase::Lobby) && *screen != Screen::Pause => *screen = Screen::None,
+        Some(Phase::Live | Phase::Night) if *last_phase == Some(Phase::Lobby) && *screen != Screen::Pause => *screen = Screen::None,
         _ => {}
     }
     *last_phase = now;
@@ -245,7 +281,7 @@ fn watch_match(
             dirty.0 = true;
         }
     }
-    let pause = active && *role == NetRole::Offline && matches!(*screen, Screen::Pause | Screen::Settings | Screen::Controls | Screen::Name);
+    let pause = active && *role == NetRole::Offline && (screen.is_settings() || matches!(*screen, Screen::Pause | Screen::Name));
     if pause != time.is_paused() {
         if pause { time.pause() } else { time.unpause() }
     }
@@ -262,45 +298,63 @@ fn menu_actions(
     mut settings: ResMut<Settings>,
     mut dirty: ResMut<UiDirty>,
     modes: Res<Modes>,
-    phase: Res<State<MatchPhase>>,
     mut pending: ResMut<PendingMatch>,
     mut next: ResMut<NextState<MatchPhase>>,
     mut commands: Commands,
     mut exit: EventWriter<AppExit>,
     mut spectate: ResMut<crate::spectate::Spectate>,
+    lobby_first: Option<Res<LobbyFirstMenu>>,
 ) {
-    let in_match = *phase.get() == MatchPhase::Active;
     for ActEvent(act) in events.read() {
         let cycle = |value: usize, step: i32, len: usize| (value as i32 + step).rem_euclid(len as i32) as usize;
         match act {
             Act::Go(target) => {
-                if *target == Screen::Join {
-                    start_search(&mut commands, &mut menu);
+                match target {
+                    Screen::Join if lobby_first.is_none() => start_search(&mut commands, &mut menu),
+                    Screen::Settings => menu.settings_back = screen.clone(),
+                    Screen::Lineup => menu.lineup_back = screen.clone(),
+                    _ => {}
                 }
                 *screen = target.clone();
                 menu.status.clear();
             }
             Act::Back => match *screen {
-                Screen::Join | Screen::Lineup => *screen = Screen::Main,
-                Screen::Settings => *screen = if in_match { Screen::Pause } else { Screen::Main },
-                Screen::Controls => *screen = Screen::Settings,
-                Screen::Pause | Screen::Chat => *screen = Screen::None,
+                Screen::Join => {
+                    commands.remove_resource::<net::Joining>();
+                    commands.insert_resource(JoinStatus::Idle);
+                    menu.editing = None;
+                    *screen = Screen::Main;
+                }
+                Screen::HostSetup => *screen = Screen::Main,
+                Screen::Lineup => *screen = menu.lineup_back.clone(),
+                Screen::Settings => *screen = menu.settings_back.clone(),
+                Screen::Controls | Screen::Aim | Screen::HudOptions | Screen::Display | Screen::Audio | Screen::Accessibility | Screen::WeaponHandling => *screen = Screen::Settings,
+                Screen::Pause | Screen::Chat | Screen::Comms | Screen::Reforge => *screen = Screen::None,
                 Screen::GameOver => *screen = Screen::None,
                 _ => {}
             },
-            Act::Mode(step) => menu.mode = cycle(menu.mode, *step, modes.0.len()),
+            Act::Mode(step) => {
+                menu.mode = cycle(menu.mode, *step, modes.0.len());
+                if modes.0.get(menu.mode).is_some_and(|mode| (mode.rules)(0).horde) {
+                    menu.team_size = menu.team_size.min(4);
+                }
+            }
             Act::Biome(step) => menu.biome = cycle(menu.biome, *step, Biome::ALL.len()),
             Act::Weather(step) => menu.weather = cycle(menu.weather, *step, oz_core::worldgen::Weather::ALL.len() + 1),
             Act::Layout(step) => menu.layout = cycle(menu.layout, *step, oz_core::worldgen::Layout::VERSUS.len()),
             Act::Difficulty(step) => menu.threat = cycle(menu.threat, *step, THREATS.len()),
-            Act::TeamSize(step) => menu.team_size = cycle(menu.team_size as usize - 1, *step, 4) as u8 + 1,
+            Act::TeamSize(step) => {
+                let max = if modes.0.get(menu.mode).is_some_and(|mode| (mode.rules)(0).pvp) { 6 } else { 4 };
+                menu.team_size = cycle(menu.team_size as usize - 1, *step, max) as u8 + 1;
+            }
             Act::Solo | Act::Host => {
                 let rules = if has_lobby(&modes) { lobby_rules(&modes, &settings) } else { make_rules(&modes, &menu) };
-                let Some(rules) = rules else {
+                let Some(mut rules) = rules else {
                     menu.status = "THAT MODE IS PLANNED BUT NOT PLAYABLE YET".into();
                     dirty.0 = true;
                     continue;
                 };
+                rules.lobby_all_modes = lobby_first.is_some();
                 if *act == Act::Solo {
                     pending.0 = Some(MatchSetup::offline(rules, settings.callsign.clone()));
                 } else {
@@ -330,15 +384,26 @@ fn menu_actions(
                 }
                 None => menu.status = "NOTHING TO PASTE".into(),
             },
-            Act::Connect => {
+            Act::Connect | Act::ConnectSpectator => {
+                if lobby_first.is_some() && settings.last_address.trim().is_empty() {
+                    menu.status = "ENTER THE CODE FROM YOUR HOST".into();
+                    dirty.0 = true;
+                    continue;
+                }
+                menu.status.clear();
                 settings.save();
+                let role = if *act == Act::Connect { net::JoinRole::Player } else { net::JoinRole::Spectator };
                 if oz_net::rendezvous::normalize_code(&settings.last_address).is_some() {
-                    net::join_code(&mut commands, &settings.last_address, settings.callsign.clone(), settings.token);
+                    net::join_code_role(&mut commands, &settings.last_address, settings.callsign.clone(), settings.token, role);
                 } else {
-                    net::join_as(&mut commands, &normalize_address(&settings.last_address), settings.callsign.clone(), settings.token);
+                    net::join_as_role(&mut commands, &normalize_address(&settings.last_address), settings.callsign.clone(), settings.token, role);
                 }
             }
-            Act::Edit(field) => menu.editing = if menu.editing == Some(*field) { None } else { Some(*field) },
+            Act::Edit(field) => {
+                menu.editing = if menu.editing == Some(*field) { None } else { Some(*field) };
+                menu.replace_address_on_type = lobby_first.is_some() && menu.editing.is_some();
+                menu.status.clear();
+            }
             Act::Set(setting, step) => {
                 let step = *step as f32;
                 match setting {
@@ -353,9 +418,33 @@ fn menu_actions(
                     Setting::Fullscreen => settings.fullscreen = !settings.fullscreen,
                     Setting::Vsync => settings.vsync = !settings.vsync,
                     Setting::Volume => settings.volume = (settings.volume + 0.1 * step).clamp(0.0, 1.0),
+                    Setting::EffectsVolume => settings.effects_volume = (settings.effects_volume + 0.1 * step).clamp(0.0, 1.0),
+                    Setting::AmbienceVolume => settings.ambience_volume = (settings.ambience_volume + 0.1 * step).clamp(0.0, 1.0),
+                    Setting::AnnouncerVolume => settings.announcer_volume = (settings.announcer_volume + 0.1 * step).clamp(0.0, 1.0),
+                    Setting::DynamicRange => settings.quiet_mix = !settings.quiet_mix,
+                    Setting::SoundCaptions => settings.sound_captions = !settings.sound_captions,
                     Setting::Effects => settings.full_effects = !settings.full_effects,
+                    Setting::CameraShake => settings.camera_shake = (settings.camera_shake + 0.25 * step).clamp(0.0, 1.0),
+                    Setting::HeadBob => settings.head_bob = (settings.head_bob + 0.25 * step).clamp(0.0, 1.0),
+                    Setting::DarkFlashbangs => settings.dark_flashbangs = !settings.dark_flashbangs,
                     Setting::AimAssist => settings.aim_assist = !settings.aim_assist,
                     Setting::AimCurve => settings.dynamic_curve = !settings.dynamic_curve,
+                    Setting::MoveDeadzone => settings.move_deadzone = (settings.move_deadzone + 0.02 * step).clamp(0.04, 0.45),
+                    Setting::LookDeadzone => settings.look_deadzone = (settings.look_deadzone + 0.02 * step).clamp(0.04, 0.45),
+                    Setting::AimToggle => settings.toggle_aim = !settings.toggle_aim,
+                    Setting::ReloadMode => {
+                        settings.reload_mode = Settings::RELOAD_MODES[cycle(settings.reload_mode as usize, step as i32, Settings::RELOAD_MODES.len())].0;
+                    }
+                    Setting::AutoSwap => settings.auto_swap = !settings.auto_swap,
+                    Setting::Vibration => settings.vibration = (settings.vibration + 0.2 * step).clamp(0.0, 1.0),
+                    Setting::UiScale => settings.ui_scale = (settings.ui_scale + 0.05 * step).clamp(0.9, 1.25),
+                    Setting::MinimapSize => settings.minimap_size = cycle(settings.minimap_size as usize, step as i32, 3) as u8,
+                    Setting::MinimapZoom => settings.minimap_zoom = cycle(settings.minimap_zoom as usize, step as i32, 3) as u8,
+                    Setting::MinimapHeading => settings.minimap_heading = !settings.minimap_heading,
+                    Setting::HudInset => settings.hud_inset = (i32::from(settings.hud_inset) + 2 * step as i32).clamp(0, 8) as u8,
+                    Setting::MarkerPalette => settings.blue_gold_markers = !settings.blue_gold_markers,
+                    Setting::ReducedDebris => settings.reduced_debris = !settings.reduced_debris,
+                    Setting::Crosshair => settings.crosshair = cycle(settings.crosshair as usize, step as i32, Settings::CROSSHAIRS.len()) as u8,
                 }
                 settings.save();
             }
@@ -369,9 +458,12 @@ fn menu_actions(
     }
 }
 
-fn apply_settings(settings: Res<Settings>, mut windows: Query<&mut Window, With<PrimaryWindow>>, mut cameras: Query<&mut crate::retro::Retro>) {
+fn apply_settings(settings: Res<Settings>, mut scale: ResMut<UiScale>, mut windows: Query<&mut Window, With<PrimaryWindow>>, mut cameras: Query<&mut crate::retro::Retro>) {
     if !settings.is_changed() {
         return;
+    }
+    if scale.0 != settings.ui_scale {
+        scale.0 = settings.ui_scale;
     }
     if let Ok(mut window) = windows.single_mut() {
         let mode = if settings.fullscreen { WindowMode::BorderlessFullscreen(MonitorSelection::Current) } else { WindowMode::Windowed };
@@ -403,7 +495,7 @@ fn build_menu(
     phase: Res<State<MatchPhase>>,
     spectate: Res<crate::spectate::Spectate>,
     reconnect: Res<crate::reconnect::Reconnect>,
-    (rules, killcam): (Option<Res<Rules>>, Res<crate::killcam::KillCam>),
+    (rules, killcam, lobby_first): (Option<Res<Rules>>, Res<crate::killcam::KillCam>, Option<Res<LobbyFirstMenu>>),
 ) {
     if !dirty.0 {
         return;
@@ -412,6 +504,40 @@ fn build_menu(
     let order = &mut order;
     let on_off = |flag: bool| if flag { "ON" } else { "OFF" };
     match &*screen {
+        Screen::Comms => crate::comms::build_wheel(&mut commands),
+        Screen::Chat => {
+            ui::root(&mut commands, 0.0).with_children(|root| ui::back_button(root, order));
+        }
+        Screen::Main if lobby_first.is_some() => {
+            ui::root_left(&mut commands, 0.0).with_children(|root| {
+                ui::label(root, title.0.clone(), 44.0, ui::TEXT);
+                root.spawn(ui::panel(460.0)).with_children(|panel| {
+                    ui::button(panel, order, "HOST LOBBY", Act::Go(Screen::HostSetup));
+                    ui::button(panel, order, "JOIN LOBBY", Act::Go(Screen::Join));
+                    if let Some(status) = reconnect.status() {
+                        ui::label(panel, status, 14.0, ui::ACCENT);
+                    } else if let JoinStatus::Failed(why) = &*join {
+                        ui::label(panel, why.clone(), 14.0, ui::WARN);
+                    }
+                });
+            });
+        }
+        Screen::HostSetup => {
+            ui::root_left(&mut commands, 0.0).with_children(|root| {
+                ui::label(root, "HOST LOBBY", 44.0, ui::TEXT);
+                root.spawn(ui::panel(460.0)).with_children(|panel| {
+                    ui::button(panel, order, "OPEN ONLINE LOBBY", Act::Host);
+                    ui::button(panel, order, "OPEN OFFLINE LOBBY", Act::Solo);
+                    ui::button(panel, order, format!("NAME     {}", settings.callsign), Act::EditName);
+                    ui::button(panel, order, "SETTINGS", Act::Go(Screen::Settings));
+                    ui::button(panel, order, "MODEL VIEWER", Act::Go(Screen::Lineup));
+                    if !menu.status.is_empty() {
+                        ui::label(panel, menu.status.clone(), 14.0, ui::WARN);
+                    }
+                });
+                ui::back_button(root, order);
+            });
+        }
         Screen::Main => {
             let mode = &modes.0[menu.mode % modes.0.len().max(1)];
             let lobby = has_lobby(&modes);
@@ -448,6 +574,7 @@ fn build_menu(
             });
         }
         Screen::Join => {
+            let code_first = lobby_first.is_some();
             let field = |name: &str, value: &str, editing: bool| format!("{name:<10}{value}{}", if editing { "_" } else { "" });
             let status = match &*join {
                 JoinStatus::Idle if !menu.status.is_empty() => (menu.status.clone(), ui::ACCENT),
@@ -457,7 +584,7 @@ fn build_menu(
                 JoinStatus::Failed(why) => (why.clone(), ui::WARN),
             };
             ui::root_left(&mut commands, 0.0).with_children(|root| {
-                ui::label(root, "JOIN GAME", 34.0, ui::TEXT);
+                ui::label(root, if code_first { "JOIN LOBBY" } else { "JOIN GAME" }, 34.0, ui::TEXT);
                 root.spawn(ui::panel(560.0)).with_children(|panel| {
                     ui::button(panel, order, field("NAME", &settings.callsign, false), Act::EditName);
                     // The code field with a PASTE button beside it (the lobby's code copies with a click).
@@ -466,65 +593,145 @@ fn build_menu(
                         ui::sized_button(row, order, "PASTE", Act::Paste, None, Val::Px(120.0));
                     });
                     ui::label(panel, "THE JOIN CODE FROM THE HOST'S LOBBY (LIKE K7Q-4MZ), OR AN IP ADDRESS", 13.0, ui::DIM);
-                    ui::button(panel, order, "CONNECT", Act::Connect);
-                    ui::label(panel, status.0, 14.0, status.1);
-                    ui::label(panel, "GAMES ON YOUR NETWORK", 15.0, ui::ACCENT);
-                    if menu.found.is_empty() {
-                        ui::label(panel, if menu.searching { "SEARCHING..." } else { "NONE FOUND. HOSTS ON OTHER NETWORKS: TYPE THEIR JOIN CODE ABOVE." }, 13.0, ui::DIM);
+                    if code_first {
+                        panel.spawn(ui::row(8.0)).with_children(|row| {
+                            ui::sized_button(row, order, "CONNECT", Act::Connect, None, Val::Px(242.0));
+                            ui::sized_button(row, order, "JOIN AS SPECTATOR", Act::ConnectSpectator, None, Val::Px(262.0));
+                        });
+                    } else {
+                        ui::button(panel, order, "CONNECT", Act::Connect);
                     }
-                    for (index, game) in menu.found.iter().enumerate() {
-                        ui::button(panel, order, format!("{:<18} {:<16} {} PLAYER(S)", game.name, game.mode, game.players), Act::JoinFound(index));
+                    if !status.0.is_empty() {
+                        ui::label(panel, status.0, 14.0, status.1);
                     }
-                    ui::button(panel, order, "SEARCH AGAIN", Act::FindGames);
-                    ui::button(panel, order, "BACK", Act::Back);
+                    if code_first && reconnect.gave_up() {
+                        ui::button(panel, order, "RECONNECT", Act::Reconnect);
+                    }
+                    if !code_first {
+                        ui::label(panel, "GAMES ON YOUR NETWORK", 15.0, ui::ACCENT);
+                        if menu.found.is_empty() {
+                            ui::label(panel, if menu.searching { "SEARCHING..." } else { "NONE FOUND. HOSTS ON OTHER NETWORKS: TYPE THEIR JOIN CODE ABOVE." }, 13.0, ui::DIM);
+                        }
+                        for (index, game) in menu.found.iter().enumerate() {
+                            ui::button(panel, order, format!("{:<18} {:<16} {} PLAYER(S)", game.name, game.mode, game.players), Act::JoinFound(index));
+                        }
+                        ui::button(panel, order, "SEARCH AGAIN", Act::FindGames);
+                    }
                 });
+                ui::back_button(root, order);
             });
         }
         Screen::Settings => {
-            let set = |setting| (Act::Set(setting, -1), Act::Set(setting, 1));
+            let mut root = if *phase.get() == MatchPhase::Active { ui::root(&mut commands, 0.75) } else { ui::root_left(&mut commands, 0.0) };
+            root.with_children(|root| {
+                ui::label(root, "SETTINGS", 34.0, ui::TEXT);
+                root.spawn(ui::panel(510.0)).with_children(|panel| {
+                    for (label, page) in [("AIM AND CONTROLLER", Screen::Aim), ("DISPLAY", Screen::Display), ("HUD AND MINIMAP", Screen::HudOptions),
+                        ("AUDIO", Screen::Audio), ("ACCESSIBILITY", Screen::Accessibility), ("WEAPON HANDLING", Screen::WeaponHandling), ("KEY BINDINGS", Screen::Controls)] {
+                        ui::button(panel, order, label, Act::Go(page));
+                    }
+                    ui::button(panel, order, format!("NAME   {}", settings.callsign), Act::EditName);
+                });
+                ui::back_button(root, order);
+            });
+        }
+        Screen::Aim | Screen::Display | Screen::HudOptions | Screen::Accessibility => {
+            let (title, rows): (&str, Vec<(String, Setting)>) = match *screen {
+                Screen::Aim => ("AIM AND CONTROLLER", vec![
+                    (format!("LOOK SENSITIVITY  {:.1}", settings.sensitivity), Setting::Sensitivity),
+                    (format!("AIM SENSITIVITY  {:.2}", settings.ads_sensitivity), Setting::AdsSensitivity),
+                    (format!("INVERT Y  {}", on_off(settings.invert_y)), Setting::InvertY),
+                    (format!("AIM ASSIST (PAD)  {}", on_off(settings.aim_assist)), Setting::AimAssist),
+                    (format!("STICK CURVE  {}", if settings.dynamic_curve { "DYNAMIC" } else { "STANDARD" }), Setting::AimCurve),
+                    (format!("MOVE STICK DEADZONE  {:.0}%", settings.move_deadzone * 100.0), Setting::MoveDeadzone),
+                    (format!("LOOK STICK DEADZONE  {:.0}%", settings.look_deadzone * 100.0), Setting::LookDeadzone),
+                    (format!("AIM DOWN SIGHTS  {}", if settings.toggle_aim { "TOGGLE" } else { "HOLD" }), Setting::AimToggle),
+                    (format!("CONTROLLER RUMBLE  {:.0}%", settings.vibration * 100.0), Setting::Vibration),
+                ]),
+                Screen::Display => ("DISPLAY", vec![
+                    (format!("FIELD OF VIEW  {:.0}", settings.fov), Setting::Fov),
+                    (format!("PIXEL SIZE  {}", settings.pixel_size), Setting::PixelSize),
+                    (format!("RETRO DITHER  {}", on_off(settings.dither)), Setting::Dither),
+                    (format!("SHADOWS  {}", on_off(settings.shadows)), Setting::Shadows),
+                    (format!("EFFECTS  {}", if settings.full_effects { "FULL" } else { "REDUCED" }), Setting::Effects),
+                    (format!("FULLSCREEN  {}", on_off(settings.fullscreen)), Setting::Fullscreen),
+                    (format!("VSYNC  {}", on_off(settings.vsync)), Setting::Vsync),
+                ]),
+                Screen::HudOptions => ("HUD AND MINIMAP", vec![
+                    (format!("INTERFACE SIZE  {:.0}%", settings.ui_scale * 100.0), Setting::UiScale),
+                    (format!("HUD SAFE AREA  {}%", settings.hud_inset), Setting::HudInset),
+                    (format!("TEAM MARKERS  {}", if settings.blue_gold_markers { "BLUE / GOLD" } else { "STANDARD" }), Setting::MarkerPalette),
+                    (format!("CROSSHAIR COLOR  {}", Settings::CROSSHAIRS[settings.crosshair as usize].0), Setting::Crosshair),
+                    (format!("MINIMAP SIZE  {}", ["SMALL", "MEDIUM", "LARGE"][settings.minimap_size as usize]), Setting::MinimapSize),
+                    (format!("MINIMAP ZOOM  {}", ["1X", "1.5X", "2X"][settings.minimap_zoom as usize]), Setting::MinimapZoom),
+                    (format!("MINIMAP TOP  {}", if settings.minimap_heading { "PLAYER HEADING" } else { "NORTH" }), Setting::MinimapHeading),
+                    (format!("FPS / PING  {}", on_off(settings.net_stats)), Setting::NetStats),
+                ]),
+                Screen::Accessibility => ("ACCESSIBILITY", vec![
+                    (format!("CAMERA SHAKE  {:.0}%", settings.camera_shake * 100.0), Setting::CameraShake),
+                    (format!("HEAD BOB  {:.0}%", settings.head_bob * 100.0), Setting::HeadBob),
+                    (format!("FLASHBANG SCREEN  {}", if settings.dark_flashbangs { "DARK" } else { "LIGHT" }), Setting::DarkFlashbangs),
+                    (format!("SOUND CAPTIONS  {}", on_off(settings.sound_captions)), Setting::SoundCaptions),
+                    (format!("RAGDOLL EFFECTS  {}", if settings.reduced_debris { "REDUCED" } else { "FULL" }), Setting::ReducedDebris),
+                ]),
+                _ => unreachable!(),
+            };
+            let mut root = if *phase.get() == MatchPhase::Active { ui::root(&mut commands, 0.75) } else { ui::root_left(&mut commands, 0.0) };
+            root.with_children(|root| {
+                ui::label(root, title, 34.0, ui::TEXT);
+                root.spawn(ui::panel(570.0)).with_children(|panel| {
+                    for (label, setting) in rows {
+                        let (name, value) = label.split_once("  ").unwrap_or((&label, ""));
+                        ui::slim(panel, order, format!("{name:<21} < {} >", value.trim()), Act::Set(setting, 1), Some(Act::Set(setting, -1)), false, Val::Percent(100.0));
+                    }
+                });
+                ui::label(root, "UP / DOWN   SELECT     LEFT / RIGHT   CHANGE", 14.0, ui::DIM);
+                ui::back_button(root, order);
+            });
+        }
+        Screen::Audio => {
+            let mut root = if *phase.get() == MatchPhase::Active { ui::root(&mut commands, 0.75) } else { ui::root_left(&mut commands, 0.0) };
+            root.with_children(|root| {
+                ui::label(root, "AUDIO", 34.0, ui::TEXT);
+                root.spawn(ui::panel(560.0)).with_children(|panel| {
+                    for (label, gain, setting) in [
+                        ("MASTER", settings.volume, Setting::Volume),
+                        ("SOUND EFFECTS", settings.effects_volume, Setting::EffectsVolume),
+                        ("AMBIENCE", settings.ambience_volume, Setting::AmbienceVolume),
+                        ("ANNOUNCER", settings.announcer_volume, Setting::AnnouncerVolume),
+                    ] {
+                        ui::stepper(panel, order, format!("{label}   {:.0}%", gain * 100.0), Act::Set(setting, -1), Act::Set(setting, 1));
+                    }
+                    ui::stepper(panel, order, format!("DYNAMIC RANGE   {}", if settings.quiet_mix { "NIGHT" } else { "FULL" }),
+                        Act::Set(Setting::DynamicRange, -1), Act::Set(Setting::DynamicRange, 1));
+                });
+                ui::back_button(root, order);
+            });
+        }
+        Screen::WeaponHandling => {
             let in_match = *phase.get() == MatchPhase::Active;
             let mut root = if in_match { ui::root(&mut commands, 0.75) } else { ui::root_left(&mut commands, 0.0) };
             root.with_children(|root| {
-                ui::label(root, "SETTINGS", 34.0, ui::TEXT);
-                // Two columns of slim rows, so every setting and BACK fit a 720-line screen.
-                root.spawn(ui::panel(1000.0)).with_children(|panel| {
-                    ui::button(panel, order, format!("NAME               {}", settings.callsign), Act::EditName);
-                    let rows = [
-                        (format!("LOOK SENSITIVITY   <  {:.1}  >", settings.sensitivity), Setting::Sensitivity),
-                        (format!("AIM SENSITIVITY    <  {:.2}  >", settings.ads_sensitivity), Setting::AdsSensitivity),
-                        (format!("FIELD OF VIEW      <  {:.0}  >", settings.fov), Setting::Fov),
-                        (format!("INVERT Y           <  {}  >", on_off(settings.invert_y)), Setting::InvertY),
-                        (format!("AIM ASSIST (PAD)   <  {}  >", on_off(settings.aim_assist)), Setting::AimAssist),
-                        (format!("STICK CURVE        <  {}  >", if settings.dynamic_curve { "DYNAMIC" } else { "STANDARD" }), Setting::AimCurve),
-                        (format!("VOLUME             <  {:.0}%  >", settings.volume * 100.0), Setting::Volume),
-                        (format!("PIXEL SIZE         <  {}  >", settings.pixel_size), Setting::PixelSize),
-                        (format!("RETRO DITHER       <  {}  >", on_off(settings.dither)), Setting::Dither),
-                        (format!("SHADOWS            <  {}  >", on_off(settings.shadows)), Setting::Shadows),
-                        (format!("EFFECTS            <  {}  >", if settings.full_effects { "FULL" } else { "REDUCED" }), Setting::Effects),
-                        (format!("FULLSCREEN         <  {}  >", on_off(settings.fullscreen)), Setting::Fullscreen),
-                        (format!("VSYNC              <  {}  >", on_off(settings.vsync)), Setting::Vsync),
-                        (format!("FPS / PING         <  {}  >", on_off(settings.net_stats)), Setting::NetStats),
-                    ];
-                    let half = rows.len().div_ceil(2);
-                    panel.spawn(Node { column_gap: Val::Px(12.0), ..default() }).with_children(|columns| {
-                        for chunk in rows.chunks(half) {
-                            columns.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), flex_grow: 1.0, flex_basis: Val::Px(0.0), ..default() }).with_children(|column| {
-                                for (text, setting) in chunk {
-                                    let (left, right) = set(*setting);
-                                    ui::slim(column, order, text.clone(), right, Some(left), false, Val::Percent(100.0));
-                                }
-                            });
-                        }
-                    });
-                    ui::label(panel, "CLICK  <  >  OR SCROLL THE WHEEL OVER A SETTING TO CHANGE IT.  A BIGGER PIXEL SIZE RENDERS FEWER PIXELS: THE FASTEST WAY TO GAIN FRAME RATE.", 13.0, ui::DIM);
-                    ui::button(panel, order, "CONTROLS", Act::Go(Screen::Controls));
-                    ui::button(panel, order, "BACK", Act::Back);
+                ui::label(root, "WEAPON HANDLING", 34.0, ui::TEXT);
+                root.spawn(ui::panel(560.0)).with_children(|panel| {
+                    let label = Settings::RELOAD_MODES[settings.reload_mode as usize].2;
+                    ui::stepper(panel, order, format!("RELOAD             {label}"), Act::Set(Setting::ReloadMode, -1), Act::Set(Setting::ReloadMode, 1));
+                    let help = match settings.reload_mode {
+                        ReloadMode::OnEmpty => "RELOAD AS SOON AS THE MAGAZINE IS EMPTY.",
+                        ReloadMode::OnTrigger => "PULL THE TRIGGER ON AN EMPTY MAGAZINE TO RELOAD.",
+                        ReloadMode::Manual => "PRESS RELOAD TO REFILL THE MAGAZINE.",
+                    };
+                    ui::label(panel, help, 13.0, ui::DIM);
+                    let swap = Setting::AutoSwap;
+                    ui::stepper(panel, order, format!("AUTO SWITCH        {}", on_off(settings.auto_swap)), Act::Set(swap, -1), Act::Set(swap, 1));
+                    ui::label(panel, "SWITCH WEAPONS WHEN BOTH MAGAZINE AND RESERVE ARE EMPTY.", 13.0, ui::DIM);
                 });
+                ui::back_button(root, order);
             });
         }
         Screen::Pause => {
             let net = match &*link {
-                NetLink::Host(host) => format!("{} GUEST(S) CONNECTED\n{}", host.peers.len(), crate::lobby::hosting_info(host)),
+                NetLink::Host(host) => format!("{} GUEST(S) CONNECTED\n{}", link.remote_guests(), crate::lobby::hosting_info(host)),
                 NetLink::Client(_) => "CONNECTED TO A HOST - THE MATCH KEEPS RUNNING".into(),
                 NetLink::None => "SOLO - TIME IS FROZEN".into(),
             };
@@ -536,16 +743,19 @@ fn build_menu(
             ui::root(&mut commands, 0.6).with_children(|root| {
                 ui::label(root, "PAUSED", 34.0, ui::TEXT);
                 root.spawn(ui::panel(420.0)).with_children(|panel| {
-                    ui::button(panel, order, "RESUME", Act::Go(Screen::None));
+                    ui::button(panel, order, "BACK TO MATCH", Act::Back);
                     if versus {
                         ui::button(panel, order, "CHANGE CLASS", Act::Go(Screen::Loadout));
                     }
-                    ui::button(panel, order, if spectate.enabled { "STOP SPECTATING" } else { "SPECTATE" }, Act::ToggleSpectate);
+                    if rules.as_deref().is_none_or(|rules| !rules.ranked) {
+                        ui::button(panel, order, if spectate.enabled { "STOP SPECTATING" } else { "SPECTATE" }, Act::ToggleSpectate);
+                    }
                     ui::button(panel, order, "SETTINGS", Act::Go(Screen::Settings));
                     if end_versus || back_to_lobby {
                         ui::button(panel, order, "END MATCH - EVERYONE TO THE LOBBY", Act::Lobby(LobbyAction::EndMatch));
+                    } else {
+                        ui::button(panel, order, "DISCONNECT", Act::Leave);
                     }
-                    ui::button(panel, order, "LEAVE MATCH", Act::Leave);
                     ui::label(panel, net, 13.0, ui::DIM);
                 });
             });
@@ -575,7 +785,6 @@ fn build_menu(
             };
             let versus = state.as_deref().is_some_and(|s| s.phase == Phase::Won);
             if versus && !hunt {
-                // The play of the match runs behind this (see `killcam`): results on the left.
                 let state = state.as_deref().expect("versus");
                 let name = |id: u8| state.roster.iter().find(|r| r.id == id).map_or("?".to_string(), |r| r.name.clone());
                 ui::root_left(&mut commands, 0.0).with_children(|root| {
@@ -587,6 +796,7 @@ fn build_menu(
                         ui::label(panel, headline, 38.0, tint);
                         ui::label(panel, summary, 18.0, ui::TEXT);
                         if let Some((id, title)) = killcam.best_play() {
+                            // It plays behind this screen (see `killcam`).
                             ui::label(panel, format!("PLAY OF THE MATCH:  {}  -  {title}", name(id)), 15.0, ui::ACCENT);
                         }
                         ui::label(panel, "AWARDS", 20.0, ui::ACCENT);
@@ -604,9 +814,11 @@ fn build_menu(
                         ui::label(panel, format!("EVERYONE GOES BACK TO THE LOBBY IN {seconds}"), 15.0, ui::DIM);
                         if !matches!(&*link, NetLink::Client(_)) {
                             ui::button(panel, order, "BACK TO THE LOBBY NOW", Act::Lobby(LobbyAction::EndMatch));
+                        } else {
+                            ui::button(panel, order, "DISCONNECT", Act::Leave);
                         }
-                        ui::button(panel, order, "LEAVE MATCH", Act::Leave);
                     });
+                    ui::back_button(root, order);
                 });
             } else {
                 ui::root(&mut commands, 0.7).with_children(|root| {
@@ -622,12 +834,14 @@ fn build_menu(
                     root.spawn(ui::panel(420.0)).with_children(|panel| {
                         if host && (versus || coop_lobby) {
                             ui::button(panel, order, "BACK TO THE LOBBY NOW", Act::Lobby(LobbyAction::EndMatch));
+                        } else {
+                            ui::button(panel, order, "DISCONNECT", Act::Leave);
                         }
-                        ui::button(panel, order, "LEAVE MATCH", Act::Leave);
                         if !versus {
                             ui::button(panel, order, "KEEP WATCHING", Act::Go(Screen::None));
                         }
                     });
+                    ui::back_button(root, order);
                 });
             }
         }
@@ -650,7 +864,7 @@ fn build_menu(
                 });
             });
         }
-        Screen::None | Screen::Station { .. } | Screen::Loadout | Screen::Lobby | Screen::Gunsmith { .. } | Screen::Chat | Screen::Controls | Screen::Name => {}
+        Screen::None | Screen::Station { .. } | Screen::Reforge | Screen::Loadout | Screen::Lobby | Screen::Gunsmith { .. } | Screen::Controls | Screen::Name | Screen::Theater => {}
     }
 }
 
@@ -663,8 +877,8 @@ fn choose_stage(screen: Res<Screen>, phase: Res<State<MatchPhase>>, state: Optio
     let wanted = match &*screen {
         // The gunsmith drives the stage itself (it previews parts).
         Screen::Gunsmith { .. } => return,
-        Screen::Main | Screen::Join => Stage::Operator { team: 2, weapon: None },
-        Screen::Settings | Screen::Controls if !in_match => Stage::Operator { team: 2, weapon: None },
+        Screen::Main | Screen::HostSetup | Screen::Join => Stage::Operator { team: 2, weapon: None },
+        screen if screen.is_settings() && !in_match => Stage::Operator { team: 2, weapon: None },
         Screen::Lineup => Stage::Lineup,
         Screen::Lobby => {
             let count = state.as_ref().map_or(1, |s| s.roster.iter().filter(|r| r.team == team).count().max(1) as u8);

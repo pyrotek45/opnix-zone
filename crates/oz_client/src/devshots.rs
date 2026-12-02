@@ -14,7 +14,7 @@
 //!   into the live match, for photographing the glass going.
 
 use crate::{
-    avatar::{OwnRobot, PlayerRobot},
+    avatar::PlayerRobot,
     killcam::KillCam,
     ui::Screen,
 };
@@ -209,7 +209,7 @@ fn killcam_test(
     mut images: ResMut<Assets<Image>>,
     mut test: Local<Test>,
     players: Query<(&Player, &Transform, &PlayerInput, &Health, Has<LocalPlayer>)>,
-    mut robots: Query<(&Player, &mut Visibility, Has<OwnRobot>), (With<PlayerRobot>, Without<TruthCamera>)>,
+    mut robots: Query<(&Player, &mut Visibility, Has<LocalPlayer>), (With<PlayerRobot>, Without<TruthCamera>)>,
     mut truth: Query<(&mut Transform, &mut Camera), (With<TruthCamera>, Without<Player>)>,
     world: Query<&GlobalTransform, With<crate::view::WorldCamera>>,
     mut exit: EventWriter<AppExit>,

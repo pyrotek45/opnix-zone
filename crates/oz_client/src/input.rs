@@ -15,7 +15,7 @@
 //! | Weapons         | 1-9, wheel              | Y                           |
 //! | Take / leave cover | Q (near a wall)      | LB                          |
 //! | Gear            | hold G to cook, release to throw, R puts the pin back | hold RB |
-//! | Killstreak      | X                       | D-pad right                 |
+//! | Killstreak      | 8                       | D-pad right                 |
 //! | Inspect weapon  | I                       | D-pad up                    |
 //! | Class / scores  | L / hold Tab            | D-pad down / hold Back      |
 //! | Chat / spectate | T / V                   | -                           |
@@ -26,7 +26,10 @@
 
 use crate::{ClientSet, bindings::Action, settings::Settings, ui::Screen};
 use bevy::{
-    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+    input::{
+        gamepad::{GamepadRumbleIntensity, GamepadRumbleRequest},
+        mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+    },
     prelude::*,
     window::{CursorGrabMode, PrimaryWindow},
 };
@@ -46,6 +49,45 @@ pub struct UiNav {
     pub tab_next: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Default)]
+struct PadNavigation {
+    held: Option<Direction>,
+}
+
+impl PadNavigation {
+    const DIRECTIONS: [Direction; 4] = [Direction::Up, Direction::Down, Direction::Left, Direction::Right];
+
+    fn step(&mut self, dpad: [bool; 4], stick: Vec2) -> Option<Direction> {
+        let digital = dpad.into_iter().position(|pressed| pressed).map(|index| Self::DIRECTIONS[index]);
+        let strength = stick.abs().max_element();
+        if digital.is_none() && strength <= 0.35 { self.held = None; }
+        let direction = digital.or_else(|| {
+            (strength >= 0.62).then(|| {
+                if stick.y.abs() >= stick.x.abs() {
+                    if stick.y > 0.0 { Direction::Up } else { Direction::Down }
+                } else if stick.x < 0.0 {
+                    Direction::Left
+                } else {
+                    Direction::Right
+                }
+            })
+        });
+        let next = direction?;
+        if self.held == Some(next) { return None; }
+        if digital.is_none() && self.held.is_some() && (stick.x.abs() - stick.y.abs()).abs() < 0.12 { return None; }
+        self.held = Some(next);
+        Some(next)
+    }
+}
+
 #[derive(Resource, Clone, Debug, Default)]
 pub struct Controls {
     pub movement: Vec2,
@@ -55,6 +97,7 @@ pub struct Controls {
     pub fire_pressed: bool,
     pub aim: bool,
     pub aim_pressed: bool,
+    pub zoom_pressed: bool,
     pub reload: bool,
     pub reload_pressed: bool,
     pub jump: bool,
@@ -71,8 +114,9 @@ pub struct Controls {
     pub suppressor: bool,
     /// Switch the flashlight (D-pad down / H).
     pub flashlight: bool,
-    /// Pad X this frame: vaults when there is something to vault, else reload / use as usual.
-    pub vault: bool,
+    pub use_target: crate::use_action::UseTarget,
+    pub give_up: bool,
+    pub give_up_progress: f32,
     pub interact: bool,
     /// Use held down (planting or defusing a bomb).
     pub interact_held: bool,
@@ -93,14 +137,15 @@ pub struct Controls {
     pub cover: bool,
     /// Call in a killstreak reward this frame.
     pub killstreak: bool,
-    /// Toggle night vision this frame.
-    pub night_vision: bool,
+    pub comms_pressed: bool,
+    pub comms_held: bool,
     pub weapon_step: i32,
     pub weapon_slot: Option<u8>,
     pub pause: bool,
     pub ui: UiNav,
     /// The most recently used device, so prompts can show the right button names.
     pub gamepad: bool,
+    gamepad_entity: Option<Entity>,
 }
 
 /// Label for the system that fills [`Controls`]; UI systems run after it.
@@ -116,8 +161,12 @@ pub struct InputPlugin;
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Controls>()
+            .init_resource::<crate::use_action::UseContext>()
+            .add_systems(OnExit(MatchPhase::Active), |mut context: ResMut<crate::use_action::UseContext>| *context = default())
+            .add_systems(Update, crate::use_action::find.before(ReadDevices).in_set(ClientSet::Input).run_if(in_state(MatchPhase::Active)))
             .init_resource::<Steady>()
-            .add_systems(Update, (read_devices.in_set(ReadDevices), grab_cursor, drive_player.in_set(DrivePlayer).run_if(in_state(MatchPhase::Active))).chain().in_set(ClientSet::Input));
+            .add_systems(Update, (read_devices.in_set(ReadDevices), grab_cursor, drive_player.in_set(DrivePlayer).run_if(in_state(MatchPhase::Active))).chain().in_set(ClientSet::Input))
+            .add_systems(Update, rumble.in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
     }
 }
 
@@ -140,13 +189,18 @@ fn read_devices(
     mouse: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
-    gamepads: Query<&Gamepad>,
+    gamepads: Query<(Entity, &Gamepad)>,
+    screen: Res<Screen>,
+    content: Option<Res<Content>>,
+    local: Query<(&Health, &Arsenal), With<LocalPlayer>>,
     mut controls: ResMut<Controls>,
-    mut stick_nav: Local<[f32; 4]>,
-    mut dpad_up: Local<f32>,
+    mut pad_nav: Local<PadNavigation>,
+    mut dpad_down: Local<f32>,
+    mut aiming_latch: Local<bool>,
+    (mut pad_x, mut key_use, context): (Local<crate::use_action::UsePress>, Local<crate::use_action::UsePress>, Res<crate::use_action::UseContext>),
 ) {
     let was_gamepad = controls.gamepad;
-    let mut c = Controls { gamepad: was_gamepad, ..default() };
+    let mut c = Controls { gamepad: was_gamepad, gamepad_entity: controls.gamepad_entity, ..default() };
     let tap = |code| keys.just_pressed(code);
 
     // Keyboard and mouse, through the player's bindings.
@@ -154,12 +208,22 @@ fn read_devices(
     let down = |action| binds.get(action).pressed(&keys, &mouse);
     let hit = |action| binds.get(action).just_pressed(&keys, &mouse);
     c.movement = Vec2::new((down(Action::Right) as i8 - down(Action::Left) as i8) as f32, (down(Action::Forward) as i8 - down(Action::Back) as i8) as f32);
-    let ads_scale = if down(Action::Aim) { settings.ads_sensitivity } else { 1.0 };
+    let physically_aiming = down(Action::Aim);
+    if settings.toggle_aim && *screen == Screen::None && local.single().is_ok_and(|(health, _)| health.alive()) {
+        if hit(Action::Aim) || gamepads.iter().any(|(_, pad)| pad.just_pressed(GamepadButton::LeftTrigger2)) {
+            *aiming_latch = !*aiming_latch;
+        }
+    } else {
+        *aiming_latch = false;
+    }
+    let mouse_aiming = if settings.toggle_aim { *aiming_latch } else { physically_aiming };
+    let ads_scale = if mouse_aiming { settings.ads_sensitivity } else { 1.0 };
     c.look = motion.delta * 0.0022 * settings.sensitivity * ads_scale;
     c.fire = down(Action::Fire);
     c.fire_pressed = hit(Action::Fire);
-    c.aim = down(Action::Aim);
+    c.aim = mouse_aiming;
     c.aim_pressed = hit(Action::Aim);
+    c.zoom_pressed = hit(Action::ScopeZoom);
     c.reload = down(Action::Reload);
     c.reload_pressed = hit(Action::Reload);
     c.jump = down(Action::Jump);
@@ -171,8 +235,7 @@ fn read_devices(
     c.cover_held = down(Action::Cover);
     c.suppressor = hit(Action::Suppressor);
     c.flashlight = hit(Action::Flashlight);
-    c.interact = hit(Action::Interact);
-    c.interact_held = down(Action::Interact);
+
     c.crouch = hit(Action::Crouch);
     c.prone = hit(Action::Prone);
     c.gear = down(Action::Gear);
@@ -182,7 +245,8 @@ fn read_devices(
     c.chat = hit(Action::Chat);
     c.cover = hit(Action::Cover);
     c.killstreak = hit(Action::Killstreak);
-    c.night_vision = hit(Action::NightVision);
+    c.comms_pressed = hit(Action::TeamComms);
+    c.comms_held = down(Action::TeamComms);
     c.pause = tap(KeyCode::Escape);
     c.weapon_step = if scroll.delta.y > 0.0 {
         -1
@@ -208,21 +272,25 @@ fn read_devices(
     }
 
     // Gamepads: every connected pad contributes.
-    let mut stick_push = [0.0f32; 4];
-    for pad in &gamepads {
+    let mut dpad = [false; 4];
+    let mut nav_stick = Vec2::ZERO;
+    let (mut x_held, mut x_pressed) = (false, false);
+    for (entity, pad) in &gamepads {
         // Movement starts at the lightest touch; the look stick keeps a small deadzone
         // against drift.
-        let left = stick_with(pad.left_stick(), 0.06);
-        let right = stick_with(pad.right_stick(), 0.1);
+        let raw_stick = pad.left_stick();
+        let left = stick_with(raw_stick, settings.move_deadzone);
+        let right = stick_with(pad.right_stick(), settings.look_deadzone);
         let held = |button| pad.pressed(button);
         let hit = |button| pad.just_pressed(button);
         if left != Vec2::ZERO || right != Vec2::ZERO || pad.get_just_pressed().next().is_some() {
             c.gamepad = true;
+            c.gamepad_entity = Some(entity);
         }
         if left.length() > c.movement.length() {
             c.movement = left;
         }
-        let aiming = held(GamepadButton::LeftTrigger2);
+        let aiming = if settings.toggle_aim { *aiming_latch } else { held(GamepadButton::LeftTrigger2) };
         // Response: dynamic (finer than squared near the centre, the same full speed at the
         // edge, steeper on the way) or the plain squared ramp; slower aiming down sights.
         let r = right.length();
@@ -234,10 +302,8 @@ fn read_devices(
         c.fire_pressed |= hit(GamepadButton::RightTrigger2);
         c.aim |= aiming;
         c.aim_pressed |= hit(GamepadButton::LeftTrigger2);
-        c.reload |= held(GamepadButton::West);
-        c.reload_pressed |= hit(GamepadButton::West);
-        c.interact |= hit(GamepadButton::West);
-        c.interact_held |= held(GamepadButton::West);
+        x_held |= held(GamepadButton::West);
+        x_pressed |= hit(GamepadButton::West);
         c.jump |= held(GamepadButton::South);
         c.jump_pressed |= hit(GamepadButton::South);
         c.sprint |= held(GamepadButton::LeftThumb);
@@ -247,21 +313,21 @@ fn read_devices(
         c.cover_held |= held(GamepadButton::LeftTrigger);
         c.melee |= hit(GamepadButton::RightThumb);
         c.killstreak |= hit(GamepadButton::DPadRight);
-        c.night_vision |= hit(GamepadButton::DPadLeft);
-        // D-pad down switches the flashlight. D-pad up: tap to screw the suppressor on or off,
-        // hold to inspect the gun. (The class picker is on the pause menu.)
-        c.flashlight |= hit(GamepadButton::DPadDown);
-        if held(GamepadButton::DPadUp) {
-            let was = *dpad_up;
-            *dpad_up += time.delta_secs();
-            if was < 0.4 && *dpad_up >= 0.4 {
-                c.inspect = true;
+        c.comms_pressed |= hit(GamepadButton::DPadLeft);
+        c.comms_held |= held(GamepadButton::DPadLeft);
+        // D-pad down, Rainbow-style: tap to screw the suppressor on or off, hold for the flashlight.
+        // (The class picker is on the pause menu.)
+        if held(GamepadButton::DPadDown) {
+            let was = *dpad_down;
+            *dpad_down += time.delta_secs();
+            if was < 0.4 && *dpad_down >= 0.4 {
+                c.flashlight = true;
             }
         } else {
-            if *dpad_up > 0.0 && *dpad_up < 0.4 {
+            if *dpad_down > 0.0 && *dpad_down < 0.4 {
                 c.suppressor = true;
             }
-            *dpad_up = 0.0;
+            *dpad_down = 0.0;
         }
         c.scoreboard |= held(GamepadButton::Select);
         c.pause |= hit(GamepadButton::Start);
@@ -269,46 +335,32 @@ fn read_devices(
         // B: tap to crouch, hold to go prone (worked out in `drive_player`).
         c.crouch_held |= held(GamepadButton::East);
 
-        // The left stick doubles as a D-pad in menus (stepped once for all pads, below).
-        let pushes = [left.y, -left.y, -left.x, left.x];
-        for (most, push) in stick_push.iter_mut().zip(pushes) {
-            *most = most.max(push);
+        // Combine the devices before latching. A neutral pad must not reset a held direction.
+        for (active, button) in dpad.iter_mut().zip([GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft, GamepadButton::DPadRight]) {
+            *active |= held(button) || hit(button);
         }
-        c.ui.up |= hit(GamepadButton::DPadUp);
-        c.ui.down |= hit(GamepadButton::DPadDown);
-        c.ui.left |= hit(GamepadButton::DPadLeft);
-        c.ui.right |= hit(GamepadButton::DPadRight);
+        if raw_stick.abs().max_element() > nav_stick.abs().max_element() {
+            nav_stick = raw_stick;
+        }
         c.ui.accept |= hit(GamepadButton::South);
         c.ui.back |= hit(GamepadButton::East) || hit(GamepadButton::Start);
         c.ui.tab_prev |= hit(GamepadButton::LeftTrigger);
         c.ui.tab_next |= hit(GamepadButton::RightTrigger);
     }
-    // Stick through menus: one step per push, then (held) a repeat after a pause, like a
-    // held key. A push counts past 0.65 and only lets go under 0.35, so a stick resting
-    // near the line does not chatter through the list.
-    let dt = time.delta_secs();
-    let mut steps = [false; 4];
-    for (i, push) in stick_push.into_iter().enumerate() {
-        let held_for = &mut stick_nav[i];
-        if *held_for > 0.0 {
-            if push < 0.35 {
-                *held_for = 0.0;
-                continue;
-            }
-            let before = *held_for;
-            *held_for += dt;
-            // First repeat after 0.45 s, then every 0.2 s.
-            let ticks = |t: f32| if t < 0.45 { 0 } else { 1 + ((t - 0.45) / 0.2) as i32 };
-            steps[i] = ticks(*held_for) > ticks(before);
-        } else if push > 0.65 {
-            *held_for = 1e-4;
-            steps[i] = true;
-        }
+    let zoom_available = x_pressed && c.aim && *screen == Screen::None && content.as_ref().is_some_and(|content| {
+        local.single().is_ok_and(|(health, arsenal)| {
+            health.alive() && arsenal.reload <= 0.0 && content.weapons.get(usize::from(arsenal.current))
+                .zip(arsenal.state()).is_some_and(|(def, weapon)| !resolve(def, weapon, &content.attachments).zoom_steps.is_empty())
+        })
+    });
+    key_use.route(down(Action::Interact), hit(Action::Interact), &context, false, false, time.delta_secs(), &mut c);
+    pad_x.route(x_held, x_pressed, &context, true, zoom_available, time.delta_secs(), &mut c);
+    if let Some(direction) = pad_nav.step(dpad, nav_stick) {
+        c.ui.up = direction == Direction::Up;
+        c.ui.down = direction == Direction::Down;
+        c.ui.left = direction == Direction::Left;
+        c.ui.right = direction == Direction::Right;
     }
-    c.ui.up |= steps[0];
-    c.ui.down |= steps[1];
-    c.ui.left |= steps[2];
-    c.ui.right |= steps[3];
     c.movement = c.movement.clamp_length_max(1.0);
     if settings.invert_y {
         c.look.y = -c.look.y;
@@ -316,12 +368,53 @@ fn read_devices(
     *controls = c;
 }
 
+fn rumble(
+    controls: Res<Controls>,
+    settings: Res<Settings>,
+    time: Res<Time<Real>>,
+    role: Res<NetRole>,
+    local: Query<(&Player, &Transform), With<LocalPlayer>>,
+    pads: Query<(), With<Gamepad>>,
+    mut events: EventReader<FxEvent>,
+    mut requests: EventWriter<GamepadRumbleRequest>,
+    mut last_at: Local<f32>,
+) {
+    let (Some(gamepad), Ok((player, transform))) = (controls.gamepad_entity, local.single()) else {
+        events.clear();
+        return;
+    };
+    if !controls.gamepad || settings.vibration <= 0.0 || pads.get(gamepad).is_err() {
+        events.clear();
+        return;
+    }
+    let strength = events.read().map(|event| match event {
+        FxEvent::Hurt { player: victim, strength } if *victim == player.id => crate::fx::hit_weight(*strength) * 0.65,
+        FxEvent::Shot { by, local, .. } if *by == player.id && (*role != NetRole::Client || *local) => 0.22,
+        FxEvent::Explosion { at, radius } => (1.0 - transform.translation.distance(*at) / (radius * 4.0).max(1.0)).clamp(0.0, 1.0) * 0.8,
+        _ => 0.0,
+    }).fold(0.0f32, f32::max);
+    let now = time.elapsed_secs();
+    if strength > 0.0 && now - *last_at >= 0.055 {
+        *last_at = now;
+        let level = strength * settings.vibration;
+        requests.write(GamepadRumbleRequest::Add {
+            gamepad,
+            intensity: GamepadRumbleIntensity { strong_motor: level, weak_motor: level * 0.7 },
+            duration: std::time::Duration::from_millis(if strength > 0.4 { 115 } else { 50 }),
+        });
+    }
+}
+
 /// The mouse is captured only while actually playing.
-fn grab_cursor(screen: Res<Screen>, phase: Res<State<MatchPhase>>, mut windows: Query<&mut Window, With<PrimaryWindow>>) {
+fn grab_cursor(
+    screen: Res<Screen>, phase: Res<State<MatchPhase>>, target: Res<crate::juice::StreakTarget>,
+    controls: Res<Controls>, mut windows: Query<&mut Window, With<PrimaryWindow>>,
+) {
     let Ok(mut window) = windows.single_mut() else {
         return;
     };
-    let playing = *phase.get() == MatchPhase::Active && *screen == Screen::None && window.focused;
+    let playing = *phase.get() == MatchPhase::Active && *screen == Screen::None && window.focused
+        && (!target.map_open() || controls.gamepad);
     let wanted = if playing { CursorGrabMode::Locked } else { CursorGrabMode::None };
     if window.cursor_options.grab_mode != wanted {
         window.cursor_options.grab_mode = wanted;
@@ -365,25 +458,7 @@ struct Body {
     crouch_was: bool,
     crouch_from: u8,
     /// X vaulted: no reload from that same press.
-    vault_press: bool,
-    /// Recoil: shots seen so far, shots into this burst, time since the last one,
-    /// kick still to be applied to the aim, and how far the muzzle has climbed.
-    shots: Option<u32>,
-    burst: u32,
-    since_shot: f32,
-    kick: Vec2,
-    climbed: f32,
-}
-
-/// Where a gun's muzzle goes on shot `n` of a burst: always up, climbing a little harder as
-/// the burst goes on, and sideways along a wander that belongs to that gun (learn it, pull
-/// against it). In units of the gun's recoil.
-pub fn recoil_pattern(weapon: u8, n: u32) -> Vec2 {
-    let seed = weapon as f32 * 1.37 + 0.4;
-    let k = n as f32;
-    let up = 1.0 + 0.35 * (k.min(10.0) / 10.0);
-    let side = 0.6 * ((k * 0.7 + seed).sin() + 0.5 * (k * 1.9 + seed * 2.3).sin()) * if n < 3 { 0.3 } else { 1.0 };
-    Vec2::new(side, up)
+    recoil: oz_sim::player::AimRecoil,
 }
 
 /// Stance from the crouch button. Each press does exactly one thing however long it is held,
@@ -432,12 +507,13 @@ fn drive_player(
     time: Res<Time>,
     controls: Res<Controls>,
     screen: Res<Screen>,
+    settings: Res<Settings>,
     content: Res<Content>,
     placing: Res<crate::stations::Placement>,
     (map, statics): (Res<Map>, Res<Statics>),
     mut steady: ResMut<Steady>,
-    cover: Res<crate::cover::Cover>,
-    (role, prediction, killcam): (Res<NetRole>, Res<crate::predict::Prediction>, Res<crate::killcam::KillCam>),
+    (killcam, spectate): (Res<crate::killcam::KillCam>, Res<crate::spectate::Spectate>),
+    (role, prediction): (Res<NetRole>, Res<crate::predict::Prediction>),
     mut players: Query<(Entity, &Transform, &mut PlayerInput, &Arsenal, &Health, &Mover), With<LocalPlayer>>,
     mut body: Local<Body>,
     mut whose: Local<Option<Entity>>,
@@ -450,6 +526,11 @@ fn drive_player(
     if input.watching != watching {
         input.watching = watching;
     }
+    input.reload_mode = settings.reload_mode;
+    if !arsenal.owns(usize::from(input.weapon)) {
+        input.weapon = arsenal.current;
+        input.zoom_step = 0;
+    }
     // A new match (or a rejoin) is a new body: nothing carries over - not a crouch, not a held trigger.
     if *whose != Some(entity) {
         *whose = Some(entity);
@@ -459,7 +540,7 @@ fn drive_player(
         input.lean = 0;
         input.cover = 0;
     }
-    if *screen != Screen::None || !health.alive() {
+    if *screen != Screen::None || !health.alive() || killcam.playing() || spectate.enabled {
         // A menu is open (or we are down): stand still, keep looking where we were.
         input.movement = Vec2::ZERO;
         input.buttons = 0;
@@ -486,22 +567,6 @@ fn drive_player(
     }
     // Jump from low: vault whatever is in front if there is something, else stand up.
     let mut jump = controls.jump && body.stance == stance::STAND;
-    // X on a pad vaults too, when there is something low in front to go over.
-    if controls.vault && cover.wall.is_some_and(|w| w.low) {
-        // Behind low cover, X goes over it (`cover` steers the vault).
-        body.vault_press = true;
-    } else if controls.vault && mover.vault.is_none() && body.stance != stance::PRONE {
-        let wish = Quat::from_rotation_y(input.yaw) * Vec3::new(controls.movement.x, 0.0, -controls.movement.y);
-        let dir = if wish.length() > 0.2 { wish } else { Quat::from_rotation_y(input.yaw) * Vec3::NEG_Z };
-        if oz_sim::player::vault_target(&map, &statics, transform.translation, dir).is_some() {
-            jump = true;
-            body.stance = stance::STAND;
-            body.vault_press = true;
-        }
-    }
-    if !controls.reload {
-        body.vault_press = false;
-    }
     if controls.jump_pressed && body.stance != stance::STAND && mover.vault.is_none() {
         let wish = Quat::from_rotation_y(input.yaw) * Vec3::new(controls.movement.x, 0.0, -controls.movement.y);
         let dir = if wish.length() > 0.2 { wish } else { Quat::from_rotation_y(input.yaw) * Vec3::NEG_Z };
@@ -520,59 +585,31 @@ fn drive_player(
 
     input.movement = controls.movement;
     let mut look = controls.look;
+    let stats = content.weapons.get(arsenal.current as usize).zip(arsenal.state()).map(|(def, state)| resolve(def, state, &content.attachments));
+    let zoom_steps = stats.as_ref().map_or(0, |stats| stats.zoom_steps.len());
+    if zoom_steps == 0 {
+        input.zoom_step = 0;
+    } else if controls.zoom_pressed && controls.aim && arsenal.reload <= 0.0 && input.weapon == arsenal.current {
+        input.zoom_step = ((usize::from(input.zoom_step) + 1) % zoom_steps) as u8;
+    }
     // Through magnified glass the view turns slower, so higher zoom stays steerable: past
     // a 3x the look scales with the square root of how far the optic narrows the view.
     if controls.aim {
-        let zoom = content.weapons.get(arsenal.current as usize).zip(arsenal.state()).map_or(1.0, |(def, state)| {
-            let fov = resolve(def, state, &content.attachments).ads_fov.clamp(1.0, 34.0);
+        let zoom = stats.map_or(1.0, |stats| {
+            let fov = stats.ads_fov_at(input.zoom_step).clamp(1.0, 34.0);
             ((fov * 0.5).to_radians().tan() / 17f32.to_radians().tan()).sqrt()
         });
         look *= zoom;
     }
 
-    // Recoil: every shot kicks the aim itself (this is where the next round goes), up and to
-    // the side along the gun's own pattern. Heavier guns kick harder; crouching, going prone
-    // and aiming brace it. Let go of the trigger and the muzzle settles part of the way back.
+    // Apply the weapon's recoil to gameplay aim.
     let shots = if *role == NetRole::Client { prediction.total } else { arsenal.shots };
-    let fired = body.shots.map_or(0, |seen| shots.saturating_sub(seen)).min(4);
-    body.shots = Some(shots);
-    let dt_kick = time.delta_secs();
-    body.since_shot += dt_kick;
-    if body.since_shot > 0.32 {
-        body.burst = 0;
-    }
-    if fired > 0
-        && let Some((def, stats)) = content.weapons.get(arsenal.current as usize).zip(arsenal.state()).map(|(def, state)| (def, resolve(def, state, &content.attachments)))
-    {
-        // The same per-shot kick the camera shows (see `view`): the gun's recoil after its
-        // parts, scaled by its class, braced by stance and by aiming down the sights.
-        let units = oz_core::arsenal::shot_kick(def.class, stats.recoil, stance::recoil(body.stance), controls.aim);
-        for _ in 0..fired {
-            body.burst += 1;
-            let kick = recoil_pattern(arsenal.current, body.burst) * units * oz_core::arsenal::RECOIL_RADIANS;
-            body.kick += kick;
-            body.climbed += kick.y;
-        }
-        body.since_shot = 0.0;
-    }
-    // The kick lands over a few hundredths of a second, so it feels like a shove, not a jump.
-    let landing = body.kick * (1.0 - (-dt_kick * 28.0).exp());
-    body.kick -= landing;
-    look += Vec2::new(landing.x, -landing.y);
-    if body.since_shot > 0.15 && body.climbed > 0.0 {
-        let settle = body.climbed * (1.0 - (-dt_kick * 5.0).exp());
-        body.climbed -= settle;
-        look.y += settle * 0.55;
-    }
-    // Pulling down against the climb uses it up, so recovery never drags you below your aim.
-    if look.y > 0.0 && controls.look.y > 0.0 {
-        body.climbed = (body.climbed - controls.look.y).max(0.0);
-    }
+    look = body.recoil.step(shots, arsenal.current,
+        || content.weapons.get(arsenal.current as usize).zip(stats).map(|(def, s)| {
+            (def.class, s.with_support(input.brace_support(mover.speed, mover.grounded)).recoil)
+        }), input.stance, controls.aim, dt, (look, controls.look.y));
 
-    // Magnified optics sway. Going low steadies them, and stabilizing (L3 / Shift) locks the
-    // servos: the sway slows to a stop where it is - the crosshair never jumps - for a few
-    // seconds (longer crouched, longest prone), then needs a moment before it can lock again.
-    let stats = content.weapons.get(arsenal.current as usize).zip(arsenal.state()).map(|(def, state)| resolve(def, state, &content.attachments));
+    // Magnified optics sway settles when the operator braces the scope.
     let scoped = controls.aim && stats.is_some_and(|s| s.scope > 0) && arsenal.reload <= 0.0;
     steady.cooldown = (steady.cooldown - dt).max(0.0);
     if scoped {
@@ -613,7 +650,7 @@ fn drive_player(
     for (on, bit) in [
         (controls.fire && !building && !body.hold_fire, buttons::FIRE),
         (controls.aim && !building, buttons::AIM),
-        (controls.reload && !building && !body.vault_press, buttons::RELOAD),
+        (controls.reload && !building, buttons::RELOAD),
         (jump, buttons::JUMP),
         // Shift steadies the scope instead of sprinting while aiming.
         (controls.sprint && !holding, buttons::SPRINT),
@@ -625,21 +662,85 @@ fn drive_player(
         }
     }
     input.buttons = held;
-    input.interact = controls.interact_held;
+    input.interact = controls.interact_held && matches!(controls.use_target, crate::use_action::UseTarget::Revive(_) | crate::use_action::UseTarget::Bomb);
 
     // Weapon selection only ever lands on owned weapons.
+    let before = input.weapon;
     let owned: Vec<u8> = (0..arsenal.weapons.len() as u8).filter(|i| arsenal.owns(*i as usize)).collect();
     if let Some(slot) = controls.weapon_slot.and_then(|slot| owned.get(slot as usize)) {
         input.weapon = *slot;
     } else if controls.weapon_step != 0 && !owned.is_empty() {
         let at = owned.iter().position(|i| *i == input.weapon).unwrap_or(0) as i32;
         input.weapon = owned[(at + controls.weapon_step).rem_euclid(owned.len() as i32) as usize];
+    } else if settings.auto_swap && input.weapon == arsenal.current
+        && let Some(backup) = arsenal.backup_on_empty(&content.weapons)
+    {
+        input.weapon = backup;
+    }
+    if input.weapon != before {
+        input.zoom_step = 0;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pad_x_cycles_zoom_without_reloading_or_using_until_released() {
+        let mut x = crate::use_action::UsePress::default();
+        let context = crate::use_action::UseContext { player: Some(Entity::PLACEHOLDER), ..default() };
+        let mut controls = Controls::default();
+        x.route(true, true, &context, true, true, 0.02, &mut controls);
+        assert!(controls.zoom_pressed && !controls.reload && !controls.interact);
+        let mut controls = Controls::default();
+        x.route(true, false, &context, true, false, 0.02, &mut controls);
+        assert!(!controls.zoom_pressed && !controls.reload && !controls.interact_held);
+        x.route(false, false, &context, true, false, 0.02, &mut controls);
+        x.route(true, true, &context, true, false, 0.02, &mut controls);
+        assert!(controls.reload && !controls.interact && !controls.zoom_pressed);
+    }
+
+    #[test]
+    fn pad_menus_emit_one_step_until_the_direction_is_released() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Settings>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<Screen>()
+            .init_resource::<crate::use_action::UseContext>()
+            .init_resource::<Controls>()
+            .add_systems(Update, read_devices);
+        let pad = app.world_mut().spawn(Gamepad::default()).id();
+        app.world_mut().spawn(Gamepad::default());
+        let sample = |app: &mut App, value: f32| {
+            app.world_mut().get_mut::<Gamepad>(pad).unwrap().analog_mut().set(GamepadAxis::LeftStickY, value);
+            app.update();
+            app.world().resource::<Controls>().ui.up
+        };
+        assert!(sample(&mut app, 0.9));
+        for value in [0.9, 0.61, 0.64, 0.5, 0.9] {
+            assert!(!sample(&mut app, value), "one stick press repeated");
+        }
+        assert!(!sample(&mut app, 0.0));
+        assert!(sample(&mut app, 0.9));
+        assert!(!sample(&mut app, 0.0));
+
+        let button = GamepadButton::DPadUp;
+        app.world_mut().get_mut::<Gamepad>(pad).unwrap().digital_mut().press(button);
+        assert!(sample(&mut app, 0.0));
+        app.world_mut().get_mut::<Gamepad>(pad).unwrap().digital_mut().clear_just_pressed(button);
+        for _ in 0..20 {
+            assert!(!sample(&mut app, 0.9), "the same D-pad press also arrived as stick motion");
+        }
+        app.world_mut().get_mut::<Gamepad>(pad).unwrap().digital_mut().release(button);
+        assert!(!sample(&mut app, 0.0));
+        app.world_mut().get_mut::<Gamepad>(pad).unwrap().digital_mut().press(button);
+        assert!(sample(&mut app, 0.0));
+    }
 
     fn run(body: &mut Body, frames: usize, held: bool) {
         for _ in 0..frames {

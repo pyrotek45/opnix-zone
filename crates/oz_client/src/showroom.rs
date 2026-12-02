@@ -199,11 +199,13 @@ fn rebuild(
     art: Res<Art>,
     parts: Res<RobotParts>,
     content: Option<Res<Content>>,
+    catalog: Res<crate::loadout::ArmoryCatalog>,
     mut meshes: ResMut<Assets<Mesh>>,
     subjects: Query<Entity, With<Subject>>,
     mut camera: Query<&mut Transform, With<ShowCamera>>,
 ) {
-    if turn.built.as_ref() == Some(&*stage) {
+    let armory = matches!(*stage, Stage::Armory { .. } | Stage::Operator { weapon: Some(_), .. });
+    if turn.built.as_ref() == Some(&*stage) && !(armory && catalog.is_changed()) {
         return;
     }
     // Gun previews swap parts constantly; keep the turntable angle when only parts change.
@@ -222,6 +224,7 @@ fn rebuild(
     let Ok(mut camera) = camera.single_mut() else {
         return;
     };
+    let content = content.as_deref().map(|content| if armory { catalog.content(content) } else { content });
     let gun_for = |weapon: Option<(u8, [u8; SLOT_COUNT])>, meshes: &mut Assets<Mesh>| -> Baked {
         match (weapon, content.as_deref()) {
             (Some((index, equipped)), Some(content)) => match content.weapons.get(index as usize) {
@@ -306,7 +309,7 @@ const ARMORY_PIVOT: Vec3 = Vec3::new(0.0, 3001.2, 0.0);
 /// screen right of centre, in the space the panels leave.
 fn armory_camera(zoom: f32) -> Transform {
     let distance = 2.5 + (1.0 - 2.5) * zoom.clamp(0.0, 1.0);
-    let side = 0.24 * distance;
+    let side = 0.31 * distance;
     Transform::from_translation(ARMORY_PIVOT + Vec3::new(-side, 0.12 * distance, distance)).looking_at(ARMORY_PIVOT + Vec3::new(-side, 0.0, 0.0), Vec3::Y)
 }
 
@@ -334,7 +337,7 @@ fn spin(
     let gun = matches!(*stage, Stage::Gun { .. } | Stage::Armory { .. });
     let armory = matches!(*stage, Stage::Armory { .. });
     // In the armory the right of the screen is the gun's: drag or scroll there to handle it.
-    let over_gun = cursor.is_some_and(|x| x > 0.4);
+    let over_gun = cursor.is_some_and(|x| x > 0.69);
     turn.handled += dt;
     if mouse.pressed(MouseButton::Left) && ((armory && over_gun) || (gun && centre_drag)) {
         turn.yaw += motion.delta.x * 0.01;
@@ -399,11 +402,10 @@ fn idle_robots(time: Res<Time<Real>>, mut robots: Query<(&mut Pose, &Idle)>) {
     }
 }
 
-/// Shows the stage and parks the world camera while it is up.
+/// Shows the stage camera while a menu is using it.
 fn toggle(
     stage: Res<Stage>,
     mut show: Query<&mut Camera, (With<ShowCamera>, Without<WorldCamera>)>,
-    mut world: Query<&mut Camera, With<WorldCamera>>,
     mut image: Query<&mut Visibility, With<ShowImage>>,
 ) {
     let up = *stage != Stage::Hidden;
@@ -411,11 +413,6 @@ fn toggle(
         && camera.is_active != up
     {
         camera.is_active = up;
-    }
-    for mut camera in &mut world {
-        if camera.is_active == up {
-            camera.is_active = !up;
-        }
     }
     if let Ok(mut visibility) = image.single_mut() {
         let wanted = if up { Visibility::Visible } else { Visibility::Hidden };
