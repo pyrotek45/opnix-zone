@@ -37,7 +37,8 @@ pub(crate) fn weapons() -> Vec<WeaponDef> {
         mode: FireMode::Projectile { speed: 52.0, gravity: 0.0 },
         frame: Some(GunFrame {
             body: Paint::Iron, accent: Paint::Gold, furniture: Paint::Dark,
-            width: 0.16, height: 0.17, receiver: 0.48, barrel: 0.46, bore: 0.13,
+            // A long tube, fired from the shoulder (see `WeaponDef::shoulder_fired`).
+            width: 0.16, height: 0.17, receiver: 0.62, barrel: 0.52, bore: 0.15,
             shape: ReceiverShape::Round, barrel_shape: BarrelShape::Shroud, mag: MagShape::Internal,
             stock: StockShape::None, fore: Foregrip::Vertical, handguard: false,
             ..launcher.frame.unwrap_or(GunFrame::RIFLE)

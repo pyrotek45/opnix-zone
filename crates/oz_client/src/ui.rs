@@ -537,7 +537,8 @@ fn interact(
     mut editing: ResMut<Editing>,
     killcam: Option<Res<crate::killcam::KillCam>>,
 ) {
-    if killcam.is_some_and(|cam| cam.playing()) {
+    // A kill cam owns the screen; the play of the match behind the results screen does not.
+    if killcam.is_some_and(|cam| cam.holds_input()) {
         return;
     }
     let mut orders: Vec<u32> = buttons.iter().map(|(_, clickable, ..)| clickable.order).collect();

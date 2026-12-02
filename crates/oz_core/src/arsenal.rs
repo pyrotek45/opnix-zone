@@ -411,6 +411,12 @@ pub struct WeaponDef {
 }
 
 impl WeaponDef {
+    /// A rocket tube: carried and fired from on top of the shoulder (a grenade launcher's
+    /// lobbed rounds are fired from the hip like a rifle).
+    pub fn shoulder_fired(&self) -> bool {
+        self.class == GunClass::Launcher && matches!(self.mode, FireMode::Projectile { gravity, .. } if gravity < 0.5)
+    }
+
     pub fn auto(&self) -> bool {
         self.action == Action::Auto
     }

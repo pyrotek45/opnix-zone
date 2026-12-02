@@ -256,7 +256,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
         },
         WeaponDef {
             name: "SUNBURST LAUNCHER",
-            blurb: "Four-shot revolving grenade launcher. Anyone within three metres of the blast is gone, the ring past it is badly hurt; the reload takes forever.",
+            blurb: "Four-shot revolving grenade launcher. Anyone within four metres of the blast is gone, the ring past it is badly hurt; the reload takes forever.",
             price: Cost::new(700, 0, 25, 10),
             class: GunClass::Launcher,
             caliber: Caliber::Rocket,
@@ -269,7 +269,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             reload: 4.5,
             spread: 0.008,
             range: 60.0,
-            splash: 6.5,
+            splash: 8.0,
             recoil: 1.9,
             mode: FireMode::Projectile { speed: 44.0, gravity: 8.5 },
             ads_fov: 55.0,
@@ -1252,7 +1252,7 @@ mod tests {
         let launcher = &guns[gun::LAUNCHER];
         assert!(launcher.reload >= 4.0 && launcher.mag <= 4 && launcher.reserve <= 4);
         // A big blast, but not a map-wide one: still smaller than a frag's reach.
-        assert!((6.0..=7.5).contains(&launcher.splash) && (140.0..=180.0).contains(&launcher.damage));
+        assert!((7.5..=9.0).contains(&launcher.splash) && (140.0..=180.0).contains(&launcher.damage));
     }
 
     #[test]

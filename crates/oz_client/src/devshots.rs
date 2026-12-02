@@ -9,7 +9,7 @@
 //!   the first kill cam.
 //! * `OPNIX_ADS=weapon[:o,m,b,u,g,s,a]` holds the local player down the sights of that catalog
 //!   weapon, fitted with those parts (slot variants), looking level (`OPNIX_ADS_PITCH` radians),
-//!   to photograph the sight picture with `OPNIX_SHOTS`.
+//!   to photograph the sight picture with `OPNIX_SHOTS` (`OPNIX_ADS_HIP=1`: held at rest).
 //! * `OPNIX_SHATTER_CARS=secs`: (offline host) every car's windows shatter that many seconds
 //!   into the live match, for photographing the glass going.
 
@@ -382,7 +382,13 @@ fn hold_sights(mut controls: ResMut<crate::input::Controls>, mut players: Query<
     arsenal.current = weapon as u8;
     input.weapon = weapon as u8;
     input.pitch = std::env::var("OPNIX_ADS_PITCH").ok().and_then(|p| p.parse().ok()).unwrap_or(0.0);
-    input.buttons |= buttons::AIM;
     input.buttons &= !buttons::FIRE;
-    controls.aim = true;
+    // `OPNIX_ADS_HIP=1`: the same gun, held at rest instead of down the sights.
+    let aim = std::env::var("OPNIX_ADS_HIP").is_err();
+    if aim {
+        input.buttons |= buttons::AIM;
+    } else {
+        input.buttons &= !buttons::AIM;
+    }
+    controls.aim = aim;
 }

@@ -200,6 +200,11 @@ impl KillCam {
         self.replay.is_some()
     }
 
+    /// A kill cam (not the play of the match behind the results) is on screen: menus wait.
+    pub fn holds_input(&self) -> bool {
+        self.replay.as_ref().is_some_and(|r| !r.finale)
+    }
+
     /// We are down and a kill cam is coming or playing: the respawn should wait for it.
     pub fn holds_respawn(&self) -> bool {
         self.pending.is_some() || self.replay.as_ref().is_some_and(|r| !r.finale)
@@ -660,6 +665,7 @@ fn run(
         pose.reloading = s.flags & flags::RELOADING != 0;
         pose.sprinting = s.flags & flags::SPRINTING != 0;
         pose.dead = !s.alive;
+        pose.shoulder = content.weapons.get(s.weapon as usize).is_some_and(|def| def.shoulder_fired());
         let lean = flags::lean(s.flags) as f32;
         pose.lean += (lean - pose.lean) * 0.25;
     }

@@ -24,6 +24,8 @@ const NECK: f32 = 0.56;
 const SHOULDER: f32 = 0.44;
 /// Where the gun's grip sits relative to the shoulder line.
 const GRIP: Vec3 = Vec3::new(0.1, -0.12, -0.36);
+/// Where a rocket tube's grip sits: raised so the tube lies on top of the shoulder.
+const SHOULDER_GRIP: Vec3 = Vec3::new(0.06, 0.12, -0.18);
 /// How high above the feet a gun held up blind over low cover sits (the shots leave from
 /// about here, see `oz_sim::player::shot_origin`).
 const BLIND_GUN_HEIGHT: f32 = 1.5;
@@ -83,6 +85,8 @@ pub struct Pose {
     pub blind: bool,
     /// Force a face (showroom); otherwise the face follows events.
     pub face: Option<usize>,
+    /// Holding a rocket tube: carried up on the shoulder instead of at the hip.
+    pub shoulder: bool,
 }
 
 /// Joint handles and animation state for one robot.
@@ -631,6 +635,7 @@ fn pose_players(
         let facing = transform.rotation.to_euler(EulerRot::YXZ).0;
         pose.cover = oz_sim::player::cover_yaw(input.cover).filter(|_| !pose.dead).map(|yaw| (yaw - facing + PI).rem_euclid(TAU) - PI);
         pose.blind = input.held(oz_sim::player::buttons::BLIND) && !pose.dead;
+        pose.shoulder = content.weapons.get(input.weapon as usize).is_some_and(|def| def.shoulder_fired());
         if health.hp < rig.last_hp - 0.5 {
             rig.hurt = 0.6;
         }
@@ -859,7 +864,9 @@ pub fn animate_rigs(time: Res<Time>, mut rigs: Query<(&mut Rig, &Pose)>, mut tra
         };
         set(&mut transforms, rig.aim, aim_at, aim_rot, if prone { blend } else { 1.0 - (-dt * 30.0).exp() });
         let wrist = if over_top { rot(-raise) } else { Quat::IDENTITY };
-        set(&mut transforms, rig.gun, GRIP, wrist, 1.0 - (-dt * 30.0).exp());
+        // A rocket tube rides up on the shoulder; nothing else does.
+        let grip = if pose.shoulder && !over_top && !pose.dead { SHOULDER_GRIP } else { GRIP };
+        set(&mut transforms, rig.gun, grip, wrist, 1.0 - (-dt * 30.0).exp());
         // The left arm: wound back over the shoulder while a grenade cooks, then an overarm throw.
         let arm = if rig.cook {
             rot(2.2) * Quat::from_rotation_z(0.3)

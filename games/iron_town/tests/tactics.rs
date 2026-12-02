@@ -80,18 +80,39 @@ fn terrorist_hunt_hostiles_hold_posts_stay_down_and_the_squad_wins() {
 
 #[test]
 fn hostiles_hear_gunfire_and_come_to_look() {
+    // A patrol goes to see what a gunshot 25 m off was; a guard posted indoors stays put.
+    for guard in [false, true] {
+        let mut app = app();
+        start(&mut app, hunt_rules(5));
+        let (bot_entity, post) = {
+            let mut q = app.world_mut().query::<(Entity, &Player, &Bot)>();
+            q.iter(app.world()).find(|(_, p, b)| p.team == 1 && b.guard == guard).map(|(e, _, b)| (e, b.post)).expect("both kinds of hostile")
+        };
+        // Make a lot of noise 25 m away from one of them, out of sight behind it.
+        let noise = post + Vec3::new(25.0, 0.0, 0.0);
+        app.world_mut().resource_mut::<oz_sim::bots::Noises>().0.push(oz_sim::bots::Noise { at: noise, radius: 80.0, team: 0, shout: false });
+        run(&mut app, 6.0);
+        let at = app.world().get::<Transform>(bot_entity).unwrap().translation;
+        let went = at.distance(noise) < post.distance(noise) - 2.0;
+        if guard {
+            assert!(!went, "a guard left its post for a gunshot 25 m off ({post} -> {at})");
+        } else {
+            assert!(went || at.distance(post) > 3.0, "a patrol ignored a gunshot ({post} -> {at})");
+        }
+    }
+}
+
+#[test]
+fn most_hostiles_guard_posts_indoors() {
     let mut app = app();
-    start(&mut app, hunt_rules(5));
-    let (bot_entity, post) = {
-        let mut q = app.world_mut().query::<(Entity, &Player, &Bot)>();
-        q.iter(app.world()).find(|(_, p, _)| p.team == 1).map(|(e, _, b)| (e, b.post)).unwrap()
-    };
-    // Make a lot of noise 25 m away from one of them, out of sight behind it.
-    let noise = post + Vec3::new(25.0, 0.0, 0.0);
-    app.world_mut().resource_mut::<oz_sim::bots::Noises>().0.push(oz_sim::bots::Noise { at: noise, radius: 80.0, team: 0, shout: false });
-    run(&mut app, 6.0);
-    let at = app.world().get::<Transform>(bot_entity).unwrap().translation;
-    assert!(at.distance(noise) < post.distance(noise) - 2.0 || at.distance(post) > 3.0, "the hostile ignored a gunshot ({} -> {})", post, at);
+    start(&mut app, hunt_rules(9));
+    let statics = app.world().resource::<Statics>().0.clone();
+    let mut q = app.world_mut().query::<(&Player, &Bot)>();
+    let posts: Vec<(bool, Vec3)> = q.iter(app.world()).filter(|(p, _)| p.team == 1).map(|(_, b)| (b.guard, b.post)).collect();
+    let guards: Vec<Vec3> = posts.iter().filter(|(g, _)| *g).map(|(_, p)| *p).collect();
+    assert!(guards.len() * 2 > posts.len(), "{} guards of {}", guards.len(), posts.len());
+    let roofed = guards.iter().filter(|p| statics.raycast(**p + Vec3::Y * 1.9, Vec3::Y, 7.0).is_some()).count();
+    assert!(roofed * 4 >= guards.len() * 3, "only {roofed} of {} guards are under a roof", guards.len());
 }
 
 #[test]

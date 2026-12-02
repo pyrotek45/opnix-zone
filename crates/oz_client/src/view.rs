@@ -24,6 +24,8 @@ use std::f32::consts::PI;
 
 pub const BASE_FOV: f32 = 70.0;
 pub(crate) const GUN_POS: Vec3 = Vec3::new(0.21, -0.19, -0.50);
+/// Where a rocket tube rests: up on the right shoulder, its rear just beside the cheek.
+const SHOULDER_POS: Vec3 = Vec3::new(0.31, -0.13, -0.34);
 /// The viewmodel is drawn smaller than life so it frames the view instead of filling it.
 pub(crate) const GUN_SCALE: f32 = 0.62;
 
@@ -718,6 +720,8 @@ struct Hold {
     reload_pose: f32,
     busy: f32,
     melee: f32,
+    /// 1 for a rocket tube, carried on top of the shoulder instead of at the hip.
+    shoulder: f32,
 }
 
 /// The gun's pose in camera space: from the hip to [`ads_pose`] by `view.ads`, with
@@ -725,7 +729,7 @@ struct Hold {
 /// [`shot_in_view`]); down the sights the gun follows it, so the sight picture is where
 /// the bullets land.
 fn gun_pose(view: &ViewState, sight: &SightLine, hold: &Hold, aim: Quat) -> Transform {
-    let Hold { t, walking, show, flip, sprint, dip, tilt, roll, reload_pose, busy, melee } = *hold;
+    let Hold { t, walking, show, flip, sprint, dip, tilt, roll, reload_pose, busy, melee, shoulder } = *hold;
     let ads = ads_pose(sight, if view.relief > 0.0 { view.relief } else { EYE_RELIEF[sight.optic as usize] });
     // Idle life (breathing, a slow wobble) fades out down the sights: moving the gun
     // without turning it would pull the post off the notch. The hold drift on the camera
@@ -734,7 +738,8 @@ fn gun_pose(view: &ViewState, sight: &SightLine, hold: &Hold, aim: Quat) -> Tran
     let sway = view.sway * (1.0 - 0.8 * view.ads);
     // Breathing: the gun drifts in a slow figure eight.
     let breath = Vec3::new((t * 0.9).sin() * 0.006, (t * 1.8).sin() * 0.004, 0.0) * idle;
-    let translation = GUN_POS.lerp(ads.translation, view.ads)
+    let rest = GUN_POS.lerp(SHOULDER_POS, shoulder);
+    let translation = rest.lerp(ads.translation, view.ads)
         + breath
         + Vec3::new(
             view.bob.sin() * 0.018 * walking + sway.x * 0.5 - 0.06 * show + 0.04 * sprint,
@@ -1020,7 +1025,7 @@ fn viewmodel(
     // Down the sights the gun points where the shots go (the aim, not the camera, which
     // the visual kick, shake and hold drift move about); with those settled that is dead centre.
     let aim = eyes.single().ok().map_or(Quat::IDENTITY, |eye| shot_in_view(eye.rotation, input.aim_dir()));
-    let hold = Hold { t, walking, show, flip, sprint: view.sprint * (1.0 - view.ads), dip, tilt, roll, reload_pose, busy: if own { busy } else { 0.0 }, melee };
+    let hold = Hold { t, walking, show, flip, sprint: view.sprint * (1.0 - view.ads), dip, tilt, roll, reload_pose, busy: if own { busy } else { 0.0 }, melee, shoulder: def.shoulder_fired() as u8 as f32 };
     let pose = gun_pose(&view, &sight_line(def, &state.equipped), &hold, aim);
     (transform.translation, transform.rotation) = (pose.translation, pose.rotation);
     // Tracers leave from here, sights up or not.

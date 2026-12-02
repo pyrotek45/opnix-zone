@@ -237,6 +237,14 @@ pub fn coop_mode(modes: &Modes, mode: u8) -> Option<&ModeDef> {
     modes.0.get(mode as usize).filter(|m| m.playable && !(m.rules)(0).pvp)
 }
 
+/// Every human plays on one squad in this mode: co-op, or a terrorist hunt.
+pub fn one_squad(modes: &Modes, mode: u8) -> bool {
+    modes.0.get(mode as usize).is_some_and(|m| {
+        let rules = (m.rules)(0);
+        !rules.pvp || rules.hunt
+    })
+}
+
 /// How many maps a co-op mode offers: its horde maps, or a biome for its islands.
 pub fn coop_maps(def: &ModeDef) -> u8 {
     if (def.rules)(0).horde { Layout::HORDE.len() as u8 } else { Biome::ALL.len() as u8 }
@@ -343,6 +351,9 @@ pub fn hunt_hostiles(rules: &Rules, squad: u8) -> usize {
 /// so they cannot camp the respawn.
 pub const HUNT_SAFE: f32 = 26.0;
 
+/// Terrorist hunt: the share of hostiles guarding a post indoors (the rest patrol).
+pub const HUNT_GUARDS: f32 = 0.6;
+
 /// The middle of the squad's safe zone.
 pub fn hunt_base(map: &crate::session::Map) -> Vec2 {
     map.team_spawns[0].first().copied().unwrap_or(map.spawn)
@@ -353,10 +364,12 @@ pub const HUNT_LIVES: u16 = 5;
 
 /// A guard post for a hostile: somewhere to stand on the far side of the map from the
 /// squad's base - in the streets, in a building, or up on an upper floor.
-pub fn hunt_post(map: &crate::session::Map, statics: &oz_core::collide::StaticWorld, rng: &mut SimRng) -> Vec3 {
+/// `indoor`: a guard's post, under a roof if there is one to be found.
+pub fn hunt_post(map: &crate::session::Map, statics: &oz_core::collide::StaticWorld, rng: &mut SimRng, indoor: bool) -> Vec3 {
     let base = map.team_spawns[0].first().copied().unwrap_or(map.spawn);
     let mut fallback = None;
-    for _ in 0..80 {
+    let mut outdoor = None;
+    for _ in 0..160 {
         // Indoors, posts are near the map's waypoints (the rest of the ground is walled off).
         let (x, z) = if let Some(p) = rng.0.pick(&map.waypoints).copied() {
             (p.x + rng.0.range(-1.5, 1.5), p.z + rng.0.range(-1.5, 1.5))
@@ -375,11 +388,17 @@ pub fn hunt_post(map: &crate::session::Map, statics: &oz_core::collide::StaticWo
         }
         let at = Vec3::new(x, y, z);
         if Vec2::new(x, z).distance(base) > HUNT_SAFE + 8.0 {
-            return at;
+            // Under a roof: something solid overhead within a storey or two.
+            let roofed = statics.raycast(at + Vec3::Y * 1.9, Vec3::Y, 7.0).is_some();
+            if !indoor || roofed {
+                return at;
+            }
+            outdoor.get_or_insert(at);
+            continue;
         }
         fallback.get_or_insert(at);
     }
-    fallback.unwrap_or_else(|| crate::player::spawn_point(map, 0, Some(1)))
+    outdoor.or(fallback).unwrap_or_else(|| crate::player::spawn_point(map, 0, Some(1)))
 }
 
 pub fn versus(rules: Option<Res<Rules>>) -> bool {
@@ -470,18 +489,19 @@ pub fn fill_teams(
     players: Query<(Entity, &Player, Has<Bot>)>,
     statics: Res<crate::session::Statics>,
 ) {
+    // The lobby shows the mode the host has picked, even before the world is rebuilt for it.
     let selected = state.selected_rules(&rules);
-    if selected.mode != rules.mode {
-        return;
-    }
     let squad = state.team_size.max(1);
     // Ids handed out this frame are not in the query yet, so track them too.
     let mut taken: Vec<u8> = players.iter().map(|(_, player, _)| player.id).collect();
     for team in 0..2u8 {
         let members: Vec<_> = players.iter().filter(|(_, player, _)| player.team == team).collect();
         let humans = members.iter().filter(|(.., bot)| !bot).count();
-        let wanted = if rules.hunt && team == 1 {
-            hunt_hostiles(&rules, squad)
+        let wanted = if !selected.pvp && team == 1 {
+            // Co-op: one squad, nobody on the other side.
+            humans
+        } else if selected.hunt && team == 1 {
+            hunt_hostiles(selected, squad)
         } else if selected.no_bots {
             humans
         } else {
@@ -491,17 +511,19 @@ pub fn fill_teams(
             if let Some(id) = (FIRST_BOT_ID..=254).find(|id| !taken.contains(id)) {
                 taken.push(id);
                 let bot = spawn_bot(&mut commands, &mut ids, &content, &rules, &map, &mut rng, id, team);
-                if rules.hunt && team == 1 {
-                    // A hostile: a sentry at its own post.
-                    let post = hunt_post(&map, &statics, &mut rng);
+                if rules.hunt && selected.hunt && team == 1 {
+                    // A hostile at its own post: most guard a room indoors, the rest patrol.
+                    let guard = rng.0.chance(HUNT_GUARDS);
+                    let post = hunt_post(&map, &statics, &mut rng, guard);
                     let yaw = rng.0.range(0.0, std::f32::consts::TAU);
-                    let brain = Bot::sentry(post);
+                    let brain = Bot::sentry(post, guard);
                     commands.entity(bot).insert((brain, Transform::from_translation(post).with_rotation(Quat::from_rotation_y(yaw))));
                 }
             }
         } else if members.len() > wanted {
-            // Too many: release a bot (humans are never kicked to make room).
-            if let Some((bot, ..)) = members.iter().rev().find(|(_, _, is_bot)| *is_bot) {
+            // Too many: release the bots over the count at once (humans are never kicked
+            // to make room).
+            for (bot, ..) in members.iter().rev().filter(|(_, _, is_bot)| *is_bot).take(members.len() - wanted) {
                 commands.entity(*bot).despawn();
             }
         }
@@ -617,6 +639,7 @@ pub fn run_versus(
                 let choices = lobby_modes(&modes);
                 if !choices.is_empty() {
                     let was_coop = coop_mode(&modes, state.next_mode).is_some();
+                    let was_squad = one_squad(&modes, state.next_mode);
                     mode_settings.remember(&selected);
                     let at = choices.iter().position(|m| *m == state.next_mode).unwrap_or(0);
                     state.next_mode = choices[(at as i32 + step as i32).rem_euclid(choices.len() as i32) as usize];
@@ -632,13 +655,14 @@ pub fn run_versus(
                         state.team_size = state.team_size.min(COOP_SQUAD);
                         selected.team_size = state.team_size;
                     }
-                    // The teams follow the mode at once: a co-op pick puts every human on the
-                    // squad, back to versus deals them out to both teams again.
-                    if coop_now != was_coop {
+                    // The teams follow the mode at once: a co-op pick or a terrorist hunt puts
+                    // every human on the squad, back to versus deals them out to both teams again.
+                    let squad_now = one_squad(&modes, state.next_mode);
+                    if squad_now != was_squad {
                         let mut humans: Vec<_> = players.iter_mut().filter(|(.., bot)| bot.is_none()).collect();
                         humans.sort_by_key(|(p, ..)| p.id);
                         for (index, (player, _, transform, ..)) in humans.iter_mut().enumerate() {
-                            let team = if coop_now { 0 } else { (index % 2) as u8 };
+                            let team = if squad_now { 0 } else { (index % 2) as u8 };
                             if player.team != team {
                                 player.team = team;
                                 transform.translation = crate::player::spawn_point(&map, player.id, Some(team));

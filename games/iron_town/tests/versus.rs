@@ -1510,6 +1510,43 @@ fn lobby_settings_change_the_match() {
 }
 
 #[test]
+fn lobby_bots_follow_the_picked_mode_and_team_size() {
+    let mut app = app();
+    let mut rules = deathmatch_rules(5);
+    rules.lobby_all_modes = true;
+    rules.team_size = 3;
+    start(&mut app, MatchSetup::offline(rules, "TEST"));
+    run_for(&mut app, 1.0);
+    assert_eq!(teams(&mut app), [(1, 2), (0, 3)]);
+    let selected = |app: &App| app.world().resource::<MatchState>().selected_rules(app.world().resource::<Rules>()).clone();
+
+    // Terrorist hunt: the hostiles show at once, though the world is only rebuilt at kickoff.
+    step_mode(&mut app, -4);
+    run_for(&mut app, 1.0);
+    let hunt = selected(&app);
+    assert!(hunt.hunt, "{hunt:?}");
+    let squad = app.world().resource::<MatchState>().team_size;
+    assert_eq!(teams(&mut app), [(1, squad as usize - 1), (0, oz_sim::versus::hunt_hostiles(&hunt, squad))]);
+
+    // Back to a versus mode: the hostiles go and the other team is a team again.
+    step_mode(&mut app, -2);
+    run_for(&mut app, 1.0);
+    assert!(selected(&app).pvp && !selected(&app).hunt);
+    let size = app.world().resource::<MatchState>().team_size as usize;
+    assert_eq!(teams(&mut app), [(1, size - 1), (0, size)]);
+    lobby(&mut app, LobbyAction::TeamSize(-1));
+    run_for(&mut app, 1.0);
+    assert_eq!(teams(&mut app), [(1, size - 2), (0, size - 1)], "a smaller team size takes bots off both sides");
+
+    // Horde (co-op): one squad and nobody on the other side.
+    step_mode(&mut app, -2);
+    run_for(&mut app, 1.0);
+    assert!(!selected(&app).pvp, "{:?}", selected(&app).mode);
+    let squad = app.world().resource::<MatchState>().team_size as usize;
+    assert_eq!(teams(&mut app), [(1, squad - 1), (0, 0)]);
+}
+
+#[test]
 fn town_size_is_preserved_during_lobby_edits_and_applied_at_kickoff() {
     use oz_core::worldgen::Layout;
     let mut app = app();

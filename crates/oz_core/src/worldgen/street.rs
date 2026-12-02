@@ -520,6 +520,18 @@ impl World {
                 let h = if along_x { Vec3::new(len, 0.9, 0.01) } else { Vec3::new(0.01, 0.9, len) };
                 self.trim_at(Vec3::new(mid.x, (gu + gv) * 0.5 + 1.05, mid.y), h, Paint::Metal);
                 self.trim_at(Vec3::new(mid.x, (gu + gv) * 0.5 + 0.12, mid.y), h * Vec3::new(1.0, 0.1, 1.0) + Vec3::new(0.02, 0.0, 0.02), Paint::Mustard);
+                // The mesh is drawn paper-thin; an unseen panel behind it stops bodies (bullets
+                // too: you cannot see through the mesh well enough to shoot through it).
+                let (lo, hi) = (u.min(v), u.max(v));
+                let thick = if along_x { Vec2::new(0.0, 0.06) } else { Vec2::new(0.06, 0.0) };
+                let from = self.blocks.len();
+                self.blocks.push(super::Block {
+                    aabb: Aabb::span(Vec3::new(lo.x - thick.x, gu.min(gv) - 0.2, lo.y - thick.y), Vec3::new(hi.x + thick.x, gu.max(gv) + 2.0, hi.y + thick.y)),
+                    paint: Paint::Metal,
+                    solid: true,
+                    hidden: true,
+                });
+                self.mark_furniture(from);
             }
         }
         // A half-built wall of block, solid, with scaffolding along it.

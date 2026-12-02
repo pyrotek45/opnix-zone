@@ -89,6 +89,9 @@ pub struct Bot {
     /// Terrorist hunt: a sentry holds a post, sees only what is in front of it, and
     /// reacts to what it hears instead of always knowing where everyone is.
     pub sentry: bool,
+    /// A sentry that guards its post (indoors, mostly) rather than patrolling: it turns
+    /// watchful at gunfire but only leaves the post for a fight right on top of it.
+    pub guard: bool,
     pub post: Vec3,
     /// Seconds of high alert left (wider view, further sight, running).
     alert: f32,
@@ -605,11 +608,16 @@ impl Bot {
         self.target.is_some()
     }
 
-    /// A terrorist-hunt hostile holding `post`.
-    pub fn sentry(post: Vec3) -> Self {
-        Self { strafe: 1.0, sentry: true, post, crouch_at_range: true, ..default() }
+    /// A terrorist-hunt hostile holding `post`: guarding it, or patrolling round it.
+    pub fn sentry(post: Vec3, guard: bool) -> Self {
+        Self { strafe: 1.0, sentry: true, guard, post, crouch_at_range: true, ..default() }
     }
 }
+
+/// Terrorist hunt: how close a noise must be for a guard / a patrol to leave its post and
+/// go to look (further off, it only puts them on their guard).
+pub const SENTRY_GUARD_REACH: f32 = 14.0;
+pub const SENTRY_PATROL_REACH: f32 = 35.0;
 
 /// Something a bot might hear this frame: gunfire, footsteps, a body falling, a shout.
 #[derive(Clone, Copy, Debug)]
@@ -1423,10 +1431,16 @@ pub(crate) fn drive_bots(
                     if noise.shout != ours || noise.at.distance(feet) > noise.radius || noise.at.xz().distance(base) < crate::versus::HUNT_SAFE {
                         continue;
                     }
-                    bot.heard = Some(noise.at);
-                    bot.alert = 15.0;
-                    // Gunfire close by: fire back toward it if there is a line to it.
+                    // Everyone in earshot is on their guard; only those close enough go to
+                    // look. A guard holds its post unless the fight is right on top of it, so
+                    // one kill does not bring the whole map down on the squad.
                     let distance = noise.at.distance(feet);
+                    bot.alert = 15.0;
+                    let comes = if bot.guard { SENTRY_GUARD_REACH } else { SENTRY_PATROL_REACH };
+                    if distance <= comes {
+                        bot.heard = Some(noise.at);
+                    }
+                    // Gunfire close by: fire back toward it if there is a line to it.
                     if !noise.shout && noise.radius > 40.0 && distance < 45.0 && bot.target.is_none() {
                         let eye = feet + Vec3::Y * input.eye();
                         let dir = (noise.at - eye) / distance.max(1e-3);
@@ -1487,8 +1501,9 @@ pub(crate) fn drive_bots(
                     if bot.target.is_none() {
                         bot.plan_until = 0.0;
                     }
-                    // Call it out: friends within earshot come to help.
-                    shouts.push(Noise { at: from, radius: 50.0, team: me.team, shout: true });
+                    // Call it out: friends within earshot come to help (a hostile's shout only
+                    // carries round its own post).
+                    shouts.push(Noise { at: from, radius: if bot.sentry { 25.0 } else { 50.0 }, team: me.team, shout: true });
                     // Fire straight back at where it came from, given a line to it and a gun that carries.
                     let eye = feet + Vec3::Y * input.eye();
                     let distance = from.distance(eye);
@@ -1798,9 +1813,10 @@ pub(crate) fn drive_bots(
                         bot.path.clear();
                     }
                 } else if bot.patrol <= 0.0 || bot.stuck > UNSTICK_BACK_OFF + 0.5 {
-                    // Mill about near the post.
+                    // A guard mills about its post; a patrol walks a wider beat round it.
                     bot.patrol = rng.0.range(8.0, 18.0);
-                    let wander = Vec2::from_angle(rng.0.range(0.0, TAU)) * rng.0.range(0.0, 6.0);
+                    let beat = if bot.guard { 3.0 } else { 16.0 };
+                    let wander = Vec2::from_angle(rng.0.range(0.0, TAU)) * rng.0.range(0.0, beat);
                     bot.goal = bot.post + Vec3::new(wander.x, 0.0, wander.y);
                     bot.path.clear();
                     bot.stuck = 0.0;
