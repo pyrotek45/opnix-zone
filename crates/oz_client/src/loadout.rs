@@ -69,7 +69,7 @@ impl Default for Class {
                 class(gun::SMG, gun::PISTOL, 2, 3),
                 class(gun::DMR, gun::REVOLVER, 3, 2),
                 class(gun::SHOTGUN, gun::PISTOL, 1, 0),
-                class(gun::SNIPER, gun::PDW, 5, 4),
+                class(gun::SNIPER, gun::MACHINE_PISTOL, 5, 4),
             ],
             active: 0,
             tab: 0,
@@ -133,17 +133,25 @@ fn fitted(def: &WeaponDef, content: &Content, parts: [u8; SLOT_COUNT]) -> [u8; S
     })
 }
 
-/// Makes a class valid for this catalog: real guns, two different ones, parts that fit.
+/// Is this gun one for the secondary slot (a sidearm or a launcher)?
+fn secondary_gun(content: &Content, index: u8) -> bool {
+    content.weapons.get(index as usize).is_some_and(|w| w.class.secondary())
+}
+
+/// Makes a class valid for this catalog: a real primary, a real secondary (a sidearm or a
+/// launcher, never a second primary), parts that fit.
 fn normalize(loadout: &mut Loadout, content: &Content) {
     let guns: Vec<u8> = (0..content.weapons.len() as u8).filter(|i| is_gun(content, *i)).collect();
-    if guns.len() < 2 {
+    let primary = guns.iter().copied().find(|g| !secondary_gun(content, *g));
+    let secondary = guns.iter().copied().find(|g| secondary_gun(content, *g));
+    let (Some(primary), Some(secondary)) = (primary, secondary) else {
         return;
+    };
+    if !is_gun(content, loadout.primary) || secondary_gun(content, loadout.primary) {
+        loadout.primary = primary;
     }
-    if !is_gun(content, loadout.primary) {
-        loadout.primary = guns[1];
-    }
-    if !is_gun(content, loadout.secondary) || loadout.secondary == loadout.primary {
-        loadout.secondary = guns.iter().copied().find(|g| *g != loadout.primary).unwrap_or(guns[0]);
+    if !is_gun(content, loadout.secondary) || !secondary_gun(content, loadout.secondary) {
+        loadout.secondary = secondary;
     }
     loadout.perk = loadout.perk.min(content.perks.len().saturating_sub(1) as u8);
     loadout.gear = loadout.gear.min(content.gear.len().saturating_sub(1) as u8);
@@ -674,7 +682,8 @@ pub(crate) fn build_loadout(mut commands: Commands, dirty: Res<UiDirty>, screen:
                     heading(panel, format!("CHOOSE {}", TABS[class.tab as usize]));
                     let (held, _) = class.weapon(class.tab.min(1));
                     let held_kind = content.weapons.get(held as usize).map(|w| w.class as u8);
-                    for kind in GUN_KINDS {
+                    // The primary tab lists primaries; the secondary tab sidearms and launchers.
+                    for kind in GUN_KINDS.into_iter().filter(|kind| kind.secondary() == (class.tab == 1)) {
                         let count = content.weapons.iter().filter(|w| w.frame.is_some() && w.class == kind).count();
                         if count == 0 {
                             continue;

@@ -220,6 +220,9 @@ pub enum PerkEffect {
     Tracker,
     /// Vaults and ladder climbs this much faster.
     Climber(f32),
+    /// Once a life a killing blow puts you down instead: crawl, fight on with your sidearm
+    /// while your systems fail, and get back up if a teammate reaches you in time.
+    SecondChance,
 }
 
 /// How far [`PerkEffect::Tracker`] hears enemies coming.

@@ -89,6 +89,7 @@ pub fn catalog(_: &Rules) -> Catalog {
             PerkDef { name: "HARDLINE", blurb: "Every killstreak needs one kill fewer", effect: PerkEffect::Hardline },
             PerkDef { name: "TRACKER", blurb: "Hear enemies coming: anyone on their feet within 30 m shows on your radar", effect: PerkEffect::Tracker },
             PerkDef { name: "FREE RUNNER", blurb: "Climb ladders 40% faster and clear long vaults quicker", effect: PerkEffect::Climber(1.4) },
+            PerkDef { name: "SECOND CHANCE", blurb: "Once a life, a killing blow downs you instead: crawl and fight on with your sidearm until your systems fail or a teammate gets you up", effect: PerkEffect::SecondChance },
         ],
         gear: vec![
             GearDef { name: "FRAG GRENADE", blurb: "Thrown explosive with a wide blast", kind: GearKind::Frag { damage: 205.0, radius: 11.5 }, count: 2, weight: 0.4 },

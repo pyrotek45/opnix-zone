@@ -42,6 +42,12 @@ pub enum GunClass {
 }
 
 impl GunClass {
+    /// Goes in a class's secondary slot (a sidearm, or a launcher carried as one); everything
+    /// else is a primary. A class carries one of each, never two primaries.
+    pub const fn secondary(self) -> bool {
+        matches!(self, GunClass::Pistol | GunClass::Launcher)
+    }
+
     pub const fn bit(self) -> u16 {
         1 << self as u16
     }

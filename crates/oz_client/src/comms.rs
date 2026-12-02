@@ -78,8 +78,11 @@ fn show_downed(
         let seconds = crate::use_action::GIVE_UP_SECONDS * (1.0 - controls.give_up_progress);
         let prefix = if context.target == crate::use_action::UseTarget::Help {
             let downed = local.single().ok().and_then(|me| state.downed.iter().find(|p| p.player == me.id));
-            if let Some(downed) = downed.filter(|d| d.progress > 0.0) { format!("REVIVING  {:.0}%", downed.progress * 100.0) }
-            else { format!("TAP [{key}] TO CALL FOR HELP") }
+            match downed {
+                Some(downed) if downed.progress > 0.0 => format!("REVIVING  {:.0}%", downed.progress * 100.0),
+                Some(downed) => format!("SYSTEMS FAILING  {:.0} S   |   TAP [{key}] TO CALL FOR HELP", downed.seconds.max(0.0).ceil()),
+                None => format!("TAP [{key}] TO CALL FOR HELP"),
+            }
         } else { "LEG DAMAGED".into() };
         Some(format!("{prefix}   |   HOLD [{key}] TO GIVE UP   {seconds:.1} S"))
     } else { None };

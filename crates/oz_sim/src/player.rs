@@ -210,6 +210,8 @@ pub struct Player {
     pub deaths: u16,
     /// One incapacitation is available per life in modes with team revives.
     pub down_used: bool,
+    /// Carries the Second Chance perk (kept up to date from the catalog by [`vitals`]).
+    pub second_chance: bool,
     /// Lobby: ready to start.
     pub ready: bool,
     /// Index into `Catalog::perks`.
@@ -335,6 +337,7 @@ impl Player {
             kills: 0,
             deaths: 0,
             down_used: false,
+            second_chance: false,
             ready: false,
             perk: 0,
             gear: 0,
@@ -405,8 +408,12 @@ pub fn load_factor(catalog: &Catalog, player: &Player, arsenal: &Arsenal) -> f32
 
 /// Equips a loadout: exactly the two chosen weapons, full ammo, fresh gear.
 pub fn apply_loadout(catalog: &Catalog, player: &mut Player, arsenal: &mut Arsenal, loadout: Loadout) {
-    let valid = |index: u8| (index as usize) < catalog.weapons.len();
-    if !valid(loadout.primary) || !valid(loadout.secondary) || loadout.primary == loadout.secondary {
+    // One primary and one secondary (a sidearm or a launcher), never two primaries.
+    let class = |index: u8| catalog.weapons.get(index as usize).map(|w| w.class);
+    let (Some(primary), Some(secondary)) = (class(loadout.primary), class(loadout.secondary)) else {
+        return;
+    };
+    if primary.secondary() || !secondary.secondary() {
         return;
     }
     for (index, weapon) in arsenal.weapons.iter_mut().enumerate() {
@@ -520,7 +527,7 @@ fn damage(
         fx.write(FxEvent::hurt(victim.id, amount, health.max));
     }
     if !health.alive() && crate::revival::try_down(state, victim, health, attacker, earns_reward) {
-        fx.write(FxEvent::tell(victim.id, "INCAPACITATED - WAIT FOR A TEAMMATE"));
+        fx.write(FxEvent::tell(victim.id, "SYSTEMS FAILING - FIGHT ON WITH YOUR SIDEARM"));
         if let Some((_, _, id)) = attacker {
             fx.write(FxEvent::HitMarker { player: id, kill: false, head: victim.last_hit == part::HEAD });
         }
@@ -1177,6 +1184,10 @@ pub fn vitals(
         crate::spawning::Fighter { team: player.team, at: transform.translation, firing: arsenal.loud > 0.0 }
     }).collect();
     for (mut player, mut health, mut transform, mut arsenal, mut input) in &mut players {
+        let second_chance = matches!(perk(&content, &player), Some(PerkEffect::SecondChance));
+        if player.second_chance != second_chance {
+            player.second_chance = second_chance;
+        }
         if health.alive() {
             if state.is_downed(player.id) {
                 continue;

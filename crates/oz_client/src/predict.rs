@@ -119,7 +119,9 @@ fn predict(
     let wants = p.burst > 0 || (held && (def.auto() || pulled));
     let ammo = weapon.ammo.saturating_sub(p.pending);
     let interrupts_reload = def.reload_style == ReloadStyle::Single && pulled && ammo > 0;
-    let blocked = !live || !weapon.owned || input.weapon != arsenal.current || p.cook.is_some()
+    // Down with Second Chance, the sidearm still fires.
+    let downed_sidearm = health.alive() && state.is_downed(player.id) && def.class == oz_core::arsenal::GunClass::Pistol && state.phase != Phase::Lobby && !state.over();
+    let blocked = !(live || downed_sidearm) || !weapon.owned || input.weapon != arsenal.current || p.cook.is_some()
         || input.held(buttons::MELEE);
     if blocked || arsenal.reload > 0.0 {
         p.reload_wait = 0.0;

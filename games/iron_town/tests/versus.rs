@@ -988,6 +988,57 @@ fn limbs_come_off_hurt_and_grow_back() {
 }
 
 #[test]
+fn second_chance_downs_you_with_your_sidearm_until_your_systems_fail() {
+    use oz_core::{arsenal::GunClass, content::PerkEffect};
+    let mut app = app();
+    let mut rules = deathmatch_rules(4);
+    rules.team_size = 1;
+    start(&mut app, MatchSetup::offline(rules, "TEST"));
+    lobby(&mut app, LobbyAction::Start);
+    run_for(&mut app, 6.0);
+    let perk = app.world().resource::<Content>().perks.iter().position(|p| matches!(p.effect, PerkEffect::SecondChance)).expect("the perk is offered") as u8;
+    // The one enemy is out of the fight: what downs us is fire it started.
+    let enemy = {
+        let mut query = app.world_mut().query_filtered::<(&Player, &mut Health), Without<LocalPlayer>>();
+        let (player, mut health) = query.iter_mut(app.world_mut()).find(|(p, _)| p.team == 1).unwrap();
+        health.hp = 0.0;
+        player.id
+    };
+    app.world_mut().query_filtered::<&mut Player, With<LocalPlayer>>().single_mut(app.world_mut()).unwrap().perk = perk;
+    run_for(&mut app, 0.2);
+    {
+        let mut query = app.world_mut().query_filtered::<&mut Player, With<LocalPlayer>>();
+        let mut me = query.single_mut(app.world_mut()).unwrap();
+        assert!(me.second_chance);
+        me.burn = 1000.0;
+        me.burn_time = 0.2;
+        me.burn_by = Some(enemy);
+    }
+    run_for(&mut app, 0.4);
+    let me = local_player(&mut app).0;
+    let state = |app: &App| app.world().resource::<MatchState>().clone();
+    assert!(state(&app).is_downed(me), "a killing blow downs a Second Chance player");
+    let alive = |app: &mut App| app.world_mut().query_filtered::<&Health, With<LocalPlayer>>().single(app.world()).unwrap().alive();
+    assert!(alive(&mut app));
+
+    // Down, the sidearm comes out and fires.
+    let shots = |app: &mut App| app.world_mut().query_filtered::<&Arsenal, With<LocalPlayer>>().single(app.world()).unwrap().shots;
+    let before = shots(&mut app);
+    app.world_mut().query_filtered::<&mut PlayerInput, With<LocalPlayer>>().single_mut(app.world_mut()).unwrap().buttons = oz_sim::player::buttons::FIRE;
+    run_for(&mut app, 0.5);
+    let weapon = app.world_mut().query_filtered::<&PlayerInput, With<LocalPlayer>>().single(app.world()).unwrap().weapon;
+    assert_eq!(app.world().resource::<Content>().weapons[weapon as usize].class, GunClass::Pistol, "the sidearm is in hand");
+    assert!(shots(&mut app) > before, "the sidearm fires while down");
+
+    // Nobody comes: the systems fail and it counts as the enemy's kill.
+    app.world_mut().query_filtered::<&mut PlayerInput, With<LocalPlayer>>().single_mut(app.world_mut()).unwrap().buttons = 0;
+    run_for(&mut app, oz_sim::revival::LAST_STAND_SECONDS + 1.0);
+    assert!(!state(&app).is_downed(me));
+    let roster = state(&app).roster;
+    assert!(roster.iter().any(|r| r.id == enemy && r.kills >= 1), "{roster:?}");
+}
+
+#[test]
 fn the_respawn_waits_for_the_kill_cam() {
     let mut app = app();
     let mut rules = deathmatch_rules(4);

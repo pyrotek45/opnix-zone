@@ -290,7 +290,9 @@ pub fn fire_weapons(
         let reload_held = input.held(buttons::RELOAD);
         let reload_pressed = reload_held && !player.reload_held;
         player.reload_held = reload_held;
-        if !health.alive() || state.is_downed(player.id) || state.over() || lobby {
+        // Down, a sidearm still fires (see `revival::constrain_input`); nothing else does.
+        let downed_unarmed = state.is_downed(player.id) && content.weapons.get(input.weapon as usize).is_none_or(|w| w.class != GunClass::Pistol);
+        if !health.alive() || downed_unarmed || state.over() || lobby {
             // Killed with the pin out: the grenade drops at their feet and still goes off.
             if let Some(cooked) = player.cooking.take()
                 && !health.alive()

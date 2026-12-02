@@ -699,8 +699,15 @@ pub fn spawn_bot(commands: &mut Commands, ids: &mut NetIds, content: &Content, r
     if guns.len() < 2 {
         return entity;
     }
-    let primary = guns[1 + rng.0.below(guns.len() - 1)];
-    let loadout = Loadout { primary, secondary: guns[0], perk: rng.0.below(content.perks.len().max(1)) as u8, gear: rng.0.below(content.gear.len().max(1)) as u8, parts: None, streaks: crate::killstreak::bot_streaks(&mut rng.0) };
+    // One primary, and a sidearm (now and then a launcher) as the secondary.
+    let primaries: Vec<u8> = guns.iter().copied().filter(|g| !content.weapons[*g as usize].class.secondary()).collect();
+    let sidearms: Vec<u8> = guns.iter().copied().filter(|g| content.weapons[*g as usize].class == oz_core::arsenal::GunClass::Pistol).collect();
+    let launchers: Vec<u8> = guns.iter().copied().filter(|g| content.weapons[*g as usize].class == oz_core::arsenal::GunClass::Launcher).collect();
+    let (Some(&primary), Some(&sidearm)) = (rng.0.pick(&primaries), sidearms.first()) else {
+        return entity;
+    };
+    let secondary = if !launchers.is_empty() && rng.0.chance(0.1) { launchers[rng.0.below(launchers.len())] } else { sidearm };
+    let loadout = Loadout { primary, secondary, perk: rng.0.below(content.perks.len().max(1)) as u8, gear: rng.0.below(content.gear.len().max(1)) as u8, parts: None, streaks: crate::killstreak::bot_streaks(&mut rng.0) };
     // Kit the primary out: each slot has an even chance of a random part that fits.
     let mut parts = content.weapons[primary as usize].defaults;
     for (slot_index, part) in parts.iter_mut().enumerate().take(SLOT_COUNT) {

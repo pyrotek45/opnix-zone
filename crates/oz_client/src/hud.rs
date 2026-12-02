@@ -787,7 +787,7 @@ fn update_shapes(
     mut zones: Query<(&Zone, &mut Node), (Without<Seg>, Without<Fill>)>,
     mut hurt: Query<&mut BackgroundColor, (With<HurtOverlay>, Without<Seg>, Without<Fill>)>,
     (mut wave_size, mut contacts, pings): (Local<u32>, Local<Vec<RadarContact>>, Res<SoundPings>),
-    (killcam, statics, map, aim, settings): (Res<crate::killcam::KillCam>, Res<Statics>, Res<Map>, Res<CrossAim>, Res<crate::settings::Settings>),
+    (killcam, statics, map, aim, settings, time): (Res<crate::killcam::KillCam>, Res<Statics>, Res<Map>, Res<CrossAim>, Res<crate::settings::Settings>, Res<Time>),
 ) {
     let pick = subject.0.or_else(|| spectate.enabled.then_some(spectate.target).flatten())
         .and_then(|e| players.get(e).ok()).or_else(|| players.iter().find(|(.., local)| *local));
@@ -801,6 +801,14 @@ fn update_shapes(
         // A kill cam shows the killer's clean view, not our own red-tinted death screen.
         let color = if in_menu || killcam.playing() {
             Color::NONE
+        } else if let Some(downed) = state.downed.iter().find(|d| d.player == me.id).filter(|_| health.alive()) {
+            // Down: the robot's systems failing - a red pulse that quickens and deepens as
+            // the timer runs out, with a stutter of interference.
+            let left = (downed.seconds / oz_sim::revival::BLEED_SECONDS).clamp(0.0, 1.0);
+            let t = time.elapsed_secs();
+            let pulse = 0.5 + 0.5 * (t * (4.0 + 8.0 * (1.0 - left))).sin();
+            let stutter = if (t * 23.0).sin() > 0.93 { 0.12 } else { 0.0 };
+            Color::srgba(0.55, 0.02, 0.02, (0.16 + 0.22 * (1.0 - left) + 0.08 * pulse + stutter).min(0.5))
         } else if view.blind > 0.0 {
             let opacity = view.blind.min(1.0).powf(0.7);
             if settings.dark_flashbangs { Color::srgba(0.02, 0.02, 0.03, opacity) } else { Color::srgba(1.0, 1.0, 0.96, opacity) }

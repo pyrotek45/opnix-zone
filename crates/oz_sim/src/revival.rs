@@ -6,6 +6,8 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub const BLEED_SECONDS: f32 = 18.0;
+/// Second Chance with nobody on the team to come for you: a short last stand.
+pub const LAST_STAND_SECONDS: f32 = 12.0;
 const REVIVE_SECONDS: f32 = 3.0;
 const REVIVE_RANGE: f32 = 2.1;
 
@@ -40,13 +42,15 @@ pub(crate) fn try_down(
     attacker: Option<(&str, u8, u8)>,
     earns_reward: bool,
 ) -> bool {
-    if !state.team_revives || state.phase != Phase::Live || player.down_used || attacker.is_none() {
+    if state.phase != Phase::Live || player.down_used || attacker.is_none() {
         return false;
     }
     let can_rescue = state.roster.iter().any(|teammate| {
         teammate.id != player.id && teammate.team == player.team && teammate.alive && !state.is_downed(teammate.id)
     });
-    if !can_rescue {
+    // Team revives (a lobby setting) need someone to come; Second Chance goes down anyway.
+    let revives = state.team_revives && can_rescue;
+    if !revives && !player.second_chance {
         return false;
     }
     player.down_used = true;
@@ -56,7 +60,7 @@ pub(crate) fn try_down(
     health.hp = health.max * 0.25;
     state.downed.push(Downed {
         player: player.id,
-        seconds: BLEED_SECONDS,
+        seconds: if can_rescue { BLEED_SECONDS } else { LAST_STAND_SECONDS },
         progress: 0.0,
         attacker: attacker.map(|(name, team, id)| (name.to_string(), team, id)),
         body_part: player.last_hit,
@@ -65,20 +69,35 @@ pub(crate) fn try_down(
     true
 }
 
-pub fn constrain_input(state: Res<MatchState>, mut players: Query<(&Player, &mut PlayerInput)>) {
+/// Down: crawling, out of cover, nothing but the sidearm - aim, fire and reload it (a
+/// downed player without one can only crawl).
+pub fn constrain_input(state: Res<MatchState>, content: Res<Content>, mut players: Query<(&Player, &mut PlayerInput, &Arsenal)>) {
     if state.downed.is_empty() {
         return;
     }
-    for (player, mut input) in &mut players {
+    for (player, mut input, arsenal) in &mut players {
         if state.is_downed(player.id) {
             input.stance = stance::PRONE;
             input.movement = input.movement.clamp_length_max(0.65);
             input.cover = 0;
             input.lean = 0;
-            input.buttons = 0;
             input.interact = false;
+            match sidearm(&content, arsenal) {
+                Some(slot) => {
+                    input.weapon = slot;
+                    input.buttons &= buttons::FIRE | buttons::AIM | buttons::RELOAD;
+                }
+                None => input.buttons = 0,
+            }
         }
     }
+}
+
+/// The pistol a downed player fights on with: the first one they own.
+pub fn sidearm(content: &Content, arsenal: &Arsenal) -> Option<u8> {
+    (0..arsenal.weapons.len())
+        .find(|i| arsenal.owns(*i) && content.weapons.get(*i).is_some_and(|w| w.class == oz_core::arsenal::GunClass::Pistol))
+        .map(|i| i as u8)
 }
 
 pub fn tick(
