@@ -186,7 +186,7 @@ impl Plugin for AvatarPlugin {
             .add_systems(OnEnter(MatchPhase::Active), |mut cache: ResMut<GunCache>| cache.clear())
             .add_systems(
                 Update,
-                ((attach_to_players, pose_players, react_to_shots, hold_weapons, shine_torches).run_if(in_state(MatchPhase::Active)), animate_rigs.in_set(AnimateRigs)).chain().in_set(ClientSet::Present),
+                ((attach_to_players, pose_players, react_to_shots, hold_weapons, hide_viewer_body, shine_torches).run_if(in_state(MatchPhase::Active)), animate_rigs.in_set(AnimateRigs)).chain().in_set(ClientSet::Present),
             );
     }
 }
@@ -457,6 +457,30 @@ fn attach_to_players(
         let mut rig = spawn_robot(&mut commands, &art, &parts, entity, player.team, None);
         rig.last_pos = transform.translation;
         commands.entity(entity).insert((rig, Pose::default(), PlayerRobot));
+    }
+}
+
+/// Whoever the camera is inside of stays hidden: your own body in first person (it shows
+/// over the shoulder in cover), and the player you spectate through their own eyes.
+/// Everyone else shows. A kill cam hides the live robots itself while it plays.
+fn hide_viewer_body(
+    view: Res<crate::view::ViewState>,
+    subject: Res<crate::view::ViewSubject>,
+    killcam: Res<crate::killcam::KillCam>,
+    mut robots: Query<(Entity, &mut Visibility, Has<LocalPlayer>), With<PlayerRobot>>,
+) {
+    if killcam.playing() {
+        return;
+    }
+    for (entity, mut visibility, local) in &mut robots {
+        let inside = match subject.0 {
+            Some(watched) => watched == entity,
+            None => local && view.third < 0.4,
+        };
+        let wanted = if inside { Visibility::Hidden } else { Visibility::Inherited };
+        if *visibility != wanted {
+            *visibility = wanted;
+        }
     }
 }
 
