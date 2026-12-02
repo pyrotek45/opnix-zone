@@ -62,7 +62,7 @@ struct MuzzleLight;
 pub struct WorldTarget(pub Handle<Image>);
 
 /// Transient first-person feel: recoil, aim blend, damage flash.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct ViewState {
     pub ads: f32,
     pub recoil: f32,
@@ -329,6 +329,20 @@ pub fn spawn_camera(mut commands: Commands, target: Res<WorldTarget>, sky: Res<S
                 Transform::from_xyz(0.0, 0.1, -1.1),
             ));
         });
+}
+
+impl ViewState {
+    /// A clean slate for looking through someone else's recorded eyes (a kill cam): none of
+    /// our own sway, recoil, eye height or damage carries over, and their gun and shot count
+    /// are taken as already seen, so cutting to them is not a weapon swap or a shot.
+    pub fn for_replay(weapon: u8, shots: u32, eye: f32, aiming: bool) -> Self {
+        Self { last_weapon: Some(weapon), last_shots: shots, eye, ads: aiming as u8 as f32, was_aiming: aiming, was_grounded: true, shoulder: 1.0, ..default() }
+    }
+
+    /// Back to our own view after a replay: as it was, with the gun in the hands rebuilt.
+    pub fn after_replay(saved: Self) -> Self {
+        Self { shown: None, ..saved }
+    }
 }
 
 /// Whose eyes the first-person view uses: a spectated player, or (None) the local one.

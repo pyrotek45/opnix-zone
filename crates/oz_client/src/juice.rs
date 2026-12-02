@@ -253,10 +253,21 @@ fn show_banner(
     mut root: Query<(&mut Visibility, &mut Transform), With<BannerRoot>>,
     mut title: Query<(&mut Text, &mut TextColor), (With<BannerTitle>, Without<BannerSubtitle>)>,
     mut subtitle: Query<&mut Text, (With<BannerSubtitle>, Without<BannerTitle>)>,
+    killcam: Res<crate::killcam::KillCam>,
 ) {
     let (Ok((mut visibility, mut transform)), Ok((mut title_text, mut title_color)), Ok(mut subtitle_text)) = (root.single_mut(), title.single_mut(), subtitle.single_mut()) else {
         return;
     };
+    // A kill cam is the killer's screen: our banners (the limb we lost to the killing shot,
+    // say) are old news by the time it ends, so they are dropped.
+    if killcam.playing() {
+        banners.queue.clear();
+        banners.showing = None;
+        if *visibility != Visibility::Hidden {
+            *visibility = Visibility::Hidden;
+        }
+        return;
+    }
     let dt = time.delta_secs();
     match banners.showing {
         Some(age) if age < BANNER_SECONDS => {

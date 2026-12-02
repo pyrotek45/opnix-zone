@@ -437,7 +437,7 @@ fn drive_player(
     (map, statics): (Res<Map>, Res<Statics>),
     mut steady: ResMut<Steady>,
     cover: Res<crate::cover::Cover>,
-    (role, prediction): (Res<NetRole>, Res<crate::predict::Prediction>),
+    (role, prediction, killcam): (Res<NetRole>, Res<crate::predict::Prediction>, Res<crate::killcam::KillCam>),
     mut players: Query<(Entity, &Transform, &mut PlayerInput, &Arsenal, &Health, &Mover), With<LocalPlayer>>,
     mut body: Local<Body>,
     mut whose: Local<Option<Entity>>,
@@ -445,6 +445,11 @@ fn drive_player(
     let Ok((entity, transform, mut input, arsenal, health, mover)) = players.single_mut() else {
         return;
     };
+    // Down with a kill cam coming or playing: the host holds our respawn until it is over.
+    let watching = !health.alive() && killcam.holds_respawn();
+    if input.watching != watching {
+        input.watching = watching;
+    }
     // A new match (or a rejoin) is a new body: nothing carries over - not a crouch, not a held trigger.
     if *whose != Some(entity) {
         *whose = Some(entity);

@@ -584,6 +584,43 @@ fn limbs_come_off_hurt_and_grow_back() {
 }
 
 #[test]
+fn the_respawn_waits_for_the_kill_cam() {
+    let mut app = app();
+    let mut rules = deathmatch_rules(4);
+    rules.team_size = 1;
+    rules.respawn_seconds = 1.0;
+    start(&mut app, MatchSetup::offline(rules, "TEST"));
+    lobby(&mut app, LobbyAction::Start);
+    run_for(&mut app, 6.0);
+    let down = |app: &mut App, watching: bool| {
+        let mut query = app.world_mut().query_filtered::<(&mut Health, &mut PlayerInput), With<LocalPlayer>>();
+        let (mut health, mut input) = query.single_mut(app.world_mut()).unwrap();
+        health.hp = 0.0;
+        input.watching = watching;
+    };
+    let alive = |app: &mut App| app.world_mut().query_filtered::<&Health, With<LocalPlayer>>().single(app.world()).unwrap().alive();
+    let watch = |app: &mut App, on: bool| app.world_mut().query_filtered::<&mut PlayerInput, With<LocalPlayer>>().single_mut(app.world_mut()).unwrap().watching = on;
+
+    // Without a kill cam the one-second respawn comes on time.
+    down(&mut app, false);
+    run_for(&mut app, 1.5);
+    assert!(alive(&mut app), "no kill cam: back after the respawn delay");
+
+    // Watching the kill cam: held past the delay until it ends (or is skipped).
+    down(&mut app, true);
+    run_for(&mut app, 4.0);
+    assert!(!alive(&mut app), "the respawn waits while the kill cam plays");
+    watch(&mut app, false);
+    run_for(&mut app, 0.3);
+    assert!(alive(&mut app), "back at once when the kill cam ends");
+
+    // A kill cam that never says it is over holds the respawn only so long.
+    down(&mut app, true);
+    run_for(&mut app, 1.0 + oz_sim::player::KILLCAM_HOLD + 0.5);
+    assert!(alive(&mut app), "the hold gives up after KILLCAM_HOLD seconds");
+}
+
+#[test]
 fn ladders_lead_onto_roofs() {
     let mut app = app();
     let mut rules = deathmatch_rules(9);

@@ -1,12 +1,15 @@
 //! Kill-cam: after you go down, watch how it happened.
 //!
 //! Every machine keeps a short rolling recording of what it saw: every
-//! robot's position, facing, aim, stance and gun, and every shot fired. When
-//! the local player dies to another player, the last few seconds play back
-//! through the killer's eyes: stand-in robots re-enact the moves, the
-//! tracers fly again, and the killing moment runs in slow motion. Jump /
-//! (A) skips it. Nothing is sent over the network: it replays what this
-//! machine already saw, so it works the same offline, hosting and joined.
+//! robot's position, facing, aim, stance and gun, every shot fired and every
+//! kill. When the local player dies to another player, a moment later the last
+//! few seconds play back at full speed through the killer's eyes: stand-in
+//! robots re-enact the moves, the shots fly and sound again, hits flash the
+//! killer's hit marker, and it runs on a beat past the kill. The respawn waits
+//! for it (the host holds it while [`PlayerInput::watching`] is set), so it is
+//! never cut short; Jump / (A) skips it and spawns at once. Nothing else is
+//! sent over the network: it replays what this machine already saw, so it works
+//! the same offline, hosting and joined.
 //!
 //! It also keeps score of the match for the end screen: every kill is rated
 //! (headshots, multi-kills, long shots, streaks) and the best one is kept as a
@@ -16,9 +19,10 @@ use crate::{
     ClientSet,
     art::Art,
     avatar::{GunCache, Pose, RobotParts, spawn_robot},
+    fx::PlaySfx,
     input::Controls,
     ui,
-    view::WorldCamera,
+    view::ViewState,
 };
 use bevy::{pbr::NotShadowCaster, prelude::*};
 use oz_core::arsenal::SLOT_COUNT;
@@ -26,15 +30,23 @@ use oz_sim::prelude::*;
 use std::collections::VecDeque;
 
 /// Seconds of history kept.
-const KEEP: f32 = 9.0;
+const KEEP: f32 = 12.0;
 /// How much of the run-up to the death is replayed, and how much after it.
-const BEFORE: f32 = 2.6;
-const AFTER: f32 = 0.5;
+const BEFORE: f32 = 3.5;
+const AFTER: f32 = 1.0;
 /// Seconds after the death before the replay starts.
-const DELAY: f32 = 0.75;
-/// Time runs at this rate around the killing shot.
+const DELAY: f32 = 1.0;
+/// The play of the match (behind the end screen) is shorter and runs in slow motion
+/// around the killing shot.
+const FINALE_BEFORE: f32 = 2.6;
+const FINALE_AFTER: f32 = 0.6;
 const SLOW: f32 = 0.35;
 const SLOW_SPAN: f32 = 0.45;
+/// Fade in from black at the start, and out to black at the end (seconds).
+const FADE_IN: f32 = 0.25;
+const FADE_OUT: f32 = 0.3;
+/// The fades go over everything in the game view, the damage tint included.
+const CURTAIN_Z: i32 = 41;
 
 #[derive(Clone, Copy, Debug)]
 struct Sample {
@@ -59,10 +71,19 @@ struct Frame {
 struct ShotRecord {
     t: f32,
     by: u8,
+    sound: u8,
+    quiet: bool,
     from: Vec3,
     to: Vec3,
     tracer: Paint,
     beam: bool,
+}
+
+#[derive(Clone, Copy)]
+struct KillRecord {
+    t: f32,
+    by: u8,
+    head: bool,
 }
 
 struct Replay {
@@ -72,12 +93,15 @@ struct Replay {
     death: f32,
     killer: u8,
     ghosts: Vec<(u8, Entity)>,
-    camera: Option<(Vec3, Quat)>,
     overlay: Entity,
-    /// The killer's gun, held in front of the camera.
-    gun: Option<Entity>,
     /// The play of the match, looping behind the end screen.
     finale: bool,
+    /// Real seconds since it started (for the fade in).
+    shown: f32,
+    /// The killer's hit marker: seconds left, and whether it marks a kill / a headshot.
+    hit: f32,
+    hit_kill: bool,
+    hit_head: bool,
 }
 
 /// One player's match, as this machine saw it.
@@ -100,6 +124,7 @@ pub struct Tally {
 struct Clip {
     frames: Vec<Frame>,
     shots: Vec<ShotRecord>,
+    kills: Vec<KillRecord>,
     death: f32,
     killer: u8,
     title: String,
@@ -109,7 +134,10 @@ struct Clip {
 pub struct KillCam {
     frames: VecDeque<Frame>,
     shots: VecDeque<ShotRecord>,
+    kills: VecDeque<KillRecord>,
     replay: Option<Replay>,
+    /// Our own view as it was before a replay took the camera, put back after it.
+    saved_view: Option<ViewState>,
     /// When the local player went down, if a replay may follow.
     pending: Option<f32>,
     was_alive: bool,
@@ -134,6 +162,7 @@ pub struct Pov {
     pub yaw: f32,
     pub pitch: f32,
     pub stance: u8,
+    pub lean: i8,
     pub aiming: bool,
     pub reloading: bool,
     pub weapon: u8,
@@ -159,7 +188,7 @@ impl Pov {
         if self.aiming {
             buttons |= oz_sim::player::buttons::AIM;
         }
-        let input = PlayerInput { yaw: self.yaw, pitch: self.pitch, stance: self.stance, weapon: self.weapon, buttons, ..default() };
+        let input = PlayerInput { yaw: self.yaw, pitch: self.pitch, stance: self.stance, lean: self.lean, weapon: self.weapon, buttons, ..default() };
         let mover = oz_sim::player::Mover { speed: self.speed, grounded: true, ..default() };
         (Transform::from_translation(self.at), input, arsenal, mover, Health { hp: 100.0, max: 100.0 }, base_player.clone())
     }
@@ -169,6 +198,11 @@ impl KillCam {
     /// A replay is on screen.
     pub fn playing(&self) -> bool {
         self.replay.is_some()
+    }
+
+    /// We are down and a kill cam is coming or playing: the respawn should wait for it.
+    pub fn holds_respawn(&self) -> bool {
+        self.pending.is_some() || self.replay.as_ref().is_some_and(|r| !r.finale)
     }
 
     /// Who the replay follows, and when the death was.
@@ -306,11 +340,15 @@ fn record(
         cam.best = None;
         cam.frames.clear();
         cam.shots.clear();
+        cam.kills.clear();
     }
     for event in events.read() {
         match event {
-            FxEvent::Shot { by, from, to, tracer, beam, .. } => cam.shots.push_back(ShotRecord { t: now, by: *by, from: *from, to: *to, tracer: *tracer, beam: *beam }),
+            FxEvent::Shot { by, sound, quiet, from, to, tracer, beam, .. } => {
+                cam.shots.push_back(ShotRecord { t: now, by: *by, sound: *sound, quiet: *quiet, from: *from, to: *to, tracer: *tracer, beam: *beam });
+            }
             FxEvent::Killed { victim, by, head, blast } if victim != by => {
+                cam.kills.push_back(KillRecord { t: now, by: *by, head: *head });
                 let at = |id: u8| players.iter().find(|(p, ..)| p.id == id).map(|(_, t, ..)| t.translation);
                 let distance = at(*victim).zip(at(*by)).map_or(0.0, |(a, b)| a.distance(b));
                 if cam.first_blood.is_none() {
@@ -377,12 +415,14 @@ fn record(
     cam.frames.push_back(Frame { t: now, bodies });
     // A great play just happened: once its moment has passed, keep it.
     if let Some((death, killer, title)) = cam.capture.clone()
-        && now - death > AFTER + 0.1
+        && now - death > FINALE_AFTER + 0.1
     {
         cam.capture = None;
-        let frames = cam.frames.iter().filter(|f| f.t >= death - BEFORE && f.t <= death + AFTER).cloned().collect();
-        let shots = cam.shots.iter().filter(|s| s.t >= death - BEFORE && s.t <= death + AFTER).copied().collect();
-        cam.best = Some(Clip { frames, shots, death, killer, title });
+        let window = |t: f32| t >= death - FINALE_BEFORE && t <= death + FINALE_AFTER;
+        let frames = cam.frames.iter().filter(|f| window(f.t)).cloned().collect();
+        let shots = cam.shots.iter().filter(|s| window(s.t)).copied().collect();
+        let kills = cam.kills.iter().filter(|k| window(k.t)).copied().collect();
+        cam.best = Some(Clip { frames, shots, kills, death, killer, title });
     }
     while cam.frames.front().is_some_and(|f| f.t < now - KEEP) {
         cam.frames.pop_front();
@@ -390,26 +430,80 @@ fn record(
     while cam.shots.front().is_some_and(|s| s.t < now - KEEP) {
         cam.shots.pop_front();
     }
+    while cam.kills.front().is_some_and(|k| k.t < now - KEEP) {
+        cam.kills.pop_front();
+    }
+}
+
+/// The live robots, hidden while a replay's stand-ins take their place.
+type LiveRobots<'w, 's> = Query<'w, 's, &'static mut Visibility, (With<crate::avatar::PlayerRobot>, Without<Ghost>)>;
+
+/// The parts of a replay's screen that change while it plays.
+#[derive(Component, Clone, Copy)]
+enum ReplayUi {
+    /// Full-screen black for the fades.
+    Curtain,
+    /// The killer's hip-fire crosshair (four ticks).
+    Tick,
+    /// The killer's hit marker (four corners).
+    Mark,
+}
+
+/// Black fading off the screen after a replay, over the moment the respawn lands.
+#[derive(Component)]
+struct FadeOut(f32);
+
+/// Ends a replay: stand-ins and overlay go, the live robots and our own view come back.
+fn finish(cam: &mut KillCam, view: &mut ViewState, commands: &mut Commands, robots: &mut LiveRobots) {
+    let Some(replay) = cam.replay.take() else {
+        return;
+    };
+    for (_, entity) in replay.ghosts {
+        commands.entity(entity).despawn();
+    }
+    commands.entity(replay.overlay).despawn();
+    cam.scope = 0;
+    cam.pov = None;
+    if let Some(saved) = cam.saved_view.take() {
+        *view = ViewState::after_replay(saved);
+    }
+    for mut visibility in robots.iter_mut() {
+        if *visibility == Visibility::Hidden {
+            *visibility = Visibility::Inherited;
+        }
+    }
+}
+
+/// Takes the camera for a replay starting at `start` through `killer`'s eyes: our own view
+/// is kept aside, and theirs starts clean, already holding their gun.
+fn take_view(cam: &mut KillCam, view: &mut ViewState, killer: u8, start: f32) {
+    let first = cam.sample(killer, start);
+    let shots = cam.shots.iter().filter(|s| s.by == killer && s.t <= start).count() as u32;
+    if cam.saved_view.is_none() {
+        cam.saved_view = Some(view.clone());
+    }
+    *view = match first {
+        Some(s) => ViewState::for_replay(s.weapon, shots, stance::eye(s.flags & flags::STANCE), s.flags & flags::AIMING != 0),
+        None => ViewState::for_replay(0, shots, stance::eye(stance::STAND), false),
+    };
 }
 
 #[allow(clippy::too_many_arguments)]
 fn run(
     time: Res<Time>,
-    controls: Res<Controls>,
-    settings: Res<crate::settings::Settings>,
-    death: Res<crate::fx::DeathInfo>,
+    (controls, settings, death): (Res<Controls>, Res<crate::settings::Settings>, Res<crate::fx::DeathInfo>),
     (art, parts, content, state): (Res<Art>, Res<RobotParts>, Res<Content>, Res<MatchState>),
-    mut guns: ResMut<GunCache>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (mut guns, mut meshes): (ResMut<GunCache>, ResMut<Assets<Mesh>>),
     mut cam: ResMut<KillCam>,
+    mut view: ResMut<ViewState>,
+    mut sounds: EventWriter<PlaySfx>,
     mut commands: Commands,
     local: Query<(&Player, &Health), With<LocalPlayer>>,
-    mut robots: Query<&mut Visibility, (With<crate::avatar::PlayerRobot>, Without<Ghost>, Without<ReplayGun>)>,
-    mut ghosts: Query<(&mut Transform, &mut Pose, &mut Visibility), (With<Ghost>, Without<WorldCamera>, Without<crate::avatar::PlayerRobot>, Without<ReplayGun>)>,
-    mut held: Query<&mut Transform, (With<ReplayGun>, Without<Ghost>, Without<WorldCamera>)>,
-    mut gun_shown: Query<&mut Visibility, (With<ReplayGun>, Without<Ghost>, Without<crate::avatar::PlayerRobot>)>,
-    mut cameras: Query<(&mut Transform, &mut Projection), (With<WorldCamera>, Without<Ghost>, Without<ReplayTracer>)>,
+    mut robots: LiveRobots,
+    mut ghosts: Query<(&mut Transform, &mut Pose, &mut Visibility), (With<Ghost>, Without<crate::avatar::PlayerRobot>)>,
     mut tracers: Query<(Entity, &mut ReplayTracer)>,
+    mut furniture: Query<(&ReplayUi, &mut BackgroundColor), Without<FadeOut>>,
+    mut fades: Query<(Entity, &mut FadeOut, &mut BackgroundColor), Without<ReplayUi>>,
 ) {
     let now = time.elapsed_secs();
     let dt = time.delta_secs().min(0.05);
@@ -417,6 +511,14 @@ fn run(
         tracer.0 -= dt;
         if tracer.0 <= 0.0 {
             commands.entity(entity).despawn();
+        }
+    }
+    for (entity, mut fade, mut color) in &mut fades {
+        fade.0 -= dt;
+        if fade.0 <= 0.0 {
+            commands.entity(entity).despawn();
+        } else {
+            color.0 = Color::BLACK.with_alpha((fade.0 / FADE_OUT).min(1.0));
         }
     }
     let Ok((me, health)) = local.single() else {
@@ -431,46 +533,29 @@ fn run(
         cam.was_alive = false;
         cam.pending = Some(now);
     }
-    let finish = |cam: &mut KillCam, commands: &mut Commands, robots: &mut Query<&mut Visibility, (With<crate::avatar::PlayerRobot>, Without<Ghost>, Without<ReplayGun>)>| {
-        if let Some(replay) = cam.replay.take() {
-            for (_, entity) in replay.ghosts {
-                commands.entity(entity).despawn();
-            }
-            if let Some(gun) = replay.gun {
-                commands.entity(gun).despawn();
-            }
-            commands.entity(replay.overlay).despawn();
-            cam.scope = 0;
-            cam.pov = None;
-            for mut visibility in robots.iter_mut() {
-                if *visibility == Visibility::Hidden {
-                    *visibility = Visibility::Inherited;
-                }
-            }
-        }
-    };
     let finale = cam.replay.as_ref().is_some_and(|r| r.finale);
-    if (health.alive() && !finale) || (state.phase != Phase::Live && !finale) {
-        finish(&mut cam, &mut commands, &mut robots);
+    if (health.alive() || state.phase != Phase::Live) && !finale {
+        finish(&mut cam, &mut view, &mut commands, &mut robots);
         cam.pending = None;
     }
     if finale && state.phase != Phase::Won {
-        finish(&mut cam, &mut commands, &mut robots);
+        finish(&mut cam, &mut view, &mut commands, &mut robots);
     }
     // The match is won: the play of the match loops behind the end screen.
     if state.phase == Phase::Won
         && cam.replay.is_none()
         && let Some(clip) = cam.best.take()
     {
-        let ghosts = spawn_ghosts(&mut commands, &art, &parts, &content, &mut guns, &mut meshes, &clip.frames, clip.death - BEFORE, clip.death + AFTER);
+        let ghosts = spawn_ghosts(&mut commands, &art, &parts, &content, &mut guns, &mut meshes, &clip.frames, clip.death - FINALE_BEFORE, clip.death + FINALE_AFTER);
         let name = state.roster.iter().find(|r| r.id == clip.killer).map_or("?".to_string(), |r| r.name.clone());
         let weapon = sample_in(&clip.frames, clip.killer, clip.death).and_then(|s| content.weapons.get(s.weapon as usize)).map_or("", |w| w.name);
         let overlay = overlay(&mut commands, "PLAY OF THE MATCH", &format!("{name}  -  {}", clip.title), weapon, "");
-        let gun = None;
         let start = clip.frames.first().map_or(clip.death, |f| f.t);
         cam.frames = clip.frames.iter().cloned().collect();
         cam.shots = clip.shots.iter().copied().collect();
-        cam.replay = Some(Replay { clock: start, end: clip.death + AFTER, death: clip.death, killer: clip.killer, ghosts, camera: None, overlay, gun, finale: true });
+        cam.kills = clip.kills.iter().copied().collect();
+        take_view(&mut cam, &mut view, clip.killer, start);
+        cam.replay = Some(Replay { clock: start, end: clip.death + FINALE_AFTER, death: clip.death, killer: clip.killer, ghosts, overlay, finale: true, shown: 0.0, hit: 0.0, hit_kill: false, hit_head: false });
         cam.best = Some(clip);
     }
 
@@ -483,17 +568,7 @@ fn run(
         if let Some(killer) = killer {
             cam.pending = None;
             let start = (died - BEFORE).max(cam.frames.front().map_or(died, |f| f.t));
-            // Everyone seen in the window gets a stand-in.
-            let mut ids: Vec<(u8, u8, u8, [u8; SLOT_COUNT])> = Vec::new();
-            for frame in cam.frames.iter().filter(|f| f.t >= start && f.t <= died + AFTER) {
-                for body in &frame.bodies {
-                    match ids.iter_mut().find(|(id, ..)| *id == body.id) {
-                        Some(entry) => *entry = (body.id, body.team, body.weapon, body.parts),
-                        None => ids.push((body.id, body.team, body.weapon, body.parts)),
-                    }
-                }
-            }
-            if ids.iter().any(|(id, ..)| *id == killer) {
+            if cam.frames.iter().any(|f| f.t >= start && f.t <= died && f.bodies.iter().any(|b| b.id == killer)) {
                 let frames: Vec<Frame> = cam.frames.iter().cloned().collect();
                 let ghosts = spawn_ghosts(&mut commands, &art, &parts, &content, &mut guns, &mut meshes, &frames, start, died + AFTER);
                 // How far off you the killer's recorded aim was when you went down (degrees).
@@ -517,8 +592,8 @@ fn run(
                 let weapon = cam.sample(killer, died).and_then(|s| content.weapons.get(s.weapon as usize)).map_or("", |w| w.name);
                 let skip = if controls.gamepad { "(A)".to_string() } else { settings.bindings.label(crate::bindings::Action::Jump) };
                 let overlay = overlay(&mut commands, "KILLCAM", &format!("KILLED BY  {name}"), weapon, &format!("[{skip}]  SKIP"));
-                let gun = None;
-                cam.replay = Some(Replay { clock: start, end: died + AFTER, death: died, killer, ghosts, camera: None, overlay, gun, finale: false });
+                take_view(&mut cam, &mut view, killer, start);
+                cam.replay = Some(Replay { clock: start, end: died + AFTER, death: died, killer, ghosts, overlay, finale: false, shown: 0.0, hit: 0.0, hit_kill: false, hit_head: false });
             }
         } else if now - died > 1.6 {
             // Nobody to blame (a fall, our own grenade): no replay.
@@ -530,24 +605,36 @@ fn run(
         return;
     };
     if replay.finale && replay.clock >= replay.end {
-        // Round again, with a beat of black-free pause at the start.
-        replay.clock = cam.frames.front().map_or(replay.death - BEFORE, |f| f.t);
-        replay.camera = None;
-    } else if !replay.finale && (controls.jump_pressed || controls.ui.accept || replay.clock >= replay.end) {
+        // Round again.
+        replay.clock = cam.frames.front().map_or(replay.death - FINALE_BEFORE, |f| f.t);
+    } else if !replay.finale && (replay.clock >= replay.end || (replay.shown > 0.2 && (controls.jump_pressed || controls.ui.accept))) {
+        // Over, or skipped: back to our own eyes, through black, and the respawn comes.
         cam.replay = Some(replay);
-        finish(&mut cam, &mut commands, &mut robots);
+        finish(&mut cam, &mut view, &mut commands, &mut robots);
+        if !health.alive() {
+            commands.spawn((
+                MatchEntity,
+                FadeOut(FADE_OUT),
+                Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+                BackgroundColor(Color::BLACK),
+                GlobalZIndex(CURTAIN_Z),
+            ));
+        }
         return;
     }
-    // Slow motion around the killing shot.
-    let slow = (replay.clock - replay.death).abs() < SLOW_SPAN;
+    // The play of the match slows down around the killing shot; a kill cam runs in real time.
+    let slow = replay.finale && (replay.clock - replay.death).abs() < SLOW_SPAN;
     let before = replay.clock;
     replay.clock += dt * if slow { SLOW } else { 1.0 };
+    replay.shown += dt;
+    replay.hit = (replay.hit - dt).max(0.0);
 
     for mut visibility in robots.iter_mut() {
         if *visibility != Visibility::Hidden {
             *visibility = Visibility::Hidden;
         }
     }
+    let recording: &KillCam = &cam;
     for (id, entity) in &replay.ghosts {
         let Ok((mut transform, mut pose, mut shown)) = ghosts.get_mut(*entity) else {
             continue;
@@ -557,10 +644,10 @@ fn run(
         if *shown != wanted {
             *shown = wanted;
         }
-        let Some(s) = cam.sample(*id, replay.clock) else {
+        let Some(s) = recording.sample(*id, replay.clock) else {
             continue;
         };
-        let earlier = cam.sample(*id, replay.clock - 0.08).unwrap_or(s);
+        let earlier = recording.sample(*id, replay.clock - 0.08).unwrap_or(s);
         transform.translation = s.pos;
         transform.rotation = Quat::from_rotation_y(s.yaw);
         let moved = (s.pos - earlier.pos).xz();
@@ -577,37 +664,77 @@ fn run(
         pose.lean += (lean - pose.lean) * 0.25;
     }
 
-    // The shots fired in this slice of the recording fly again.
-    for shot in cam.shots.iter().filter(|s| s.t > before && s.t <= replay.clock) {
+    // The shots fired in this slice of the recording fly and sound again.
+    for shot in recording.shots.iter().filter(|s| s.t > before && s.t <= replay.clock) {
         let span = shot.to - shot.from;
         let length = span.length();
         if length < 0.05 {
             continue;
         }
-        // Thick enough to read at range: this is what killed you.
-        let width = if shot.beam { 0.06 } else { 0.05 };
+        let dir = span / length;
+        let own = shot.by == replay.killer;
+        sounds.write(PlaySfx { volume: if shot.quiet { 0.3 } else { 1.0 }, ..PlaySfx::new(Sfx::Shot(shot.sound), (!own).then_some(shot.from)) });
+        // The killer's rounds leave from the screen: they start a little ahead and thin, as
+        // our own do, instead of a bar out of the middle of the view.
+        let ahead = if own { (1.2f32).min(length * 0.5) } else { 0.0 };
+        let reach = length - ahead;
+        let width = if shot.beam {
+            0.05
+        } else if own {
+            0.018
+        } else {
+            0.03
+        };
         commands.spawn((
             MatchEntity,
             Ghost,
-            ReplayTracer(if slow { 0.3 } else { 0.14 }),
+            ReplayTracer(if slow { 0.2 } else { 0.06 }),
             Mesh3d(art.primitive(Shape::Cube)),
             MeshMaterial3d(art.paint(if shot.beam { Paint::Aether } else { shot.tracer })),
-            Transform::from_translation(shot.from + span * 0.5).with_rotation(Quat::from_rotation_arc(Vec3::Z, span / length)).with_scale(Vec3::new(width, width, length)),
+            Transform::from_translation(shot.from + dir * (ahead + reach * 0.5)).with_rotation(Quat::from_rotation_arc(Vec3::Z, dir)).with_scale(Vec3::new(width, width, reach)),
             NotShadowCaster,
         ));
+        // Rounds landing on someone spark, ring off the plating and mark the killer's hit.
+        let struck = replay.ghosts.iter().any(|(id, _)| *id != shot.by && recording.sample(*id, shot.t).is_some_and(|b| b.alive && (b.pos + Vec3::Y).distance(shot.to) < 0.9));
+        if struck && !shot.beam {
+            commands.spawn((
+                MatchEntity,
+                Ghost,
+                ReplayTracer(0.07),
+                Mesh3d(art.primitive(Shape::Shard)),
+                MeshMaterial3d(art.paint(Paint::Spark)),
+                Transform::from_translation(shot.to).with_scale(Vec3::splat(0.14)),
+                NotShadowCaster,
+            ));
+            sounds.write(PlaySfx::new(Sfx::ImpactMetal, Some(shot.to)).quiet(0.7));
+        }
+        if struck && own && !replay.hit_kill {
+            replay.hit = 0.14;
+            replay.hit_head = false;
+            sounds.write(PlaySfx::ui(Sfx::HitTick).quiet(0.85));
+        }
+    }
+    for kill in recording.kills.iter().filter(|k| k.by == replay.killer && k.t > before && k.t <= replay.clock) {
+        replay.hit = 0.35;
+        replay.hit_kill = true;
+        replay.hit_head = kill.head;
+        sounds.write(PlaySfx::ui(if kill.head { Sfx::KillHeadshot } else { Sfx::KillConfirm }));
+    }
+    if replay.hit <= 0.0 {
+        replay.hit_kill = false;
     }
 
     // Through the killer's eyes: the normal first-person view (camera, hands, gun, aim,
     // scope, recoil) is drawn from the killer's recorded state, as they saw it (see `view`).
-    cam.scope = 0;
-    cam.pov = cam.sample(replay.killer, replay.clock).map(|killer| {
-        let earlier = cam.sample(replay.killer, replay.clock - 0.1).unwrap_or(killer);
-        let shots = cam.shots.iter().filter(|s| s.by == replay.killer && s.t <= replay.clock).count() as u32;
+    let pov = recording.sample(replay.killer, replay.clock).map(|killer| {
+        let earlier = recording.sample(replay.killer, replay.clock - 0.1).unwrap_or(killer);
+        let shots = recording.shots.iter().filter(|s| s.by == replay.killer && s.t <= replay.clock).count() as u32;
         Pov {
             at: killer.pos,
             yaw: killer.yaw,
             pitch: killer.pitch,
             stance: killer.flags & flags::STANCE,
+            lean: flags::lean(killer.flags),
             aiming: killer.flags & flags::AIMING != 0,
             reloading: killer.flags & flags::RELOADING != 0,
             weapon: killer.weapon,
@@ -616,26 +743,37 @@ fn run(
             speed: (killer.pos - earlier.pos).xz().length() / 0.1,
         }
     });
-    let _ = (&mut cameras, &mut held, &mut gun_shown, slow);
+    cam.scope = 0;
+    cam.pov = pov;
+
+    // Fades, the killer's crosshair (not down the sights) and their hit marker.
+    let fade_in = 1.0 - (replay.shown / FADE_IN).clamp(0.0, 1.0);
+    let fade_out = if replay.finale { 0.0 } else { ((replay.clock - (replay.end - FADE_OUT)) / FADE_OUT).clamp(0.0, 1.0) };
+    let mark = if replay.hit_kill {
+        Color::srgb(1.0, 0.25, 0.2)
+    } else if replay.hit_head {
+        Color::srgb(1.0, 0.85, 0.3)
+    } else {
+        Color::WHITE
+    };
+    for (part, mut color) in &mut furniture {
+        let wanted = match part {
+            ReplayUi::Curtain => Color::BLACK.with_alpha(fade_in.max(fade_out)),
+            ReplayUi::Tick if view.ads < 0.5 => Color::WHITE.with_alpha(0.75),
+            ReplayUi::Tick => Color::NONE,
+            ReplayUi::Mark if replay.hit > 0.0 => mark.with_alpha((replay.hit / 0.14).min(1.0).sqrt()),
+            ReplayUi::Mark => Color::NONE,
+        };
+        if color.0 != wanted {
+            color.0 = wanted;
+        }
+    }
     cam.replay = Some(replay);
 }
-
-/// The gun the killer was holding, as a first-person view model.
-#[derive(Component)]
-struct ReplayGun;
 
 /// Pose of one robot in a recording, at time `t` (nearest frame).
 fn sample_in(frames: &[Frame], id: u8, t: f32) -> Option<Sample> {
     frames.iter().min_by(|a, b| (a.t - t).abs().total_cmp(&(b.t - t).abs())).and_then(|f| f.bodies.iter().find(|b| b.id == id).copied())
-}
-
-#[allow(dead_code)]
-fn held_gun(commands: &mut Commands, art: &Art, content: &Content, guns: &mut GunCache, meshes: &mut Assets<Mesh>, frames: &[Frame], killer: u8, at: f32) -> Option<Entity> {
-    let s = sample_in(frames, killer, at)?;
-    let baked = guns.get(art, meshes, content, s.weapon, s.parts)?;
-    let root = commands.spawn((MatchEntity, ReplayGun, Transform::default(), Visibility::Inherited)).id();
-    art.spawn(commands, root, &baked);
-    Some(root)
 }
 
 /// Stand-ins for everyone seen in a stretch of recording.
@@ -708,6 +846,33 @@ fn overlay(commands: &mut Commands, tag: &str, headline: &str, weapon: &str, ski
                 BackgroundColor(Color::BLACK),
             ))
             .with_children(|bottom| ui::label(bottom, skip, 14.0, ui::DIM));
+            // The killer's crosshair and hit marker, on the screen centre.
+            root.spawn(Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), top: Val::Percent(50.0), ..default() }).with_children(|centre| {
+                let mut dot = |part: ReplayUi, x: f32, y: f32, w: f32, h: f32| {
+                    centre.spawn((
+                        part,
+                        Node { position_type: PositionType::Absolute, left: Val::Px(x - w * 0.5), top: Val::Px(y - h * 0.5), width: Val::Px(w), height: Val::Px(h), ..default() },
+                        BackgroundColor(Color::NONE),
+                    ));
+                };
+                for (x, y, w, h) in [(0.0, -9.0, 2.0, 7.0), (0.0, 9.0, 2.0, 7.0), (-9.0, 0.0, 7.0, 2.0), (9.0, 0.0, 7.0, 2.0)] {
+                    dot(ReplayUi::Tick, x, y, w, h);
+                }
+                for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    for step in 0..3 {
+                        let r = 7.0 + step as f32 * 3.0;
+                        dot(ReplayUi::Mark, sx * r, sy * r, 3.0, 3.0);
+                    }
+                }
+            });
+            // Black over everything for the fade in and out; it starts black, so the first
+            // frame never shows the death screen underneath.
+            root.spawn((
+                ReplayUi::Curtain,
+                Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+                BackgroundColor(Color::BLACK),
+                GlobalZIndex(CURTAIN_Z),
+            ));
         })
         .id()
 }

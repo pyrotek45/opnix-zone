@@ -199,6 +199,9 @@ pub struct Player {
     pub team: u8,
     /// Seconds until respawn; 0 while alive.
     pub respawn: f32,
+    /// Seconds the respawn has been held past its delay while this player watches their
+    /// kill cam (see [`PlayerInput::watching`]).
+    pub watch_hold: f32,
     /// Seconds since last damage (for regeneration).
     pub calm: f32,
     /// Seconds since the last (re)spawn.
@@ -325,6 +328,7 @@ impl Player {
             name: name.into(),
             team,
             respawn: 0.0,
+            watch_hold: 0.0,
             calm: 0.0,
             life: 0.0,
             kills: 0,
@@ -551,7 +555,14 @@ pub struct PlayerInput {
     /// Use held down (planting or defusing a bomb).
     #[serde(default)]
     pub interact: bool,
+    /// Down and watching the kill cam: the respawn waits for it to end (or be skipped), for
+    /// at most [`KILLCAM_HOLD`] seconds past the respawn delay.
+    #[serde(default)]
+    pub watching: bool,
 }
+
+/// Longest a respawn waits past its delay for a kill cam to finish.
+pub const KILLCAM_HOLD: f32 = 8.0;
 
 /// The facing (yaw) of a body with its back to the wall, from [`PlayerInput::cover`].
 pub fn cover_yaw(code: u8) -> Option<f32> {
@@ -1064,6 +1075,12 @@ pub fn vitals(
             continue;
         }
         player.respawn -= dt;
+        // Watching the kill cam: the spawn waits for it, like the countdown never ran out.
+        if player.respawn <= 0.0 && input.watching && player.watch_hold < KILLCAM_HOLD && !state.over() {
+            player.watch_hold += dt;
+            player.respawn = 1e-3;
+            continue;
+        }
         if player.respawn <= 0.0 && !state.over() {
             respawn(&content, &map, &rules, &state, &mut player, &mut health, &mut transform, &mut arsenal, &mut input);
             if rules.pvp {
@@ -1097,6 +1114,7 @@ pub fn respawn(
     input: &mut PlayerInput,
 ) {
     player.respawn = 0.0;
+    player.watch_hold = 0.0;
     player.life = 0.0;
     player.burn_time = 0.0;
     player.cooking = None;
