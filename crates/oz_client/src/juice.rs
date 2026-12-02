@@ -2,7 +2,7 @@
 //! kills (double kill, headshot, revenge, first blood...), killstreak
 //! fanfares and call-in announcements, a heartbeat when you are nearly
 //! dead, and a little punch of the view on every kill. Also sends the
-//! killstreak call-in command when its key is pressed.
+//! killstreak call-in controls and targeting overlay.
 
 use crate::{
     ClientSet,
@@ -11,7 +11,7 @@ use crate::{
     ui::{self, Screen},
     view::ViewState,
 };
-use bevy::prelude::*;
+use bevy::{prelude::*, ui::RelativeCursorPosition};
 use oz_sim::{killstreak, prelude::*};
 use std::collections::VecDeque;
 
@@ -51,6 +51,54 @@ struct KillMemory {
 
 pub struct JuicePlugin;
 
+#[derive(Resource, Default)]
+pub(crate) struct StreakTarget {
+    reward: Option<u8>,
+    point: Vec2,
+    direction: Vec2,
+    block_trigger: bool,
+}
+
+impl StreakTarget {
+    pub(crate) fn map_open(&self) -> bool {
+        self.reward.is_some_and(killstreak::uses_target_map)
+    }
+}
+
+#[derive(Component)]
+struct TargetOverlay;
+
+#[derive(Component)]
+struct TargetLabel;
+
+#[derive(Component)]
+struct TargetAdvice;
+
+#[derive(Component)]
+struct TargetMap;
+
+#[derive(Component)]
+struct TargetContact(u8);
+
+#[derive(Component)]
+struct TargetArea(usize);
+
+#[derive(Component)]
+struct TargetCenter;
+
+#[derive(Component)]
+struct TargetOrigin;
+
+#[derive(Clone, Copy, Component, PartialEq, Eq)]
+enum TargetButton {
+    Cancel,
+    Deploy,
+    Rotate(i8),
+}
+
+#[derive(Component)]
+struct TargetPlacement;
+
 /// A line for the announcer to say (see `announcer`; silent without a voice installed).
 #[derive(Event, Clone, Debug)]
 pub struct Announce(pub String);
@@ -60,28 +108,325 @@ impl Plugin for JuicePlugin {
         app.add_event::<Announce>()
             .init_resource::<Banners>()
             .init_resource::<KillMemory>()
+            .init_resource::<StreakTarget>()
             .add_systems(
                 OnEnter(MatchPhase::Active),
-                (spawn_banner, |mut memory: ResMut<KillMemory>, mut banners: ResMut<Banners>| {
+                (spawn_banner, spawn_target_overlay, |mut memory: ResMut<KillMemory>, mut banners: ResMut<Banners>, mut target: ResMut<StreakTarget>| {
                     *memory = KillMemory::default();
                     *banners = Banners::default();
+                    *target = StreakTarget::default();
                 }),
             )
-            .add_systems(Update, call_in.in_set(ClientSet::Input).after(crate::input::ReadDevices).run_if(in_state(MatchPhase::Active)))
-            .add_systems(Update, (medals, heartbeat, show_banner).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
+            .add_systems(Update, call_in.in_set(ClientSet::Input).after(crate::input::ReadDevices).before(crate::input::DrivePlayer).before(crate::menu::MenuActions).run_if(in_state(MatchPhase::Active)))
+            .add_systems(Update, (medals, heartbeat, show_banner, show_target_overlay, show_target_contacts, show_placement).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
     }
 }
 
-fn call_in(controls: Res<Controls>, screen: Res<Screen>, players: Query<&Player, With<LocalPlayer>>, mut orders: EventWriter<CommandEvent>, mut sounds: EventWriter<PlaySfx>) {
-    if !controls.killstreak || *screen != Screen::None {
+fn call_in(
+    time: Res<Time>,
+    mut controls: ResMut<Controls>,
+    screen: Res<Screen>,
+    state: Res<MatchState>,
+    map: Res<Map>,
+    statics: Res<Statics>,
+    players: Query<(&Player, &Health, &Transform, &PlayerInput), With<LocalPlayer>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    cursor: Query<&RelativeCursorPosition, With<TargetMap>>,
+    map_texture: Query<&crate::tactical::MinimapImage>,
+    buttons: Query<(&Interaction, &TargetButton), Changed<Interaction>>,
+    spectate: Res<crate::spectate::Spectate>,
+    mut target: ResMut<StreakTarget>,
+    mut orders: EventWriter<CommandEvent>,
+    mut sounds: EventWriter<PlaySfx>,
+) {
+    if !controls.fire {
+        target.block_trigger = false;
+    }
+    if target.block_trigger {
+        controls.fire = false;
+        controls.fire_pressed = false;
+    }
+    let Ok((player, health, at, input)) = players.single() else { return };
+    if *screen != Screen::None || spectate.enabled || !health.alive() || state.phase != Phase::Live || state.is_downed(player.id) {
+        target.reward = None;
         return;
     }
-    let Ok(player) = players.single() else { return };
-    if oz_sim::killstreak::next(&player.rewards).is_none() {
-        sounds.write(PlaySfx::ui(Sfx::UiDeny));
-        return;
+    if controls.killstreak {
+        controls.weapon_slot = None;
     }
-    orders.write(CommandEvent { player: player.id, command: PlayerCommand::UseStreak });
+    let limit = map.arena.min(map.recipe.half_extent.min(110.0) - 2.0);
+    if let Some(reward) = target.reward {
+        let map_open = killstreak::uses_target_map(reward);
+        let clicked = |action| buttons.iter().any(|(interaction, button)| *interaction == Interaction::Pressed && *button == action);
+        let confirm = controls.ui.accept || clicked(TargetButton::Deploy) || (controls.fire_pressed && (!map_open || controls.gamepad || !mouse.just_pressed(MouseButton::Left)));
+        let cancel = clicked(TargetButton::Cancel) || controls.killstreak || controls.pause || controls.aim_pressed || controls.ui.back;
+        target.block_trigger |= controls.fire;
+        controls.fire = false;
+        controls.fire_pressed = false;
+        controls.pause = false;
+        if map_open {
+            let movement = Vec2::new(controls.movement.x, -controls.movement.y);
+            let arrows = Vec2::new(i32::from(controls.ui.right) as f32 - i32::from(controls.ui.left) as f32,
+                i32::from(controls.ui.down) as f32 - i32::from(controls.ui.up) as f32);
+            let mouse_at = (!controls.gamepad && (controls.look != Vec2::ZERO || mouse.just_pressed(MouseButton::Left)))
+                .then(|| cursor.single().ok().zip(map_texture.single().ok()))
+                .flatten().and_then(|(cursor, texture)| {
+                    cursor.normalized.filter(|_| cursor.mouse_over()).map(|at| (at * 2.0 - Vec2::ONE) * texture.extent)
+                });
+            let change = if controls.gamepad { controls.look * 38.0 } else { Vec2::ZERO };
+            target.point = mouse_at.unwrap_or(target.point + change + arrows * 3.0 + movement * (time.delta_secs() * 50.0))
+                .clamp(Vec2::splat(-limit), Vec2::splat(limit));
+            if reward == killstreak::reward::AIRSTRIKE {
+                let step = i8::from(controls.ui.tab_next || clicked(TargetButton::Rotate(1)))
+                    - i8::from(controls.ui.tab_prev || clicked(TargetButton::Rotate(-1)));
+                if step != 0 {
+                    target.direction = Vec2::from_angle(f32::from(step) * 15.0_f32.to_radians())
+                        .rotate(target.direction).normalize_or(Vec2::NEG_Y);
+                }
+            }
+            controls.look = Vec2::ZERO;
+            controls.movement = Vec2::ZERO;
+            controls.aim = false;
+            controls.gear = false;
+            controls.jump = false;
+            controls.jump_pressed = false;
+            controls.crouch_held = false;
+            controls.weapon_step = 0;
+            controls.weapon_slot = None;
+        }
+        if cancel || confirm {
+            target.reward = None;
+        }
+        if confirm && !cancel {
+            let command = if reward == killstreak::reward::AIRSTRIKE {
+                PlayerCommand::TargetAirstrike { at: target.point, direction: target.direction }
+            } else {
+                PlayerCommand::TargetStreak { reward, at: map_open.then_some(target.point) }
+            };
+            orders.write(CommandEvent { player: player.id, command });
+        }
+    } else if controls.killstreak {
+        if let Some(reward) = killstreak::next(&player.rewards) {
+            target.reward = Some(reward.id);
+            target.point = killstreak::aim_point(&map, &statics, at, input).xz().clamp(Vec2::splat(-limit), Vec2::splat(limit));
+            target.direction = input.aim_dir().xz().normalize_or(Vec2::NEG_Y);
+            target.block_trigger |= controls.fire;
+            controls.fire = false;
+            controls.fire_pressed = false;
+            sounds.write(PlaySfx::ui(Sfx::UiAccept));
+        } else {
+            sounds.write(PlaySfx::ui(Sfx::UiDeny));
+        }
+    }
+}
+
+fn spawn_target_overlay(mut commands: Commands) {
+    commands.spawn((MatchEntity, TargetPlacement, Visibility::Hidden, GlobalZIndex(37),
+        BorderColor(ui::ACCENT), BorderRadius::all(Val::Percent(50.0)), BackgroundColor(Color::srgba(0.18, 0.8, 0.85, 0.22)),
+        Node {
+            position_type: PositionType::Absolute, width: Val::Px(22.0), height: Val::Px(22.0),
+            margin: UiRect { top: Val::Px(-11.0), left: Val::Px(-11.0), ..default() },
+            border: UiRect::all(Val::Px(2.0)), ..default()
+        }));
+    commands.spawn((
+        MatchEntity, TargetOverlay, Visibility::Hidden, GlobalZIndex(38),
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.0),
+            bottom: Val::Percent(9.0),
+            align_items: AlignItems::Center,
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(8.0),
+            ..default()
+        },
+    )).with_children(|overlay| {
+        overlay.spawn((BackgroundColor(Color::srgba(0.035, 0.055, 0.08, 0.97)), BorderColor(ui::ACCENT), Node {
+            flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(8.0),
+            border: UiRect::all(Val::Px(1.0)), padding: UiRect::all(Val::Px(14.0)), max_width: Val::Percent(92.0), ..default()
+        })).with_children(|panel| {
+            panel.spawn((TargetLabel, Text::new(""), TextFont { font_size: 22.0, ..default() }, TextColor(ui::TEXT)));
+            panel.spawn((
+                TargetMap, ImageNode::default(), Interaction::None, RelativeCursorPosition::default(),
+                BackgroundColor(Color::srgb(0.04, 0.07, 0.09)),
+                Node { width: Val::VMin(52.0), height: Val::VMin(52.0), overflow: Overflow::clip(), ..default() },
+            )).with_children(|map| {
+                for slot in 0..64 {
+                    map.spawn((TargetContact(slot), BorderRadius::all(Val::Percent(50.0)), BorderColor(Color::BLACK),
+                        BackgroundColor(ui::WARN), Node { position_type: PositionType::Absolute, display: Display::None,
+                            width: Val::Px(8.0), height: Val::Px(8.0), margin: UiRect { left: Val::Px(-4.0), top: Val::Px(-4.0), ..default() },
+                            border: UiRect::all(Val::Px(1.0)), ..default() }));
+                }
+                for index in 0..killstreak::target_footprints(killstreak::reward::AIRSTRIKE).count() {
+                    map.spawn((
+                        TargetArea(index), BorderRadius::all(Val::Percent(50.0)), BorderColor(ui::WARN),
+                        BackgroundColor(Color::srgba(1.0, 0.45, 0.2, 0.12)),
+                        Node { position_type: PositionType::Absolute, border: UiRect::all(Val::Px(1.0)), ..default() },
+                    ));
+                }
+                map.spawn((TargetOrigin, BackgroundColor(ui::ACCENT), BorderColor(Color::BLACK),
+                    BorderRadius::all(Val::Percent(50.0)), Node {
+                        position_type: PositionType::Absolute, width: Val::Px(10.0), height: Val::Px(10.0),
+                        margin: UiRect { top: Val::Px(-5.0), left: Val::Px(-5.0), ..default() },
+                        border: UiRect::all(Val::Px(2.0)), ..default()
+                    }));
+                map.spawn((TargetCenter, Text::new("+"), TextFont { font_size: 21.0, ..default() }, TextColor(Color::WHITE),
+                    TextShadow::default(), Node {
+                        position_type: PositionType::Absolute,
+                        margin: UiRect { top: Val::Px(-12.0), left: Val::Px(-6.0), ..default() }, ..default()
+                    }));
+            });
+            panel.spawn((TargetAdvice, Text::new(""), TextFont { font_size: 14.0, ..default() }, TextColor(ui::TEXT),
+                TextLayout::new_with_justify(JustifyText::Center), Node { max_width: Val::Px(540.0), ..default() }));
+            panel.spawn(ui::row(10.0)).with_children(|row| {
+                for (action, label) in [(TargetButton::Cancel, "CANCEL"), (TargetButton::Rotate(-1), "< ROTATE"), (TargetButton::Rotate(1), "ROTATE >"), (TargetButton::Deploy, "DEPLOY")] {
+                    let color = if action == TargetButton::Deploy { ui::ACCENT } else { ui::TEXT };
+                    row.spawn((action, Button, BorderColor(color), BackgroundColor(Color::srgb(0.12, 0.18, 0.24)),
+                        Node { padding: UiRect::axes(Val::Px(16.0), Val::Px(7.0)), border: UiRect::all(Val::Px(1.0)), ..default() }))
+                        .with_children(|button| ui::label(button, label, 15.0, color));
+                }
+            });
+        });
+    });
+}
+
+fn show_target_contacts(
+    target: Res<StreakTarget>, state: Res<MatchState>, settings: Res<crate::settings::Settings>,
+    source: Query<&crate::tactical::MinimapImage>, me: Query<&Player, With<LocalPlayer>>,
+    players: Query<(&Player, &Health, &Transform), Without<LocalPlayer>>, enemies: Query<(&Health, &Transform), With<Enemy>>,
+    mut dots: Query<(&TargetContact, &mut Node, &mut BackgroundColor)>,
+) {
+    if !target.map_open() { return; }
+    let (Ok(me), Ok(source)) = (me.single(), source.single()) else { return };
+    let mut contacts = [Vec2::ZERO; 64];
+    let mut count = 0;
+    if state.emp[usize::from(me.team.min(1))] <= 0.0 {
+        let opponents = players.iter().filter(|(p, hp, _)| p.team != me.team && hp.alive()).map(|(_, _, at)| at)
+            .chain(enemies.iter().filter(|(hp, _)| hp.alive()).map(|(_, at)| at));
+        for at in opponents.take(contacts.len()) {
+            contacts[count] = Vec2::splat(50.0) + at.translation.xz() * (50.0 / source.extent);
+            count += 1;
+        }
+    }
+    for (slot, mut node, mut color) in &mut dots {
+        let index = usize::from(slot.0);
+        let display = if index < count { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+        if index < count {
+            let pos = contacts[index];
+            node.left = Val::Percent(pos.x);
+            node.top = Val::Percent(pos.y);
+            let tint = if settings.blue_gold_markers { Color::srgb(1.0, 0.82, 0.23) } else { Color::srgb(1.0, 0.25, 0.28) };
+            if color.0 != tint { color.0 = tint; }
+        }
+    }
+}
+
+fn show_target_overlay(
+    target: Res<StreakTarget>,
+    controls: Res<Controls>,
+    settings: Res<crate::settings::Settings>,
+    player: Query<&Transform, With<LocalPlayer>>,
+    minimap: Query<(&crate::tactical::MinimapImage, &ImageNode), Without<TargetMap>>,
+    mut overlay: Query<&mut Visibility, With<TargetOverlay>>,
+    mut texts: Query<(&mut Text, Has<TargetAdvice>), Or<(With<TargetLabel>, With<TargetAdvice>)>>,
+    mut map: Query<(&mut ImageNode, &mut Node), With<TargetMap>>,
+    mut marks: Query<(&mut Node, Option<&TargetArea>, Has<TargetCenter>), (Without<TargetMap>, Or<(With<TargetArea>, With<TargetCenter>, With<TargetOrigin>)>)>,
+    mut buttons: Query<(&TargetButton, &Interaction, &mut BackgroundColor, &mut Node), (Without<TargetMap>, Without<TargetArea>, Without<TargetCenter>, Without<TargetOrigin>)>,
+) {
+    let Ok(mut visibility) = overlay.single_mut() else { return };
+    let wanted = if target.reward.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+    if *visibility != wanted {
+        *visibility = wanted;
+    }
+    let Some(reward) = target.reward else { return };
+    let map_open = killstreak::uses_target_map(reward);
+    for (mut label, advice) in &mut texts {
+        let text = if advice && map_open {
+            let purpose = match reward {
+                killstreak::reward::AIRSTRIKE if controls.gamepad => "LB and RB rotate the marked flight path.",
+                killstreak::reward::AIRSTRIKE => "Rotate the flight path with the buttons or Page Up and Page Down.",
+                killstreak::reward::DRONE_STRIKE => "The drone can follow an enemy near your mark.",
+                _ => "Shells land within the marked area.",
+            };
+            let inputs = if controls.gamepad { "Stick to aim  ·  A or RT to deploy  ·  B to cancel" }
+                else { "Mouse or arrows to aim  ·  Enter to deploy  ·  Esc to cancel" };
+            format!("{purpose}\n{inputs}")
+        } else if advice {
+            let confirm = if controls.gamepad { "A or RT".to_owned() } else { settings.bindings.label(crate::bindings::Action::Fire) };
+            let cancel = if controls.gamepad { "B" } else { "Esc" };
+            let blurb = killstreak::def(reward).map_or("", |def| def.blurb);
+            format!("{blurb}\n{confirm} to deploy  ·  {cancel} to cancel")
+        } else {
+            killstreak::name(reward).to_owned()
+        };
+        if label.0 != text {
+            label.0 = text;
+        }
+    }
+    for (action, interaction, mut color, mut node) in &mut buttons {
+        let show = map_open && (!matches!(action, TargetButton::Rotate(_)) || reward == killstreak::reward::AIRSTRIKE);
+        node.display = if show { Display::Flex } else { Display::None };
+        color.0 = match interaction {
+            Interaction::Pressed => Color::srgb(0.16, 0.36, 0.38),
+            Interaction::Hovered => Color::srgb(0.18, 0.27, 0.33),
+            _ => Color::srgb(0.12, 0.18, 0.24),
+        };
+    }
+    let Ok((mut image, mut map_node)) = map.single_mut() else { return };
+    let display = if map_open { Display::Flex } else { Display::None };
+    if map_node.display != display {
+        map_node.display = display;
+    }
+    if map_open && let Ok((source, texture)) = minimap.single() {
+        if image.image != texture.image {
+            image.image = texture.image.clone();
+        }
+        let project = |point: Vec2| Vec2::splat(50.0) + point * (50.0 / source.extent);
+        for (mut node, footprint, center) in &mut marks {
+            let point = if let Some(footprint) = footprint {
+                let Some((offset, radius)) = killstreak::target_footprints(reward).nth(footprint.0) else {
+                    node.display = Display::None;
+                    continue;
+                };
+                let radius = radius * 50.0 / source.extent;
+                node.width = Val::Percent(radius * 2.0);
+                node.height = Val::Percent(radius * 2.0);
+                project(target.point + target.direction * offset) - Vec2::splat(radius)
+            } else if center {
+                project(target.point)
+            } else {
+                project(player.single().map_or(Vec2::ZERO, |at| at.translation.xz()))
+            };
+            node.display = Display::Flex;
+            node.left = Val::Percent(point.x);
+            node.top = Val::Percent(point.y);
+        }
+    }
+}
+
+fn show_placement(
+    target: Res<StreakTarget>, map: Res<Map>, statics: Res<Statics>,
+    player: Query<(&Transform, &PlayerInput), With<LocalPlayer>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<crate::view::WorldCamera>>,
+    mut marker: Query<(&mut Node, &mut Visibility), With<TargetPlacement>>,
+) {
+    let Ok((mut node, mut visibility)) = marker.single_mut() else { return };
+    let position = target.reward.and_then(|reward| {
+        let (at, input) = player.single().ok()?;
+        let ground = killstreak::placement(reward, &map, &statics, at.translation, input.yaw)?;
+        let (camera, pose) = cameras.single().ok()?;
+        let size = camera.logical_viewport_size()?;
+        let screen = camera.world_to_viewport(pose, ground + Vec3::Y * 0.15).ok()?;
+        let uv = screen / size;
+        (uv.min_element() >= 0.0 && uv.max_element() <= 1.0).then_some(uv)
+    });
+    let Some(position) = position else {
+        *visibility = Visibility::Hidden;
+        return;
+    };
+    *visibility = Visibility::Inherited;
+    node.left = Val::Percent(position.x * 100.0);
+    node.top = Val::Percent(position.y * 100.0);
 }
 
 fn spawn_banner(mut commands: Commands) {

@@ -14,6 +14,7 @@ fn reforged_name(index: usize, name: &'static str) -> &'static str {
         gun::CARBINE => "PATHFINDER CARBINE",
         gun::LANCE => "THUNDER LANCE",
         gun::LAUNCHER => "SOLAR FLARE",
+        crate::ROCKET_LAUNCHER => "HELLFIRE ROCKET LAUNCHER",
         gun::MINIGUN => "HURRICANE LMG",
         gun::SNIPER => "FARSHOT RIFLE",
         gun::BURST => "POSEIDON BURST",
@@ -59,7 +60,7 @@ fn husk(name: &'static str, hp: f32, speed: f32, radius: f32, damage: f32, inter
 }
 
 pub fn catalog(_: &Rules) -> Catalog {
-    let mut weapons = oz_core::kit::standard_guns();
+    let mut weapons = crate::weapons();
     for (i, weapon) in weapons.iter_mut().enumerate() {
         weapon.price = Cost::FREE;
         weapon.reserve = (weapon.mag * 5).clamp(24, 360);
@@ -135,6 +136,8 @@ pub fn horde_rules(_seed: u64) -> Rules {
         ranked: false,
         loot: false,
         horde: true,
+        team_revives: false,
+        lobby_all_modes: false,
         time_limit: 0.0,
         no_bots: false,
         map: 0,

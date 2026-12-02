@@ -143,7 +143,7 @@ fn grenades_cook_in_the_hand_and_can_be_put_away() {
     app.world_mut().resource_mut::<PendingMatch>().0 = Some(MatchSetup::offline(rules, "TEST"));
     run(&mut app, 2.0);
     // A frag in the class.
-    let loadout = Loadout { primary: oz_core::kit::gun::CARBINE as u8, secondary: oz_core::kit::gun::PISTOL as u8, perk: 0, gear: 0, parts: None, streaks: [0; 3], vision: 0 };
+    let loadout = Loadout { primary: oz_core::kit::gun::CARBINE as u8, secondary: oz_core::kit::gun::PISTOL as u8, perk: 0, gear: 0, parts: None, streaks: [0; 3] };
     app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::Loadout(loadout) });
     app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::Lobby(LobbyAction::Start) });
     run(&mut app, 6.0);
@@ -198,6 +198,45 @@ fn melee_drops_an_enemy_in_arms_reach() {
     app.update();
     let health = *app.world().get::<Health>(enemy).unwrap();
     assert!(health.hp < health.max - 50.0, "the strike did not land: {health:?}");
+}
+
+#[test]
+fn a_knife_throws_on_press_and_drops_the_first_opponent() {
+    let mut app = app();
+    let mut rules = deathmatch_rules(12);
+    rules.team_size = 1;
+    start(&mut app, rules);
+    let position = my_feet(&mut app);
+    place_me(&mut app, position, 0.0);
+    let enemy = {
+        let world = app.world_mut();
+        let mut players = world.query::<(Entity, &Player)>();
+        players.iter(world).find(|(_, player)| player.team == 1).unwrap().0
+    };
+    {
+        let world = app.world_mut();
+        world.entity_mut(enemy).remove::<Bot>();
+        world.get_mut::<Transform>(enemy).unwrap().translation = position + Vec3::NEG_Z * 3.0;
+        world.get_mut::<Player>(enemy).unwrap().protect = 0.0;
+        *world.get_mut::<Health>(enemy).unwrap() = Health { hp: 225.0, max: 225.0 };
+        let knife = world.resource::<Content>().gear.iter().position(|gear| {
+            matches!(gear.kind, oz_core::content::GearKind::Knife { .. })
+        }).unwrap() as u8;
+        let mut local = world.query_filtered::<&mut Player, With<LocalPlayer>>();
+        let mut player = local.single_mut(world).unwrap();
+        player.gear = knife;
+        player.gear_left = 3;
+    }
+    me(&mut app).buttons = buttons::GEAR;
+    app.update();
+    let shot = grenades(&mut app).into_iter().find(|shot| shot.look == oz_core::content::ShotLook::Knife).unwrap();
+    assert!(shot.velocity.y <= 0.0);
+    assert!(shot.gravity > 30.0 && shot.splash == 0.0);
+    run(&mut app, 0.25);
+    assert!(!app.world().get::<Health>(enemy).unwrap().alive());
+    let world = app.world_mut();
+    let mut local = world.query_filtered::<&Player, With<LocalPlayer>>();
+    assert_eq!(local.single(world).unwrap().gear_left, 2, "holding the button throws only once");
 }
 
 /// Every place a robot can stand on the maps, checked against the decoration that is drawn
@@ -461,6 +500,61 @@ fn open_ground(app: &mut App, from: Vec3, dir: Vec2, distance: f32) -> Option<Ve
 }
 
 #[test]
+fn bot_escapes_a_live_frag_before_detonation() {
+    let mut app = app();
+    let mut rules = deathmatch_rules(11);
+    rules.team_size = 1;
+    start(&mut app, rules);
+    let world = app.world_mut();
+    let (bot, at) = world.query_filtered::<(Entity, &Transform), With<Bot>>().single(world)
+        .map(|(entity, body)| (entity, body.translation)).unwrap();
+    let at = open_ground(&mut app, at, Vec2::X, 6.5).expect("bot has a clear route back from the fuse");
+    app.world_mut().get_mut::<Transform>(bot).unwrap().translation = at;
+    app.world_mut().get_mut::<Player>(bot).unwrap().protect = 0.0;
+    let grenade = app.world_mut().spawn((Projectile {
+        velocity: Vec3::ZERO, gravity: 13.0, damage: 500.0, splash: 4.0,
+        look: oz_core::content::ShotLook::Grenade, owner: Some(0), team: 0,
+        life: 1.9, effect: oz_sim::combat::Impact::Blast,
+    }, Transform::from_translation(at + Vec3::Y * 0.2))).id();
+    let mut sprinted = false;
+    for _ in 0..75 {
+        app.update();
+        sprinted |= app.world().get::<PlayerInput>(bot).unwrap().held(buttons::SPRINT);
+        if app.world().get::<Projectile>(grenade).is_none() { break; }
+    }
+    let distance = app.world().get::<Transform>(bot).unwrap().translation.xz().distance(at.xz());
+    assert!(app.world().get::<Projectile>(grenade).is_none(), "the grenade must actually go off");
+    assert!(sprinted && distance > 4.0, "bot only moved {distance:.1} m before the blast");
+    let hp = app.world().get::<Health>(bot).unwrap();
+    assert_eq!(hp.hp, hp.max, "bot took damage after trying to escape");
+}
+
+#[test]
+fn giving_up_is_authoritative_for_either_leg_and_counts_once() {
+    use oz_sim::player::limb;
+    let mut app = app();
+    let mut rules = deathmatch_rules(17);
+    rules.team_size = 1;
+    start(&mut app, rules);
+    let world = app.world_mut();
+    let id = world.query_filtered::<Entity, With<LocalPlayer>>().single(world).unwrap();
+    for lost in [0, limb::LEFT_LEG, limb::RIGHT_LEG, limb::LEGS] {
+        let world = app.world_mut();
+        let deaths = world.get::<Player>(id).unwrap().deaths;
+        world.get_mut::<Player>(id).unwrap().lost = lost;
+        let mut hp = world.get_mut::<Health>(id).unwrap();
+        hp.hp = hp.max;
+        for _ in 0..2 {
+            world.send_event(CommandEvent { player: 0, command: PlayerCommand::GiveUp });
+        }
+        app.update();
+        let world = app.world();
+        assert_eq!(world.get::<Health>(id).unwrap().alive(), lost == 0);
+        assert_eq!(world.get::<Player>(id).unwrap().deaths, deaths + u16::from(lost != 0));
+    }
+}
+
+#[test]
 fn a_hostile_shot_once_from_80_m_turns_on_the_shooter_at_once() {
     let mut app = app();
     start(&mut app, hunt_rules(5));
@@ -492,7 +586,7 @@ fn a_hostile_shot_once_from_80_m_turns_on_the_shooter_at_once() {
     // One round from 80 m clips it.
     let eye = shooter + Vec3::Y * EYE;
     app.world_mut().get_mut::<Health>(bot).unwrap().hp -= 18.0;
-    app.world_mut().send_event(FxEvent::Shot { by: 0, sound: 0, from: eye, to: at + Vec3::Y * 1.1, beam: false, tracer: oz_core::model::Paint::Gold, quiet: false, local: false });
+    app.world_mut().send_event(FxEvent::Shot { by: 0, sound: 0, from: eye, to: at + Vec3::Y * 1.1, beam: false, tracer: oz_core::model::Paint::Gold, quiet: false, muzzle_flash: 100, local: false });
     let (mut turned, mut acted) = (None, None);
     let mut seconds = 0.0;
     while seconds < 0.5 {

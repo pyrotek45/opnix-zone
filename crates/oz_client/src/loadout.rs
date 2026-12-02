@@ -30,7 +30,7 @@ use oz_sim::prelude::*;
 
 pub const CLASS_COUNT: usize = 5;
 pub const CLASS_NAMES: [&str; CLASS_COUNT] = ["ASSAULT", "CLOSE QUARTERS", "MARKSMAN", "BREACHER", "RECON"];
-const TABS: [&str; 6] = ["PRIMARY", "SECONDARY", "PERK", "GEAR", "STREAKS", "VISION"];
+const TABS: [&str; 5] = ["PRIMARY", "SECONDARY", "PERK", "GEAR", "STREAKS"];
 
 /// The player's five classes: which one they spawn with, and the armory's place.
 #[derive(Resource, Clone)]
@@ -62,7 +62,7 @@ pub enum Page {
 
 impl Default for Class {
     fn default() -> Self {
-        let class = |primary: usize, secondary: usize, perk: u8, gear: u8| Loadout { primary: primary as u8, secondary: secondary as u8, perk, gear, parts: None, streaks: [0; 3], vision: 0 };
+        let class = |primary: usize, secondary: usize, perk: u8, gear: u8| Loadout { primary: primary as u8, secondary: secondary as u8, perk, gear, parts: None, streaks: [0; 3] };
         Self {
             slots: [
                 class(gun::CARBINE, gun::PISTOL, 0, 0),
@@ -98,7 +98,7 @@ fn encode(loadout: &Loadout) -> String {
     let parts = loadout.parts.unwrap_or_default();
     let list = |p: &[u8; SLOT_COUNT]| p.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
     let streaks = loadout.streaks.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
-    format!("{},{},{},{};{};{};{streaks};{}", loadout.primary, loadout.secondary, loadout.perk, loadout.gear, list(&parts[0]), list(&parts[1]), loadout.vision)
+    format!("{},{},{},{};{};{};{streaks}", loadout.primary, loadout.secondary, loadout.perk, loadout.gear, list(&parts[0]), list(&parts[1]))
 }
 
 fn decode(text: &str) -> Option<Loadout> {
@@ -118,8 +118,7 @@ fn decode(text: &str) -> Option<Loadout> {
             *slot = value;
         }
     }
-    let vision = sections.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-    (head.len() == 4).then(|| Loadout { primary: head[0], secondary: head[1], perk: head[2], gear: head[3], parts: Some(parts), streaks, vision })
+    (head.len() == 4).then(|| Loadout { primary: head[0], secondary: head[1], perk: head[2], gear: head[3], parts: Some(parts), streaks })
 }
 
 fn is_gun(content: &Content, index: u8) -> bool {
@@ -166,12 +165,22 @@ pub struct LoadoutInput;
 
 pub struct LoadoutPlugin;
 
+#[derive(Resource, Default)]
+pub(crate) struct ArmoryCatalog(Option<(u8, Content)>);
+
+impl ArmoryCatalog {
+    pub(crate) fn content<'a>(&'a self, loaded: &'a Content) -> &'a Content {
+        self.0.as_ref().map_or(loaded, |(_, catalog)| catalog)
+    }
+}
+
 impl Plugin for LoadoutPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Class>()
+            .init_resource::<ArmoryCatalog>()
             .add_systems(
                 Update,
-                (load, toggle, armory_actions, send_class, hold_primary)
+                (prepare_catalog, load, toggle, armory_actions, send_class, hold_primary)
                     .chain()
                     .in_set(LoadoutInput)
                     .in_set(ClientSet::Input)
@@ -179,12 +188,23 @@ impl Plugin for LoadoutPlugin {
                     .before(crate::menu::MenuActions)
                     .run_if(in_state(MatchPhase::Active)),
             )
-            .add_systems(Update, preview.after(crate::menu::BuildScreens).in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
+            .add_systems(Update, (preview, scroll_armory).after(crate::menu::BuildScreens).in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
+    }
+}
+
+fn prepare_catalog(state: Res<MatchState>, loaded: Res<Rules>, modes: Res<Modes>, mut catalog: ResMut<ArmoryCatalog>) {
+    let selected = state.selected_rules(&loaded);
+    let mode = (selected.pvp && selected.mode != loaded.mode).then_some(selected.mode);
+    if catalog.0.as_ref().map(|(mode, _)| *mode) != mode {
+        catalog.0 = mode.and_then(|mode| {
+            let definition = modes.0.get(mode as usize)?;
+            Some((mode, Content(std::sync::Arc::new((definition.catalog)(selected)))))
+        });
     }
 }
 
 /// Reads the saved classes once, and fits them to the match's catalog.
-fn load(mut class: ResMut<Class>, settings: Res<Settings>, content: Res<Content>, career: Res<crate::career::Career>) {
+fn load(mut class: ResMut<Class>, settings: Res<Settings>, (content, catalog): (Res<Content>, Res<ArmoryCatalog>), career: Res<crate::career::Career>, state: Res<MatchState>, rules: Res<Rules>) {
     if !class.loaded {
         class.loaded = true;
         for (slot, text) in class.slots.iter_mut().zip(&settings.classes) {
@@ -193,10 +213,10 @@ fn load(mut class: ResMut<Class>, settings: Res<Settings>, content: Res<Content>
             }
         }
     }
-    if content.is_changed() || career.is_changed() || class.slots.iter().any(|s| s.parts.is_none()) {
+    if state.selected_rules(&rules).pvp && (content.is_changed() || catalog.is_changed() || career.is_changed() || class.slots.iter().any(|s| s.parts.is_none())) {
         // Valid for this catalog. (Unlocks only bind in ranked: see `send`.)
         for slot in class.slots.iter_mut() {
-            normalize(slot, &content);
+            normalize(slot, catalog.content(&content));
         }
     }
 }
@@ -225,7 +245,7 @@ fn armory_actions(
     mut dirty: ResMut<UiDirty>,
     mut settings: ResMut<Settings>,
     mut request: ResMut<FocusRequest>,
-    (content, career, rules): (Res<Content>, Res<crate::career::Career>, Res<Rules>),
+    (content, career, rules, catalog): (Res<Content>, Res<crate::career::Career>, Res<Rules>, Res<ArmoryCatalog>),
     state: Res<MatchState>,
     mut players: Query<(&Player, &mut PlayerInput), With<LocalPlayer>>,
     mut orders: EventWriter<CommandEvent>,
@@ -235,6 +255,13 @@ fn armory_actions(
     if *screen != Screen::Loadout {
         return;
     }
+    let rules = state.selected_rules(&rules);
+    if !rules.pvp {
+        class.page = Page::Classes;
+        *screen = Screen::Lobby;
+        return;
+    }
+    let content = catalog.content(&content);
     let Ok((player, mut input)) = players.single_mut() else {
         return;
     };
@@ -272,7 +299,7 @@ fn armory_actions(
                 dirty.0 = true;
             }
             Act::ArmoryTab(tab) if edit => {
-                class.tab = (*tab).min(5);
+                class.tab = (*tab).min(TABS.len() as u8 - 1);
                 open_tab(&mut class, &content, &mut request);
                 dirty.0 = true;
             }
@@ -348,11 +375,6 @@ fn armory_actions(
                             *s = id;
                         }
                     }
-                    5 => {
-                        slot.vision = (*item).min(oz_sim::player::vision::THERMAL);
-                        class.page = Page::Class;
-                        request.0 = Some(Act::ArmoryTab(tab));
-                    }
                     _ => {}
                 }
                 changed = true;
@@ -423,8 +445,7 @@ fn tab_focus(class: &Class) -> Act {
         1 => c.secondary,
         2 => c.perk,
         3 => c.gear,
-        4 => c.streaks[0],
-        _ => c.vision,
+        _ => c.streaks[0],
     })
 }
 
@@ -491,7 +512,16 @@ struct ArmoryFill(usize);
 #[derive(Component, Clone, Copy)]
 struct ArmoryDelta(usize);
 
-/// The description under the attachments: the focused weapon, part, perk or gear.
+#[derive(Component)]
+struct ArmoryStats;
+
+#[derive(Component)]
+struct ArmoryList;
+
+#[derive(Component)]
+struct ArmoryStatValue(usize);
+
+/// The description of the focused weapon, part, perk or gear.
 #[derive(Component)]
 struct ArmoryBlurb;
 
@@ -499,23 +529,32 @@ struct ArmoryBlurb;
 #[derive(Component)]
 struct ArmoryTitle;
 
-fn panel_at(left: Option<f32>, right: Option<f32>, top: f32, width: f32) -> impl Bundle {
+fn armory_panel(scroll: bool) -> impl Bundle {
     (
         Node {
-            position_type: PositionType::Absolute,
-            left: left.map_or(Val::Auto, Val::Px),
-            right: right.map_or(Val::Auto, Val::Px),
-            top: Val::Px(top),
-            width: Val::Px(width),
+            width: Val::Percent(100.0),
+            flex_shrink: if scroll { 1.0 } else { 0.0 },
+            min_height: if scroll { Val::Px(88.0) } else { Val::Auto },
+            overflow: if scroll { Overflow::scroll_y() } else { Overflow::visible() },
             flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(4.0),
-            padding: UiRect::all(Val::Px(10.0)),
+            row_gap: Val::Px(6.0),
+            padding: UiRect::all(Val::Px(14.0)),
             border: UiRect::left(Val::Px(3.0)),
             ..default()
         },
         BackgroundColor(Color::srgba(0.02, 0.045, 0.065, 0.9)),
         BorderColor(ui::ACCENT),
     )
+}
+
+fn gear_effect(gear: &GearDef) -> String {
+    match gear.kind {
+        GearKind::Frag { damage, radius } | GearKind::Mine { damage, radius } => format!("{damage:.0} DAMAGE  |  {radius:.1} M BLAST"),
+        GearKind::Smoke { radius, seconds } | GearKind::Flash { radius, seconds } => format!("{radius:.1} M RADIUS  |  {seconds:.1} S"),
+        GearKind::Stim { heal } => format!("{heal:.0} HEALTH  |  PUTS OUT FIRE"),
+        GearKind::Knife { .. } => "LETHAL ON A DIRECT HIT IN VERSUS".into(),
+        GearKind::Ammo { radius } => format!("{radius:.1} M RESUPPLY RADIUS"),
+    }
 }
 
 /// The kinds of gun, in the order the armory lists them.
@@ -566,21 +605,23 @@ fn slot_value(content: &Content, loadout: &Loadout, tab: u8) -> String {
         1 => name(loadout.secondary),
         2 => content.perks.get(loadout.perk as usize).map_or("-", |p| p.name).to_string(),
         3 => content.gear.get(loadout.gear as usize).map_or("-".to_string(), |g| format!("{} x{}", g.name, g.count)),
-        4 => streak_names(loadout),
-        _ => oz_sim::player::vision::NAMES.get(loadout.vision as usize).copied().unwrap_or("-").to_string(),
+        _ => streak_names(loadout),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn build_loadout(mut commands: Commands, dirty: Res<UiDirty>, screen: Res<Screen>, class: Res<Class>, controls: Res<Controls>, content: Option<Res<Content>>, state: Option<Res<MatchState>>, career: Res<crate::career::Career>, rules: Option<Res<Rules>>) {
-    let (Screen::Loadout, true, Some(content), Some(state)) = (&*screen, dirty.0, content, state) else {
+pub(crate) fn build_loadout(mut commands: Commands, dirty: Res<UiDirty>, screen: Res<Screen>, class: Res<Class>, controls: Res<Controls>, content: Option<Res<Content>>, state: Option<Res<MatchState>>, career: Res<crate::career::Career>, rules: Option<Res<Rules>>, catalog: Res<ArmoryCatalog>) {
+    let (Screen::Loadout, true, Some(content), Some(state), Some(rules)) = (&*screen, dirty.0, content, state, rules) else {
         return;
     };
-    let edit = editable(&state, rules.as_ref().is_some_and(|r| r.ranked));
+    let content = catalog.content(&content);
+    let ranked = state.selected_rules(&rules).ranked;
+    let edit = editable(&state, ranked);
     let page = if edit { class.page } else { Page::Classes };
     let c = class.slots[class.active];
+    let (division, points) = career.division();
+    let rank_summary = format!("LEVEL {}  ({:.0}%)      RANK {division} {points}", career.level(), career.progress() * 100.0);
     // Locks only show (and only bind) in ranked; everywhere else everything is open.
-    let ranked = rules.is_some_and(|r| r.ranked);
     let career = if ranked { career.clone() } else { crate::career::Career { xp: u32::MAX / 4, kills: vec![u32::MAX / 4; content.weapons.len()], ..career.clone() } };
     let career = &career;
     let mut order = Order::default();
@@ -605,137 +646,126 @@ pub fn build_loadout(mut commands: Commands, dirty: Res<UiDirty>, screen: Res<Sc
                 trail.push("ATTACHMENTS".to_string());
             }
             ui::label(top, format!(">  {}", trail.join("  >  ")), 17.0, ui::ACCENT);
-            let (division, points) = career.division();
-            ui::label(top, format!("LEVEL {}  ({:.0}%)      RANK {division} {points}", career.level(), career.progress() * 100.0), 12.0, ui::DIM);
+            ui::label(top, rank_summary, 13.0, ui::DIM);
         });
 
-        // One list at a time, on the left.
-        root.spawn(panel_at(Some(24.0), None, 96.0, 440.0)).with_children(|panel| { match page {
-            Page::Classes => {
-                heading(panel, "CLASSES");
-                for (i, name) in CLASS_NAMES.iter().enumerate() {
-                    ui::slim(panel, order, format!("{}   {name}", i + 1), Act::ClassPick(i as u8), None, i == class.active, Val::Percent(100.0));
-                }
-                if !edit {
-                    ui::label(panel, "RANKED: CLASSES ARE LOCKED DURING A MATCH. EDIT THEM IN THE LOBBY.", 13.0, ui::DIM);
-                }
-            }
-            Page::Class => {
-                heading(panel, CLASS_NAMES[class.active]);
-                for (t, name) in TABS.iter().enumerate() {
-                    ui::slim(panel, order, format!("{name:<11}{}", slot_value(&content, &c, t as u8)), Act::ArmoryTab(t as u8), None, false, Val::Percent(100.0));
-                }
-            }
-            Page::Kind => {
-                heading(panel, format!("CHOOSE {}", TABS[class.tab as usize]));
-                let (held, _) = class.weapon(class.tab.min(1));
-                let held_kind = content.weapons.get(held as usize).map(|w| w.class as u8);
-                for kind in GUN_KINDS {
-                    let count = content.weapons.iter().filter(|w| w.frame.is_some() && w.class == kind).count();
-                    if count == 0 {
-                        continue;
+        root.spawn(Node {
+            position_type: PositionType::Absolute, left: Val::Px(24.0), top: Val::Px(108.0), bottom: Val::Px(66.0),
+            width: Val::Percent(44.0), min_width: Val::Px(280.0), max_width: Val::Px(590.0),
+            flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default()
+        }).with_children(|column| {
+            column.spawn((armory_panel(true), ArmoryList, bevy::ui::RelativeCursorPosition::default())).with_children(|panel| { match page {
+                Page::Classes => {
+                    heading(panel, "CLASSES");
+                    for (i, name) in CLASS_NAMES.iter().enumerate() {
+                        ui::slim(panel, order, format!("{}   {name}", i + 1), Act::ClassPick(i as u8), None, i == class.active, Val::Percent(100.0));
                     }
-                    let mark = if held_kind == Some(kind as u8) { "   <" } else { "" };
-                    ui::slim(panel, order, format!("{:<10}{count:>2} GUNS{mark}", kind.name()), Act::ArmoryKind(kind as u8), None, held_kind == Some(kind as u8), Val::Percent(100.0));
+                    if !edit {
+                        ui::label(panel, "RANKED: CLASSES ARE LOCKED DURING A MATCH. EDIT THEM IN THE LOBBY.", 13.0, ui::DIM);
+                    }
                 }
-            }
-            Page::Pick => {
-                heading(panel, format!("CHOOSE {}", if class.tab <= 1 { kind_name(class.kind) } else { TABS[class.tab as usize] }));
-                match class.tab {
-                    0 | 1 => {
-                        let held = if class.tab == 0 { c.primary } else { c.secondary };
-                        let other = if class.tab == 0 { c.secondary } else { c.primary };
-                        // One kind of gun at a time, as a list.
-                        for (i, def) in content.weapons.iter().enumerate().filter(|(_, w)| w.frame.is_some() && w.class as u8 == class.kind) {
-                            let tag = if !career.gun_unlocked(i as u8) {
-                                format!("   LOCKED  LV {}", crate::career::gun_level(i as u8))
-                            } else if i as u8 == other {
-                                "   (SWAP)".to_string()
-                            } else if i as u8 == held {
-                                "   EQUIPPED".to_string()
+                Page::Class => {
+                    heading(panel, CLASS_NAMES[class.active]);
+                    for (t, name) in TABS.iter().enumerate() {
+                        ui::slim(panel, order, format!("{name:<11}{}", slot_value(&content, &c, t as u8)), Act::ArmoryTab(t as u8), None, false, Val::Percent(100.0));
+                    }
+                }
+                Page::Kind => {
+                    heading(panel, format!("CHOOSE {}", TABS[class.tab as usize]));
+                    let (held, _) = class.weapon(class.tab.min(1));
+                    let held_kind = content.weapons.get(held as usize).map(|w| w.class as u8);
+                    for kind in GUN_KINDS {
+                        let count = content.weapons.iter().filter(|w| w.frame.is_some() && w.class == kind).count();
+                        if count == 0 {
+                            continue;
+                        }
+                        let mark = if held_kind == Some(kind as u8) { "   <" } else { "" };
+                        ui::slim(panel, order, format!("{:<10}{count:>2} GUNS{mark}", kind.name()), Act::ArmoryKind(kind as u8), None, held_kind == Some(kind as u8), Val::Percent(100.0));
+                    }
+                }
+                Page::Pick => {
+                    heading(panel, format!("CHOOSE {}", if class.tab <= 1 { kind_name(class.kind) } else { TABS[class.tab as usize] }));
+                    match class.tab {
+                        0 | 1 => {
+                            let held = if class.tab == 0 { c.primary } else { c.secondary };
+                            let other = if class.tab == 0 { c.secondary } else { c.primary };
+                            // One kind of gun at a time, as a list.
+                            for (i, def) in content.weapons.iter().enumerate().filter(|(_, w)| w.frame.is_some() && w.class as u8 == class.kind) {
+                                let tag = if !career.gun_unlocked(i as u8) {
+                                    format!("   LOCKED  LV {}", crate::career::gun_level(i as u8))
+                                } else if i as u8 == other {
+                                    "   (SWAP)".to_string()
+                                } else if i as u8 == held {
+                                    "   EQUIPPED".to_string()
+                                } else {
+                                    String::new()
+                                };
+                                ui::slim(panel, order, format!("{}{tag}", def.name), Act::ArmoryItem(i as u8), None, i as u8 == held, Val::Percent(100.0));
+                            }
+                        }
+                        2 => {
+                            for (i, perk) in content.perks.iter().enumerate() {
+                                ui::slim(panel, order, perk.name, Act::ArmoryItem(i as u8), None, i as u8 == c.perk, Val::Percent(100.0));
+                            }
+                        }
+                        3 => {
+                            for (i, gear) in content.gear.iter().enumerate() {
+                                ui::slim(panel, order, format!("{}  x{}   {:.1} KG", gear.name, gear.count, gear.weight * gear.count as f32), Act::ArmoryItem(i as u8), None, i as u8 == c.gear, Val::Percent(100.0));
+                            }
+                        }
+                        _ => {
+                            for def in oz_sim::killstreak::STREAKS.iter() {
+                                ui::slim(panel, order, format!("{:<20}{:>2} KILLS", def.name, def.kills), Act::ArmoryItem(def.id), None, c.streaks.contains(&def.id), Val::Percent(100.0));
+                            }
+                            ui::label(panel, "PICK UP TO THREE. BIGGER REWARDS NEED LONGER STREAKS.", 13.0, ui::DIM);
+                        }
+                    }
+                }
+                Page::Parts => {
+                    let (weapon, parts) = class.weapon(class.tab);
+                    if let Some(def) = content.weapons.get(weapon as usize) {
+                        heading(panel, format!("{}   -   {} KILLS", def.name, career.kills_with(weapon)));
+                        for (s, name) in SLOTS.iter().enumerate() {
+                            let choices = options(def, &content.attachments, s);
+                            let fitted = choices.iter().find(|(i, ..)| *i == parts[s] as usize).map_or("-", |(_, n, ..)| n);
+                            let open = choices.iter().filter(|(i, ..)| career.part_unlocked(def, &content, weapon, s, *i as u8)).count();
+                            if choices.len() > 1 {
+                                let count = if open < choices.len() { format!("  {open}/{} UNLOCKED", choices.len()) } else { String::new() };
+                                ui::slim(panel, order, format!("{name:<12}{fitted}{count}"), Act::ArmoryPart(s as u8, 1), Some(Act::ArmoryPart(s as u8, -1)), false, Val::Percent(100.0));
                             } else {
-                                String::new()
-                            };
-                            ui::slim(panel, order, format!("{}{tag}", def.name), Act::ArmoryItem(i as u8), None, i as u8 == held, Val::Percent(100.0));
-                        }
-                    }
-                    2 => {
-                        for (i, perk) in content.perks.iter().enumerate() {
-                            ui::slim(panel, order, perk.name, Act::ArmoryItem(i as u8), None, i as u8 == c.perk, Val::Percent(100.0));
-                        }
-                    }
-                    3 => {
-                        for (i, gear) in content.gear.iter().enumerate() {
-                            ui::slim(panel, order, format!("{}  x{}   {:.1} KG", gear.name, gear.count, gear.weight * gear.count as f32), Act::ArmoryItem(i as u8), None, i as u8 == c.gear, Val::Percent(100.0));
-                        }
-                    }
-                    5 => {
-                        for (i, name) in oz_sim::player::vision::NAMES.iter().enumerate() {
-                            ui::slim(panel, order, *name, Act::ArmoryItem(i as u8), None, i as u8 == c.vision, Val::Percent(100.0));
-                        }
-                        ui::label(panel, "TOGGLE IN A MATCH WITH N / D-PAD LEFT.", 13.0, ui::DIM);
-                    }
-                    _ => {
-                        for def in oz_sim::killstreak::STREAKS.iter() {
-                            ui::slim(panel, order, format!("{:<20}{:>2} KILLS", def.name, def.kills), Act::ArmoryItem(def.id), None, c.streaks.contains(&def.id), Val::Percent(100.0));
-                        }
-                        ui::label(panel, "PICK UP TO THREE. BIGGER REWARDS NEED LONGER STREAKS.", 13.0, ui::DIM);
-                    }
-                }
-            }
-            Page::Parts => {
-                let (weapon, parts) = class.weapon(class.tab);
-                if let Some(def) = content.weapons.get(weapon as usize) {
-                    heading(panel, format!("{}   -   {} KILLS", def.name, career.kills_with(weapon)));
-                    for (s, name) in SLOTS.iter().enumerate() {
-                        let choices = options(def, &content.attachments, s);
-                        let fitted = choices.iter().find(|(i, ..)| *i == parts[s] as usize).map_or("-", |(_, n, ..)| n);
-                        let open = choices.iter().filter(|(i, ..)| career.part_unlocked(def, &content, weapon, s, *i as u8)).count();
-                        if choices.len() > 1 {
-                            let count = if open < choices.len() { format!("  {open}/{} UNLOCKED", choices.len()) } else { String::new() };
-                            ui::slim(panel, order, format!("{name:<12}<  {fitted}  >{count}"), Act::ArmoryPart(s as u8, 1), Some(Act::ArmoryPart(s as u8, -1)), false, Val::Percent(100.0));
-                        } else {
-                            ui::disabled(panel, format!("{name:<12}{fitted}"), Val::Percent(100.0));
+                                ui::disabled(panel, format!("{name:<12}{fitted}"), Val::Percent(100.0));
+                            }
                         }
                     }
                 }
             }
-        }
-        // Mouse players need a way back up the drill-down (pads and keys have B / Esc).
-        if edit && page != Page::Classes {
-            ui::slim(panel, order, "<  BACK", Act::Back, None, false, Val::Percent(100.0));
-        }
-        });
+            });
 
-        // Bottom left, under the lists: what the thing under the cursor is, and for guns,
-        // what it does. The right of the screen is left to the gun.
-        root.spawn(panel_at(Some(24.0), None, 0.0, 440.0))
-            .insert(Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(24.0),
-                bottom: Val::Px(56.0),
-                width: Val::Px(440.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(4.0),
-                padding: UiRect::all(Val::Px(10.0)),
-                border: UiRect::left(Val::Px(3.0)),
-                ..default()
-            })
-            .with_children(|panel| {
-                panel.spawn((ArmoryTitle, Text::new(""), TextFont { font_size: 17.0, ..default() }, TextColor(ui::TEXT)));
-                panel.spawn((ArmoryBlurb, Text::new(""), TextFont { font_size: 14.0, ..default() }, TextColor(ui::DIM)));
+            column.spawn(armory_panel(false)).with_children(|panel| {
+                panel.spawn((ArmoryTitle, Text::new(""), TextFont { font_size: 24.0, ..default() }, TextColor(ui::ACCENT)));
+                panel.spawn((ArmoryBlurb, Text::new(""), TextFont { font_size: 18.0, ..default() }, TextColor(ui::TEXT)));
                 if gun_page || page == Page::Class {
-                    for (index, name) in crate::gunsmith::BARS.iter().enumerate() {
-                        panel.spawn(ui::row(8.0)).with_children(|row| {
-                            row.spawn((Text::new(*name), TextFont { font_size: 12.0, ..default() }, TextColor(ui::DIM), Node { width: Val::Px(96.0), ..default() }));
-                            row.spawn((Node { width: Val::Px(300.0), height: Val::Px(8.0), ..default() }, BackgroundColor(Color::srgba(0.1, 0.14, 0.17, 0.9)))).with_children(|track| {
-                                track.spawn((ArmoryFill(index), Node { position_type: PositionType::Absolute, height: Val::Percent(100.0), ..default() }, BackgroundColor(ui::TEXT)));
-                                track.spawn((ArmoryDelta(index), Node { position_type: PositionType::Absolute, height: Val::Percent(100.0), ..default() }, BackgroundColor(ui::GOOD)));
+                    panel.spawn((ArmoryStats, Node {
+                        flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), margin: UiRect::top(Val::Px(4.0)),
+                        ..default()
+                    })).with_children(|stats| {
+                        for (index, name) in crate::gunsmith::BARS.iter().enumerate() {
+                            stats.spawn(Node {
+                                width: Val::Percent(100.0), column_gap: Val::Px(10.0), align_items: AlignItems::Center,
+                                ..default()
+                            }).with_children(|row| {
+                                row.spawn((Text::new(*name), TextFont { font_size: 15.0, ..default() }, TextColor(ui::TEXT), Node { width: Val::Px(92.0), flex_shrink: 0.0, ..default() }));
+                                row.spawn((Node { flex_grow: 1.0, min_width: Val::Px(12.0), height: Val::Px(9.0), ..default() }, BackgroundColor(Color::srgba(0.13, 0.21, 0.26, 0.95)))).with_children(|track| {
+                                    track.spawn((ArmoryFill(index), Node { position_type: PositionType::Absolute, height: Val::Percent(100.0), ..default() }, BackgroundColor(ui::ACCENT)));
+                                    track.spawn((ArmoryDelta(index), Node { position_type: PositionType::Absolute, height: Val::Percent(100.0), ..default() }, BackgroundColor(ui::GOOD)));
+                                });
+                                row.spawn((ArmoryStatValue(index), Text::new(""), TextFont { font_size: 16.0, ..default() }, TextColor(ui::TEXT), TextLayout::new_with_justify(JustifyText::Right), Node { width: Val::Px(72.0), flex_shrink: 0.0, ..default() }));
                             });
-                        });
-                    }
+                        }
+                    });
                 }
             });
+        });
 
         // Footer: button prompts.
         root.spawn(Node {
@@ -786,6 +816,7 @@ pub fn build_loadout(mut commands: Commands, dirty: Res<UiDirty>, screen: Res<Sc
                     }
                 }
             };
+            ui::sized_button(bottom, order, "BACK", Act::Back, None, Val::Px(120.0));
             ui::label(bottom, hint, 14.0, ui::DIM);
             bottom.spawn(Node { flex_grow: 1.0, ..default() });
             let done = if !edit {
@@ -800,26 +831,57 @@ pub fn build_loadout(mut commands: Commands, dirty: Res<UiDirty>, screen: Res<Sc
     });
 }
 
+fn scroll_armory(
+    focused: Res<Focused>,
+    controls: Res<Controls>,
+    wheel: Res<bevy::input::mouse::AccumulatedMouseScroll>,
+    mut list: Query<(&ComputedNode, &GlobalTransform, &bevy::ui::RelativeCursorPosition, &mut ScrollPosition, &Children), With<ArmoryList>>,
+    buttons: Query<(&ui::Clickable, &ComputedNode, &GlobalTransform)>,
+) {
+    let Ok((area, transform, cursor, mut offset, children)) = list.single_mut() else { return };
+    let max_scroll = ((area.content_size().y - area.size().y) * area.inverse_scale_factor).max(0.0);
+    let mut y = offset.offset_y;
+    if wheel.delta.y != 0.0 && cursor.mouse_over() {
+        y -= wheel.delta.y * if wheel.unit == bevy::input::mouse::MouseScrollUnit::Line { 44.0 } else { 1.0 };
+    } else if focused.is_changed() && (controls.gamepad || controls.ui.up || controls.ui.down)
+        && let Some(action) = &focused.0
+        && let Some((_, item, at)) = children.iter().filter_map(|id| buttons.get(id).ok()).find(|(button, ..)| button.act == *action)
+    {
+        let delta = at.translation().y - transform.translation().y;
+        let limit = ((area.size().y - item.size().y) * 0.5).max(0.0);
+        y += (delta - delta.clamp(-limit, limit)) * area.inverse_scale_factor;
+    }
+    let y = y.clamp(0.0, max_scroll);
+    if y != offset.offset_y {
+        offset.offset_y = y;
+    }
+}
+
 /// Every frame: put whatever is under the cursor on the stage and in the card.
 #[allow(clippy::too_many_arguments)]
 fn preview(
     screen: Res<Screen>,
     focused: Res<Focused>,
     class: Res<Class>,
-    content: Res<Content>,
+    (content, catalog): (Res<Content>, Res<ArmoryCatalog>),
     (state, rules): (Res<MatchState>, Res<Rules>),
     players: Query<&Player, With<LocalPlayer>>,
     mut stage: ResMut<Stage>,
     mut fills: Query<(&ArmoryFill, &mut Node), Without<ArmoryDelta>>,
     mut deltas: Query<(&ArmoryDelta, &mut Node, &mut BackgroundColor), Without<ArmoryFill>>,
-    mut blurb: Query<&mut Text, (With<ArmoryBlurb>, Without<ArmoryTitle>)>,
-    mut title: Query<&mut Text, (With<ArmoryTitle>, Without<ArmoryBlurb>)>,
+    mut stats: Query<&mut Node, (With<ArmoryStats>, Without<ArmoryDelta>, Without<ArmoryFill>)>,
+    (mut blurb, mut title, mut values): (
+        Query<&mut Text, (With<ArmoryBlurb>, Without<ArmoryTitle>)>,
+        Query<&mut Text, (With<ArmoryTitle>, Without<ArmoryBlurb>)>,
+        Query<(&ArmoryStatValue, &mut Text), (Without<ArmoryTitle>, Without<ArmoryBlurb>)>,
+    ),
 ) {
     if *screen != Screen::Loadout {
         return;
     }
+    let content = catalog.content(&content);
     let team = players.single().map_or(0, |p| p.team);
-    let edit = editable(&state, rules.ranked);
+    let edit = editable(&state, state.selected_rules(&rules).ranked);
     let page = if edit { class.page } else { Page::Classes };
     let operator = |index: usize| {
         let c = class.slots[index];
@@ -828,6 +890,13 @@ fn preview(
 
     // The class pages: the operator holding the class's primary, and the class in words.
     let class_view = page == Page::Classes || (page == Page::Class && !matches!(focused.0, Some(Act::ArmoryTab(0 | 1))));
+    if let Ok(mut stats) = stats.single_mut() {
+        let visible = !class_view && (page == Page::Class || class.tab <= 1);
+        let display = if visible { Display::Flex } else { Display::None };
+        if stats.display != display {
+            stats.display = display;
+        }
+    }
     if class_view {
         let index = match (&focused.0, page) {
             (Some(Act::ClassPick(i)), Page::Classes) => *i as usize,
@@ -843,25 +912,22 @@ fn preview(
             (Some(Act::ArmoryTab(t)), Page::Class) if *t >= 2 => {
                 let text = match t {
                     2 => content.perks.get(c.perk as usize).map_or(String::new(), |p| p.blurb.to_string()),
-                    3 => content.gear.get(c.gear as usize).map_or(String::new(), |g| g.blurb.to_string()),
-                    5 => oz_sim::player::vision::BLURBS.get(c.vision as usize).copied().unwrap_or("").to_string(),
+                    3 => content.gear.get(c.gear as usize).map_or(String::new(), |g| format!("{}\n{}", g.blurb, gear_effect(g))),
                     _ => c.streaks.iter().filter_map(|id| oz_sim::killstreak::def(*id)).map(|d| format!("{:>2} KILLS  {}", d.kills, d.name)).collect::<Vec<_>>().join("\n"),
                 };
                 (format!("{}: {}", TABS[*t as usize], slot_value(&content, &c, *t)), format!("{text}\n{}", load_line(&content, &c)))
             }
             _ => {
-                let mut lines: Vec<String> = (0..6u8).map(|t| format!("{:<10} {}", TABS[t as usize], slot_value(&content, &c, t))).collect();
+                let mut lines: Vec<String> = (0..TABS.len() as u8).map(|t| format!("{:<10} {}", TABS[t as usize], slot_value(&content, &c, t))).collect();
+                if let Some(perk) = content.perks.get(c.perk as usize) {
+                    lines.push(format!("\n{}", perk.blurb));
+                }
                 lines.push(load_line(&content, &c));
                 (format!("{}  {}", index + 1, CLASS_NAMES[index]), lines.join("\n"))
             }
         };
         set_text(&mut title, head);
         set_text(&mut blurb, body);
-        if page == Page::Class {
-            // Bars for the primary while a non-gun slot is focused.
-            let (weapon, parts) = class.weapon(0);
-            show_bars(&content, weapon, parts, weapon, parts, &mut fills, &mut deltas);
-        }
         return;
     }
 
@@ -871,17 +937,23 @@ fn preview(
         if *stage != wanted {
             *stage = wanted;
         }
-        let (head, body) = match (&focused.0, class.tab) {
-            (Some(Act::ArmoryItem(i)), 3) => content.gear.get(*i as usize).map_or((String::new(), String::new()), |g| {
+        let selected = tab_focus(&class);
+        let item = focused.0.as_ref().filter(|action| matches!(action, Act::ArmoryItem(_))).unwrap_or(&selected);
+        let (head, body) = match (item, class.tab) {
+            (Act::ArmoryItem(i), 3) => content.gear.get(*i as usize).map_or((String::new(), String::new()), |g| {
                 let with = Loadout { gear: *i, ..class.slots[class.active] };
-                (format!("{}  x{}   {:.1} KG", g.name, g.count, g.weight * g.count as f32), format!("{}\n{}", g.blurb, load_line(&content, &with)))
+                (format!("{}  x{}", g.name, g.count), format!("{}\n{}\n{:.1} KG OF GEAR  |  {}", g.blurb, gear_effect(g), g.weight * g.count as f32, load_line(&content, &with)))
             }),
-            (Some(Act::ArmoryItem(i)), 2) => content.perks.get(*i as usize).map_or((String::new(), String::new()), |p| {
+            (Act::ArmoryItem(i), 2) => content.perks.get(*i as usize).map_or((String::new(), String::new()), |p| {
                 let with = Loadout { perk: *i, ..class.slots[class.active] };
                 (p.name.to_string(), format!("{}\n{}", p.blurb, load_line(&content, &with)))
             }),
-            (Some(Act::ArmoryItem(i)), 5) => oz_sim::player::vision::NAMES.get(*i as usize).map_or((String::new(), String::new()), |n| (n.to_string(), oz_sim::player::vision::BLURBS[*i as usize].to_string())),
-            (Some(Act::ArmoryItem(i)), _) => oz_sim::killstreak::def(*i).map_or((String::new(), String::new()), |d| (format!("{}  -  {} KILLS", d.name, d.kills), d.blurb.to_string())),
+            (Act::ArmoryItem(i), _) => oz_sim::killstreak::def(*i).map_or((String::new(), String::new()), |d| {
+                let equipped = &class.slots[class.active].streaks;
+                let use_status = if equipped.contains(i) { "EQUIPPED" } else { "AVAILABLE" };
+                let count = equipped.iter().filter(|id| **id != 0).count();
+                (d.name.to_string(), format!("{} KILLS  |  {use_status}  |  {count}/3 REWARDS\n{}", d.kills, d.blurb))
+            }),
             _ => (String::new(), String::new()),
         };
         set_text(&mut title, head);
@@ -930,8 +1002,7 @@ fn preview(
         return;
     };
     let stats = resolve(def, &WeaponState { equipped: parts, ..default() }, &content.attachments);
-    let damage = if stats.pellets > 1 { format!("{:.0}x{}", stats.damage, stats.pellets) } else { format!("{:.0}", stats.damage) };
-    set_text(&mut title, format!("{}      DMG {damage}   {:.0} RPM   MAG {}   {:.1} KG", def.name, 60.0 / stats.interval.max(0.01), stats.mag, stats.weight));
+    set_text(&mut title, def.name.to_string());
     // The class as it would be with this gun in the slot: what it weighs and how fast it moves.
     let mut with = class.slots[class.active];
     let mut both = with.parts.unwrap_or_default();
@@ -943,7 +1014,23 @@ fn preview(
         both[1] = parts;
     }
     with.parts = Some(both);
-    set_text(&mut blurb, format!("{description}\nCLASS {}", load_line(&content, &with)));
+    set_text(&mut blurb, format!("{description}\n\nRELOAD {:.2} S\nCLASS {}", stats.reload, load_line(&content, &with)));
+    let bar_values = crate::gunsmith::bars(&stats);
+    for (value, mut text) in &mut values {
+        let label = match value.0 {
+            0 if stats.pellets > 1 => format!("{:.0} x {}", stats.damage, stats.pellets),
+            0 => format!("{:.0}", stats.damage),
+            1 => format!("{:.0} M", stats.range),
+            2 | 3 => format!("{:.0}%", bar_values[value.0] * 100.0),
+            4 => format!("{:.0}%", stats.handling * 100.0),
+            5 => format!("{:.0} RPM", 60.0 / stats.interval.max(0.01)),
+            6 => format!("{:.1} KG", stats.weight),
+            _ => stats.mag.to_string(),
+        };
+        if text.0 != label {
+            text.0 = label;
+        }
+    }
     show_bars(&content, current, current_parts, weapon, parts, &mut fills, &mut deltas);
 }
 
@@ -983,8 +1070,9 @@ mod tests {
 
     #[test]
     fn classes_round_trip_through_text() {
-        let loadout = Loadout { primary: 3, secondary: 0, perk: 4, gear: 2, parts: Some([[1, 0, 2, 0, 1, 0, 3], [0; SLOT_COUNT]]), streaks: [1, 3, 5], vision: 2 };
+        let loadout = Loadout { primary: 3, secondary: 0, perk: 4, gear: 2, parts: Some([[1, 0, 2, 0, 1, 0, 3], [0; SLOT_COUNT]]), streaks: [1, 3, 5] };
         assert_eq!(decode(&encode(&loadout)), Some(loadout));
+        assert_eq!(decode(&format!("{};2", encode(&loadout))), Some(loadout));
         assert_eq!(decode("garbage"), None);
     }
 }

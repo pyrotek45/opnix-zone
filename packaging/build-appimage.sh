@@ -31,10 +31,10 @@ for game in "${GAMES[@]}"; do
   if command -v cargo-zigbuild >/dev/null; then
     # Only the sonames of ALSA / udev / wayland are linked; the player's own copies load at run time.
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,--allow-shlib-undefined" \
-      cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31 -p "$game" --bins
+      cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu.2.31 -p "$game" --bins
     bin=target/x86_64-unknown-linux-gnu/release
   else
-    cargo build --release -p "$game" --bins
+    cargo build --locked --release -p "$game" --bins
     bin=target/release
   fi
   dir="target/appimage/$name.AppDir"
@@ -57,7 +57,15 @@ DESKTOP
   cat > "$dir/AppRun" <<APPRUN
 #!/bin/sh
 here="\$(dirname "\$(readlink -f "\$0")")"
-if [ "\$1" = "server" ]; then shift; exec "\$here/usr/bin/$server" "\$@"; fi
+if [ "\$1" = "server" ]; then
+  shift
+  if [ "$game" = "iron_town" ]; then
+    for flag in "\$@"; do
+      if [ "\$flag" = "--capture" ]; then exec "\$here/usr/bin/$game" --server-capture "\$@"; fi
+    done
+  fi
+  exec "\$here/usr/bin/$server" "\$@"
+fi
 exec "\$here/usr/bin/$game" "\$@"
 APPRUN
   chmod +x "$dir/AppRun"

@@ -379,22 +379,10 @@ fn markers(
     let (Ok((camera, view)), Ok((me, transform))) = (camera.single(), local.single()) else { return };
     let showing = matches!(*screen, Screen::None | Screen::Chat) && matches!(state.phase, Phase::Live | Phase::Lobby);
     let list = if showing { marks(&state, me, transform.translation, time.elapsed_secs()) } else { Vec::new() };
-    let forward = view.forward().as_vec3();
-    let place = |at: Vec3| -> Option<Vec2> {
-        let ndc = camera.world_to_ndc(view, at)?;
-        let ahead = (at - view.translation()).dot(forward) > 0.0;
-        let mut p = Vec2::new(ndc.x, ndc.y);
-        if !ahead {
-            // Behind you: push it to the edge on the side it is on.
-            p = -p;
-            p /= p.abs().max_element().max(1e-3);
-        }
-        Some(p.clamp(Vec2::splat(-0.93), Vec2::new(0.93, 0.86)))
-    };
     for (part, mut node, border, visibility) in &mut nodes {
         match *part {
             Part::Marker(i) => {
-                let spot = list.get(i as usize).and_then(|m| place(m.at));
+                let spot = list.get(i as usize).and_then(|m| marker_position(camera, view, m.at));
                 if let Some(mut visibility) = visibility {
                     set(&mut *visibility, if spot.is_some() { Visibility::Inherited } else { Visibility::Hidden });
                 }
@@ -422,6 +410,18 @@ fn markers(
     }
 }
 
+pub(crate) fn marker_position(camera: &Camera, view: &GlobalTransform, at: Vec3) -> Option<Vec2> {
+    let ndc = camera.world_to_ndc(view, at)?;
+    let ahead = (at - view.translation()).dot(view.forward().as_vec3()) > 0.0;
+    let mut position = ndc.truncate();
+    if !ahead {
+        // Behind you: push it to the edge on the side it is on.
+        position = -position;
+        position /= position.abs().max_element().max(1e-3);
+    }
+    Some(position.clamp(Vec2::splat(-0.93), Vec2::new(0.93, 0.86)))
+}
+
 /// The points (and the bomb) on the radar, pinned to its rim when out of range.
 #[allow(clippy::too_many_arguments)]
 fn minimap_icons(
@@ -429,12 +429,15 @@ fn minimap_icons(
     time: Res<Time>,
     state: Res<MatchState>,
     pivots: Query<(Entity, Option<&Children>), With<crate::tactical::MinimapPivot>>,
-    local: Query<(&Player, &Transform), With<LocalPlayer>>,
-    mut icons: Query<(&Part, &mut Node, &mut BorderColor, &mut Visibility), Without<Text>>,
+    players: Query<(&Player, &Transform, &PlayerInput, Has<LocalPlayer>), Without<Part>>,
+    mut icons: Query<(&Part, &mut Node, &mut BorderColor, &mut Visibility, &mut Transform), Without<Text>>,
     mut letters: Query<(&Part, &mut Text, &mut TextColor)>,
+    (settings, spectate, subject): (Res<crate::settings::Settings>, Res<crate::spectate::Spectate>, Res<crate::view::ViewSubject>),
 ) {
     let Ok((pivot, children)) = pivots.single() else { return };
-    let Ok((me, transform)) = local.single() else { return };
+    let target = subject.0.or_else(|| spectate.enabled.then_some(spectate.target).flatten());
+    let pick = target.and_then(|entity| players.get(entity).ok()).or_else(|| players.iter().find(|(.., local)| *local));
+    let Some((me, transform, input, _)) = pick else { return };
     // The baked map image goes in first (see `tactical::minimap`); icons ride on top of it.
     if children.is_none_or(|c| c.is_empty()) {
         return;
@@ -457,19 +460,21 @@ fn minimap_icons(
         return;
     }
     let list = if state.obj.kind != kind::NONE { marks(&state, me, transform.translation, time.elapsed_secs()) } else { Vec::new() };
-    let scale = (crate::hud::RADAR / 2.0 - 4.0) / crate::hud::RADAR_RANGE;
-    for (part, mut node, mut border, mut visibility) in &mut icons {
+    let radar = crate::tactical::RadarLayout::new(&settings, input.yaw);
+    let upright = Quat::from_rotation_z(-radar.rotation);
+    for (part, mut node, mut border, mut visibility, mut pose) in &mut icons {
         let Part::Mini(i) = *part else { continue };
         let Some(mark) = list.get(i as usize) else {
             set(&mut *visibility, Visibility::Hidden);
             continue;
         };
         set(&mut *visibility, Visibility::Inherited);
-        let offset = (mark.at.xz() - transform.translation.xz()).clamp_length_max(crate::hud::RADAR_RANGE * 0.9) * scale;
+        let offset = (mark.at.xz() - transform.translation.xz()).clamp_length_max(radar.range * 0.9) * radar.pixels_per_meter();
         let half = 7.0;
         set(&mut node.left, Val::Px((offset.x - half).round()));
         set(&mut node.top, Val::Px((offset.y - 7.0).round()));
         set(&mut border.0, mark.color);
+        set(&mut pose.rotation, upright);
     }
     for (part, mut text, mut color) in &mut letters {
         let Part::MiniLetter(i) = *part else { continue };

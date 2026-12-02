@@ -6,11 +6,13 @@
 //! same code as humans. They travel with the [`Nav`] pathfinder and fight
 //! with ranges that suit the weapon in their hands.
 
+pub(crate) mod hazards;
+
 use crate::{
     combat::Solid,
     nav::{Nav, NavBudget, NavScratch},
     net::NetIds,
-    player::{Arsenal, Health, Loadout, Player, PlayerInput, apply_loadout, buttons, stance},
+    player::{Arsenal, Health, Loadout, Player, PlayerInput, ReloadMode, apply_loadout, buttons, stance},
     session::{Content, Map, Statics, player_bundle},
     sim_dt,
     objective::Objective,
@@ -23,7 +25,7 @@ use oz_core::{
     arsenal::{GunClass, SLOT_COUNT, options, slot},
     collide::StaticWorld,
 };
-use std::f32::consts::{PI, TAU};
+use std::{collections::VecDeque, f32::consts::{PI, TAU}};
 
 /// What a versus bot is up to when it has no one in its sights.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -67,7 +69,8 @@ pub struct Bot {
     target: Option<Entity>,
     /// Where the bot wants to go, and the path it is following there.
     goal: Vec3,
-    path: Vec<Vec3>,
+    path: VecDeque<Vec3>,
+    routed_goal: Option<Vec3>,
     repath: f32,
     stuck: f32,
     last: Vec3,
@@ -78,11 +81,11 @@ pub struct Bot {
     strafe: f32,
     strafe_time: f32,
     aim_error: Vec2,
+    look: BotLook,
+    recoil: crate::player::AimRecoil,
     /// Seconds the current target has been in sight (reaction time).
     seen: f32,
     crouch_at_range: bool,
-    /// Which way to lean to see the current target around cover.
-    lean: i8,
     /// Terrorist hunt: a sentry holds a post, sees only what is in front of it, and
     /// reacts to what it hears instead of always knowing where everyone is.
     pub sentry: bool,
@@ -107,11 +110,17 @@ pub struct Bot {
     /// Peek cycle at cover: out shooting, or tucked in, for `peek` more seconds.
     exposed: bool,
     peek: f32,
+    /// A position that took damage on repeated peeks.
+    failed_peeks: u8,
+    abandon_cover: Option<(Vec3, f32)>,
     /// Where the target last stood (and how), and until when to keep fighting from cover
     /// after it ducks out of sight.
     foe: Vec3,
     foe_stance: u8,
     engaged_until: f32,
+    /// A short look toward a local sound while moving or guarding.
+    sound_check: Option<(Vec3, f32)>,
+    next_sound_check: f32,
     /// A camp spot moved into cover: (spot the plan asked for, spot taken, crouch there).
     camp_spot: Option<(Vec3, Vec3, bool)>,
     /// In a narrow passage (doorway, alley, gap); `glance` sweeps the view across its corners.
@@ -153,6 +162,10 @@ pub struct Bot {
 /// What the bot fears from a spot it has died to more than once: (where the killers
 /// stood, how many deaths).
 impl Bot {
+    pub fn focus_target(&self) -> Option<Entity> {
+        self.target
+    }
+
     pub fn danger(&self, now: f32) -> Option<(Vec3, usize)> {
         let recent: Vec<Vec3> = self.deaths.iter().filter(|(.., t)| now - t < 150.0).map(|(_, killer, _)| *killer).collect();
         recent
@@ -193,6 +206,32 @@ impl Bot {
     /// The spot it believes it was last shot from, if recent.
     pub fn threat_at(&self, now: f32, seconds: f32) -> Option<Vec3> {
         self.threat.filter(|_| self.under_fire(now, seconds)).map(|(p, _)| p)
+    }
+
+    fn take_cover(&mut self, cover: Option<Cover>) {
+        if let Some(next) = cover
+            && self.cover.is_none_or(|current| current.spot.distance_squared(next.spot) > 1.0)
+        {
+            self.exposed = false;
+            self.peek = 0.2;
+            self.failed_peeks = 0;
+        }
+        self.cover = cover;
+    }
+
+    fn cover_hit(&mut self, feet: Vec3, now: f32, health: f32) {
+        let Some(cover) = self.cover else { return };
+        if !self.exposed && !cover.shelters(feet) {
+            return;
+        }
+        self.failed_peeks += if self.exposed { 1 } else { 2 };
+        self.exposed = false;
+        self.peek = 0.55 + (1.0 - health) * 0.65;
+        if self.failed_peeks >= 2 {
+            self.abandon_cover = Some((cover.spot, now + 6.0));
+            self.cover_time = 0.0;
+            self.failed_peeks = 0;
+        }
     }
 }
 
@@ -331,6 +370,12 @@ struct Cover {
     shot: bool,
 }
 
+impl Cover {
+    fn shelters(self, feet: Vec3) -> bool {
+        self.spot.xz().distance_squared(feet.xz()) < 0.6 * 0.6 && (self.spot.y - feet.y).abs() < 0.8
+    }
+}
+
 /// What a cover search is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Seek {
@@ -348,6 +393,60 @@ struct Contact {
     feet: Vec3,
     eye: Vec3,
     chest: Vec3,
+}
+
+#[derive(Clone, Copy)]
+struct AimLane {
+    team: u8,
+    owner: u8,
+    eye: Vec3,
+    forward: Vec2,
+    slope: f32,
+}
+
+impl AimLane {
+    fn new(team: u8, owner: u8, eye: Vec3, direction: Vec3) -> Option<Self> {
+        let length = direction.xz().length();
+        (length > 0.01).then(|| Self { team, owner, eye, forward: direction.xz() / length, slope: direction.y / length })
+    }
+
+    /// If this step occupies a teammate's line, take a short step to its edge.
+    fn sidestep(self, player: u8, feet: Vec3, movement: Vec2, stance: u8) -> Option<Vec2> {
+        if player == self.owner {
+            return None;
+        }
+        let delta = feet.xz() - self.eye.xz();
+        let depth = delta.dot(self.forward);
+        if !(0.6..=10.0).contains(&depth) {
+            return None;
+        }
+        let height = self.eye.y + self.slope * depth;
+        if !(feet.y - 0.15..=feet.y + stance::height(stance) + 0.15).contains(&height) {
+            return None;
+        }
+        let side = self.forward.perp();
+        let offset = delta.dot(side);
+        let next = offset + movement.dot(side) * 0.8;
+        if offset.abs() > 0.6 && offset * next > 0.0 && next.abs() > 0.6 {
+            return None;
+        }
+        let sign = if offset.abs() > 0.08 { offset.signum() } else { 1.0 };
+        Some(side * sign)
+    }
+}
+
+/// Storage reused by the squad's decisions each tick.
+#[derive(Default)]
+pub(crate) struct BotContacts {
+    fighters: Vec<(Entity, u8, Vec3, u8)>,
+    bodies: Vec<Body>,
+    humans: Vec<(u8, Vec3)>,
+    lit: Vec<Entity>,
+    aim_lanes: Vec<AimLane>,
+    rescuers: Vec<(u8, Vec3)>,
+    fired: Vec<(u8, u8, Vec3, Vec3)>,
+    killed: Vec<(u8, u8)>,
+    shouts: Vec<Noise>,
 }
 
 impl Contact {
@@ -380,7 +479,8 @@ fn narrow(statics: &StaticWorld, feet: Vec3) -> bool {
 /// straight to a spot. Near spots, real cover, keeping out of sight of `others` and the
 /// weapon's `range` score higher; spots inside a narrow passage score lower; holding,
 /// spots whose view crosses a choke point or a ladder score higher. `current` keeps the
-/// choice steady from one search to the next.
+/// choice steady from one search to the next. `avoid` is a position from which
+/// the bot has recently been driven out.
 #[allow(clippy::too_many_arguments)]
 fn find_cover(
     feet: Vec3,
@@ -389,6 +489,7 @@ fn find_cover(
     seek: Seek,
     range: (f32, f32),
     current: Option<Vec3>,
+    avoid: Option<Vec3>,
     ladders: &[Vec3],
     statics: &StaticWorld,
     clear: &mut impl FnMut(Vec3, Vec3) -> bool,
@@ -415,6 +516,9 @@ fn find_cover(
                 continue;
             }
             let Some(spot) = stand(xz, feet.y) else { continue };
+            if avoid.is_some_and(|at| spot.distance_squared(at) < 2.25) {
+                continue;
+            }
             let mut score = -radius * if seek == Seek::Hold { 0.6 } else { 0.8 };
             if current.is_some_and(|c| c.distance(spot) < 1.2) {
                 score += 1.5;
@@ -454,9 +558,14 @@ fn find_cover(
     }
     finalists.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut best: Option<(f32, Cover)> = None;
-    for (mut score, cover) in finalists.into_iter().take(4) {
+    for (mut score, mut cover) in finalists.into_iter().take(4) {
         if cover.spot.xz().distance(feet.xz()) > 0.5 && !reach(feet, cover.spot) {
             continue;
+        }
+        if cover.shot && cover.peek != cover.spot && !reach(cover.spot, cover.peek) {
+            cover.shot = false;
+            cover.peek = cover.spot;
+            score -= 4.0;
         }
         if narrow(statics, cover.spot) {
             score -= 2.5;
@@ -492,6 +601,10 @@ fn approach(feet: Vec3, point: Vec3, across: Vec2) -> Vec2 {
 }
 
 impl Bot {
+    pub(crate) fn has_target(&self) -> bool {
+        self.target.is_some()
+    }
+
     /// A terrorist-hunt hostile holding `post`.
     pub fn sentry(post: Vec3) -> Self {
         Self { strafe: 1.0, sentry: true, post, crouch_at_range: true, ..default() }
@@ -579,7 +692,7 @@ pub fn spawn_bot(commands: &mut Commands, ids: &mut NetIds, content: &Content, r
         return entity;
     }
     let primary = guns[1 + rng.0.below(guns.len() - 1)];
-    let loadout = Loadout { primary, secondary: guns[0], perk: rng.0.below(content.perks.len().max(1)) as u8, gear: rng.0.below(content.gear.len().max(1)) as u8, parts: None, streaks: crate::killstreak::bot_streaks(&mut rng.0), vision: 0 };
+    let loadout = Loadout { primary, secondary: guns[0], perk: rng.0.below(content.perks.len().max(1)) as u8, gear: rng.0.below(content.gear.len().max(1)) as u8, parts: None, streaks: crate::killstreak::bot_streaks(&mut rng.0) };
     // Kit the primary out: each slot has an even chance of a random part that fits.
     let mut parts = content.weapons[primary as usize].defaults;
     for (slot_index, part) in parts.iter_mut().enumerate().take(SLOT_COUNT) {
@@ -628,6 +741,51 @@ fn turn(current: f32, wanted: f32, max_step: f32) -> f32 {
     current + diff.clamp(-max_step, max_step)
 }
 
+/// Incremental look input shared by versus and Horde bots.
+#[derive(Default)]
+pub(crate) struct BotLook {
+    velocity: Vec2,
+}
+
+impl BotLook {
+    pub(crate) fn steer(&mut self, input: &mut PlayerInput, yaw: f32, pitch: f32, yaw_speed: f32, dt: f32) -> Vec2 {
+        let wrap = |angle: f32| (angle + PI).rem_euclid(TAU) - PI;
+        let wanted_pitch = pitch.clamp(-1.5, 1.5);
+        let error = Vec2::new(wrap(yaw - input.yaw), wanted_pitch - input.pitch);
+        let cap = Vec2::new(yaw_speed, 5.0);
+        let wanted_velocity = (error * 16.0).clamp(-cap, cap);
+        let acceleration = Vec2::new(52.0, 42.0) * dt;
+        self.velocity += (wanted_velocity - self.velocity).clamp(-acceleration, acceleration);
+        let step = self.velocity * dt;
+        input.yaw = wrap(input.yaw + step.x);
+        input.pitch = (input.pitch + step.y).clamp(-1.5, 1.5);
+        Vec2::new(wrap(yaw - input.yaw), wanted_pitch - input.pitch)
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    #[test]
+    fn bot_aim_accelerates_and_uses_the_short_yaw_path() {
+        let mut look = BotLook::default();
+        let mut input = PlayerInput { yaw: PI - 0.2, ..default() };
+        let dt = 1.0 / 60.0;
+        let target_yaw = -PI + 0.2;
+        let first = look.steer(&mut input, target_yaw, 0.3, 6.5, dt);
+        let second = look.steer(&mut input, target_yaw, 0.3, 6.5, dt);
+        assert!(first.x > 0.0 && first.x < 0.4);
+        assert!(first.x - second.x > 0.4 - first.x);
+        assert!(second.y < first.y);
+        for _ in 0..60 {
+            look.steer(&mut input, target_yaw, 0.3, 6.5, dt);
+        }
+        assert!((input.yaw - target_yaw).abs() < 0.01);
+        assert!((input.pitch - 0.3).abs() < 0.01);
+    }
+}
+
 /// Preferred fighting distance (min, max) for the weapon class.
 fn engagement(class: GunClass) -> (f32, f32) {
     match class {
@@ -639,9 +797,90 @@ fn engagement(class: GunClass) -> (f32, f32) {
     }
 }
 
+fn catches_eye(facing: Vec2, to: Vec2, tracking: bool) -> bool {
+    let distance = to.length();
+    if distance < 3.0 {
+        return true;
+    }
+    let edge = if tracking { -0.45 } else if distance < 18.0 { -0.12 } else { 0.06 };
+    facing.dot(to) > distance * edge
+}
+
+/// Pick a nearby, defensible lookout, using ladder routes the pathfinder can follow.
+fn rifle_perch(
+    feet: Vec3, threat: Vec3,
+    roofs: impl Iterator<Item = (Vec3, Vec3)>,
+    occupied: impl Fn(Vec3) -> bool,
+    reaches: impl Fn(Vec3, Vec3) -> bool,
+    clear: &mut impl FnMut(Vec3, Vec3) -> bool,
+) -> Option<(Vec3, bool)> {
+    let threat = Contact::at(threat, stance::STAND);
+    roofs.filter_map(|(foot, roof)| {
+        let approach = feet.distance_squared(foot);
+        let range = roof.distance_squared(threat.feet);
+        (approach <= 22.0 * 22.0 && roof.y >= feet.y + 1.8 && (20.0 * 20.0..=75.0 * 75.0).contains(&range)
+            && !occupied(roof) && reaches(feet, foot)).then_some((approach, roof))
+    }).filter_map(|(approach, roof)| {
+        let low = clear(roof + Vec3::Y * stance::eye(stance::CROUCH), threat.chest);
+        if !low && !clear(roof + Vec3::Y * stance::eye(stance::STAND), threat.chest) {
+            return None;
+        }
+        let sheltered = !clear(threat.eye, roof + Vec3::Y * 0.6);
+        let score = (roof.y - feet.y).min(8.0) * 0.4 - approach.sqrt() * 0.18 + f32::from(sheltered as u8) * 3.0;
+        (sheltered || approach < 100.0).then_some((score, roof, low))
+    }).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, roof, low)| (roof, low))
+}
+
 /// The last place each team saw (or heard) an enemy, and when.
 #[derive(Default)]
 pub struct TeamIntel([Option<(Vec3, f32)>; 2]);
+
+#[derive(Default)]
+pub(crate) struct BombAttack {
+    round: u8,
+    site: u8,
+    closest: f32,
+    last_progress: f32,
+    rotated: bool,
+}
+
+impl BombAttack {
+    fn update(&mut self, obj: &Objective, bodies: &[Body], known: Option<(Vec3, f32)>, now: f32) {
+        use crate::objective::{bomb, kind};
+        if obj.kind != kind::BOMB || obj.points.len() < 2 || obj.round == 0 {
+            *self = Self::default();
+            return;
+        }
+        if self.round != obj.round {
+            *self = Self { round: obj.round, site: obj.site, closest: f32::INFINITY, last_progress: now, rotated: false };
+        }
+        let Some(carrier) = bodies.iter().find(|body| body.id == obj.carrier && body.bot) else { return };
+        if obj.bomb != bomb::CARRIED || self.rotated {
+            return;
+        }
+        let site = obj.points[self.site as usize].at;
+        let distance = carrier.at.distance(site);
+        if distance + 2.0 < self.closest {
+            self.closest = distance;
+            self.last_progress = now;
+        }
+        let helpers = bodies.iter().filter(|body| body.team == obj.attackers).count();
+        if helpers < 2 || distance < 7.0 || now - self.last_progress < 5.0 {
+            return;
+        }
+        let Some((contact, heard)) = known else { return };
+        if now - heard > 3.0 || contact.distance(site) > 35.0 {
+            return;
+        }
+        if let Some((index, _)) = obj.points.iter().enumerate()
+            .filter(|(index, point)| *index != self.site as usize && point.at.distance(contact) > contact.distance(site) + 10.0)
+            .min_by(|(_, a), (_, b)| a.at.distance_squared(carrier.at).total_cmp(&b.at.distance_squared(carrier.at)))
+        {
+            self.site = index as u8;
+            self.rotated = true;
+        }
+    }
+}
 
 /// Someone on the field, for planning.
 #[derive(Clone, Copy)]
@@ -650,6 +889,13 @@ struct Body {
     id: u8,
     at: Vec3,
     bot: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct BotMapSenses {
+    foliage: Vec<(Vec3, f32)>,
+    bushes: Vec<(Vec3, f32)>,
+    ladders: Vec<Vec3>,
 }
 
 /// Chooses (or keeps) a versus bot's plan while it has no target, and sets its goal.
@@ -827,10 +1073,13 @@ fn plan_versus(bot: &mut Bot, me: &Player, feet: Vec3, hurt: bool, long: bool, m
             go(bot, p);
         }
         (Role::Flanker, Some(p)) if bot.plan != Plan::Flank => flank(bot, p),
-        (Role::Anchor, Some(p)) => {
-            // Hold the angle the trouble will come from, a little back from the leader.
+        (Role::Anchor, Some(p)) if fresh.is_some() && p.distance(feet) < if long { 55.0 } else { 30.0 }
+            && !matches!(bot.plan, Plan::Camp { .. }) =>
+        {
+            // Hold a useful angle briefly, then reposition if the lane stays quiet.
             camp(bot, feet, watch(feet, p), rng.0.range(3.0, 6.0));
         }
+        (Role::Anchor, Some(p)) => flank(bot, p),
         _ => {
             // Stay with the leader, spread out a little to one side and behind.
             let lead = leader.map_or(feet, |l| l.at);
@@ -845,11 +1094,20 @@ fn plan_versus(bot: &mut Bot, me: &Player, feet: Vec3, hurt: bool, long: bool, m
     }
 }
 
+fn closing_on_capture(bot: &Bot, team: u8, feet: Vec3, objective: &Objective) -> bool {
+    objective.kind == crate::objective::kind::DOMINATION
+        && bot.objective.is_some_and(|(index, guard)| {
+            !guard && objective.points.get(index as usize).is_some_and(|point| {
+                point.owner != team && point.at.distance_squared(feet) < 28.0 * 28.0
+            })
+        })
+}
+
 /// Objective modes: plays the points or the bomb instead of hunting for kills (fights
 /// still come first: this only runs with no one in sight). Returns false when there is
 /// no objective, and the usual plans take over.
 #[allow(clippy::too_many_arguments)]
-fn plan_objective(bot: &mut Bot, me: &Player, feet: Vec3, obj: &Objective, map: &Map, rng: &mut SimRng, bodies: &[Body], claims: &[u8], intel: Option<(Vec3, f32)>, now: f32) -> bool {
+fn plan_objective(bot: &mut Bot, me: &Player, feet: Vec3, obj: &Objective, map: &Map, rng: &mut SimRng, bodies: &[Body], claims: &[u8], intel: Option<(Vec3, f32)>, attack_site: u8, now: f32) -> bool {
     use crate::objective::{DEFUSE_REACH, NEUTRAL, POINT_RADIUS, bomb, kind};
     bot.hold_use = false;
     if obj.kind == kind::NONE || obj.points.is_empty() || bot.sentry {
@@ -919,7 +1177,8 @@ fn plan_objective(bot: &mut Bot, me: &Player, feet: Vec3, obj: &Objective, map: 
         if points[index].holds(feet) && distance(point) < POINT_RADIUS * 0.8 {
             let face = if threat.xz().distance(feet.xz()) > 1.0 { watch(feet, threat) } else { watch(point, feet) };
             bot.plan = Plan::Camp { face };
-            go(bot, feet, 1.5);
+            let position = bot.camp_spot.map(|(_, cover, _)| cover).filter(|cover| points[index].holds(*cover)).unwrap_or(feet);
+            go(bot, position, 1.5);
         } else {
             bot.plan = Plan::Hunt;
             go(bot, around(point, if defend { POINT_RADIUS * 0.45 } else { 1.5 }), 2.0);
@@ -934,7 +1193,7 @@ fn plan_objective(bot: &mut Bot, me: &Player, feet: Vec3, obj: &Objective, map: 
     let nearest_mate_to = |at: Vec3| mates.iter().min_by(|a, b| a.at.distance(at).total_cmp(&b.at.distance(at))).map(|b| b.id);
     match (attacking, obj.bomb) {
         (true, bomb::CARRIED) if obj.carrier == me.id => {
-            let site = site_at(obj.site);
+            let site = site_at(attack_site);
             if crate::objective::in_site(site, feet) {
                 bot.plan = Plan::Camp { face: watch(site, middle) };
                 bot.hold_use = true;
@@ -956,12 +1215,13 @@ fn plan_objective(bot: &mut Bot, me: &Player, feet: Vec3, obj: &Objective, map: 
         (true, bomb::CARRIED) if bot.role == Role::Flanker => {
             // Not everyone in one bunch: the flanker goes on ahead to clear the site.
             bot.plan = Plan::Hunt;
-            go(bot, around(site_at(obj.site), 7.0), 3.0);
+            go(bot, around(site_at(attack_site), 7.0), 3.0);
         }
         (true, bomb::CARRIED) => {
             // Escort: a few steps ahead of the carrier, toward the site.
             let carrier = bodies.iter().find(|b| b.id == obj.carrier).map_or(obj.bomb_at, |b| b.at);
-            let ahead = carrier + (site_at(obj.site) - carrier).normalize_or_zero() * 5.0;
+            let site = site_at(attack_site);
+            let ahead = carrier.lerp(site, (8.0 / carrier.distance(site).max(0.1)).min(1.0));
             bot.plan = Plan::Follow;
             go(bot, around(ahead, 3.0), 4.0);
         }
@@ -1001,25 +1261,19 @@ fn plan_objective(bot: &mut Bot, me: &Player, feet: Vec3, obj: &Objective, map: 
             {
                 site = other;
             }
-            match fresh.filter(|p| bot.role == Role::Rusher && p.distance(site) < 35.0) {
-                Some(contact) => {
-                    bot.plan = Plan::Hunt;
-                    go(bot, contact, 3.0);
-                }
-                None => {
-                    let spot = around(site, 4.0);
-                    let face = closest_enemy(site).map_or_else(|| watch(site, spot), |e| watch(spot, e));
-                    bot.plan = Plan::Camp { face };
-                    go(bot, spot, 2.0);
-                }
-            }
+            // Hold an approach. A distant contact informs facing without drawing
+            // every defender off the site before the bomb is planted.
+            let spot = around(site, 4.0);
+            let face = fresh.map_or_else(|| watch(site, spot), |contact| watch(spot, contact));
+            bot.plan = Plan::Camp { face };
+            go(bot, spot, 2.0);
         }
     }
     true
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn drive_bots(
+pub(crate) fn drive_bots(
     time: Res<Time>,
     map: Res<Map>,
     statics: Res<Statics>,
@@ -1034,24 +1288,69 @@ pub fn drive_bots(
     mut noises: ResMut<Noises>,
     solids: Query<(&Transform, &Solid), (Or<(With<Structure>, With<crate::breakables::Door>, With<crate::breakables::ClutterPiece>)>, Without<Player>)>,
     (smokes, pickups, mut shots, mut orders): (Query<(&Transform, &crate::combat::SmokeCloud), Without<Player>>, Query<(&Transform, &crate::loot::Pickup), Without<Player>>, EventReader<FxEvent>, EventWriter<CommandEvent>),
-    mut leaves: Local<(u64, Vec<(Vec3, f32)>)>,
-    mut intel: Local<TeamIntel>,
+    (mut senses, mut contacts, mut attack, mut frame): (Local<BotMapSenses>, Local<Vec<(Entity, Vec3, f32)>>, Local<BombAttack>, Local<BotContacts>),
+    (mut intel, signals): (Local<TeamIntel>, Res<crate::comms::TeamSignals>),
 ) {
-    let dt = sim_dt(&time);
-    // Tree crowns and bushes hide whoever is behind (or inside) them.
-    let key = map.recipe.seed ^ map.props.len() as u64;
-    if leaves.0 != key || leaves.1.is_empty() {
-        *leaves = (key, map.foliage());
+    // Horde squadmates have their own input controller. Advancing both
+    // controllers in one tick makes their aim and navigation fight each other.
+    if rules.horde {
+        noises.0.clear();
+        shots.clear();
+        return;
     }
-    let foliage = &leaves.1;
-    // Everyone a bot might fight, humans and bots alike.
-    let fighters: Vec<(Entity, u8, Vec3, u8)> =
-        players.iter().filter(|(.., health, _, _, _)| health.alive()).map(|(entity, _, player, transform, input, ..)| (entity, player.team, transform.translation, input.stance)).collect();
-    // Torches lit in the dark give their carriers away.
+    let dt = sim_dt(&time);
+    if map.is_changed() {
+        senses.foliage = map.foliage();
+        senses.bushes = map.props.iter()
+            .filter(|prop| prop.kind == oz_core::worldgen::PropKind::Bush)
+            .map(|prop| (prop.pos, (0.75 * prop.scale + 0.25).powi(2)))
+            .collect();
+        senses.ladders = map.ladders.iter().flat_map(|ladder| [ladder.foot, Vec3::new(ladder.foot.x, ladder.top, ladder.foot.z)]).collect();
+    }
+    let foliage = &senses.foliage;
     let dark = state.daylight < 0.5;
-    let lit: Vec<Entity> = players.iter().filter(|(_, _, _, _, input, health, ..)| dark && input.light && health.alive()).map(|(entity, ..)| entity).collect();
-    // Everyone alive, for planning; and what each team knows of the other.
-    let bodies: Vec<Body> = players.iter().filter(|(.., health, _, _, _)| health.alive()).map(|(_, bot, p, t, ..)| Body { team: p.team, id: p.id, at: t.translation, bot: bot.is_some() }).collect();
+    let BotContacts { fighters, lit, bodies, humans, aim_lanes, rescuers, fired, killed, shouts } = &mut *frame;
+    fighters.clear();
+    lit.clear();
+    bodies.clear();
+    humans.clear();
+    aim_lanes.clear();
+    rescuers.clear();
+    fired.clear();
+    killed.clear();
+    shouts.clear();
+    let mut player_spots = [None; 256];
+    for (entity, bot, player, transform, input, health, ..) in &players {
+        let at = transform.translation;
+        player_spots[usize::from(player.id)] = Some((player.team, at));
+        if !health.alive() {
+            continue;
+        }
+        fighters.push((entity, player.team, at, input.stance));
+        bodies.push(Body { team: player.team, id: player.id, at, bot: bot.is_some() });
+        if dark && input.light {
+            lit.push(entity);
+        }
+        if bot.is_none() {
+            humans.push((player.team, at));
+        }
+        let committed = input.held(buttons::FIRE) || bot.is_none() && input.held(buttons::AIM);
+        if committed && !state.is_downed(player.id)
+            && let Some(lane) = AimLane::new(player.team, player.id, crate::player::eye_point(&statics, at, &input), input.aim_dir())
+        {
+            aim_lanes.push(lane);
+        }
+    }
+    for downed in &state.downed {
+        let Some(patient) = bodies.iter().find(|body| body.id == downed.player) else { continue };
+        let closest = bodies.iter()
+            .filter(|bot| bot.bot && bot.team == patient.team && !state.is_downed(bot.id) && !rescuers.iter().any(|(id, _)| *id == bot.id))
+            .filter(|bot| bot.at.distance_squared(patient.at) < 32.0 * 32.0)
+            .min_by(|a, b| a.at.distance_squared(patient.at).total_cmp(&b.at.distance_squared(patient.at)).then(a.id.cmp(&b.id)));
+        if let Some(bot) = closest {
+            rescuers.push((bot.id, patient.at));
+        }
+    }
     let now = time.elapsed_secs();
     for (_, bot, p, ..) in players.iter() {
         if let Some(seen) = bot.and_then(|b| b.target).and_then(|e| fighters.iter().find(|f| f.0 == e)) {
@@ -1060,35 +1359,32 @@ pub fn drive_bots(
     }
     if state.phase != Phase::Live {
         intel.0 = [None, None];
+        *attack = BombAttack::default();
     }
-    // Living humans, for squadmates to stay with.
-    let humans: Vec<(u8, Vec3)> = players.iter().filter(|(_, bot, .., health, _, _, _)| bot.is_none() && health.alive()).map(|(_, _, p, t, ..)| (p.team, t.translation)).collect();
     // What can be heard this frame: everything made since last frame, plus everyone's footsteps.
     let mut heard_now = std::mem::take(&mut noises.0);
     for (_, _, player, transform, input, health, _, _, mover) in &players {
+        if !health.alive() {
+            continue;
+        }
         // Dead Silence: footsteps carry a fifth as far.
         let mut radius = footstep_radius(input.stance, mover.speed) * crate::player::footstep_volume(&content, player.perk);
         // Pushing through a bush rustles: it carries much further than a footstep.
         let at = transform.translation;
-        if radius > 0.0 && map.props.iter().any(|p| matches!(p.kind, oz_core::worldgen::PropKind::Bush) && (p.pos.xz() - at.xz()).length() < 0.75 * p.scale + 0.25 && (p.pos.y - at.y).abs() < 1.2) {
+        if radius > 0.0 && senses.bushes.iter().any(|(pos, reach)| pos.xz().distance_squared(at.xz()) < *reach && (pos.y - at.y).abs() < 1.2) {
             radius = radius.max(18.0);
         }
-        if health.alive() && radius > 0.0 {
+        if radius > 0.0 {
             heard_now.push(Noise { at: transform.translation, radius, team: player.team, shout: false });
         }
     }
-    let mut shouts: Vec<Noise> = Vec::new();
     // Rounds fired this frame (who by, from where, to where): sentries notice fire aimed at them.
-    let teams: Vec<(u8, u8)> = players.iter().map(|(_, _, p, ..)| (p.id, p.team)).collect();
-    let spots: Vec<(u8, Vec3)> = players.iter().map(|(_, _, p, t, ..)| (p.id, t.translation)).collect();
     // (who fired, their team, from, to), and who killed whom.
-    let mut fired: Vec<(u8, u8, Vec3, Vec3)> = Vec::new();
-    let mut killed: Vec<(u8, u8)> = Vec::new();
     for event in shots.read() {
         match event {
             FxEvent::Shot { by, from, to, .. } => {
-                if let Some((_, team)) = teams.iter().find(|(id, _)| id == by) {
-                    fired.push((*by, *team, *from, *to));
+                if let Some((team, _)) = player_spots[usize::from(*by)] {
+                    fired.push((*by, team, *from, *to));
                 }
             }
             FxEvent::Killed { victim, by, .. } => killed.push((*victim, *by)),
@@ -1108,11 +1404,13 @@ pub fn drive_bots(
     for noise in heard_now.iter().filter(|n| !n.shout && n.radius > 40.0) {
         intel.0[(1 - noise.team.min(1)) as usize] = Some((noise.at, now));
     }
+    attack.update(&state.obj, bodies, intel.0[state.obj.attackers.min(1) as usize], now);
 
     // Ladder ends, for holding bots to watch.
-    let ladders: Vec<Vec3> = map.ladders.iter().flat_map(|l| [l.foot, Vec3::new(l.foot.x, l.top, l.foot.z)]).collect();
+    let ladders = &senses.ladders;
     for (_, bot, me, transform, mut input, health, arsenal, stunned, mover) in &mut players {
         let Some(mut bot) = bot else { continue };
+        input.reload_mode = ReloadMode::OnTrigger;
         let team = (me.team as usize).min(1);
         if health.alive() {
             bot.dead_noted = false;
@@ -1167,6 +1465,9 @@ pub fn drive_bots(
                 if by.is_some() {
                     bot.shooter = by;
                 }
+                if hit {
+                    bot.cover_hit(feet, now, health.fraction());
+                }
                 intel.0[team] = Some((from, now));
                 let class = content.weapons.get(arsenal.current as usize).map_or(GunClass::Rifle, |w| w.class);
                 if bot.sentry {
@@ -1204,8 +1505,7 @@ pub fn drive_bots(
             let killer = killed
                 .iter()
                 .find(|(victim, by)| *victim == me.id && by != victim)
-                .and_then(|(_, by)| spots.iter().find(|(id, _)| id == by))
-                .map(|(_, at)| *at)
+                .and_then(|(_, by)| player_spots[usize::from(*by)].map(|(_, at)| at))
                 .or_else(|| bot.threat.filter(|(_, t)| now - t < 6.0).map(|(p, _)| p))
                 .or_else(|| (now < bot.engaged_until + 2.0).then_some(bot.foe));
             if let Some(killer) = killer {
@@ -1226,9 +1526,11 @@ pub fn drive_bots(
             input.yaw += bot.strafe * dt * 1.5;
             bot.target = None;
             bot.seen = 0.0;
+            bot.look = BotLook::default();
+            bot.recoil = crate::player::AimRecoil::default();
             continue;
         }
-        if !health.alive() || state.phase == Phase::Lobby || state.over() {
+        if !health.alive() || state.is_downed(me.id) || state.phase == Phase::Lobby || state.over() {
             input.buttons = 0;
             input.movement = Vec2::ZERO;
             input.interact = false;
@@ -1238,14 +1540,25 @@ pub fn drive_bots(
             bot.cover = None;
             bot.camp_spot = None;
             bot.engaged_until = 0.0;
+            bot.sound_check = None;
+            bot.look = BotLook::default();
+            bot.recoil = crate::player::AimRecoil::default();
             continue;
         }
         let feet = transform.translation;
         let eye = feet + Vec3::Y * input.eye();
         let moved = feet.distance(bot.last) / dt.max(1e-4);
         bot.last = feet;
-        let class = content.weapons.get(arsenal.current as usize).map_or(GunClass::Rifle, |w| w.class);
+        let current = usize::from(arsenal.current);
+        if let Some(next) = arsenal.backup_on_empty(&content.weapons) {
+            input.weapon = next;
+        }
+        let class = content.weapons.get(usize::from(input.weapon)).map_or(GunClass::Rifle, |w| w.class);
         let (near, far) = engagement(class);
+        let obj = &state.obj;
+        let on_bomb_duty = obj.kind == crate::objective::kind::BOMB
+            && ((obj.bomb == crate::objective::bomb::CARRIED && obj.carrier == me.id)
+                || (obj.bomb == crate::objective::bomb::PLANTED && me.team.min(1) != obj.attackers && obj.bomb_at.distance(feet) < 12.0));
         // Senses for choosing cover: sight lines, places to stand, and walkable straight lines.
         let mut clear = |a: Vec3, b: Vec3| {
             let d = a.distance(b);
@@ -1257,13 +1570,27 @@ pub fn drive_bots(
             let fits = map.in_bounds(xz.x, xz.y) && (y - near).abs() < 1.0 && !statics.blocked(xz.x, xz.y, y, stance::height(stance::STAND), 0.3);
             (fits && nav.as_deref().is_none_or(|n| n.walkable(at))).then_some(at)
         };
+        let available_cover = |xz: Vec2, y: f32| stand(xz, y).filter(|at| {
+            bodies.iter().all(|body| body.id == me.id || body.team != me.team || body.at.distance_squared(*at) >= 2.25)
+        });
         let reach = |a: Vec3, b: Vec3| nav.as_deref().is_none_or(|n| n.line_clear(a, b));
+        let kick = bot.recoil.step(
+            arsenal.shots, arsenal.current,
+            || content.weapons.get(current).zip(arsenal.state())
+                .map(|(gun, parts)| {
+                    let stats = oz_core::arsenal::resolve(gun, parts, &content.attachments)
+                        .with_support(input.brace_support(mover.speed, mover.grounded));
+                    (gun.class, stats.recoil)
+                }),
+            input.stance, input.held(buttons::AIM), dt, (Vec2::ZERO, 0.0),
+        );
+        input.yaw = (input.yaw - kick.x).rem_euclid(TAU);
+        input.pitch = (input.pitch - kick.y).clamp(-1.45, 1.45);
 
         bot.think -= dt;
         if bot.think <= 0.0 {
             bot.think = rng.0.range(0.2, 0.35);
-            // The nearest enemy we can actually see, upright or leaning out of cover.
-            let upright = PlayerInput { lean: 0, ..*input };
+            let sight_eye = feet + Vec3::Y * input.eye();
             // Under fire, it scans hard and far for whoever is shooting.
             // (Rifles reach a long way: being shot from far off must never go unanswered.)
             let threat_spot = bot.threat_at(now, 6.0);
@@ -1277,16 +1604,17 @@ pub fn drive_bots(
             };
             let (sentry, alert) = (bot.sentry, bot.alert > 0.0);
             let facing_dir = Vec2::new(-input.yaw.sin(), -input.yaw.cos());
+            let old_target = bot.target;
             // Sentries only notice what is in front of them, and low, still shapes are hard to spot.
-            let noticed = |at: Vec3, enemy_stance: u8, torch: bool| {
-                if !sentry {
-                    return true;
-                }
+            let noticed = |entity: Entity, at: Vec3, enemy_stance: u8, torch: bool| {
                 // Whoever just shot at it: it is looking for them, wherever they are.
                 if threat_spot.is_some_and(|t| t.distance(at + Vec3::Y * 1.2) < 14.0) {
                     return true;
                 }
                 let to = at - feet;
+                if !sentry {
+                    return catches_eye(facing_dir, to.xz(), Some(entity) == old_target || torch);
+                }
                 let distance = to.length();
                 let range: f32 = if alert { 90.0 } else { 40.0 * [1.0, 0.7, 0.45][(enemy_stance as usize).min(2)] };
                 // A lit torch in the dark shows from much further, and catches the eye off to the side.
@@ -1295,12 +1623,6 @@ pub fn drive_bots(
             };
             // Hunt: the squad's base is off limits to hostiles.
             let safe = |at: Vec3| sentry && rules.hunt && at.xz().distance(crate::versus::hunt_base(&map)) < crate::versus::HUNT_SAFE;
-            // Search and destroy: the bomb carrier, and a defender going for a planted bomb,
-            // play the objective - they only take on someone right on top of them.
-            let obj = &state.obj;
-            let on_bomb_duty = obj.kind == crate::objective::kind::BOMB
-                && ((obj.bomb == crate::objective::bomb::CARRIED && obj.carrier == me.id)
-                    || (obj.bomb == crate::objective::bomb::PLANTED && me.team.min(1) != obj.attackers && obj.bomb_at.distance(feet) < 9.0));
             // Scavenging with only a sidearm: no long-range duels it cannot win - a real gun first.
             let sidearm_only = best_gun(&content, arsenal).is_none_or(|b| gun_value(content.weapons[b as usize].class) < 1.5);
             let pistol_reach = if !rules.loot || !sidearm_only {
@@ -1310,24 +1632,27 @@ pub fn drive_bots(
             } else {
                 20.0
             };
-            let found = fighters
-                .iter()
+            let on_capture_duty = closing_on_capture(&bot, me.team, feet, obj);
+            contacts.clear();
+            contacts.extend(fighters.iter()
                 .filter(|(_, team, ..)| *team != me.team)
                 .filter(|(_, _, at, _)| at.distance(feet) < pistol_reach)
                 .filter(|(_, _, at, _)| !safe(*at))
-                // (Shot at on the way, it answers whoever is doing it.)
-                .filter(|(_, _, at, _)| !on_bomb_duty || at.distance(feet) < 10.0 || threat_spot.is_some_and(|t| t.distance(*at + Vec3::Y * 1.2) < 6.0 && t.distance(feet) < 30.0))
-                .filter(|(entity, _, at, enemy_stance)| noticed(*at, *enemy_stance, lit.contains(entity)))
-                .filter_map(|(entity, _, at, enemy_stance)| {
+                // Return fire within practical range on the way to the site. Interrupt an
+                // active plant or defuse only for someone close enough to stop it directly.
+                .filter(|(_, _, at, _)| !on_bomb_duty || at.distance(feet) < if bot.hold_use { 4.0 } else { far.min(35.0) })
+                .filter(|(_, _, at, _)| !on_capture_duty || at.distance_squared(feet) < 17.0 * 17.0)
+                .filter(|(entity, _, at, enemy_stance)| noticed(*entity, *at, *enemy_stance, lit.contains(entity)))
+                .map(|(entity, _, at, enemy_stance)| {
                     let chest = *at + Vec3::Y * (stance::eye(*enemy_stance) - 0.4);
-                    // Face the target before testing a lean, so the lean goes the right way.
-                    let facing = PlayerInput { yaw: yaw_to((chest - eye).xz()), ..upright };
-                    [0i8].into_iter().find(|lean| sees(crate::player::eye_point(&statics, feet, &PlayerInput { lean: *lean, ..facing }), chest)).map(|lean| (*entity, chest, lean))
-                })
-                .min_by(|a, b| a.1.distance_squared(eye).total_cmp(&b.1.distance_squared(eye)));
+                    let priority = if Some(*entity) == old_target { 0.72 } else { 1.0 };
+                    (*entity, chest, chest.distance_squared(eye) * priority)
+                }));
+            // Try the nearest contacts first. Once one is visible, more rays cannot change the pick.
+            contacts.sort_by(|a, b| a.2.total_cmp(&b.2));
+            let found = contacts.iter().copied().find(|(_, chest, _)| sees(sight_eye, *chest));
             let target = found.map(|(entity, ..)| entity);
-            bot.lean = found.map_or(0, |(.., lean)| lean);
-            if target != bot.target {
+            if target != old_target {
                 // Caught off guard, a sentry takes a moment to react.
                 bot.seen = if bot.sentry && bot.alert <= 0.0 { -0.45 } else { 0.0 };
             }
@@ -1339,6 +1664,18 @@ pub fn drive_bots(
                 shouts.push(Noise { at: chest, radius: 22.0, team: me.team, shout: true });
             }
             bot.target = target;
+            if !sentry && target.is_none() && !on_bomb_duty && now >= bot.next_sound_check && threat_spot.is_none() {
+                let nearby = heard_now.iter().filter(|noise| !noise.shout && noise.team != me.team && noise.radius > 0.0)
+                    .filter_map(|noise| {
+                        let distance = feet.distance_squared(noise.at);
+                        let radius = noise.radius.min(24.0);
+                        (distance < radius * radius && !catches_eye(facing_dir, (noise.at - feet).xz(), false)).then_some((distance, noise.at))
+                    }).min_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((_, at)) = nearby {
+                    bot.sound_check = Some((at, now + 0.85));
+                    bot.next_sound_check = now + 2.8;
+                }
+            }
             let choke = narrow(&statics, feet);
             if choke != bot.choke {
                 bot.glance = 1.0;
@@ -1346,7 +1683,7 @@ pub fn drive_bots(
             bot.choke = choke;
             // Settles its aim on a far target the longer it tracks it.
             let far_off = found.is_some_and(|(_, chest, _)| chest.distance(eye) > 30.0);
-            let focus = if far_off && target == bot.target { (1.0 - bot.seen.max(0.0) * 0.4).clamp(0.35, 1.0) } else { 1.0 };
+            let focus = if far_off && target == old_target { (1.0 - bot.seen.max(0.0) * 0.4).clamp(0.35, 1.0) } else { 1.0 };
             let miss = 0.07 / rules.difficulty.max(0.25) * focus;
             bot.aim_error = Vec2::new(rng.0.range(-miss, miss), rng.0.range(-miss, miss) * 0.6);
             // The gun in hand: never stand there clicking an empty one, and out of a fight
@@ -1468,6 +1805,30 @@ pub fn drive_bots(
                     bot.path.clear();
                     bot.stuck = 0.0;
                 }
+            } else if bot.target.is_none() && let Some((_, at)) = rescuers.iter().find(|(id, _)| *id == me.id) {
+                let goal = if at.distance_squared(feet) < 1.6 * 1.6 { feet } else { *at };
+                if bot.goal.distance_squared(goal) > 0.6 * 0.6 {
+                    bot.goal = goal;
+                    bot.path.clear();
+                }
+                bot.plan = Plan::Follow;
+            } else if bot.target.is_none()
+                && let Some(order) = signals.order(me.team, now)
+                && let Some(leader) = bodies.iter().find(|body| body.id == order.by && body.team == me.team)
+            {
+                use crate::comms::Signal;
+                let follow = order.signal == Signal::Follow;
+                let at = if follow { leader.at } else { order.at };
+                let goal = if follow && at.distance_squared(feet) < 25.0 { feet } else { at };
+                if bot.goal.distance_squared(goal) > 4.0 {
+                    bot.goal = goal;
+                    bot.path.clear();
+                }
+                bot.plan = if order.signal == Signal::Hold {
+                    Plan::Camp { face: input.yaw }
+                } else {
+                    Plan::Follow
+                };
             } else if let Some((at, _, swap)) = wish_loot {
                 // Something worth having lies close: ammo when running dry, a better gun, armour.
                 bot.loot = Some((at, swap));
@@ -1503,24 +1864,35 @@ pub fn drive_bots(
                     bot.path.clear();
                     bot.stuck = 0.0;
                 }
-            } else if bot.target.is_none() {
+            } else if bot.target.is_none() || on_bomb_duty {
                 if bot.stuck > UNSTICK_BACK_OFF + 0.5 {
                     bot.plan_until = 0.0;
                     bot.stuck = 0.0;
                 }
                 let hurt = health.hp < health.max * 0.35;
                 let known = intel.0[team];
-                if !plan_objective(&mut bot, me, feet, &state.obj, &map, &mut rng, &bodies, &claims[team], known, now) {
-                    let long = matches!(class, GunClass::Rifle | GunClass::Sniper | GunClass::Lmg);
-                    plan_versus(&mut bot, me, feet, hurt, long, &map, &mut rng, &bodies, known, now);
+                if !plan_objective(&mut bot, me, feet, &state.obj, &map, &mut rng, bodies, &claims[team], known, attack.site, now) {
+                    let see_roof = !hurt && class == GunClass::Sniper && now >= bot.plan_until && !bot.under_fire(now, 3.0);
+                    let allies_near = |at: Vec3| bodies.iter().any(|body| body.team == me.team && body.id != me.id && body.at.distance_squared(at) < 5.0);
+                    if see_roof && let (Some(nav), Some((at, heard))) = (nav.as_deref(), known) && now - heard < 7.0
+                        && let Some((roof, low)) = rifle_perch(feet, at, nav.roof_routes(), allies_near, |from, to| nav.reaches(from, to), &mut clear)
+                    {
+                        bot.plan = Plan::Camp { face: yaw_to((at - roof).xz()) };
+                        bot.goal = roof;
+                        bot.path.clear();
+                        bot.camp_spot = Some((roof, roof, low));
+                        bot.plan_until = now + rng.0.range(8.0, 12.0);
+                    } else {
+                        let long = matches!(class, GunClass::Rifle | GunClass::Sniper | GunClass::Lmg);
+                        plan_versus(&mut bot, me, feet, hurt, long, &map, &mut rng, bodies, known, now);
+                    }
                 }
             }
-            // Camping in versus: not out in the open or in a doorway, but tucked in nearby
-            // with something in front, watching the approach (best one that funnels through
-            // a choke point). Objective modes keep their exact spots.
+            // Guard from cover while keeping the objective in reach and watching its approach.
             match bot.plan {
-                Plan::Camp { face } if bot.target.is_none() && !bot.sentry && state.obj.kind == crate::objective::kind::NONE => {
+                Plan::Camp { face } if bot.target.is_none() && !bot.sentry && !bot.hold_use => {
                     let asked = bot.goal;
+                    let capture = (obj.kind == crate::objective::kind::DOMINATION).then(|| bot.objective.and_then(|(index, _)| obj.points.get(index as usize))).flatten();
                     match bot.camp_spot.filter(|(a, taken, _)| a.distance(asked) < 0.5 || taken.distance(asked) < 0.5) {
                         Some((_, taken, _)) => {
                             if bot.goal.distance(taken) > 0.1 {
@@ -1531,7 +1903,11 @@ pub fn drive_bots(
                         None => {
                             let ahead = Vec2::new(-face.sin(), -face.cos()) * 14.0;
                             let watch = Vec3::new(asked.x + ahead.x, asked.y, asked.z + ahead.y);
-                            let pick = find_cover(asked, Contact::at(watch, stance::STAND), &[], Seek::Hold, (near, far), None, &ladders, &statics, &mut clear, &stand, &reach);
+                            let holdable = |xz: Vec2, y: f32| available_cover(xz, y).filter(|at| {
+                                capture.is_none_or(|point| point.holds(*at))
+                                    && (obj.kind != crate::objective::kind::BOMB || at.distance_squared(asked) <= 25.0)
+                            });
+                            let pick = find_cover(asked, Contact::at(watch, stance::STAND), &[], Seek::Hold, (near, far), None, None, ladders, &statics, &mut clear, &holdable, &reach);
                             let (taken, low) = pick.map_or((asked, true), |c| (c.spot, c.low));
                             bot.camp_spot = Some((asked, taken, low));
                             if taken.distance(asked) > 0.1 {
@@ -1542,7 +1918,6 @@ pub fn drive_bots(
                         }
                     }
                 }
-                Plan::Camp { .. } => {}
                 _ => bot.camp_spot = None,
             }
         }
@@ -1563,11 +1938,10 @@ pub fn drive_bots(
         // Shot at by someone it cannot see: get behind something between it and them.
         // (Not on the bomb: carrying it or going to defuse, it pushes on and leaves the fight to
         // the others.)
-        let obj = &state.obj;
-        let duty = obj.kind == crate::objective::kind::BOMB
-            && ((obj.bomb == crate::objective::bomb::CARRIED && obj.carrier == me.id)
-                || (obj.bomb == crate::objective::bomb::PLANTED && me.team.min(1) != obj.attackers && obj.bomb_at.distance(feet) < 12.0));
-        if bot.threat_at(now, 3.0).is_none() {
+        let duty = on_bomb_duty || closing_on_capture(&bot, me.team, feet, obj);
+        let sound_scan = bot.sound_check.filter(|(_, until)| now < *until && target.is_none()
+            && !duty && !bot.hold_use && !bot.under_fire(now, 2.5) && bot.throw <= 0.0);
+        if target.is_some() || bot.threat_at(now, 3.0).is_none() {
             bot.pinned = 0.0;
         } else if target.is_none() && bot.cover.is_some() {
             bot.pinned += dt;
@@ -1578,10 +1952,11 @@ pub fn drive_bots(
             bot.foe_stance = stance::STAND;
             bot.engaged_until = bot.engaged_until.max(now + 1.0);
         }
-        let engaged = target.is_some() || (now < bot.engaged_until && bot.cover.is_some() && bot.plan != Plan::Retreat && !bot.hold_use);
+        let engaged = target.is_some() || (!duty && now < bot.engaged_until && bot.cover.is_some() && bot.plan != Plan::Retreat && !bot.hold_use);
         bot.cover_time -= dt;
-        if !engaged && !under_fire {
+        if duty || (!engaged && !under_fire) {
             bot.cover = None;
+            bot.failed_peeks = 0;
         } else if bot.cover_time <= 0.0 {
             let seek = if target.is_some() && bot.foe.distance(feet) > far { Seek::Push } else { Seek::Fight };
             // Pushing, it takes a few shots from each spot before bounding on to the next.
@@ -1592,13 +1967,16 @@ pub fn drive_bots(
             others.sort_by(|a, b| a.feet.distance(feet).total_cmp(&b.feet.distance(feet)));
             others.truncate(2);
             let current = bot.cover.map(|c| c.spot);
+            let avoid = bot.abandon_cover.filter(|(_, until)| now < *until).map(|(at, _)| at);
             let foe = Contact::at(bot.foe, bot.foe_stance);
-            bot.cover = find_cover(feet, foe, &others, seek, (near, far), current, &ladders, &statics, &mut clear, &stand, &reach);
+            let mut cover = find_cover(feet, foe, &others, seek, (near, far), current, avoid, ladders, &statics, &mut clear, &available_cover, &reach);
             // Nothing further forward, and under fire: get behind what is here before pushing on.
-            if bot.cover.is_none() && seek == Seek::Push && bot.threat.is_some_and(|(_, at)| now - at < 2.0) {
-                bot.cover = find_cover(feet, foe, &others, Seek::Fight, (near, far), current, &ladders, &statics, &mut clear, &stand, &reach);
+            if cover.is_none() && seek == Seek::Push && bot.threat.is_some_and(|(_, at)| now - at < 2.0) {
+                cover = find_cover(feet, foe, &others, Seek::Fight, (near, far), current, avoid, ladders, &statics, &mut clear, &available_cover, &reach);
             }
+            bot.take_cover(cover);
         }
+        let at_fighting_cover = bot.cover.filter(|_| (engaged || under_fire) && bot.grab.is_none());
         // No leaning in this game: bots shoot from where they stand.
         input.lean = 0;
         let mut held = 0;
@@ -1610,15 +1988,12 @@ pub fn drive_bots(
             let to = enemy + Vec3::Y * (stance::eye(enemy_stance) - 0.45) - crate::player::eye_point(&statics, feet, &input);
             let distance = to.length().max(1e-3);
             let wanted_yaw = yaw_to(to.xz()) + bot.aim_error.x;
-            let wanted_pitch = (to.y / distance).asin() + bot.aim_error.y;
-            // Being shot at, it snaps round and answers fast.
+            let wanted_pitch = (to.y / distance).clamp(-1.0, 1.0).asin() + bot.aim_error.y;
             let snap = bot.under_fire(now, 4.0);
-            input.yaw = turn(input.yaw, wanted_yaw, if snap { 10.0 } else { 6.5 } * dt);
-            input.pitch += (wanted_pitch - input.pitch).clamp(-5.0 * dt, 5.0 * dt);
-            let off_target = ((wanted_yaw - input.yaw + PI).rem_euclid(TAU) - PI).abs();
-            let reacted = bot.seen > if snap { 0.15 } else { 0.35 } / rules.difficulty.max(0.25);
+            let off_target = bot.look.steer(&mut input, wanted_yaw, wanted_pitch, if snap { 10.0 } else { 6.5 }, dt).abs();
+            let reacted = bot.seen > (if snap { 0.15 } else { 0.35 }) / rules.difficulty.max(0.25);
             // Tap the trigger every other frame so semi-automatic weapons fire too.
-            if reacted && off_target < 0.08 && !input.held(buttons::FIRE) {
+            if reacted && off_target.x < 0.08 && off_target.y < 0.085 && !input.held(buttons::FIRE) {
                 held |= buttons::FIRE;
             }
             if distance > 12.0 && class != GunClass::Shotgun {
@@ -1627,7 +2002,7 @@ pub fn drive_bots(
             let facing = to.xz() / to.xz().length().max(1e-3);
             // In the open (no cover in reach): never stand still. Close in from out of range,
             // keep the weapon's distance, and don't trade shots from a doorway: back out of it.
-            let forward = if distance > far {
+            let forward = if distance > far && obj.kind != crate::objective::kind::BOMB {
                 1.0
             } else if distance < near || bot.choke {
                 -1.0
@@ -1635,10 +2010,6 @@ pub fn drive_bots(
                 0.0
             };
             wish = facing * forward + facing.perp() * bot.strafe * if class == GunClass::Sniper { 0.3 } else { 1.0 };
-            if bot.lean != 0 {
-                // Peeking: hold the corner instead of strafing out of it.
-                wish *= 0.15;
-            }
             // Only a sniper settles down for a long shot in the open; everyone else keeps moving.
             if bot.crouch_at_range && distance > 18.0 && class == GunClass::Sniper {
                 wanted_stance = if distance > 35.0 { stance::PRONE } else { stance::CROUCH };
@@ -1648,29 +2019,43 @@ pub fn drive_bots(
                 // Over to the gun lying close by, still shooting.
                 wish = (at.xz() - feet.xz()).normalize_or_zero() + facing.perp() * bot.strafe * 0.3;
             }
-            bot.goal = enemy;
-            bot.path.clear();
-        } else if engaged {
+            if !on_bomb_duty && obj.kind != crate::objective::kind::BOMB {
+                bot.goal = enemy;
+                bot.path.clear();
+            }
+        } else if engaged || at_fighting_cover.is_some() {
             // Tucked in out of sight: keep the gun on where the target was.
             let to = Contact::at(bot.foe, bot.foe_stance).chest - crate::player::eye_point(&statics, feet, &input);
-            input.yaw = turn(input.yaw, yaw_to(to.xz()), if under_fire { 10.0 } else { 6.5 } * dt);
-            input.pitch += ((to.y / to.length().max(1e-3)).asin() - input.pitch).clamp(-5.0 * dt, 5.0 * dt);
-        } else if let Some(nav) = nav.as_deref() {
+            let pitch = (to.y / to.length().max(1e-3)).clamp(-1.0, 1.0).asin();
+            bot.look.steer(&mut input, yaw_to(to.xz()), pitch, if under_fire { 10.0 } else { 6.5 }, dt);
+        }
+        if ((!engaged && at_fighting_cover.is_none()) || on_bomb_duty && !bot.hold_use)
+            && let Some(nav) = nav.as_deref()
+        {
             // Travel along a path; search again when it runs out or goes stale.
             bot.repath -= dt;
-            if (bot.path.is_empty() || bot.repath <= 0.0) && budget.0 > 0 {
+            let needs_route = feet.xz().distance_squared(bot.goal.xz()) > 0.6 * 0.6 || (feet.y - bot.goal.y).abs() > 1.0;
+            let new_goal = bot.routed_goal.is_none_or(|at| at.distance_squared(bot.goal) > 1.5 * 1.5);
+            if needs_route && (bot.repath <= 0.0 || (bot.path.is_empty() && new_goal)) && budget.0 > 0 {
                 budget.0 -= 1;
-                bot.repath = 3.0;
-                bot.path = nav.path(&mut scratch, feet, bot.goal).unwrap_or_default();
+                bot.path = nav.path(&mut scratch, feet, bot.goal).unwrap_or_default().into();
+                bot.routed_goal = Some(bot.goal);
+                // Retry an unreachable destination after a little movement, leaving budget for squadmates.
+                bot.repath = if bot.path.is_empty() { 0.45 } else { 3.0 };
             }
-            while bot.path.first().is_some_and(|p| p.xz().distance(feet.xz()) < 0.6 && (p.y - feet.y).abs() < 1.6) {
-                bot.path.remove(0);
+            while bot.path.front().is_some_and(|p| p.xz().distance_squared(feet.xz()) < 0.6 * 0.6 && (p.y - feet.y).abs() < 1.6) {
+                bot.path.pop_front();
             }
+            let incoming = bot.threat_at(now, 2.5).filter(|_| target.is_none());
+            let return_fire = target.is_none() && !on_bomb_duty && bot.suppress > 0.0;
+            let look_ahead = target.is_none() && incoming.is_none() && !return_fire && sound_scan.is_none();
             if bot.path.is_empty() && bot.goal.xz().distance(feet.xz()) > 2.0 {
                 // No route found from here (off the walkable grid, say): head straight for it, and
                 // let the unsticking take over if that goes nowhere.
                 wish = (bot.goal.xz() - feet.xz()).normalize_or_zero();
-                input.yaw = turn(input.yaw, yaw_to(wish), 6.0 * dt);
+                if look_ahead {
+                    bot.look.steer(&mut input, yaw_to(wish), 0.0, 6.0, dt);
+                }
             }
             if bot.path.is_empty()
                 && let Some((at, _)) = bot.loot
@@ -1680,42 +2065,45 @@ pub fn drive_bots(
                 let to = at.xz() - feet.xz();
                 wish = if to.length() > 0.08 { to.normalize_or_zero() * (to.length() / 0.5).min(1.0) * 0.6 } else { Vec2::ZERO };
             }
-            if let Some(next) = bot.path.first() {
+            if let Some(next) = bot.path.front() {
                 wish = (next.xz() - feet.xz()).normalize_or_zero();
                 // Into or out of a narrow passage: sweep the view across both corners on the move.
                 let glance = 0.75 * (bot.glance * 9.0).sin() * (bot.glance * 2.0).min(1.0);
                 bot.glance = (bot.glance - dt).max(0.0);
-                input.yaw = turn(input.yaw, yaw_to(wish) + glance, 6.0 * dt);
-                input.pitch *= 1.0 - (4.0 * dt).min(1.0);
+                if look_ahead {
+                    bot.look.steer(&mut input, yaw_to(wish) + glance, 0.0, 6.0, dt);
+                }
                 if bot.sentry && bot.alert <= 0.0 && !bot.choke {
                     // An unhurried patrol (but never loitering in a doorway).
                     wish *= 0.45;
-                } else {
+                } else if target.is_none() {
                     held |= buttons::SPRINT;
                 }
-            } else if bot.sentry {
+            } else if bot.sentry && look_ahead {
                 // Standing guard: look about.
-                input.yaw += (bot.strafe * 0.5 + if bot.alert > 0.0 { bot.strafe * 1.2 } else { 0.0 }) * dt;
+                let sweep = bot.strafe * if bot.alert > 0.0 { 0.11 } else { 0.032 };
+                let yaw = input.yaw + sweep;
+                bot.look.steer(&mut input, yaw, 0.0, 2.0, dt);
             }
-            if let Some(from) = bot.threat_at(now, 2.5) {
+            if !return_fire && let Some(from) = incoming {
                 // Shot at from somewhere it cannot see: face it at once, and never stand still for it.
                 let to = from - (feet + Vec3::Y * input.eye());
-                input.yaw = turn(input.yaw, yaw_to(to.xz()), 10.0 * dt);
-                input.pitch += ((to.y / to.length().max(1e-3)).asin() - input.pitch).clamp(-4.0 * dt, 4.0 * dt);
+                let pitch = (to.y / to.length().max(1e-3)).clamp(-1.0, 1.0).asin();
+                bot.look.steer(&mut input, yaw_to(to.xz()), pitch, 10.0, dt);
                 if wish == Vec2::ZERO {
                     wish = to.xz().normalize_or(Vec2::X).perp() * bot.strafe;
                 }
             }
             // Return fire at a gunshot it heard (or a round that came at it) but cannot see the shooter of.
-            if bot.suppress > 0.0 {
+            if return_fire {
                 let to = bot.suppress_at - (feet + Vec3::Y * input.eye());
                 let distance = to.length().max(1e-3);
-                input.yaw = turn(input.yaw, yaw_to(to.xz()) + bot.aim_error.x * 2.0, 10.0 * dt);
-                input.pitch = (to.y / distance).asin() + bot.aim_error.y;
-                // Sidestepping while it shoots back, not standing for it.
+                let yaw = yaw_to(to.xz()) + bot.aim_error.x * 2.0;
+                let pitch = (to.y / distance).clamp(-1.0, 1.0).asin() + bot.aim_error.y;
+                let off_target = bot.look.steer(&mut input, yaw, pitch, 7.0, dt).abs();
                 wish = to.xz().normalize_or(Vec2::X).perp() * bot.strafe * 0.6;
                 held &= !buttons::SPRINT;
-                if !input.held(buttons::FIRE) {
+                if off_target.x < 0.15 && off_target.y < 0.15 && !input.held(buttons::FIRE) {
                     held |= buttons::FIRE;
                 }
                 if distance > 12.0 {
@@ -1726,19 +2114,29 @@ pub fn drive_bots(
 
         // Fighting from cover: tucked in crouched, standing up (or stepping out) to shoot,
         // back in to reload. Moving between the two upright, never sprinting.
-        if let Some(cover) = bot.cover.filter(|_| engaged && bot.grab.is_none()) {
-            bot.peek -= dt;
+        if let Some(cover) = at_fighting_cover {
+            if arsenal.reload > 0.0 || !cover.shot {
+                bot.exposed = false;
+                bot.peek = bot.peek.max(0.2);
+            } else if bot.exposed || cover.shelters(feet) {
+                bot.peek -= dt;
+            }
             if bot.peek <= 0.0 {
                 bot.exposed = !bot.exposed;
-                bot.peek = if bot.exposed { rng.0.range(1.2, 2.4) } else { rng.0.range(0.6, 1.2) };
+                bot.peek = if obj.kind == crate::objective::kind::BOMB {
+                    if bot.exposed { rng.0.range(0.35, 0.75) } else { rng.0.range(0.9, 1.55) }
+                } else if bot.exposed { rng.0.range(0.9, 1.8) } else { rng.0.range(0.5, 0.9) };
             }
             let out = bot.exposed && cover.shot && arsenal.reload <= 0.0;
             let point = if out { cover.peek } else { cover.spot };
-            let across = (bot.foe - feet).xz().normalize_or(Vec2::X).perp() * bot.strafe;
+            let across = if out { (bot.foe - feet).xz().normalize_or(Vec2::X).perp() * bot.strafe } else { Vec2::ZERO };
             wish = approach(feet, point, across);
             let there = point.xz().distance(feet.xz()) < 0.6;
             wanted_stance = if out || !there { stance::STAND } else { stance::CROUCH };
             held &= !buttons::SPRINT;
+            if !out {
+                held &= !buttons::FIRE;
+            }
             let mag = content.weapons.get(arsenal.current as usize).map_or(0, |w| w.mag);
             if !out && target.is_none() && arsenal.state().is_some_and(|w| w.ammo * 2 < mag) {
                 held |= buttons::RELOAD;
@@ -1751,13 +2149,15 @@ pub fn drive_bots(
             && !bot.sentry
             && !bot.under_fire(now, 2.5)
             && bot.goal.xz().distance(feet.xz()) < 1.5
+            && (bot.goal.y - feet.y).abs() < 0.9
         {
             wish = Vec2::ZERO;
             held &= !buttons::SPRINT;
             wanted_stance = if bot.camp_spot.is_some_and(|(.., low)| !low) { stance::STAND } else { stance::CROUCH };
             let scan = (now * 0.5 + me.id as f32).sin() * 0.7;
-            input.yaw = turn(input.yaw, face + scan, 2.0 * dt);
-            input.pitch *= 1.0 - (3.0 * dt).min(1.0);
+            if sound_scan.is_none() {
+                bot.look.steer(&mut input, face + scan, 0.0, 2.0, dt);
+            }
         }
         // Planting or defusing: stay put, low.
         if bot.hold_use && bot.target.is_none() {
@@ -1766,7 +2166,7 @@ pub fn drive_bots(
             wanted_stance = stance::CROUCH;
         }
         // Retreating or hunting a known spot: no sprinting into the open when hurt.
-        if bot.plan == Plan::Retreat && bot.target.is_some() {
+        if bot.plan == Plan::Retreat && bot.target.is_some() && at_fighting_cover.is_none() {
             // Backing off while still shooting: away from the target (it is in front).
             let ahead = Vec2::new(-input.yaw.sin(), -input.yaw.cos());
             wish = -ahead * 0.8 + ahead.perp() * bot.strafe * 0.4;
@@ -1811,6 +2211,27 @@ pub fn drive_bots(
                 held |= buttons::GEAR;
             }
         }
+        if !duty && !bot.hold_use && at_fighting_cover.is_none() {
+            if let Some((at, until)) = sound_scan {
+                let scan = yaw_to((at - feet).xz());
+                let blend = ((until - now) * 4.0).min(1.0);
+                let yaw = turn(input.yaw, scan, blend * 1.2);
+                let pitch = input.pitch;
+                bot.look.steer(&mut input, yaw, pitch, 5.5, dt);
+                held &= !buttons::SPRINT;
+            }
+            for lane in aim_lanes.iter().filter(|lane| lane.team == me.team) {
+                let Some(side) = lane.sidestep(me.id, feet, wish, wanted_stance) else { continue };
+                if let Some(step) = stand(feet.xz() + side * 0.7, feet.y)
+                    && reach(feet, step)
+                    && clear(lane.eye, feet + Vec3::Y * stance::eye(wanted_stance))
+                {
+                    wish = side * 0.8;
+                    held &= !buttons::SPRINT;
+                    break;
+                }
+            }
+        }
         // Stuck against something: stand up, jump (or vault) once upright, and look for a
         // fresh route. Low or lying down, it gets up first; a body that cannot stand never tries.
         // Still no headway after that, it works through the ways out in turn: step aside,
@@ -1832,8 +2253,8 @@ pub fn drive_bots(
             let before = bot.stuck;
             bot.stuck += dt;
             if bot.stuck > 0.6 {
-                bot.repath = 0.0;
                 if before <= 0.6 {
+                    bot.repath = 0.0;
                     bot.strafe = -bot.strafe;
                 }
                 if legs == 0 && bot.stuck < UNSTICK_SIDESTEP {
@@ -1861,6 +2282,12 @@ pub fn drive_bots(
             }
         } else {
             bot.stuck = (bot.stuck - dt).max(0.0);
+        }
+        if obj.kind == crate::objective::kind::BOMB && obj.bomb != crate::objective::bomb::PLANTED
+            && obj.clock > 18.0 && bot.choke && bot.grab.is_none() && held & buttons::JUMP == 0
+        {
+            held &= !buttons::SPRINT;
+            wanted_stance = stance::CROUCH;
         }
         // Stand up to sprint.
         if held & buttons::SPRINT != 0 {
@@ -1898,12 +2325,66 @@ pub fn drive_bots(
             input.light = dark;
         }
     }
-    noises.0 = shouts;
+    heard_now.clear();
+    heard_now.append(shouts);
+    noises.0 = heard_now;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peripheral_vision_keeps_a_tracked_target_but_does_not_see_behind() {
+        assert!(!catches_eye(Vec2::X, -Vec2::X * 10.0, false));
+        assert!(catches_eye(Vec2::X, -Vec2::X * 2.0, false));
+        assert!(!catches_eye(Vec2::X, Vec2::new(-4.0, 25.0), false));
+        assert!(catches_eye(Vec2::X, Vec2::new(-4.0, 25.0), true));
+    }
+
+    #[test]
+    fn a_sniper_picks_sheltered_high_ground_with_an_open_path_and_firing_line() {
+        let feet = Vec3::ZERO;
+        let threat = Vec3::new(0.0, 0.0, 40.0);
+        let low_roof = Vec3::new(4.0, 3.0, 5.0);
+        let covered_roof = Vec3::new(4.0, 6.0, 5.0);
+        let too_close = Vec3::new(1.0, 6.0, 35.0);
+        let blocked_route = Vec3::new(5.0, 8.0, 7.0);
+        let ladder = |roof: Vec3| (roof.with_y(0.0), roof);
+        let stand = |_: Vec3, to: Vec3| to != blocked_route.with_y(0.0);
+        let windows = &mut |_: Vec3, to: Vec3| to != covered_roof + Vec3::Y * 0.6;
+        let roofs = [low_roof, covered_roof, too_close, blocked_route].into_iter().map(ladder);
+        let chosen = rifle_perch(feet, threat, roofs.clone(), |_| false, stand, windows);
+        assert_eq!(chosen, Some((covered_roof, true)));
+        let shared = rifle_perch(feet, threat, roofs, |at| at == covered_roof, stand, windows);
+        assert_eq!(shared, Some((low_roof, true)));
+    }
+
+    #[test]
+    fn the_attacking_squad_rotates_to_one_other_site_when_its_push_stalls() {
+        use crate::objective::{Point, bomb, kind};
+        let mut plan = BombAttack::default();
+        let mut objective = Objective {
+            kind: kind::BOMB, bomb: bomb::CARRIED, round: 1, carrier: 200,
+            points: vec![Point::new(Vec3::ZERO), Point::new(Vec3::new(-42.0, 0.0, 0.0))],
+            ..default()
+        };
+        let bodies = [
+            Body { team: 0, id: 200, at: Vec3::new(18.0, 0.0, 12.0), bot: true },
+            Body { team: 0, id: 201, at: Vec3::new(9.0, 0.0, 12.0), bot: true },
+        ];
+        let defenders = Vec3::new(4.0, 0.0, 0.0);
+        plan.update(&objective, &bodies, Some((defenders, 30.0)), 30.0);
+        plan.update(&objective, &bodies, Some((defenders, 33.0)), 33.0);
+        assert_eq!(plan.site, 0);
+        plan.update(&objective, &bodies, Some((defenders, 36.0)), 36.0);
+        assert_eq!(plan.site, 1);
+        plan.update(&objective, &bodies, Some((objective.points[1].at, 45.0)), 45.0);
+        assert_eq!(plan.site, 1);
+        objective.round = 2;
+        plan.update(&objective, &bodies, None, 50.0);
+        assert_eq!(plan.site, 0);
+    }
 
     #[test]
     fn a_stuck_bot_tries_ahead_then_aside_then_back() {
@@ -1935,7 +2416,7 @@ mod tests {
             statics.raycast(a, (b - a) / d, d).is_none_or(|(hit, _)| hit >= d - 0.3)
         };
         let stand = |xz: Vec2, _: f32| (!statics.blocked(xz.x, xz.y, 0.0, stance::height(stance::STAND), 0.3)).then_some(Vec3::new(xz.x, 0.0, xz.y));
-        let cover = find_cover(feet, Contact::at(threat, stance::STAND), &[], seek, (9.0, 28.0), None, &[], statics, &mut clear, &stand, &|_, _| true);
+        let cover = find_cover(feet, Contact::at(threat, stance::STAND), &[], seek, (9.0, 28.0), None, None, &[], statics, &mut clear, &stand, &|_, _| true);
         (cover, rays)
     }
 
@@ -1960,6 +2441,40 @@ mod tests {
         assert!(TUCKED.iter().all(|h| !sees(&statics, threat.eye, cover.spot + Vec3::Y * *h)), "{cover:?}: a crouched body there is still seen");
         assert!(cover.shot && sees(&statics, cover.peek + Vec3::Y * EYE, threat.chest), "{cover:?}: no shot from it");
         assert!(rays <= COVER_RAYS + 8, "search cost {rays} rays");
+    }
+
+    #[test]
+    fn bots_tuck_before_peeking_and_move_when_cover_fails() {
+        let cover = Cover { spot: Vec3::ZERO, peek: Vec3::X, low: true, shot: true };
+        let mut bot = Bot { exposed: true, failed_peeks: 1, ..default() };
+        bot.take_cover(Some(cover));
+        assert!(!bot.exposed);
+        assert_eq!(bot.failed_peeks, 0);
+        assert!(!cover.shelters(Vec3::Y * 2.0));
+        bot.cover_hit(Vec3::X * 2.0, 2.0, 0.8);
+        assert!(bot.abandon_cover.is_none(), "a hit on the way to cover does not discredit it");
+        bot.exposed = true;
+        bot.cover_hit(cover.peek, 3.0, 0.7);
+        assert!(!bot.exposed);
+        assert!(bot.abandon_cover.is_none());
+        bot.exposed = true;
+        bot.cover_hit(cover.peek, 4.0, 0.6);
+        assert_eq!(bot.abandon_cover, Some((cover.spot, 10.0)));
+        let other = Cover { spot: Vec3::Z * 3.0, ..cover };
+        bot.take_cover(Some(other));
+        bot.cover_hit(other.spot, 5.0, 0.5);
+        assert_eq!(bot.abandon_cover, Some((other.spot, 11.0)), "a hit while tucked means the position no longer protects it");
+    }
+
+    #[test]
+    fn moving_bots_clear_a_teammates_aim_lane_at_their_height() {
+        let lane = AimLane::new(0, 8, Vec3::Y * 1.5, Vec3::NEG_Z).unwrap();
+        let on_right = Vec3::new(0.75, 0.0, -4.0);
+        assert_eq!(lane.sidestep(9, on_right, Vec2::NEG_X, stance::STAND), Some(Vec2::X));
+        assert_eq!(lane.sidestep(8, on_right, Vec2::NEG_X, stance::STAND), None);
+        assert_eq!(lane.sidestep(9, on_right, Vec2::X, stance::STAND), None);
+        assert_eq!(lane.sidestep(9, on_right + Vec3::Y * 4.0, Vec2::NEG_X, stance::STAND), None);
+        assert_eq!(lane.sidestep(9, on_right.with_z(4.0), Vec2::NEG_X, stance::STAND), None);
     }
 
     #[test]

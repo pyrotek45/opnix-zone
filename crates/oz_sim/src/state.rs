@@ -93,6 +93,12 @@ pub struct Rules {
     /// Horde: round-based co-op survival against husks (see `zombies`).
     #[serde(default)]
     pub horde: bool,
+    /// Casual team matches can let teammates revive incapacitated players.
+    #[serde(default)]
+    pub team_revives: bool,
+    /// Allow the shared lobby to switch between versus and Horde modes.
+    #[serde(default)]
+    pub lobby_all_modes: bool,
 }
 
 /// The replicated heart of a match. Small enough to send with every snapshot.
@@ -118,6 +124,8 @@ pub struct MatchState {
     pub winner: u8,
     /// Everyone in the match, for lobbies, scoreboards and names.
     pub roster: Vec<RosterEntry>,
+    pub team_revives: bool,
+    pub downed: Vec<crate::revival::Downed>,
     /// Versus: players per team (humans first, bots fill the rest).
     pub team_size: u8,
     /// Seconds until the lobby launches the match; 0 = not counting down.
@@ -130,6 +138,8 @@ pub struct MatchState {
     /// Seconds each team's electronics stay jammed by the other team's EMP: no radar, no minimap.
     #[serde(default)]
     pub emp: [f32; 2],
+    /// Operators with a drone missile in flight.
+    pub missile_guidance: Vec<u8>,
     /// The weather right now (it can change mid-match).
     pub weather: oz_core::worldgen::Weather,
     /// Versus lobby settings. Time: 0 day, 1 dusk, 2 night, 3 day/night cycle.
@@ -143,14 +153,17 @@ pub struct MatchState {
     pub doors: Vec<u8>,
     pub panes: Vec<u8>,
     pub clutter: Vec<u8>,
+    pub fires: Vec<crate::fire::FirePatch>,
+    pub burning_players: Vec<u8>,
     /// Terrorist hunt: respawns the squad has left, and hostiles still standing.
     pub lives: u16,
     pub hostiles: u16,
     /// Versus: seconds left in a timed match.
     #[serde(default)]
     pub time_left: f32,
-    /// Versus lobby: the mode and map the host is picking (see `versus::MAPS`), applied
-    /// once the choice has settled for `change_in` seconds; `reroll` asks for a new seed.
+    /// The private lobby's selection while the current world stays loaded.
+    pub lobby_rules: Option<Rules>,
+    /// The mode and map picked by the host. Standalone lobbies apply the choice after `change_in`.
     #[serde(default)]
     pub next_mode: u8,
     #[serde(default)]
@@ -171,6 +184,9 @@ pub struct MatchState {
     /// Player ids owed a kill this frame. Authority bookkeeping, never sent.
     #[serde(skip)]
     pub credits: Vec<u8>,
+    /// Reward kills count for the scoreboard, without awarding further streaks.
+    #[serde(skip)]
+    pub support_credits: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -194,9 +210,18 @@ pub struct RosterEntry {
     /// Their perk, so every machine can tell who is silent (Dead Silence) or off radar (Ghost).
     #[serde(default)]
     pub perk: u8,
+    pub weapon_appearance: u8,
 }
 
 impl MatchState {
+    pub fn selected_rules<'a>(&'a self, loaded: &'a Rules) -> &'a Rules {
+        self.lobby_rules.as_ref().unwrap_or(loaded)
+    }
+
+    pub fn is_downed(&self, player: u8) -> bool {
+        self.downed.iter().any(|downed| downed.player == player)
+    }
+
     pub fn over(&self) -> bool {
         matches!(self.phase, Phase::Won | Phase::Lost)
     }
@@ -242,6 +267,10 @@ pub enum PlayerCommand {
     Chat(String),
     /// Versus: call in the oldest earned killstreak reward.
     UseStreak,
+    /// Confirm the currently selected reward. Artillery also carries a point on the minimap.
+    TargetStreak { reward: u8, at: Option<Vec2> },
+    /// Purchase one or five levels for the equipped reforged weapon.
+    EnhanceWeapon { weapon: u8, track: oz_core::weapon_progression::UpgradeTrack, count: u8 },
     /// Open or close the door with this index (see `breakables`).
     Door(u16),
     /// Scavenge: swap the gun in hand for the one on the floor here.
@@ -250,6 +279,14 @@ pub enum PlayerCommand {
     Rename(String),
     /// A guest has built the world of the host's relaunch `epoch` and is in (see `session::Loading`).
     Arrived(u32),
+    /// Send a signal to the player's team, anchored by the authority.
+    Signal(crate::comms::Signal),
+    /// Confirm death from the incapacitated state.
+    GiveUp,
+    /// Confirm an airstrike and the flight path shown on the targeting map.
+    TargetAirstrike { at: Vec2, direction: Vec2 },
+    /// Open the supply crate selected when Use was pressed.
+    Resupply(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,7 +301,7 @@ pub enum LobbyAction {
     TimeOfDay(i8),
     /// Host only: step the weather setting.
     Weather(i8),
-    /// Host only: step the game mode (the lobby relaunches on the new rules).
+    /// Host only: step the game mode.
     Mode(i8),
     /// Host only: step the map within its kind (the large random town's themes, or the set maps).
     Map(i8),
@@ -289,6 +326,12 @@ pub enum LobbyAction {
     /// Host only, during any match started from the lobby: end it now and take everyone
     /// (guests and bots too) back to the same lobby.
     EndMatch,
+    /// Host only: end the current versus match and keep the lobby open.
+    ReturnToLobby,
+    /// Host only: toggle teammate revives in a casual team match.
+    TeamRevives,
+    /// Local host only, in a casual lobby: switch between playing and observing.
+    Observe,
 }
 
 #[derive(Event, Clone, Debug)]
@@ -310,6 +353,8 @@ pub enum FxEvent {
         beam: bool,
         tracer: Paint,
         quiet: bool,
+        /// Visible muzzle flash size as a percentage of the bare muzzle.
+        muzzle_flash: u8,
         local: bool,
     },
     /// `victim` was taken down by `by` (a player id).
@@ -396,6 +441,8 @@ pub enum FxEvent {
     },
     Hurt {
         player: u8,
+        /// Damage as a fraction of full health, in 0..=255.
+        strength: u8,
     },
     Sound {
         sfx: Sfx,
@@ -411,9 +458,19 @@ pub enum FxEvent {
         to: u8,
         text: String,
     },
+    TeamSignal {
+        team: u8,
+        by: u8,
+        signal: crate::comms::Signal,
+        at: Vec3,
+    },
 }
 
 impl FxEvent {
+    pub(crate) fn hurt(player: u8, damage: f32, max_health: f32) -> Self {
+        Self::Hurt { player, strength: (255.0 * (damage / max_health.max(1.0)).clamp(0.0, 1.0)).round() as u8 }
+    }
+
     pub fn notice(text: impl Into<String>) -> Self {
         FxEvent::Notice { to: 255, text: text.into() }
     }

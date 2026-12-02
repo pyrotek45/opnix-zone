@@ -5,10 +5,9 @@
 
 use crate::{
     ClientSet,
-    art::Art,
+    art::{Art, Baked},
     fx::fragment,
     input::Controls,
-    ui::Screen,
     view::WorldCamera,
 };
 use bevy::{pbr::NotShadowCaster, prelude::*};
@@ -49,8 +48,9 @@ impl Plugin for PropsPlugin {
                 let tinted = materials.add(StandardMaterial { base_color: Color::srgba(0.2, 0.3, 0.36, 0.62), alpha_mode: AlphaMode::Blend, perceptual_roughness: 0.05, ..default() });
                 commands.insert_resource(Glass { pane: glass, tinted });
             })
+            .add_systems(Update, find_door.in_set(ClientSet::Input).before(crate::use_action::find).run_if(in_state(MatchPhase::Active)))
             .add_systems(Update, use_doors.in_set(ClientSet::Input).after(crate::input::ReadDevices).run_if(in_state(MatchPhase::Active)))
-            .add_systems(Update, (dress, follow_doors, breakage).in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
+            .add_systems(Update, (dress, follow_doors, breakage).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
     }
 }
 
@@ -161,6 +161,7 @@ fn dress(
     doors: Query<Entity, Added<Door>>,
     panes: Query<(Entity, &Pane), Added<Pane>>,
     clutter: Query<(Entity, &ClutterPiece), Added<ClutterPiece>>,
+    mut models: Local<bevy::platform::collections::HashMap<(ClutterKind, Option<Paint>), Baked>>,
 ) {
     for entity in &doors {
         commands.entity(entity).insert(Visibility::Inherited).with_children(|door| {
@@ -177,16 +178,19 @@ fn dress(
     }
     for (entity, piece) in &clutter {
         let Some(spec) = map.clutter.get(piece.index) else { continue };
-        let model = if spec.kind == ClutterKind::Car { car_model(car_paint(piece.index)) } else { clutter_model(spec.kind) };
-        let baked = art.bake(&model, &mut meshes);
+        let paint = (spec.kind == ClutterKind::Car).then(|| car_paint(piece.index));
+        let baked = models.entry((spec.kind, paint)).or_insert_with(|| {
+            let model = paint.map_or_else(|| clutter_model(spec.kind), car_model);
+            art.bake(&model, &mut meshes)
+        });
         let model = commands.spawn((ClutterModel, Transform::from_rotation(Quat::from_rotation_y(if spec.turned { std::f32::consts::FRAC_PI_2 } else { 0.0 })), Visibility::Inherited, ChildOf(entity))).id();
-        art.spawn(&mut commands, model, &baked);
+        art.spawn(&mut commands, model, baked);
         commands.entity(entity).insert(Visibility::Inherited);
     }
 }
 
 /// Door panels match their collision box: closed across the doorway, open against the wall.
-fn follow_doors(doors: Query<(&Solid, &Children), With<Door>>, mut panels: Query<&mut Transform, With<DoorPanel>>) {
+fn follow_doors(doors: Query<(&Solid, &Children), (With<Door>, Or<(Changed<Solid>, Changed<Children>)>)>, mut panels: Query<&mut Transform, With<DoorPanel>>) {
     for (solid, children) in &doors {
         for child in children.iter() {
             if let Ok(mut transform) = panels.get_mut(child) {
@@ -212,9 +216,10 @@ fn breakage(
     panes: Query<(&Pane, &Children)>,
     clutter: Query<(&ClutterPiece, &Children)>,
     mut visibility: Query<&mut Visibility, Or<(With<DoorPanel>, With<GlassPane>, With<ClutterModel>)>>,
+    added: Query<(), Or<(Added<DoorPanel>, Added<GlassPane>, Added<ClutterModel>)>>,
     mut seed: Local<u32>,
 ) {
-    if !state.is_changed() {
+    if added.is_empty() && (!state.is_changed() || (seen.0 == state.doors && seen.1 == state.panes && seen.2 == state.clutter)) {
         return;
     }
     let mut random = || {
@@ -286,22 +291,14 @@ fn breakage(
                 ));
             }
     }
-    *seen = (state.doors.clone(), state.panes.clone(), state.clutter.clone());
+    seen.0.clone_from(&state.doors);
+    seen.1.clone_from(&state.panes);
+    seen.2.clone_from(&state.clutter);
 }
 
 /// Use (F) on a door you are looking at, within reach.
-fn use_doors(
-    controls: Res<Controls>,
-    screen: Res<Screen>,
-    map: Res<Map>,
-    state: Res<MatchState>,
-    nearby: Res<crate::stations::Nearby>,
-    camera: Query<&Transform, With<WorldCamera>>,
-    players: Query<&Player, With<LocalPlayer>>,
-    mut prompt: ResMut<DoorPrompt>,
-    mut orders: EventWriter<CommandEvent>,
-) {
-    let (Ok(eye), Ok(me)) = (camera.single(), players.single()) else { return };
+fn find_door(map: Res<Map>, state: Res<MatchState>, camera: Query<&Transform, With<WorldCamera>>, mut prompt: ResMut<DoorPrompt>) {
+    let Ok(eye) = camera.single() else { prompt.0 = None; return };
     let forward = eye.forward().as_vec3();
     let best = map
         .doors
@@ -313,11 +310,10 @@ fn use_doors(
         .min_by(|a, b| a.1.length().total_cmp(&b.1.length()))
         .map(|(i, _)| (i, state.doors.get(i).is_some_and(|s| door::is_open(*s))));
     prompt.0 = best;
-    if let Some((index, _)) = best
-        && controls.interact
-        && *screen == Screen::None
-        && nearby.0.is_none()
-    {
+}
+
+fn use_doors(controls: Res<Controls>, players: Query<&Player, With<LocalPlayer>>, mut orders: EventWriter<CommandEvent>) {
+    if let Ok(me) = players.single() && controls.interact && let crate::use_action::UseTarget::Door(index) = controls.use_target {
         orders.write(CommandEvent { player: me.id, command: PlayerCommand::Door(index as u16) });
     }
 }

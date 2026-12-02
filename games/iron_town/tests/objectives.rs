@@ -125,15 +125,26 @@ fn bots_play_search_and_destroy_rounds_to_a_winner() {
     let mut round = 1;
     let mut alive = first.obj.alive;
     let mut picked_up = false;
-    let mut planted = 0;
+    let mut planted = first.obj.bomb == bomb::PLANTED;
     let mut attackers_by_round = vec![first.obj.attackers];
     let mut reasons = Vec::new();
     let mut last_stage = stage::PLAYING;
+    let trace = std::env::var_os("SOAK_DEBUG").is_some();
+    let mut report_at = 0.0;
     while state(&app).phase != Phase::Won {
         app.update();
         seconds += FRAME;
         let now = state(&app);
         let obj = &now.obj;
+        if trace && seconds >= report_at {
+            report_at = seconds + 3.0;
+            let world = app.world_mut();
+            let mut fighters = world.query::<(&Player, &Transform, &Bot, &Health)>();
+            eprintln!("{seconds:.1}s round {} attackers {} bomb {} carrier {} site {} progress {:.2}", obj.round, obj.attackers, obj.bomb, obj.carrier, obj.site, obj.progress);
+            for (player, pose, brain, health) in fighters.iter(world).filter(|(_, _, _, health)| health.alive()) {
+                eprintln!("  {} T{} {:.1} hp {:.0} {}", player.id, player.team, pose.translation, health.hp, brain.describe());
+            }
+        }
         if obj.round != round {
             round = obj.round;
             attackers_by_round.push(obj.attackers);
@@ -145,11 +156,9 @@ fn bots_play_search_and_destroy_rounds_to_a_winner() {
             alive = obj.alive;
         }
         picked_up |= obj.bomb == bomb::CARRIED;
+        planted |= obj.bomb == bomb::PLANTED;
         if obj.stage == stage::OVER && last_stage == stage::PLAYING {
             reasons.push(obj.last_reason.clone());
-            if obj.last_reason != "ATTACKERS ELIMINATED" && obj.last_reason != "DEFENDERS ELIMINATED" && obj.last_reason != "TIME EXPIRED" {
-                planted += 1;
-            }
         }
         last_stage = obj.stage;
         assert!(seconds < 1200.0, "bots never finished search and destroy; scores {:?}, round {round}", now.scores);
@@ -162,7 +171,7 @@ fn bots_play_search_and_destroy_rounds_to_a_winner() {
     // Sides swap at half time (after two rounds of a first-to-three).
     assert_eq!(attackers_by_round[0], attackers_by_round[1]);
     assert_ne!(attackers_by_round[1], attackers_by_round[2], "sides should have swapped");
-    assert!(planted >= 1, "nobody ever planted the bomb: {reasons:?}");
+    assert!(planted, "nobody ever planted the bomb: {reasons:?}");
 }
 
 /// Makes the human unkillable and puts them somewhere.

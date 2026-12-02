@@ -7,6 +7,7 @@
 use crate::{
     ClientSet,
     art::{AnimPart, Art, Baked, LegGroup},
+    tactical::{GearAppearance, PickupModels},
 };
 use bevy::{pbr::NotShadowCaster, prelude::*};
 use oz_core::content::ShotLook;
@@ -35,11 +36,14 @@ pub struct Motion {
 
 pub struct ActorsPlugin;
 
+#[derive(Component)]
+struct SpinningKnife;
+
 impl Plugin for ActorsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Models>()
             .add_systems(OnEnter(MatchPhase::Active), bake_models)
-            .add_systems(Update, (attach, track_motion, animate_legs, animate_parts, size_ore).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
+            .add_systems(Update, (attach, track_motion, animate_legs, animate_parts, spin_knives, size_ore).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
     }
 }
 
@@ -155,23 +159,22 @@ fn attach(
     stations: Query<(Entity, &Station), Added<Station>>,
     ores: Query<(Entity, &OreNode), Added<OreNode>>,
     shots: Query<(Entity, &Projectile), Added<Projectile>>,
+    recorded: Query<(Entity, &crate::death_scene::RecordedProjectile), Added<crate::death_scene::RecordedProjectile>>,
     mines: Query<Entity, Added<oz_sim::combat::Mine>>,
+    mut equipment: ResMut<PickupModels>,
     (aircraft, mut meshes, mut air): (Query<(Entity, &oz_sim::killstreak::Aircraft), (Added<oz_sim::killstreak::Aircraft>, Without<Projectile>)>, ResMut<Assets<Mesh>>, Local<bevy::platform::collections::HashMap<(u8, u8), crate::art::Baked>>),
 ) {
     // Aircraft and bombs get real models (the host's aircraft are not projectiles; clients' are).
-    let mut air_model_for = |commands: &mut Commands, entity: Entity, look: ShotLook, team: u8| {
-        let baked = air.entry((look as u8, team)).or_insert_with(|| art.bake(&air_model(look, team), &mut meshes)).clone();
+    let mut air_model_for = |commands: &mut Commands, entity: Entity, look: ShotLook, team: u8, meshes: &mut Assets<Mesh>| {
+        let baked = air.entry((look as u8, team)).or_insert_with(|| art.bake(&air_model(look, team), meshes)).clone();
         commands.entity(entity).insert(Visibility::Inherited);
         art.spawn(commands, entity, &baked);
     };
     for (entity, craft) in &aircraft {
-        air_model_for(&mut commands, entity, craft.look, craft.team);
+        air_model_for(&mut commands, entity, craft.look, craft.team, &mut meshes);
     }
     for entity in &mines {
-        let look = oz_core::content::ShotLook::Mine;
-        commands.entity(entity).insert(Visibility::Inherited).with_children(|parent| {
-            parent.spawn((Mesh3d(art.primitive(Shape::Shard)), MeshMaterial3d(art.paint(look.paint())), Transform::from_scale(Vec3::from_array(look.scale())), NotShadowCaster));
-        });
+        art.spawn(&mut commands, entity, equipment.get(GearAppearance::Mine, &art, &mut meshes));
     }
     for (entity, enemy, transform) in &enemies {
         let Some(baked) = models.enemies.get(enemy.kind as usize) else { continue };
@@ -193,19 +196,47 @@ fn attach(
     for (entity, node) in &ores {
         art.spawn(&mut commands, entity, &models.ore[node.ore as usize]);
     }
-    for (entity, shot) in &shots {
-        if shot.look.is_air() {
-            air_model_for(&mut commands, entity, shot.look, shot.team);
+    for (entity, look, team) in shots.iter().map(|(e, s)| (e, s.look, s.team)).chain(recorded.iter().map(|(e, s)| (e, s.look, s.team))) {
+        if look.is_air() {
+            air_model_for(&mut commands, entity, look, team, &mut meshes);
+            continue;
+        }
+        let gear = match look {
+            ShotLook::Grenade => Some(GearAppearance::Frag),
+            ShotLook::Canister => Some(GearAppearance::Smoke),
+            ShotLook::FlashCanister => Some(GearAppearance::Flash),
+            ShotLook::Mine => Some(GearAppearance::Mine),
+            ShotLook::Knife => Some(GearAppearance::Knife),
+            _ => None,
+        };
+        if let Some(gear) = gear {
+            commands.entity(entity).insert(Visibility::Inherited);
+            let pose = match gear {
+                GearAppearance::Mine => Transform::IDENTITY,
+                GearAppearance::Knife => Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
+                _ => Transform::from_xyz(0.0, -0.2, 0.0),
+            };
+            let model = commands.spawn((pose, ChildOf(entity))).id();
+            if gear == GearAppearance::Knife {
+                commands.entity(model).insert(SpinningKnife);
+            }
+            art.spawn(&mut commands, model, equipment.get(gear, &art, &mut meshes));
             continue;
         }
         commands.entity(entity).insert(Visibility::Inherited).with_children(|parent| {
             parent.spawn((
                 Mesh3d(art.primitive(Shape::Shard)),
-                MeshMaterial3d(art.paint(shot.look.paint())),
-                Transform::from_scale(Vec3::from_array(shot.look.scale())),
+                MeshMaterial3d(art.paint(look.paint())),
+                Transform::from_scale(Vec3::from_array(look.scale())),
                 NotShadowCaster,
             ));
         });
+    }
+}
+
+fn spin_knives(time: Res<Time>, mut knives: Query<&mut Transform, With<SpinningKnife>>) {
+    for mut knife in &mut knives {
+        knife.rotate_local_x(time.delta_secs() * 36.0);
     }
 }
 

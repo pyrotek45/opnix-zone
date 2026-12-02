@@ -256,9 +256,9 @@ pub fn process_commands(
             // Mode actions belong to the mode's director, which reads the same events.
             PlayerCommand::Mode(_) => continue,
             // Handled by `killstreak::use_streaks`.
-            PlayerCommand::UseStreak => continue,
+            PlayerCommand::UseStreak | PlayerCommand::TargetStreak { .. } | PlayerCommand::TargetAirstrike { .. } | PlayerCommand::EnhanceWeapon { .. } => continue,
             // Handled by `breakables::work_doors`.
-            PlayerCommand::Door(_) | PlayerCommand::Pickup | PlayerCommand::Rename(_) | PlayerCommand::Arrived(_) => continue,
+            PlayerCommand::Door(_) | PlayerCommand::Pickup | PlayerCommand::Rename(_) | PlayerCommand::Arrived(_) | PlayerCommand::Signal(_) | PlayerCommand::GiveUp | PlayerCommand::Resupply(_) => continue,
         };
         fx.write(FxEvent::Cue { to: id, sfx: Sfx::Buy });
         if let Some(text) = done {

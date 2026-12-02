@@ -51,6 +51,7 @@ pub struct NavScratch {
     cost: Vec<u32>,
     came: Vec<u32>,
     closed: Vec<u32>,
+    open: BinaryHeap<Reverse<(u32, u32)>>,
 }
 
 /// Searches allowed this frame; refilled every frame.
@@ -79,13 +80,16 @@ impl Nav {
             for x in 0..side {
                 start.push(floor.len() as u32);
                 let p = Vec2::new(-half + (x as f32 + 0.5) * CELL, -half + (z as f32 + 0.5) * CELL);
-                if !map.walkable(p.x, p.y) {
+                if !map.in_bounds(p.x, p.y) {
                     continue;
                 }
-                let terrain = map.height(p.x, p.y).max(map.water - oz_core::worldgen::WADE_DEPTH);
+                let terrain = map.height(p.x, p.y);
+                let wade_limit = map.water - oz_core::worldgen::WADE_DEPTH;
                 heights.clear();
-                heights.push(terrain);
-                heights.extend(statics.tops_at(p.x, p.y).into_iter().filter(|top| *top > terrain - 0.05));
+                if terrain >= wade_limit {
+                    heights.push(terrain);
+                }
+                heights.extend(statics.tops_at(p.x, p.y).into_iter().filter(|top| *top >= wade_limit && *top > terrain - 0.05));
                 heights.sort_by(f32::total_cmp);
                 // Surfaces closer together than a step are one surface: you stand on the higher.
                 let mut merged: Vec<f32> = Vec::new();
@@ -183,6 +187,10 @@ impl Nav {
         self.floor.len()
     }
 
+    pub(crate) fn roof_routes(&self) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
+        self.links.iter().map(|&(foot, roof, _, _)| (self.center(foot as usize), self.center(roof as usize)))
+    }
+
     fn column_at(&self, p: Vec2) -> Option<usize> {
         let x = ((p.x + self.half) / CELL).floor();
         let z = ((p.y + self.half) / CELL).floor();
@@ -193,7 +201,7 @@ impl Nav {
         self.start[column] as usize..self.start[column + 1] as usize
     }
 
-    fn center(&self, node: usize) -> Vec3 {
+    pub(crate) fn center(&self, node: usize) -> Vec3 {
         let c = self.column[node] as usize;
         Vec3::new(-self.half + ((c % self.side) as f32 + 0.5) * CELL, self.floor[node], -self.half + ((c / self.side) as f32 + 0.5) * CELL)
     }
@@ -283,9 +291,19 @@ impl Nav {
         if !self.reachable(self.region[start], self.region[goal]) {
             return None;
         }
+        let endpoint = self.center(goal);
+        if self.line_clear(from, endpoint) {
+            // String-pulling would leave this same direct leg. Skip A* in open space.
+            let mut path = Vec::with_capacity(2);
+            path.push(endpoint);
+            if self.walkable(to) && self.line_clear(endpoint, to) {
+                path.push(to);
+            }
+            return Some(path);
+        }
         let n = self.floor.len();
         if scratch.stamp.len() != n {
-            *scratch = NavScratch { stamp: vec![0; n], generation: 0, cost: vec![0; n], came: vec![0; n], closed: vec![0; n] };
+            *scratch = NavScratch { stamp: vec![0; n], cost: vec![0; n], came: vec![0; n], closed: vec![0; n], ..Default::default() };
         }
         scratch.generation = scratch.generation.wrapping_add(1).max(1);
         let generation = scratch.generation;
@@ -301,14 +319,14 @@ impl Nav {
             STRAIGHT * dx.max(dz) + (DIAGONAL - STRAIGHT) * dx.min(dz) + climb
         };
 
-        let mut open = BinaryHeap::new();
+        scratch.open.clear();
         scratch.stamp[start] = generation;
         scratch.cost[start] = 0;
         scratch.came[start] = start as u32;
-        open.push(Reverse((heuristic(start), start as u32)));
+        scratch.open.push(Reverse((heuristic(start), start as u32)));
         let mut expanded = 0;
         let mut found = false;
-        while let Some(Reverse((_, current))) = open.pop() {
+        while let Some(Reverse((_, current))) = scratch.open.pop() {
             let current = current as usize;
             if scratch.closed[current] == generation {
                 continue;
@@ -341,7 +359,7 @@ impl Nav {
                     scratch.stamp[next] = generation;
                     scratch.cost[next] = cost;
                     scratch.came[next] = current as u32;
-                    open.push(Reverse((cost + heuristic(next), next as u32)));
+                    scratch.open.push(Reverse((cost + heuristic(next), next as u32)));
                 }
             }
             // Up a ladder (or back down a short one).
@@ -358,7 +376,7 @@ impl Nav {
                     scratch.stamp[next] = generation;
                     scratch.cost[next] = cost;
                     scratch.came[next] = current as u32;
-                    open.push(Reverse((cost + heuristic(next), next as u32)));
+                    scratch.open.push(Reverse((cost + heuristic(next), next as u32)));
                 }
             }
         }

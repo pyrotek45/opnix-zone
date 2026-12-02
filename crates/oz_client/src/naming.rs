@@ -89,6 +89,7 @@ fn name_actions(
     mut settings: ResMut<Settings>,
     mut dirty: ResMut<UiDirty>,
     players: Query<&Player, With<LocalPlayer>>,
+    observer: Option<Res<LocalObserver>>,
     mut orders: EventWriter<CommandEvent>,
     mut request: ResMut<FocusRequest>,
 ) {
@@ -109,8 +110,8 @@ fn name_actions(
                     settings.callsign = name.clone();
                     settings.save();
                     // In a match: the host renames us for everyone.
-                    if let Ok(player) = players.single() {
-                        orders.write(CommandEvent { player: player.id, command: PlayerCommand::Rename(name) });
+                    if let Some(player) = players.single().ok().map(|player| player.id).or_else(|| observer.as_ref().map(|observer| observer.0.id)) {
+                        orders.write(CommandEvent { player, command: PlayerCommand::Rename(name) });
                     }
                 }
                 *screen = edit.back.take().unwrap_or(Screen::Main);
@@ -152,10 +153,10 @@ pub fn build_name(mut commands: Commands, dirty: Res<UiDirty>, screen: Res<Scree
                 ui::grid_button(line, order, "SPACE", Act::NameKey(' '), None, Val::Px(146.0), 0, row);
                 ui::grid_button(line, order, "DELETE", Act::NameDel, None, Val::Px(146.0), 3, row);
                 ui::grid_button(line, order, "DONE", Act::NameDone, None, Val::Px(146.0), 6, row);
-                ui::grid_button(line, order, "CANCEL", Act::Back, None, Val::Px(146.0), 9, row);
             });
             let hint = if controls.gamepad { "D-PAD PICKS A KEY   (A) TYPES IT   DONE KEEPS THE NAME   (B) CANCELS" } else { "TYPE YOUR NAME   BACKSPACE DELETES   ENTER KEEPS IT   ESC CANCELS" };
             ui::label(panel, hint, 14.0, ui::DIM);
         });
+        ui::back_button(root, order);
     });
 }

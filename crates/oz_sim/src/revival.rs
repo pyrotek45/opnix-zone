@@ -1,0 +1,162 @@
+//! Optional teammate revives for casual matches. The authority owns the timer,
+//! line-of-sight check and final score. Clients use the same crawl restrictions.
+
+use crate::{combat::Solid, player::damage_player, prelude::*, weapons::obstruction};
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+pub const BLEED_SECONDS: f32 = 18.0;
+const REVIVE_SECONDS: f32 = 3.0;
+const REVIVE_RANGE: f32 = 2.1;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Downed {
+    pub player: u8,
+    pub seconds: f32,
+    pub progress: f32,
+    #[serde(skip)]
+    pub(crate) attacker: Option<(String, u8, u8)>,
+    #[serde(skip)]
+    pub(crate) body_part: u8,
+    #[serde(skip)]
+    pub(crate) earns_reward: bool,
+}
+
+pub fn supported(rules: &Rules) -> bool {
+    rules.pvp && !rules.bomb && !rules.ranked && !rules.hunt
+}
+
+pub fn can_reach(map: &Map, statics: &Statics, solids: &Query<(&Transform, &Solid)>, feet: Vec3, patient: Vec3) -> bool {
+    let eye = feet + Vec3::Y * 0.9;
+    let to = patient + Vec3::Y * 0.4 - eye;
+    let distance = to.length();
+    distance < REVIVE_RANGE && obstruction(map, statics, solids, eye, to.normalize_or_zero(), distance) >= distance - 0.05
+}
+
+pub(crate) fn try_down(
+    state: &mut MatchState,
+    player: &mut Player,
+    health: &mut Health,
+    attacker: Option<(&str, u8, u8)>,
+    earns_reward: bool,
+) -> bool {
+    if !state.team_revives || state.phase != Phase::Live || player.down_used || attacker.is_none() {
+        return false;
+    }
+    let can_rescue = state.roster.iter().any(|teammate| {
+        teammate.id != player.id && teammate.team == player.team && teammate.alive && !state.is_downed(teammate.id)
+    });
+    if !can_rescue {
+        return false;
+    }
+    player.down_used = true;
+    player.protect = 0.0;
+    player.burn_time = 0.0;
+    player.cooking = None;
+    health.hp = health.max * 0.25;
+    state.downed.push(Downed {
+        player: player.id,
+        seconds: BLEED_SECONDS,
+        progress: 0.0,
+        attacker: attacker.map(|(name, team, id)| (name.to_string(), team, id)),
+        body_part: player.last_hit,
+        earns_reward,
+    });
+    true
+}
+
+pub fn constrain_input(state: Res<MatchState>, mut players: Query<(&Player, &mut PlayerInput)>) {
+    if state.downed.is_empty() {
+        return;
+    }
+    for (player, mut input) in &mut players {
+        if state.is_downed(player.id) {
+            input.stance = stance::PRONE;
+            input.movement = input.movement.clamp_length_max(0.65);
+            input.cover = 0;
+            input.lean = 0;
+            input.buttons = 0;
+            input.interact = false;
+        }
+    }
+}
+
+pub fn tick(
+    time: Res<Time>,
+    map: Res<Map>,
+    statics: Res<Statics>,
+    mut state: ResMut<MatchState>,
+    mut players: Query<(&mut Player, &Transform, &mut Health, &PlayerInput, Option<&Bot>)>,
+    solids: Query<(&Transform, &Solid)>,
+    mut commands: EventReader<CommandEvent>,
+    mut effects: EventWriter<FxEvent>,
+) {
+    if state.over() || state.phase == Phase::Lobby { commands.clear(); return; }
+    let dt = sim_dt(&time);
+    for command in commands.read().filter(|command| command.command == PlayerCommand::GiveUp) {
+        if let Some(downed) = state.downed.iter_mut().find(|p| p.player == command.player) {
+            downed.seconds = 0.0;
+        } else if let Some((mut me, _, mut hp, ..)) = players.iter_mut().find(|(me, _, hp, ..)| me.id == command.player && hp.alive()) {
+            let injured = me.lost & crate::player::limb::LEGS != 0;
+            if let Some(s) = state.horde.survivor_mut(me.id) {
+                if s.down || injured { s.down = true; s.bleed = 0.0; s.self_revive = 0.0; }
+            } else if injured {
+                let remaining = hp.hp;
+                damage_player(&mut hp, &mut me, remaining, None, &mut state, &mut effects);
+            }
+        }
+    }
+    if state.downed.is_empty() { return; }
+    let mut finish = Vec::new();
+    let mut revived = Vec::new();
+    let rescuing: Vec<u8> = players.iter().filter_map(|(helper, origin, health, input, bot)| {
+        if !health.alive() || state.is_downed(helper.id) || !bot.map_or(input.interact, |bot| !bot.has_target()) {
+            return None;
+        }
+        players.iter().filter(|(patient, at, hp, ..)| {
+            patient.team == helper.team && hp.alive() && state.is_downed(patient.id)
+                && can_reach(&map, &statics, &solids, origin.translation, at.translation)
+        }).min_by(|(a, at, ..), (b, bt, ..)| {
+            origin.translation.distance_squared(at.translation).total_cmp(&origin.translation.distance_squared(bt.translation)).then(a.id.cmp(&b.id))
+        }).map(|(patient, ..)| patient.id)
+    }).collect();
+    for downed in &mut state.downed {
+        let Some((patient, _, health, ..)) = players.iter().find(|(p, ..)| p.id == downed.player) else {
+            finish.push(downed.player);
+            continue;
+        };
+        if !health.alive() || downed.seconds <= 0.0 {
+            finish.push(patient.id);
+            continue;
+        }
+        if rescuing.contains(&patient.id) {
+            downed.progress += dt / REVIVE_SECONDS;
+            if downed.progress >= 1.0 {
+                revived.push(patient.id);
+            }
+        } else {
+            downed.progress = 0.0;
+            downed.seconds -= dt;
+            if downed.seconds <= 0.0 {
+                finish.push(patient.id);
+            }
+        }
+    }
+    for id in revived {
+        state.downed.retain(|downed| downed.player != id);
+        if let Some((mut player, _, mut health, ..)) = players.iter_mut().find(|(player, ..)| player.id == id) {
+            health.hp = health.max * 0.55;
+            player.calm = 0.0;
+            player.protect = 0.5;
+            player.burn_time = 0.0;
+            effects.write(FxEvent::tell(id, "REVIVED"));
+        }
+    }
+    for id in finish {
+        if let Some((mut player, _, mut health, ..)) = players.iter_mut().find(|(player, _, health, ..)| player.id == id && health.alive()) {
+            let damage = health.hp;
+            damage_player(&mut health, &mut player, damage, None, &mut state, &mut effects);
+        }
+        state.downed.retain(|downed| downed.player != id);
+    }
+}

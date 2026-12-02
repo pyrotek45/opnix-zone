@@ -46,7 +46,8 @@ fn shake_bushes(
         .collect();
     *last = players.iter().map(|(t, ..)| t.translation).collect();
     for (mut bush, mut transform) in &mut bushes {
-        bush.heard -= dt;
+        let was_shaking = bush.shake > 0.0;
+        if bush.heard > 0.0 { bush.heard -= dt; }
         for (at, speed, local) in &now {
             let inside = (at.xz() - transform.translation.xz()).length() < bush.radius + 0.25 && (at.y - transform.translation.y).abs() < 1.2;
             if inside && *speed > 0.6 {
@@ -58,6 +59,7 @@ fn shake_bushes(
                 }
             }
         }
+        if !was_shaking && bush.shake == 0.0 { continue; }
         bush.shake = (bush.shake - dt * 1.8).max(0.0);
         let wobble = (t * 23.0 + transform.translation.x).sin() * 0.14 * bush.shake;
         let lean = (t * 17.0 + transform.translation.z).cos() * 0.1 * bush.shake;

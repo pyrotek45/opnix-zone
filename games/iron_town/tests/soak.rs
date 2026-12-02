@@ -8,7 +8,7 @@
 
 use bevy::{ecs::event::Events, prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy};
 use iron_town::{IronTownPlugin, deathmatch_rules};
-use oz_core::worldgen::{Biome, Layout, Theme, Weather, WorldRecipe};
+use oz_core::worldgen::{Biome, Layout, MapSize, Theme, Weather, WorldRecipe};
 use oz_sim::prelude::*;
 use std::{collections::HashMap, time::Duration};
 
@@ -191,10 +191,17 @@ fn soak(rules: Rules, seconds: f32) -> Report {
             }
             let dir = path / length;
             if let Some((d, index)) = statics.raycast(eye, dir, length - 0.15) {
-                let thickness = statics.thickness(index, eye + dir * d, dir);
-                // Piercing rounds may cross one thin wall; anything thicker is a bug.
-                if thickness > 0.7 {
-                    report.flag("SHOT THROUGH WALL", format!("player {by} from {eye:.2} to {to:.2}: wall at {d:.2} m, {thickness:.2} m thick"));
+                let world = app.world_mut();
+                let (weapon, arsenal) = world.query::<(&Player, &Arsenal)>().iter(world)
+                    .find(|(player, _)| player.id == by).map(|(_, arsenal)| (usize::from(arsenal.current), arsenal)).unwrap();
+                let content = world.resource::<Content>();
+                let piercing = resolve(&content.weapons[weapon], &arsenal.weapons[weapon], &content.attachments).pierce;
+                let thickness = statics.thickness(index, eye, dir);
+                let material = statics.material(index).unwrap_or_default();
+                let allowed = piercing && material.pierce(thickness).is_some()
+                    && statics.raycast_except(eye, dir, length - 0.15, Some(index)).is_none();
+                if !allowed {
+                    report.flag("SHOT THROUGH WALL", format!("player {by} from {eye:.2} to {to:.2}: {material:?} at {d:.2} m, {thickness:.2} m thick, piercing {piercing}"));
                 }
             }
         }
@@ -588,4 +595,82 @@ fn soak_bot_behaviour_by_mode() {
     if let Some(b) = get("horde") {
         assert!(b.buys >= 1, "horde bots never bought anything\n{report}");
     }
+}
+
+#[test]
+fn soak_shipyard() {
+    for size in MapSize::ALL {
+        soak_fixed(Layout::Shipyard.transport_size(size).unwrap());
+    }
+}
+
+#[test]
+fn soak_train_station() {
+    for size in MapSize::ALL {
+        soak_fixed(Layout::TrainStation.transport_size(size).unwrap());
+    }
+}
+
+#[test]
+#[ignore = "simulation frame-time benchmark"]
+fn profile_hunt_with_53_bots() {
+    use oz_sim::bots::Bot;
+    use std::time::Instant;
+
+    let mut rules = iron_town::hunt_rules(81191);
+    rules.recipe = WorldRecipe::preset(Layout::SpaceStation, rules.recipe.biome, rules.recipe.weather);
+    rules.team_size = 4;
+    rules.difficulty = 2.5;
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, StatesPlugin, SimPlugin, IronTownPlugin));
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)));
+    app.world_mut().resource_mut::<PendingMatch>().0 = Some(MatchSetup::offline(rules, "PERF"));
+    for _ in 0..20 {
+        app.update();
+    }
+    app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::Lobby(LobbyAction::Start) });
+    for _ in 0..420 {
+        app.update();
+    }
+    assert_eq!(app.world().resource::<MatchState>().phase, Phase::Live);
+
+    let rendezvous = Vec2::new(10.0, 16.0);
+    let rally = app.world().resource::<Map>().waypoints.iter().copied()
+        .filter(|at| (12.0..20.0).contains(&at.length()))
+        .min_by(|a, b| a.xz().distance_squared(rendezvous).total_cmp(&b.xz().distance_squared(rendezvous)))
+        .expect("station has a waypoint near the center");
+    let world = app.world_mut();
+    let mut human = world.query_filtered::<(&mut Transform, &mut Health, &mut Player), With<LocalPlayer>>();
+    let (mut pose, mut life, mut player) = human.single_mut(world).unwrap();
+    pose.translation = rally;
+    life.max = 200_000.0;
+    life.hp = life.max;
+    player.protect = 0.0;
+
+    const WARMUP: usize = 240;
+    const SAMPLES: usize = 2400;
+    let mut fighters = app.world_mut().query::<(&Player, &Bot, &mut Health, &Arsenal)>();
+    let mut times = Vec::with_capacity(SAMPLES);
+    let mut count = 0;
+    let mut shots = 0;
+    for step in 0..WARMUP + SAMPLES {
+        let start = Instant::now();
+        app.update();
+        let elapsed = start.elapsed();
+        if step >= WARMUP {
+            times.push(elapsed.as_secs_f64() * 1000.0);
+        }
+        count = 0;
+        shots = 0;
+        for (_, _, mut health, arsenal) in fighters.iter_mut(app.world_mut()) {
+            count += 1;
+            shots += u64::from(arsenal.shots);
+            health.hp = health.max;
+        }
+    }
+    assert_eq!(count, 53);
+    times.sort_unstable_by(f64::total_cmp);
+    let percentile = |p: usize| times[SAMPLES * p / 100 - 1];
+    println!("BOTS={count}, SHOTS={shots}, TICKS={SAMPLES}, P50_MS={:.3}, P95_MS={:.3}, P99_MS={:.3}",
+        percentile(50), percentile(95), percentile(99));
 }

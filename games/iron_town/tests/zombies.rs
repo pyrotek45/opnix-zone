@@ -99,15 +99,65 @@ fn local_arsenal(app: &mut App) -> Arsenal {
 }
 
 #[test]
+fn reforged_weapons_buy_repeatable_levels_in_one_atomic_purchase() {
+    use oz_core::weapon_progression::{UpgradeTrack, WeaponProgression};
+
+    let mut app = start(Layout::CinderWorks, 1);
+    let catalog = app.world().resource::<Content>().clone();
+    let layout = app.world().resource::<Map>().horde.clone().unwrap();
+    let forge = layout.forge.unwrap();
+    let upgraded = zombies::upgraded(&catalog, oz_core::kit::gun::PISTOL).unwrap();
+    {
+        let world = app.world_mut();
+        let mut local = world.query_filtered::<(&mut Arsenal, &mut PlayerInput), With<LocalPlayer>>();
+        let (mut arsenal, mut input) = local.single_mut(world).unwrap();
+        oz_sim::weapons::grant_weapon(&mut arsenal, &catalog.weapons, upgraded);
+        arsenal.current = upgraded as u8;
+        input.weapon = upgraded as u8;
+        world.resource_mut::<MatchState>().horde.survivor_mut(0).unwrap().points = 20_000;
+    }
+    let buy = |app: &mut App| {
+        app.world_mut().send_event(CommandEvent {
+            player: 0,
+            command: PlayerCommand::EnhanceWeapon { weapon: upgraded as u8, track: UpgradeTrack::Firepower, count: 5 },
+        });
+        app.update();
+    };
+    let quote = WeaponProgression::default().quote(UpgradeTrack::Firepower, 5).unwrap();
+    place(&mut app, forge.pos, -Vec3::new(forge.facing.x, 0.0, forge.facing.y));
+    buy(&mut app);
+    assert_eq!(points(&app), 20_000, "the machine needs power");
+    app.world_mut().resource_mut::<MatchState>().horde.power = true;
+    let before = local_arsenal(&mut app).weapons[upgraded];
+    buy(&mut app);
+    let after = local_arsenal(&mut app).weapons[upgraded];
+    assert_eq!(after.progression, Some(quote.after));
+    assert_eq!(points(&app), 20_000 - quote.cost);
+    let definition = &catalog.weapons[upgraded];
+    assert!(resolve(definition, &after, &catalog.attachments).damage > resolve(definition, &before, &catalog.attachments).damage);
+
+    let away = app.world().resource::<Map>().ground(0.0, 0.0);
+    place(&mut app, away, Vec3::NEG_Z);
+    let funds = points(&app);
+    buy(&mut app);
+    assert_eq!(points(&app), funds);
+    assert_eq!(local_arsenal(&mut app).weapons[upgraded].progression, Some(quote.after));
+}
+
+#[test]
 fn rounds_advance_as_the_husks_fall_and_kills_pay() {
     let mut app = start(Layout::CinderWorks, 1);
     assert_eq!(state(&app).horde.round, 0);
     assert_eq!(points(&app), zombies::START_POINTS);
     let mut seconds = 0.0;
     let mut killed = 0;
+    let mut first_wave_summary = None;
     while state(&app).horde.round < 4 {
         killed += scrap_husks(&mut app, Some(0));
         app.update();
+        if state(&app).horde.round == 1 && let Some(summary) = state(&app).horde.cleared {
+            first_wave_summary = Some(summary);
+        }
         seconds += FRAME;
         assert!(seconds < 400.0, "stuck in round {}", state(&app).horde.round);
     }
@@ -115,6 +165,9 @@ fn rounds_advance_as_the_husks_fall_and_kills_pay() {
     println!("round 4 after {seconds:.0} s, {killed} husks, {} points", s.points);
     // Rounds 1-3 send 6 + 8 + 13 husks.
     assert!(killed >= 27, "only {killed} husks in three rounds");
+    let summary = first_wave_summary.expect("the completed first wave has a summary during preparation");
+    assert_eq!((summary.number, summary.husks), (1, 6));
+    assert!(summary.seconds > 0);
     assert!(s.kills as usize >= 27);
     assert!(s.points >= zombies::START_POINTS + 27 * 60, "kills should pay: {}", s.points);
     assert_eq!(state(&app).phase, Phase::Night, "the run is still on");
@@ -234,6 +287,45 @@ fn a_bot_gets_a_downed_player_back_up() {
 }
 
 #[test]
+fn a_downed_survivor_can_call_for_help_and_give_up() {
+    let mut app = start(Layout::CinderWorks, 2);
+    run(&mut app, 1.0, |_| {});
+    let send = |app: &mut App, action| {
+        app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::Mode(action) });
+    };
+    send(&mut app, zombies::act::GIVE_UP);
+    app.update();
+    assert!(!state(&app).horde.survivor(0).unwrap().out);
+
+    {
+        let mut state = app.world_mut().resource_mut::<MatchState>();
+        let survivor = state.horde.survivor_mut(0).unwrap();
+        survivor.down = true;
+        survivor.bleed = zombies::BLEED;
+        survivor.self_revive = 4.0;
+    }
+    let mut cursor = app.world().resource::<Events<FxEvent>>().get_cursor_current();
+    send(&mut app, zombies::act::USE);
+    send(&mut app, zombies::act::USE);
+    app.update();
+    let notices = cursor.read(app.world().resource::<Events<FxEvent>>()).filter(|event| {
+        matches!(event, FxEvent::Notice { text, .. } if text.ends_with("NEEDS A REVIVE"))
+    }).count();
+    assert_eq!(notices, 1);
+
+    send(&mut app, zombies::act::GIVE_UP);
+    app.update();
+    let survivor = state(&app).horde.survivor(0).unwrap();
+    assert!(survivor.out && !survivor.down);
+    assert_eq!(survivor.self_revive, 0.0);
+    let world = app.world_mut();
+    let mut local = world.query_filtered::<(&Player, &Health), With<LocalPlayer>>();
+    let (player, health) = local.single(world).unwrap();
+    assert!(!health.alive());
+    assert_eq!(player.deaths, 1);
+}
+
+#[test]
 fn a_held_use_revives_and_everyone_down_ends_the_run() {
     let mut app = start(Layout::Blackfen, 2);
     run(&mut app, 1.0, |_| {});
@@ -291,6 +383,48 @@ fn a_lone_player_bleeds_out_into_game_over_when_husks_get_through() {
     assert!(torn, "husks tear boards off the windows");
     assert!(was_down, "the player goes down before the end");
     assert_eq!(state(&app).horde.survivor(0).unwrap().downs, 1);
+}
+
+#[test]
+fn a_husk_deals_damage_once_at_swipe_impact() {
+    let mut app = start(Layout::CinderWorks, 1);
+    let health = |app: &mut App| {
+        let world = app.world_mut();
+        world.query_filtered::<&Health, With<LocalPlayer>>().single(world).unwrap().hp
+    };
+    let initial_health = health(&mut app);
+    let husk = (0..3600).find_map(|_| {
+        app.update();
+        let world = app.world_mut();
+        world.query_filtered::<(Entity, &Enemy), With<Husk>>().iter(world)
+            .find(|(_, enemy)| enemy.melee_progress == 1).map(|(entity, _)| entity)
+    }).expect("a husk engages the player");
+    let world = app.world_mut();
+    let others: Vec<Entity> = world.query_filtered::<Entity, With<Husk>>().iter(world).filter(|&entity| entity != husk).collect();
+    for entity in others {
+        world.despawn(entity);
+    }
+
+    let impact = (zombies::SWIPE_IMPACT * 255.0).round() as u8;
+    let progress = |app: &App| app.world().get::<Enemy>(husk).unwrap().melee_progress;
+    let mut hits = 0;
+    let mut previous_health = initial_health;
+    assert_eq!(health(&mut app), initial_health);
+    for _ in 0..30 {
+        app.update();
+        let step = progress(&app);
+        let hp = health(&mut app);
+        if hp < previous_health {
+            hits += 1;
+            assert!(step >= impact, "damage before the claws reach impact");
+        }
+        previous_health = hp;
+        if step == 0 {
+            break;
+        }
+    }
+    assert_eq!(progress(&app), 0, "the swipe finishes recovery");
+    assert_eq!(hits, 1, "a complete swipe damages the player once");
 }
 
 fn statics(map: &GameMap) -> StaticWorld {
@@ -694,12 +828,51 @@ fn a_full_squad_of_bots_plays_rounds_without_stalling() {
             invulnerable(&mut app);
             app.update();
             seconds += FRAME;
-            assert!(seconds < 1200.0, "{layout:?}: stalled in round {} with {} left", state(&app).horde.round, state(&app).horde.left);
+            let match_state = state(&app);
+            assert!(!match_state.over(), "{layout:?}: protected squad lost round {}", match_state.horde.round);
+            if seconds >= 1200.0 {
+                let world = app.world_mut();
+                let squad: Vec<_> = world.query::<(&Player, &Transform, &Arsenal, &PlayerInput)>()
+                    .iter(world).map(|(p, t, arsenal, input)| {
+                        (p.id, t.translation, p.lost, arsenal.current, arsenal.shots, arsenal.reload,
+                         arsenal.state().map(|w| (w.ammo, w.reserve)), input.buttons, input.yaw, input.pitch)
+                    }).collect();
+                let husks: Vec<_> = world.query_filtered::<(&Transform, &oz_sim::enemy::Enemy, &Health), With<Husk>>()
+                    .iter(world).map(|(t, enemy, health)| (t.translation, enemy.kind, health.hp)).collect();
+                panic!("{layout:?}: stalled in round {} with {} left. Squad {squad:?}. Husks {husks:?}", state(&app).horde.round, state(&app).horde.left);
+            }
         }
         let st = state(&app);
         let bots: u32 = st.horde.survivors.iter().filter(|s| s.id != 0).map(|s| s.kills as u32).sum();
         println!("{layout:?}: round 6 after {seconds:.0} s; bots scrapped {bots}, {} in all", st.horde.kills);
         assert!(bots >= 60, "{layout:?}: the bots should do the killing ({bots})");
+    }
+}
+
+#[test]
+fn horde_bots_fill_the_squad_and_hold_without_a_human_leader() {
+    for layout in Layout::HORDE {
+        let mut app = app();
+        let mut rules = horde_rules(11);
+        rules.recipe = WorldRecipe::horde(layout);
+        rules.team_size = 4;
+        let mut setup = MatchSetup::offline(rules, "OBSERVER");
+        setup.carry = Some(Carry { observing: true, ..Default::default() });
+        app.world_mut().resource_mut::<PendingMatch>().0 = Some(setup);
+        for _ in 0..10 {
+            app.update();
+        }
+        let match_state = state(&app);
+        assert_eq!(match_state.roster.len(), 4, "{layout:?}");
+        assert!(match_state.roster.iter().all(|player| player.bot), "{layout:?}");
+        for _ in 0..(300.0 / FRAME) as usize {
+            if state(&app).horde.round >= 3 {
+                break;
+            }
+            assert!(!state(&app).over(), "{layout:?}: squad lost in round {}", state(&app).horde.round);
+            app.update();
+        }
+        assert!(state(&app).horde.round >= 3, "{layout:?}: squad did not finish two waves");
     }
 }
 

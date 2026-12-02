@@ -38,8 +38,11 @@ Shortcuts past the menu: `--solo`, `--host`, `--join ADDRESS`, `--mode N`,
 
 ## Playing online (no server, no VPN, no port forwarding)
 
-One player picks **HOST GAME** and plays too. The lobby shows a **join code**
-like `K7Q-4MZ`. Friends pick **JOIN GAME**, type the code, and connect.
+In Iron Town, choose **Host Lobby** to set up the match. Choose **Open Online
+Lobby** in versus modes to invite players, or **Play Offline** to play locally.
+The online lobby shows a join code like `K7Q-4MZ`. Friends choose **Join Lobby**
+and enter the code. Horde currently starts when the host opens the match, and
+players can join it in progress. Ember Atoll uses **Host Game** and **Join Game**.
 
 * **Over the internet:** the code is all anyone needs. Behind the scenes both
   games ask a public STUN server what their internet address is, swap
@@ -49,8 +52,8 @@ like `K7Q-4MZ`. Friends pick **JOIN GAME**, type the code, and connect.
   Hamachi or another VPN. Game traffic goes directly between players; the
   board only ever sees addresses. The host also asks the router for a UPnP
   port (UDP 27650) as a second way in.
-* **Same network (LAN):** the host shows up under *Games on your network* on
-  the Join screen - click it.
+* **Same network (LAN):** use the host's lobby code or direct address in Iron
+  Town. Ember Atoll also lists games on the local network.
 * **By address:** the Join field also takes an IP (or `ip:port`).
 
 Hole punching works with almost every home router. It cannot get through
@@ -102,6 +105,30 @@ over the shoulder; the camera cuts to whoever is in a firefight. Press **B**
 while spectating (or launch with `--spectate-fp`) to watch through their own
 eyes instead: their gun, recoil, aiming, reloads and HUD.
 
+Choose **Watch as Spectator** in an Iron Town host lobby to let bots or guests
+fill every combat slot. Guests can use **Join as Spectator** with the same
+private lobby code. In a casual lobby, choose **Take a Player Slot** to play.
+Use the arrow keys or D-pad to switch players, and **B** or **Y** to switch
+the camera. **End Match** returns everyone to the lobby.
+
+To record bot killcams on a dedicated server, enable off-screen capture on a
+machine with a Vulkan adapter. The example captures at 640×360.
+
+```bash
+./IronTown-x86_64.AppImage server --capture --capture-width 640 --teams 4
+```
+
+To save authoritative match recordings, launch the game or server with
+`--record-directory` and a folder. Inspect a saved file with `--replay-info`
+or open it with `--theater` to pause, change speed and choose a perspective.
+Click or drag the timeline to seek. **Home** and **End** jump to the start or finish.
+
+```bash
+./IronTown-x86_64.AppImage --record-directory ./replays
+./IronTown-x86_64.AppImage --replay-info ./replays/match-....opnix-replay
+./IronTown-x86_64.AppImage --theater ./replays/match-....opnix-replay
+```
+
 ## Downloads and builds
 
 Ready-to-run builds come from the **Release builds** workflow
@@ -110,10 +137,11 @@ Ready-to-run builds come from the **Release builds** workflow
 
 * `IronTown-x86_64.AppImage` / `EmberAtoll-x86_64.AppImage` - Linux: make it
   executable (`chmod +x`) and run it. `./IronTown-x86_64.AppImage server`
-  starts the dedicated server instead. Built against glibc 2.31, so they run
-  on any desktop distro from about 2020 on (Ubuntu 20.04+, Debian 11+,
-  Fedora 32+, SteamOS). If FUSE is missing, run with
-  `APPIMAGE_EXTRACT_AND_RUN=1`.
+  starts the dedicated server instead. The portable build targets glibc 2.31.
+  The client loads ALSA, udev, X11 or Wayland, and Vulkan at launch. If FUSE
+  is missing, run with `APPIMAGE_EXTRACT_AND_RUN=1`. On NixOS, run
+  `nix run nixpkgs#appimage-run -- ./IronTown-x86_64.AppImage` from a terminal
+  to launch the game and see any startup errors.
 * `IronTown.exe` / `EmberAtoll.exe` - Windows, a single file each, plus
   `*-windows.zip` with the game and its dedicated server.
 
@@ -129,17 +157,18 @@ no asset folder to ship.
 | Move / look | WASD / mouse | left / right stick |
 | Fire / aim | LMB / RMB | RT / LT |
 | Reload / use | R / F | X |
-| Jump / vault | Space | A, or X in front of something low |
+| Jump / vault | Space | A |
 | Sprint | Shift | click left stick |
 | Crouch / prone | C (tap crouch, hold prone), Z prone | B (tap / hold) |
 | Stabilize scope | Shift while scoped | click left stick while scoped |
+| Cycle variable scope zoom | X while aiming, rebindable | X while aiming through a variable optic |
 | Melee | E | click right stick |
 | Weapons | 1-9, wheel | Y |
 | Take / leave cover | Q | LB |
 | Gear: cook / throw / pin back | hold G, release / R | hold RB, release / X |
-| Call in killstreak (newest first) | X | D-pad right |
+| Call in killstreak (newest first) | 8 | D-pad right |
 | Inspect weapon | I | D-pad up |
-| Night vision | N | D-pad left |
+| Team ping / comms wheel | N (tap / hold) | D-pad left (tap / hold) |
 | Suppressor on / off | U | tap D-pad down |
 | Flashlight | H | hold D-pad down |
 | Armory / scoreboard (Iron Town) | L / hold Tab | pause menu / hold Back |
@@ -150,6 +179,11 @@ no asset folder to ship.
 Menus move focus in the direction you press: left / right walks along a
 row of buttons, up / down between rows; on a value (team size, an
 attachment) left / right changes it.
+
+**Settings → Weapon Handling** lets you reload immediately on empty, reload
+when you try to fire empty, or reload manually. Automatic weapon switching is
+optional and uses a backup only after the current weapon's magazine and reserve
+are exhausted.
 
 **Crouch and prone** never flicker however long you hold the button: from
 standing a press crouches at once and holding on goes prone; from a crouch a
@@ -188,6 +222,8 @@ You see your arm wind up and throw; others see you do it too.
 (Shift / L3) locks the robot's servos: the sway slows to a stop right where it
 is (the crosshair never jumps) for 2.5 s standing, 4 s crouched, 6 s prone,
 then needs a moment to recover.
+The variable optic cycles 12x, 6x, and 8x through the scope-zoom binding and
+shows the current magnification below the reticle.
 
 **Hip fire is a spray** and opens up as you move: walking nearly doubles the
 cone, sprinting triples it, in the air it is worse; the crosshair shows the
@@ -195,11 +231,11 @@ real cone. The Tactical Laser and Steady Hands tighten it. Rounds fly until
 they hit something; past a gun's effective range they lose punch (to 55% at
 three times it), and shotguns reach far but spread too wide to matter.
 
-**Kill-cam**: when someone takes you down, the last few seconds replay from
-over their shoulder - their moves, the tracers, the killing shot in slow
-motion. Jump / (A) skips it.
+**Killcam.** Watch up to five seconds of recorded first-person footage with
+stereo sound. Click, press Enter, or press **A** to skip. **Watch Play of the
+Match** on the results screen opens the saved highlight when footage is available.
 
-**Explosions** are big: frags reach 10 m, rockets 9 m. Shot-up cars and
+**Explosions.** Frags reach 11.5 m, rockets 9 m. Shot-up cars and
 barrels smoke, catch fire and blow a few seconds later - and can set each
 other off.
 
@@ -249,9 +285,7 @@ Gear, one kind per class:
 
 Perks: Lightweight, Plate Carrier, Fast Hands, Deadeye, Scavenger (kills refill
 a magazine), Ghost (never on radar), Flak Jacket (less explosive damage),
-Quick Draw (faster aiming and swaps), Steady Hands (tighter hip fire),
-Thermal Optics (enemies glow hot while you aim, even through smoke) and Night
-Vision (a green visor for night maps, toggled with **N** / D-pad left).
+Quick Draw (faster aiming and swaps), and Steady Hands (tighter hip fire).
 
 **Match settings** (host, in the lobby): time of day - day, dusk, night or a
 full day/night cycle - and weather - the map's own, clear, overcast, rain, fog

@@ -55,9 +55,10 @@ impl Plugin for StationsPlugin {
             .init_resource::<Placement>()
             .init_resource::<Bench>()
             .add_systems(OnEnter(MatchPhase::Active), |mut placement: ResMut<Placement>| *placement = Placement::default())
+            .add_systems(Update, find_station.in_set(ClientSet::Input).before(crate::use_action::find).run_if(in_state(MatchPhase::Active)))
             .add_systems(
                 Update,
-                (find_station, place_structures, station_actions, refresh_when_stale)
+                (open_station, place_structures, station_actions, refresh_when_stale)
                     .chain()
                     .in_set(StationInput)
                     .in_set(ClientSet::Input)
@@ -69,10 +70,7 @@ impl Plugin for StationsPlugin {
 }
 
 fn find_station(
-    controls: Res<Controls>,
     mut nearby: ResMut<Nearby>,
-    mut screen: ResMut<Screen>,
-    placing: Res<Placement>,
     players: Query<(&Transform, &Health), With<LocalPlayer>>,
     stations: Query<(Entity, &Transform, &Station)>,
 ) {
@@ -86,8 +84,11 @@ fn find_station(
     if nearby.0 != closest {
         nearby.0 = closest;
     }
-    match (&*screen, closest) {
-        (Screen::None, Some((_, kind))) if controls.interact && placing.kind.is_none() => *screen = Screen::Station { kind, page: 0 },
+}
+
+fn open_station(controls: Res<Controls>, nearby: Res<Nearby>, mut screen: ResMut<Screen>) {
+    match (&*screen, nearby.0) {
+        (Screen::None, Some((entity, kind))) if controls.interact && controls.use_target == crate::use_action::UseTarget::Station(entity) => *screen = Screen::Station { kind, page: 0 },
         // Walking away (or dying) closes the window.
         (Screen::Station { .. }, None) => *screen = Screen::None,
         _ => {}
@@ -263,7 +264,7 @@ pub fn build_station(
         bench.weapon = (0..content.weapons.len()).find(|i| benchable(*i)).unwrap_or(0) as u8;
     }
     let weapon = bench.weapon as usize;
-    let (tab_keys, close_key) = if controls.gamepad { ("LB / RB", "B") } else { ("TAB", "ESC") };
+    let tab_keys = if controls.gamepad { "LB / RB" } else { "TAB" };
 
     ui::root(&mut commands, 0.55).with_children(|root| {
         root.spawn(ui::panel(900.0)).with_children(|panel| {
@@ -365,7 +366,7 @@ pub fn build_station(
                     }
                 }
             }
-            ui::button(panel, order, format!("CLOSE   ({close_key})"), Act::Back);
         });
+        ui::back_button(root, order);
     });
 }

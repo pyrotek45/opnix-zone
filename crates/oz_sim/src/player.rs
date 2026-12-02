@@ -10,7 +10,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use oz_core::{
-    arsenal::{WeaponState, carried_weight, load_speed, resolve},
+    arsenal::{WeaponDef, WeaponState, carried_weight, load_speed, resolve},
     collide::StaticWorld,
     content::{Catalog, PerkEffect, UpgradeEffect},
     synth::Sfx,
@@ -205,6 +205,8 @@ pub struct Player {
     pub life: f32,
     pub kills: u16,
     pub deaths: u16,
+    /// One incapacitation is available per life in modes with team revives.
+    pub down_used: bool,
     /// Lobby: ready to start.
     pub ready: bool,
     /// Index into `Catalog::perks`.
@@ -229,12 +231,11 @@ pub struct Player {
     pub trespass: f32,
     /// Kills since the last death (versus killstreaks).
     pub streak: u16,
+    pub streak_progress: u16,
     /// Earned, unused killstreak rewards, oldest first (ids of `killstreak::reward`, 0 = empty).
     pub rewards: [u8; crate::killstreak::STACK],
     /// The killstreaks this player's class carries.
     pub streaks: [u8; 3],
-    /// Vision equipment carried (see [`vision`]).
-    pub vision: u8,
     /// Which part the hit being applied right now struck (see [`part`]), for kill credits.
     pub last_hit: u8,
     /// Health left in each limb: left arm, right arm, left leg, right leg.
@@ -246,8 +247,8 @@ pub struct Player {
     /// Seconds until the next melee strike, and the button state last frame.
     pub melee: f32,
     pub melee_latch: bool,
-    /// Reload was used to put the pin back: no reloading until it is let go.
-    pub reload_block: bool,
+    /// A reload press can start a reload or put a grenade pin back once.
+    pub reload_held: bool,
 }
 
 /// Where a hit landed.
@@ -329,6 +330,7 @@ impl Player {
             life: 0.0,
             kills: 0,
             deaths: 0,
+            down_used: false,
             ready: false,
             perk: 0,
             gear: 0,
@@ -343,16 +345,16 @@ impl Player {
             protect: 0.0,
             trespass: 0.0,
             streak: 0,
+            streak_progress: 0,
             rewards: [0; crate::killstreak::STACK],
             streaks: crate::killstreak::DEFAULT_STREAKS,
-            vision: 0,
             last_hit: part::TORSO,
             limb_hp: [LIMB_HP; 4],
             lost: 0,
             cooking: None,
             melee: 0.0,
             melee_latch: false,
-            reload_block: false,
+            reload_held: false,
         }
     }
 
@@ -372,23 +374,6 @@ pub struct Loadout {
     pub parts: Option<[[u8; oz_core::arsenal::SLOT_COUNT]; 2]>,
     /// Up to three killstreaks (ids of `killstreak::reward`; zeros = the defaults).
     pub streaks: [u8; 3],
-    /// Vision equipment: see [`vision`].
-    pub vision: u8,
-}
-
-/// Vision equipment a class can carry, switched on and off in the field.
-pub mod vision {
-    pub const NONE: u8 = 0;
-    /// A green visor that brightens dark maps.
-    pub const NIGHT: u8 = 1;
-    /// Enemies glow hot: through smoke, in shadow, at night.
-    pub const THERMAL: u8 = 2;
-    pub const NAMES: [&str; 3] = ["NONE", "NIGHT VISION", "THERMAL"];
-    pub const BLURBS: [&str; 3] = [
-        "Nothing on the helmet: nothing to give you away.",
-        "A green visor that turns night into day. Washes out in daylight.",
-        "Enemy robots glow hot - through smoke, in shadow, at night.",
-    ];
 }
 
 /// Looks up the active perk's effect, if any.
@@ -438,7 +423,6 @@ pub fn apply_loadout(catalog: &Catalog, player: &mut Player, arsenal: &mut Arsen
     }
     player.perk = loadout.perk.min(catalog.perks.len().saturating_sub(1) as u8);
     player.streaks = crate::killstreak::chosen(loadout.streaks);
-    player.vision = loadout.vision.min(vision::THERMAL);
     player.gear = loadout.gear.min(catalog.gear.len().saturating_sub(1) as u8);
     arsenal.current = loadout.primary;
     refill(catalog, player, arsenal);
@@ -497,26 +481,77 @@ pub const REGEN_RATE: f32 = 9.0;
 /// Hurts a player and handles the kill: score, feed, hit marker. Returns true on a kill.
 /// `attacker` is (name, team, id).
 pub fn damage_player(health: &mut Health, victim: &mut Player, amount: f32, attacker: Option<(&str, u8, u8)>, state: &mut MatchState, fx: &mut EventWriter<FxEvent>) -> bool {
+    damage_with_reward_credit(health, victim, amount, attacker, true, state, fx)
+}
+
+pub(crate) fn damage_with_reward_credit(
+    health: &mut Health,
+    victim: &mut Player,
+    amount: f32,
+    attacker: Option<(&str, u8, u8)>,
+    earns_reward: bool,
+    state: &mut MatchState,
+    fx: &mut EventWriter<FxEvent>,
+) -> bool {
+    damage(health, victim, amount, attacker, earns_reward, true, state, fx)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn damage(
+    health: &mut Health,
+    victim: &mut Player,
+    amount: f32,
+    attacker: Option<(&str, u8, u8)>,
+    mut earns_reward: bool,
+    impact: bool,
+    state: &mut MatchState,
+    fx: &mut EventWriter<FxEvent>,
+) -> bool {
     if !health.alive() || state.phase == Phase::Lobby || (victim.protect > 0.0 && attacker.is_some()) {
         return false;
     }
     health.hp -= amount;
     victim.calm = 0.0;
-    fx.write(FxEvent::Hurt { player: victim.id });
+    if impact {
+        fx.write(FxEvent::hurt(victim.id, amount, health.max));
+    }
+    if !health.alive() && crate::revival::try_down(state, victim, health, attacker, earns_reward) {
+        fx.write(FxEvent::tell(victim.id, "INCAPACITATED - WAIT FOR A TEAMMATE"));
+        if let Some((_, _, id)) = attacker {
+            fx.write(FxEvent::HitMarker { player: id, kill: false, head: victim.last_hit == part::HEAD });
+        }
+        return false;
+    }
     let killed = !health.alive();
+    let mut downer = None;
     if killed {
+        if let Some(index) = state.downed.iter().position(|downed| downed.player == victim.id) {
+            let downed = state.downed.swap_remove(index);
+            if attacker.is_none() {
+                victim.last_hit = downed.body_part;
+                earns_reward = downed.earns_reward;
+                downer = downed.attacker;
+            }
+        }
         victim.deaths += 1;
         victim.burn_time = 0.0;
         victim.streak = 0;
+        victim.streak_progress = 0;
     }
-    if let Some((name, team, id)) = attacker {
-        fx.write(FxEvent::HitMarker { player: id, kill: killed, head: victim.last_hit == part::HEAD });
+    if let Some((name, team, id)) = attacker.or_else(|| downer.as_ref().map(|(name, team, id)| (name.as_str(), *team, *id))) {
+        if impact || killed {
+            fx.write(FxEvent::HitMarker { player: id, kill: killed, head: victim.last_hit == part::HEAD });
+        }
         if killed && id != victim.id {
             // Objective modes score points and rounds, not kills.
             if state.obj.kind == crate::objective::kind::NONE {
                 state.scores[(team as usize).min(1)] += 1;
             }
-            state.credits.push(id);
+            if earns_reward {
+                state.credits.push(id);
+            } else {
+                state.support_credits.push(id);
+            }
             fx.write(FxEvent::notice(format!("{name}  >  {}", victim.name)));
             fx.write(FxEvent::Killed { victim: victim.id, by: id, head: victim.last_hit == part::HEAD, blast: victim.last_hit == part::BLAST });
         }
@@ -527,6 +562,14 @@ pub fn damage_player(health: &mut Health, victim: &mut Player, amount: f32, atta
 /// The player entity controlled by this machine's keyboard / gamepad.
 #[derive(Component)]
 pub struct LocalPlayer;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReloadMode {
+    #[default]
+    OnEmpty,
+    OnTrigger,
+    Manual,
+}
 
 /// What a player wants to do this frame. Produced by the client's input layer
 /// (or a bot), replicated to the host, consumed by movement and weapons.
@@ -551,6 +594,69 @@ pub struct PlayerInput {
     /// Use held down (planting or defusing a bomb).
     #[serde(default)]
     pub interact: bool,
+    #[serde(default)]
+    pub reload_mode: ReloadMode,
+    /// Magnification selection on optics with more than one setting.
+    #[serde(default)]
+    pub zoom_step: u8,
+}
+
+/// Mechanical aim movement from firing. Controllers apply this to their look
+/// input before sending the next frame of yaw and pitch.
+#[derive(Default)]
+pub struct AimRecoil {
+    shots: Option<u32>,
+    burst: u32,
+    since_shot: f32,
+    pending: Vec2,
+    climbed: f32,
+}
+
+impl AimRecoil {
+    pub fn step(
+        &mut self,
+        shots: u32,
+        weapon: u8,
+        strength: impl FnOnce() -> Option<(oz_core::arsenal::GunClass, f32)>,
+        stance: u8,
+        aiming: bool,
+        dt: f32,
+        (mut look, pull_down): (Vec2, f32),
+    ) -> Vec2 {
+        let fired = self.shots.map_or(0, |seen| shots.saturating_sub(seen)).min(4);
+        self.shots = Some(shots);
+        self.since_shot += dt;
+        if self.since_shot > 0.32 {
+            self.burst = 0;
+        }
+        if fired > 0 && let Some((class, strength)) = strength() {
+            let kick = oz_core::arsenal::shot_kick(class, strength, self::stance::recoil(stance), aiming);
+            let seed = weapon as f32 * 1.37 + 0.4;
+            for _ in 0..fired {
+                self.burst += 1;
+                let n = self.burst as f32;
+                let up = 1.0 + 0.35 * (n.min(10.0) / 10.0);
+                let side = 0.6 * ((n * 0.7 + seed).sin() + 0.5 * (n * 1.9 + seed * 2.3).sin())
+                    * if self.burst < 3 { 0.3 } else { 1.0 };
+                let impulse = Vec2::new(side, up) * kick * oz_core::arsenal::RECOIL_RADIANS;
+                self.pending += impulse;
+                self.climbed += impulse.y;
+            }
+            self.since_shot = 0.0;
+        }
+        let landing = self.pending * (1.0 - (-dt * 28.0).exp());
+        self.pending -= landing;
+        look += Vec2::new(landing.x, -landing.y);
+        if self.since_shot > 0.15 && self.climbed > 0.0 {
+            let settle = self.climbed * (1.0 - (-dt * 5.0).exp());
+            self.climbed -= settle;
+            look.y += settle * 0.55;
+        }
+        if look.y > 0.0 && pull_down > 0.0 {
+            self.climbed = (self.climbed - pull_down).max(0.0);
+        }
+        look
+    }
 }
 
 /// The facing (yaw) of a body with its back to the wall, from [`PlayerInput::cover`].
@@ -566,6 +672,19 @@ pub fn cover_code(normal: Vec3) -> u8 {
 }
 
 impl PlayerInput {
+    pub fn brace_support(&self, speed: f32, grounded: bool) -> oz_core::arsenal::BraceSupport {
+        use oz_core::arsenal::BraceSupport;
+        if !grounded || speed > 0.65 || !self.held(buttons::AIM) || self.held(buttons::BLIND) {
+            BraceSupport::None
+        } else if self.cover != 0 || self.stance == stance::PRONE {
+            BraceSupport::Firm
+        } else if self.stance == stance::CROUCH {
+            BraceSupport::Crouched
+        } else {
+            BraceSupport::None
+        }
+    }
+
     pub fn held(&self, button: u8) -> bool {
         self.buttons & button != 0
     }
@@ -609,7 +728,7 @@ pub const STANCE_HOLD: f32 = 0.3;
 
 /// Rate limits stance changes for everyone (on the authority this covers remote players
 /// too): a change inside [`STANCE_HOLD`] of the last one is held back until it is allowed.
-pub fn limit_stance(time: Res<Time>, mut players: Query<(&mut PlayerInput, &mut Mover, &Health, &Player)>) {
+pub fn limit_stance(time: Res<Time>, state: Res<MatchState>, mut players: Query<(&mut PlayerInput, &mut Mover, &Health, &Player)>) {
     let dt = sim_dt(&time);
     for (mut input, mut mover, health, player) in &mut players {
         // Nobody drops to a crouch or flat on their front in mid-jump: the stance waits for
@@ -619,6 +738,12 @@ pub fn limit_stance(time: Res<Time>, mut players: Query<(&mut PlayerInput, &mut 
         }
         // No legs: crawl. One leg: no standing up.
         if health.alive() {
+            if state.is_downed(player.id) {
+                input.stance = stance::PRONE;
+                mover.stance_was = stance::PRONE;
+                mover.stance_age = 0.0;
+                continue;
+            }
             if player.lost & limb::LEGS == limb::LEGS {
                 input.stance = stance::PRONE;
             } else if player.lost & limb::LEGS != 0 && input.stance == stance::STAND {
@@ -706,13 +831,31 @@ impl Arsenal {
     pub fn owns(&self, weapon: usize) -> bool {
         self.weapons.get(weapon).is_some_and(|w| w.owned)
     }
+
+    /// The next usable owned weapon if the current one has no ammunition anywhere.
+    pub fn backup_on_empty(&self, defs: &[WeaponDef]) -> Option<u8> {
+        let usable = |(def, weapon): (&WeaponDef, &WeaponState)| {
+            weapon.owned && (weapon.ammo > 0 || weapon.reserve > 0 || def.infinite_reserve || def.mag == 0)
+        };
+        let current = usize::from(self.current);
+        if defs.get(current).zip(self.state()).is_some_and(usable) {
+            return None;
+        }
+        defs.iter().zip(&self.weapons).position(usable).and_then(|index| u8::try_from(index).ok())
+    }
+
+    pub fn reload_progress(&self) -> Option<f32> {
+        (self.reload > 0.0 && self.reload_total > 0.0)
+            .then(|| (1.0 - self.reload / self.reload_total).clamp(0.0, 1.0))
+    }
 }
 
 /// Can a body of `height` with its feet at `feet` stand at (x, z)?
 pub fn can_stand(map: &GameMap, statics: &StaticWorld, solids: &Query<(&Transform, &Solid), Without<Player>>, x: f32, z: f32, feet: f32, height: f32) -> bool {
     let ground = map.height(x, z);
     // Walking further out to sea is blocked, walking back up the beach never is.
-    if !map.in_bounds(x, z) || (ground < map.water - WADE_DEPTH && ground < feet - 0.02) {
+    let wade_limit = map.water - WADE_DEPTH;
+    if !map.in_bounds(x, z) || (ground < wade_limit && ground < feet - 0.02 && statics.support(x, z, feet) < wade_limit) {
         return false;
     }
     if statics.blocked(x, z, feet, height, BODY_RADIUS) {
@@ -860,10 +1003,12 @@ pub fn move_players(
             let wish = Quat::from_rotation_y(input.yaw) * Vec3::new(input.movement.x, 0.0, -input.movement.y);
             let dir = if wish.length() > 0.2 { wish } else { facing };
             if let Some((to, top)) = vault_target(&map, &statics, transform.translation, dir).filter(|(to, _)| allowed(*to)) {
-                let distance = to.xz().distance(transform.translation.xz());
-                let quick = climb_speed(&content, player);
-                // Free Runner shortens the long vaults; the quickest hop over a sill stays as it is.
-                mover.vault = Some(Vault { from: transform.translation, to, top, t: 0.0, duration: 0.38 + distance * 0.12 / quick });
+                let from = transform.translation;
+                let distance = to.xz().distance(from.xz());
+                let quick = climb_speed(&content, player).max(0.5);
+                let climb = (top + 0.12).max(from.y.max(to.y)) - from.y.min(to.y);
+                let duration = (0.38 + distance * 0.12).max(climb / 1.8) / quick;
+                mover.vault = Some(Vault { from, to, top, t: 0.0, duration });
                 continue;
             }
         }
@@ -933,7 +1078,13 @@ pub fn move_players(
         // Standing on the lip of a ledge counts as standing on it.
         let ground = if mover.grounded { ground.max(statics.support_within(pos.x, pos.z, pos.y, BODY_RADIUS * 0.9)) } else { ground };
         if mover.grounded && pos.y - ground < oz_core::collide::STEP {
-            pos.y = ground; // Stick to slopes and stairs.
+            // A stair can raise the body into a nearby overhang. Check headroom at
+            // the proposed height before committing to the step.
+            if ground > pos.y + 0.01 && !can_stand(&map, &statics, &solids, pos.x, pos.z, ground, height) {
+                pos = before;
+            } else {
+                pos.y = ground;
+            }
         } else {
             mover.vertical -= GRAVITY * dt;
             pos.y += mover.vertical * dt;
@@ -1004,12 +1155,21 @@ pub fn vitals(
     mut fx: EventWriter<FxEvent>,
     mut noises: ResMut<crate::bots::Noises>,
     statics: Res<crate::session::Statics>,
+    (nav, mut spawn_history, mut rng): (Res<crate::nav::Nav>, ResMut<crate::spawning::SpawnHistory>, ResMut<crate::state::SimRng>),
+    solids: Query<(&Transform, &Solid), Without<Player>>,
 ) {
     let dt = sim_dt(&time);
+    let now = time.elapsed_secs();
+    let arena_spawns = state.phase == Phase::Live && crate::spawning::arena_respawns(&rules);
     // Where every living fighter is, so respawns can pick the safest spot.
-    let mut fighters: Vec<(u8, Vec3)> = players.iter().filter(|(_, h, ..)| h.alive()).map(|(p, _, t, ..)| (p.team, t.translation)).collect();
+    let mut fighters: Vec<_> = players.iter().filter(|(_, health, ..)| health.alive()).map(|(player, _, transform, arsenal, _)| {
+        crate::spawning::Fighter { team: player.team, at: transform.translation, firing: arsenal.loud > 0.0 }
+    }).collect();
     for (mut player, mut health, mut transform, mut arsenal, mut input) in &mut players {
         if health.alive() {
+            if state.is_downed(player.id) {
+                continue;
+            }
             // The other team's base is off limits: no camping where people spawn.
             if rules.pvp && !rules.hunt && !rules.bomb && state.phase == Phase::Live && in_enemy_base(&map, player.team, transform.translation) {
                 if player.trespass == 0.0 {
@@ -1030,8 +1190,9 @@ pub fn vitals(
                 player.burn_time -= dt;
                 let by = player.burn_by;
                 let attacker = by.and_then(|id| state.roster.iter().find(|r| r.id == id).map(|r| (r.name.clone(), r.team, id)));
-                let damage = player.burn * dt;
-                damage_player(&mut health, &mut player, damage, attacker.as_ref().map(|(n, t, i)| (n.as_str(), *t, *i)), &mut state, &mut fx);
+                let amount = player.burn * dt;
+                player.last_hit = part::TORSO;
+                damage(&mut health, &mut player, amount, attacker.as_ref().map(|(n, t, i)| (n.as_str(), *t, *i)), true, false, &mut state, &mut fx);
                 continue;
             }
             let (delay, rate) = regen(&content, &player);
@@ -1042,6 +1203,9 @@ pub fn vitals(
         }
         if player.respawn <= 0.0 {
             player.respawn = rules.respawn_seconds.max(1.0);
+            if arena_spawns {
+                spawn_history.remember(transform.translation, now, 28.0);
+            }
             // A robot hitting the floor carries: anyone nearby comes to look.
             noises.0.push(crate::bots::Noise { at: transform.translation, radius: 12.0, team: player.team, shout: false });
             if rules.hunt && player.team == 0 && state.phase == Phase::Live {
@@ -1067,17 +1231,19 @@ pub fn vitals(
         if player.respawn <= 0.0 && !state.over() {
             respawn(&content, &map, &rules, &state, &mut player, &mut health, &mut transform, &mut arsenal, &mut input);
             if rules.pvp {
-                // Pick the base spot furthest from any enemy, and shield the player briefly.
-                let enemies: Vec<Vec3> = fighters.iter().filter(|(team, _)| *team != player.team).map(|(_, at)| *at).collect();
-                let friends: Vec<Vec3> = fighters.iter().filter(|(team, _)| *team == player.team).map(|(_, at)| *at).collect();
-                transform.translation = if rules.domination {
-                    crate::objective::domination_spawn(&map, &statics, player.team, player.id, &state.obj.points, &enemies)
+                if arena_spawns {
+                    transform.translation = crate::spawning::position(&map, &statics, &nav, &solids, player.team, &fighters, &state, &mut spawn_history, now, &mut rng);
+                    fighters.push(crate::spawning::Fighter { team: player.team, at: transform.translation, firing: false });
+                    player.protect = 1.15;
                 } else {
-                    clear_spawn(&map, player.team, player.id, &enemies, &friends)
-                };
-                // Whoever comes back next this frame does not land on top of this one.
-                fighters.push((player.team, transform.translation));
-                player.protect = if rules.hunt { 5.0 } else { 2.5 };
+                    let enemies: Vec<Vec3> = fighters.iter().filter(|fighter| fighter.team != player.team).map(|fighter| fighter.at).collect();
+                    transform.translation = if rules.domination {
+                        crate::objective::domination_spawn(&map, &statics, player.team, player.id, &state.obj.points, &enemies)
+                    } else {
+                        safest_spawn(&map, player.team, &enemies)
+                    };
+                    player.protect = if rules.hunt { 5.0 } else { 2.5 };
+                }
             }
         }
     }
@@ -1098,6 +1264,7 @@ pub fn respawn(
 ) {
     player.respawn = 0.0;
     player.life = 0.0;
+    player.down_used = false;
     player.burn_time = 0.0;
     player.cooking = None;
     // A fresh chassis.
@@ -1156,7 +1323,7 @@ pub fn clear_spawn(map: &GameMap, team: u8, id: u8, enemies: &[Vec3], friends: &
     spawns
         .iter()
         .enumerate()
-        .map(|(i, p)| (i, map.ground(p.x, p.y)))
+        .map(|(i, p)| (i, map.spawn_feet(*p)))
         .max_by(|a, b| score(a).total_cmp(&score(b)))
         .map(|(_, at)| at)
         .unwrap_or_else(|| spawn_point(map, id, Some(team)))
@@ -1177,7 +1344,7 @@ pub fn max_health(catalog: &Catalog, state: &MatchState, player: &Player) -> f32
 pub fn spawn_point(map: &GameMap, id: u8, team: Option<u8>) -> Vec3 {
     if let Some(spawns) = team.map(|team| &map.team_spawns[(team as usize).min(1)]).filter(|spawns| !spawns.is_empty()) {
         let p = spawns[(id as usize / 2) % spawns.len()];
-        return map.ground(p.x, p.y);
+        return map.spawn_feet(p);
     }
     // Horde maps start everyone close together in the first zone (bots have big ids).
     let slot = if map.horde.is_none() { id as f32 } else if id >= 200 { (id - 200) as f32 + 5.0 } else { (id % 4) as f32 + 1.0 };

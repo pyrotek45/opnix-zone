@@ -14,7 +14,7 @@
 //!   into the live match, for photographing the glass going.
 
 use crate::{
-    avatar::{OwnRobot, PlayerRobot},
+    avatar::PlayerRobot,
     killcam::KillCam,
     ui::Screen,
 };
@@ -209,9 +209,10 @@ fn killcam_test(
     mut images: ResMut<Assets<Image>>,
     mut test: Local<Test>,
     players: Query<(&Player, &Transform, &PlayerInput, &Health, Has<LocalPlayer>)>,
-    mut robots: Query<(&Player, &mut Visibility, Has<OwnRobot>), (With<PlayerRobot>, Without<TruthCamera>)>,
+    mut robots: Query<(&Player, &mut Visibility, Has<LocalPlayer>), (With<PlayerRobot>, Without<TruthCamera>)>,
     mut truth: Query<(&mut Transform, &mut Camera), (With<TruthCamera>, Without<Player>)>,
-    world: Query<&GlobalTransform, With<crate::view::WorldCamera>>,
+    video: Res<crate::pov_video::Video>,
+    recording: Res<oz_sim::replay::Recorder>,
     mut exit: EventWriter<AppExit>,
 ) {
     let Ok(dir) = std::env::var("OPNIX_KILLCAM_TEST") else { return };
@@ -254,25 +255,24 @@ fn killcam_test(
     truth_cam.is_active = !playing && state.phase == Phase::Live && me.3.alive();
 
     if playing {
-        if !test.played
-            && let Some((killer, death)) = cam.replay_subject()
-        {
-            for (t, p, yaw, pitch) in cam.track(killer).into_iter().filter(|(t, ..)| (*t - death).abs() < 4.0) {
-                log(format!("recorded,{t:.3},{:.3},{:.3},{:.3},{yaw:.4},{pitch:.4},,,", p.x, p.y, p.z));
+        let Some((killer, death, milliseconds)) = video.death_sample() else { return };
+        if !test.played {
+            if let Some(clip) = recording.clip(death - oz_sim::pov::SECONDS, death) {
+                for sample in clip.frames() {
+                    if let Some(fighter) = sample.fighters.iter().find(|fighter| fighter.id == killer) {
+                        let at = fighter.feet;
+                        log(format!("recorded,{:.3},{:.3},{:.3},{:.3},{:.4},{:.4},,,", sample.time, at.x, at.y, at.z, fighter.input.yaw, fighter.input.pitch));
+                    }
+                }
             }
             log(format!("death,{death:.3},,,,,,,,"));
         }
         test.played = true;
-        let Some(clock) = cam.replay_clock() else { return };
+        let clock = f32::from(milliseconds) / 1000.0;
         if clock - test.replay_last >= 0.1 {
             test.replay_last = clock;
             commands.spawn(Screenshot::primary_window()).observe(save_ppm(format!("{dir}/replay_{clock:08.2}.png")));
-            if let Ok(eye) = world.single() {
-                let (yaw, pitch, _) = eye.rotation().to_euler(EulerRot::YXZ);
-                let p = eye.translation();
-                let pov = cam.pov.map_or("none".to_string(), |v| format!("{:.3} {:.3} {:.3} yaw {:.4} pitch {:.4}", v.at.x, v.at.y, v.at.z, v.yaw, v.pitch));
-                log(format!("replay,{clock:.3},{:.3},{:.3},{:.3},{yaw:.4},{pitch:.4},pov {pov},,", p.x, p.y, p.z));
-            }
+            log(format!("replay,{clock:.3},,,,,,,,"));
         }
         return;
     }

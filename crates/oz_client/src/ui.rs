@@ -28,8 +28,15 @@ const BORDER_FOCUS: Color = Color::srgb(1.0, 0.80, 0.40);
 pub enum Screen {
     #[default]
     Main,
+    HostSetup,
     Join,
     Settings,
+    Display,
+    Aim,
+    HudOptions,
+    Audio,
+    Accessibility,
+    WeaponHandling,
     /// Key bindings.
     Controls,
     None,
@@ -38,6 +45,7 @@ pub enum Screen {
         kind: u16,
         page: usize,
     },
+    Reforge,
     /// Versus class editor.
     Loadout,
     /// Versus pre-match lobby.
@@ -52,9 +60,17 @@ pub enum Screen {
     Lineup,
     /// Typing a chat message (the game keeps running behind it).
     Chat,
+    Comms,
     GameOver,
+    Theater,
     /// Choosing your name: type it, or pick letters with the pad (see `naming`).
     Name,
+}
+
+impl Screen {
+    pub(crate) fn is_settings(&self) -> bool {
+        matches!(self, Self::Settings | Self::Aim | Self::HudOptions | Self::Display | Self::Audio | Self::Accessibility | Self::WeaponHandling | Self::Controls)
+    }
 }
 
 /// Where the gunsmith returns to.
@@ -77,9 +93,31 @@ pub enum Setting {
     Fullscreen,
     Vsync,
     Volume,
+    EffectsVolume,
+    AmbienceVolume,
+    AnnouncerVolume,
+    DynamicRange,
+    SoundCaptions,
     Effects,
+    CameraShake,
+    HeadBob,
+    DarkFlashbangs,
     AimAssist,
     AimCurve,
+    MoveDeadzone,
+    LookDeadzone,
+    AimToggle,
+    ReloadMode,
+    AutoSwap,
+    Vibration,
+    UiScale,
+    HudInset,
+    MarkerPalette,
+    MinimapSize,
+    MinimapZoom,
+    MinimapHeading,
+    ReducedDebris,
+    Crosshair,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +135,9 @@ pub enum Act {
     // Front end.
     Solo,
     Host,
+    Signal(oz_sim::comms::Signal),
     Connect,
+    ConnectSpectator,
     Mode(i32),
     Biome(i32),
     /// Weather choice (0 = the map's own).
@@ -110,6 +150,7 @@ pub enum Act {
     Edit(Field),
     Quit,
     Leave,
+    WatchPlay,
     // Stations.
     Order(PlayerCommand),
     Place(u16),
@@ -157,6 +198,7 @@ pub enum Act {
     CopyCode,
     /// Join screen: fill the code / address field from the clipboard.
     Paste,
+    Theater(crate::theater::TheaterAction),
 }
 
 /// Ask for focus to land on the button with this action once it exists (screens use
@@ -182,7 +224,7 @@ pub struct ActEvent(pub Act);
 #[derive(Component)]
 pub struct Clickable {
     pub act: Act,
-    /// Action for "left" on a value button; "right" and click use `act`.
+    /// Action for the left arrow on a value button. The right arrow and the row use `act`.
     pub left: Option<Act>,
     order: u32,
 }
@@ -221,13 +263,15 @@ impl Plugin for UiKitPlugin {
     }
 }
 
-fn mark_dirty(screen: Res<Screen>, mut dirty: ResMut<UiDirty>, mut focus: ResMut<Focus>, mut last: Local<Option<Screen>>) {
+fn mark_dirty(screen: Res<Screen>, mut request: ResMut<FocusRequest>, mut dirty: ResMut<UiDirty>, mut focus: ResMut<Focus>, mut editing: ResMut<Editing>, mut last: Local<Option<Screen>>) {
     if screen.is_changed() {
         dirty.0 = true;
         // Moving between pages of a station keeps the cursor; a new screen resets it.
         let same_family = matches!((&*last, &*screen), (Some(Screen::Station { .. }), Screen::Station { .. }));
         if !same_family && last.as_ref() != Some(&*screen) {
+            if *screen == Screen::Settings && let Some(previous) = last.as_ref().filter(|page| page.is_settings()) { request.0 = Some(Act::Go(previous.clone())); }
             focus.0 = 0;
+            editing.0 = None;
         }
         *last = Some(screen.clone());
     }
@@ -313,6 +357,12 @@ pub fn label(parent: &mut ChildSpawnerCommands, text: impl Into<String>, size: f
     parent.spawn((Text::new(text), TextFont { font_size: size, ..default() }, TextColor(color)));
 }
 
+pub(crate) fn back_button(root: &mut ChildSpawnerCommands, order: &mut Order) {
+    root.spawn(Node {
+        position_type: PositionType::Absolute, right: Val::Px(24.0), bottom: Val::Px(14.0), ..default()
+    }).with_children(|footer| sized_button(footer, order, "BACK", Act::Back, None, Val::Px(120.0)));
+}
+
 fn button_node(width: Val) -> impl Bundle {
     (Button, Node { width, padding: UiRect::axes(Val::Px(14.0), Val::Px(7.0)), border: UiRect::all(Val::Px(2.0)), align_items: AlignItems::Center, ..default() }, BackgroundColor(BUTTON), BorderColor(BORDER))
 }
@@ -322,9 +372,9 @@ pub fn button(parent: &mut ChildSpawnerCommands, order: &mut Order, text: impl I
     sized_button(parent, order, text, act, None, Val::Percent(100.0));
 }
 
-/// A value button: left / right change the value, click advances it.
+/// A value row with separate mouse targets for both arrows and one controller focus stop.
 pub fn stepper(parent: &mut ChildSpawnerCommands, order: &mut Order, text: impl Into<String>, left: Act, right: Act) {
-    sized_button(parent, order, text, right, Some(left), Val::Percent(100.0));
+    sized_button(parent, order, format!("<  {}  >", text.into()), right, Some(left), Val::Percent(100.0));
 }
 
 pub fn sized_button(parent: &mut ChildSpawnerCommands, order: &mut Order, text: impl Into<String>, act: Act, left: Option<Act>, width: Val) {
@@ -473,10 +523,12 @@ fn neighbour(from: Vec2, dir: Vec2, others: impl Iterator<Item = (usize, Vec2)>)
 /// (steppers) use left / right to change their value instead.
 #[allow(clippy::too_many_arguments)]
 fn interact(
+    screen: Option<Res<Screen>>,
     controls: Res<Controls>,
     mut focus: ResMut<Focus>,
     mut buttons: Query<(&Interaction, &Clickable, &mut BackgroundColor, &mut BorderColor, &GlobalTransform, Option<&GridPos>)>,
     changed: Query<(Entity, &Interaction, &Clickable), Changed<Interaction>>,
+    changed_arrows: Query<(&Interaction, &StepArrow, &ChildOf), Changed<Interaction>>,
     mut arrows: Query<(&Interaction, &StepArrow, &ChildOf, &mut BackgroundColor), Without<Clickable>>,
     scroll: Option<Res<bevy::input::mouse::AccumulatedMouseScroll>>,
     mut acts: EventWriter<ActEvent>,
@@ -484,7 +536,11 @@ fn interact(
     mut focused: ResMut<Focused>,
     mut request: ResMut<FocusRequest>,
     mut editing: ResMut<Editing>,
+    killcam: Option<Res<crate::killcam::KillCam>>,
 ) {
+    if killcam.is_some_and(|cam| cam.playing()) {
+        return;
+    }
     let mut orders: Vec<u32> = buttons.iter().map(|(_, clickable, ..)| clickable.order).collect();
     if orders.is_empty() {
         if focused.0.is_some() {
@@ -499,23 +555,36 @@ fn interact(
         && let Some((_, clickable, ..)) = buttons.iter().find(|(_, clickable, ..)| clickable.act == wanted)
     {
         before = rank(clickable.order);
+        if editing.0.is_some() && focused.0.as_ref() == Some(&clickable.act) {
+            editing.0 = Some(clickable.order);
+        }
         request.0 = None;
     }
     let mut now = before;
     let mut fired = false;
+    let clicked_arrow = changed_arrows.iter().find_map(|(interaction, arrow, parent)| {
+        (*interaction == Interaction::Pressed).then_some((parent.parent(), arrow.forward))
+    });
+    if let Some((entity, forward)) = clicked_arrow
+        && let Ok((_, clickable, ..)) = buttons.get(entity)
+    {
+        let act = if forward { Some(&clickable.act) } else { clickable.left.as_ref() };
+        if let Some(act) = act {
+            now = rank(clickable.order);
+            acts.write(ActEvent(act.clone()));
+            fired = true;
+        }
+    }
 
     for (entity, interaction, clickable) in &changed {
         match interaction {
-            Interaction::Hovered => now = rank(clickable.order),
-            Interaction::Pressed => {
+            Interaction::Hovered if !controls.gamepad => now = rank(clickable.order),
+            Interaction::Pressed if clicked_arrow.is_none_or(|(parent, _)| parent != entity) => {
                 now = rank(clickable.order);
-                // A value button: its `<` arrow steps back, anywhere else steps forward.
-                let back = arrows.iter().any(|(i, arrow, parent, _)| parent.parent() == entity && !arrow.forward && *i == Interaction::Pressed);
-                let act = if back { clickable.left.clone().unwrap_or(clickable.act.clone()) } else { clickable.act.clone() };
-                acts.write(ActEvent(act));
+                acts.write(ActEvent(clickable.act.clone()));
                 fired = true;
             }
-            Interaction::None => {}
+            _ => {}
         }
     }
     // The mouse wheel over a value button steps it (up: forward, down: back).
@@ -547,7 +616,17 @@ fn interact(
         editing.0 = None;
     }
     let mut swallow_back = false;
-    if let Some(order) = editing.0 {
+    let settings_list = screen.as_deref().is_some_and(|p| p.is_settings() && *p != Screen::Controls);
+    if settings_list {
+        editing.0 = None;
+        if nav.up { now = now.saturating_sub(1); }
+        else if nav.down { now = (now + 1).min(orders.len() - 1); }
+        else if let Some((_, button, ..)) = focused_button {
+            let action = if nav.left { button.left.as_ref() }
+                else if nav.accept || nav.right && stepper { Some(&button.act) } else { None };
+            if let Some(action) = action { acts.write(ActEvent(action.clone())); fired = true; }
+        }
+    } else if let Some(order) = editing.0 {
         if nav.accept || nav.back || nav.up || nav.down {
             editing.0 = None;
             swallow_back = nav.back;
@@ -663,6 +742,56 @@ mod tests {
         app.update();
         app.world_mut().resource_mut::<Controls>().ui = UiNav::default();
         app.world_mut().resource_mut::<Events<ActEvent>>().drain().map(|e| e.0).collect()
+    }
+
+    #[test]
+    fn settings_directions_step_the_focused_value_and_back_leaves_immediately() {
+        let mut app = app();
+        app.insert_resource(Screen::Aim);
+        let mut order = Order::default();
+        app.world_mut().commands().spawn(Node::default()).with_children(|panel| {
+            for setting in [Setting::Sensitivity, Setting::AdsSensitivity] {
+                stepper(panel, &mut order, "SENSITIVITY", Act::Set(setting, -1), Act::Set(setting, 1));
+            }
+        });
+        app.update();
+        press(&mut app, UiNav { up: true, ..default() });
+        assert_eq!(app.world().resource::<Focused>().0, Some(Act::Set(Setting::Sensitivity, 1)));
+        press(&mut app, UiNav { down: true, ..default() });
+        assert_eq!(press(&mut app, UiNav { left: true, ..default() }), vec![Act::Set(Setting::AdsSensitivity, -1)]);
+        assert_eq!(press(&mut app, UiNav { right: true, ..default() }), vec![Act::Set(Setting::AdsSensitivity, 1)]);
+        assert_eq!(press(&mut app, UiNav { back: true, ..default() }), vec![Act::Back]);
+    }
+
+    #[test]
+    fn mouse_arrows_change_the_value_without_extra_controller_focus_stops() {
+        let mut app = app();
+        let mut order = Order::default();
+        app.world_mut().commands().spawn(Node::default()).with_children(|panel| {
+            button(panel, &mut order, "HOST", Act::Host);
+            stepper(panel, &mut order, "TEAM SIZE 2", Act::TeamSize(-1), Act::TeamSize(1));
+            button(panel, &mut order, "BACK", Act::Back);
+        });
+        app.update();
+        let arrows: Vec<_> = app.world_mut().query::<(Entity, &StepArrow)>().iter(app.world())
+            .map(|(entity, side)| (entity, !side.forward)).collect();
+        assert_eq!(arrows.len(), 2);
+        for (entity, left) in arrows {
+            let parent = app.world().get::<ChildOf>(entity).unwrap().parent();
+            *app.world_mut().get_mut::<Interaction>(entity).unwrap() = Interaction::Pressed;
+            if left {
+                *app.world_mut().get_mut::<Interaction>(parent).unwrap() = Interaction::Pressed;
+            }
+            assert_eq!(press(&mut app, UiNav::default()), vec![Act::TeamSize(if left { -1 } else { 1 })]);
+            *app.world_mut().get_mut::<Interaction>(entity).unwrap() = Interaction::None;
+            *app.world_mut().get_mut::<Interaction>(parent).unwrap() = Interaction::None;
+        }
+        assert_eq!(app.world().resource::<Focused>().0, Some(Act::TeamSize(1)));
+        press(&mut app, UiNav { down: true, ..default() });
+        assert_eq!(app.world().resource::<Focused>().0, Some(Act::Back));
+        press(&mut app, UiNav { up: true, ..default() });
+        press(&mut app, UiNav { up: true, ..default() });
+        assert_eq!(app.world().resource::<Focused>().0, Some(Act::Host));
     }
 
     #[test]

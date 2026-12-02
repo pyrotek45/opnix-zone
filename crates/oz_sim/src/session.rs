@@ -14,6 +14,7 @@ use oz_core::{
     arsenal::WeaponState,
     collide::{Aabb, StaticWorld},
     content::Catalog,
+    material::Material,
     rng::Rng,
     worldgen::World as GameMap,
 };
@@ -81,11 +82,66 @@ impl MatchSetup {
 }
 
 /// A human who keeps their seat through a relaunch (bots are made afresh for the new rules).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Seat {
     pub id: u8,
     pub name: String,
     pub team: u8,
+}
+
+/// This machine's lobby seat while observing. It has no combat entity.
+#[derive(Resource)]
+pub struct LocalObserver(pub Seat);
+
+pub(crate) fn choose_local_role(
+    mut commands: Commands,
+    mut events: EventReader<crate::state::CommandEvent>,
+    state: Res<MatchState>,
+    rules: Res<Rules>,
+    content: Res<Content>,
+    map: Res<Map>,
+    mut ids: ResMut<NetIds>,
+    local: Query<(Entity, &Player), With<LocalPlayer>>,
+    mut observer: Option<ResMut<LocalObserver>>,
+) {
+    use crate::state::{LobbyAction, PlayerCommand};
+    if state.phase != Phase::Lobby || state.countdown > 0.0 {
+        events.clear();
+        return;
+    }
+    let ranked = state.selected_rules(&rules).ranked;
+    if ranked && let Some(observer) = &observer {
+        let seat = &observer.0;
+        commands.spawn((player_bundle(&content, &rules, &map, seat.id, seat.name.clone(), seat.team), LocalPlayer, ids.next()));
+        commands.remove_resource::<LocalObserver>();
+        events.clear();
+        return;
+    }
+    for event in events.read().filter(|event| event.player == 0) {
+        match &event.command {
+            PlayerCommand::Lobby(LobbyAction::Observe) if !ranked => {
+                if let Some(observer) = &observer {
+                    let seat = &observer.0;
+                    let team = if rules.hunt || !rules.pvp { 0 } else { seat.team };
+                    commands.spawn((player_bundle(&content, &rules, &map, seat.id, seat.name.clone(), team), LocalPlayer, ids.next()));
+                    commands.remove_resource::<LocalObserver>();
+                    break;
+                }
+                if let Ok((entity, player)) = local.single() {
+                    commands.insert_resource(LocalObserver(Seat { id: player.id, name: player.name.clone(), team: player.team }));
+                    commands.entity(entity).despawn();
+                    break;
+                }
+            }
+            PlayerCommand::Rename(name) if let Some(observer) = &mut observer => {
+                let name = crate::versus::clean_name(name);
+                if !name.is_empty() {
+                    observer.0.name = name;
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// What a lobby keeps when it reloads on new rules or a new map.
@@ -93,10 +149,12 @@ pub struct Seat {
 pub struct Carry {
     /// Remote humans, spawned by the authority straight into their old ids.
     pub seats: Vec<Seat>,
+    pub observing: bool,
     pub time_mode: u8,
     pub weather_mode: u8,
     /// Back from a co-op match: the host's co-op pick (mode, map) the lobby still shows.
     pub pick: Option<(u8, u8)>,
+    pub countdown: f32,
 }
 
 /// Authority: a guest who kept their seat through a relaunch and is still building the new
@@ -165,14 +223,19 @@ pub fn relaunch(
     mut pending: ResMut<PendingMatch>,
     mut next: ResMut<NextState<MatchPhase>>,
     mut back: ResMut<crate::versus::LobbyReturn>,
+    observer: Option<Res<LocalObserver>>,
 ) {
     let Some(rules) = request.0.take() else { return };
+    let countdown = if rules.pvp && rules.lobby_all_modes && state.phase == Phase::Lobby { state.countdown } else { 0.0 };
     // Back from a co-op match to the lobby it started from: the same teams and the same pick.
     let saved = if !old.pvp && rules.pvp { back.0.take().filter(|saved| saved.rules == rules) } else { None };
     // (id, name, team, this machine's player)
     let mut humans: Vec<(u8, String, u8, bool)> = players.iter().filter(|(.., bot)| !bot).map(|(p, local, _)| (p.id, p.name.clone(), p.team, local)).collect();
     let mut link = std::mem::take(&mut *link);
-    if let NetLink::Host(host) = &link {
+    if let NetLink::Host(host) = &mut link {
+        if rules.ranked {
+            humans.extend(crate::net::seat_ranked_guests(host).map(|seat| (seat.id, seat.name, seat.team, false)));
+        }
         // Someone who said hello this very frame has no player yet; keep their seat anyway.
         for id in host.peers.values() {
             if !humans.iter().any(|h| h.0 == *id) {
@@ -199,7 +262,8 @@ pub fn relaunch(
         let teams: Vec<(u8, u8)> = humans.iter().map(|h| (h.0, h.2)).collect();
         crate::net::announce_relaunch(host, &rules, &teams);
     }
-    let local = humans.iter().find(|h| h.3).cloned();
+    let local = observer.as_ref().map(|observer| (observer.0.id, observer.0.name.clone(), observer.0.team, true))
+        .or_else(|| humans.iter().find(|h| h.3).cloned());
     let seats = humans.iter().filter(|h| !h.3).map(|(id, name, team, _)| Seat { id: *id, name: name.clone(), team: *team }).collect();
     pending.0 = Some(MatchSetup {
         rules,
@@ -208,7 +272,7 @@ pub fn relaunch(
         player_name: local.as_ref().map_or_else(|| "SERVER".to_string(), |l| l.1.clone()),
         local_player: local.as_ref().map(|l| l.0),
         local_team: local.as_ref().map_or(0, |l| l.2),
-        carry: Some(Carry { seats, time_mode: state.time_mode, weather_mode: state.weather_mode, pick: saved.map(|saved| saved.pick) }),
+        carry: Some(Carry { seats, observing: observer.is_some(), time_mode: state.time_mode, weather_mode: state.weather_mode, pick: saved.map(|saved| saved.pick), countdown }),
     });
     end_match(&mut next);
 }
@@ -253,6 +317,7 @@ pub fn start_pending_match(
     mut commands: Commands,
     mut next: ResMut<NextState<MatchPhase>>,
     current: Res<State<MatchPhase>>,
+    previous: (Option<Res<Rules>>, Option<Res<Map>>),
 ) {
     if *current.get() != MatchPhase::None {
         return;
@@ -263,8 +328,20 @@ pub fn start_pending_match(
         return;
     };
     let rules = setup.rules;
+    if setup.carry.is_none() {
+        commands.insert_resource(crate::versus::LobbyModeSettings::default());
+    }
     let catalog = Arc::new((mode.catalog)(&rules));
-    let map = Arc::new(GameMap::generate(rules.recipe));
+    // A mode change can reuse the immutable world when the recipe stays the same.
+    // Collision and entities still use the new mode's catalog and rules.
+    let map = match previous {
+        (Some(old_rules), Some(old_map))
+            if setup.carry.is_some() && old_rules.mode != rules.mode && old_map.recipe == rules.recipe =>
+        {
+            old_map.0.clone()
+        }
+        _ => Arc::new(GameMap::generate(rules.recipe)),
+    };
     let mut ids = NetIds::default();
 
     // Static collision is rebuilt from the recipe on every machine; it is never replicated.
@@ -273,11 +350,11 @@ pub fn start_pending_match(
     for (index, pad) in map.pads.iter().enumerate().take(catalog.stations.len()) {
         let facing = Quat::from_rotation_y(f32::atan2(pad.x - map.core.x, pad.y - map.core.y));
         let at = map.ground(pad.x, pad.y);
-        statics.add(standing(at, STATION_HALF));
+        statics.add_surface(standing(at, STATION_HALF), Material::Armored);
         commands.spawn((MatchEntity, Station { kind: index as u16 }, Transform::from_translation(at).with_rotation(facing)));
     }
     if rules.objective_hp > 0.0 {
-        statics.add(standing(map.ground(map.core.x, map.core.y), CORE_HALF));
+        statics.add_surface(standing(map.ground(map.core.x, map.core.y), CORE_HALF), Material::Armored);
     }
     if rules.mining {
         for deposit in &map.deposits {
@@ -299,14 +376,18 @@ pub fn start_pending_match(
             ));
         }
     }
+    let carry = setup.carry.clone().unwrap_or_default();
     if let Some(id) = setup.local_player {
-        let mut player = commands.spawn((player_bundle(&catalog, &rules, &map, id, setup.player_name.clone(), setup.local_team), LocalPlayer));
-        if setup.role != NetRole::Client {
-            player.insert(ids.next());
+        if carry.observing && !rules.ranked {
+            commands.insert_resource(LocalObserver(Seat { id, name: setup.player_name.clone(), team: setup.local_team }));
+        } else {
+            let mut player = commands.spawn((player_bundle(&catalog, &rules, &map, id, setup.player_name.clone(), setup.local_team), LocalPlayer));
+            if setup.role != NetRole::Client {
+                player.insert(ids.next());
+            }
         }
     }
     // A relaunch: everyone who was connected keeps their seat.
-    let carry = setup.carry.clone().unwrap_or_default();
     if setup.role != NetRole::Client {
         let now = time.elapsed_secs();
         for seat in &carry.seats {
@@ -321,10 +402,13 @@ pub fn start_pending_match(
     if let NetLink::Host(host) = &mut setup.link {
         host.resend_soon();
     }
+    commands.insert_resource(crate::net::ObserverList::default());
 
     commands.insert_resource(MatchState {
-        phase: if rules.pvp { Phase::Lobby } else { Phase::Day },
+        phase: if rules.pvp || (rules.horde && rules.lobby_all_modes) { Phase::Lobby } else { Phase::Day },
+        team_revives: rules.team_revives && crate::revival::supported(&rules),
         team_size: rules.team_size,
+        countdown: carry.countdown,
         day: 1,
         timer: rules.day_seconds,
         daylight: 1.0,
@@ -361,11 +445,41 @@ pub fn end_match(next: &mut NextState<MatchPhase>) {
     next.set(MatchPhase::None);
 }
 
-pub fn cleanup_match(mut commands: Commands, entities: Query<Entity, With<MatchEntity>>) {
+pub fn cleanup_match(
+    mut commands: Commands,
+    entities: Query<Entity, With<MatchEntity>>,
+    mut orders: ResMut<Events<crate::state::CommandEvent>>,
+    mut effects: ResMut<Events<crate::state::FxEvent>>,
+    mut hits: ResMut<Events<crate::combat::Hit>>,
+    mut traces: ResMut<Events<crate::breakables::Trace>>,
+    mut ignitions: ResMut<Events<crate::fire::Ignition>>,
+    mut blasts: ResMut<crate::breakables::Blasts>,
+    mut noises: ResMut<crate::bots::Noises>,
+    mut relaunch: ResMut<Relaunch>,
+    mut signals: ResMut<crate::comms::TeamSignals>,
+    mut recording: ResMut<crate::replay::Recorder>,
+    mut death_replay: ResMut<crate::replay::DeathReplay>,
+    mut delivered_replays: ResMut<Events<crate::replay::DeliverDeath>>,
+    mut spawn_history: ResMut<crate::spawning::SpawnHistory>,
+) {
     for entity in &entities {
         commands.entity(entity).despawn();
     }
+    orders.clear();
+    effects.clear();
+    hits.clear();
+    traces.clear();
+    ignitions.clear();
+    blasts.0.clear();
+    noises.0.clear();
+    relaunch.0 = None;
+    *signals = crate::comms::TeamSignals::default();
+    *recording = crate::replay::Recorder::default();
+    death_replay.0 = None;
+    delivered_replays.clear();
+    *spawn_history = crate::spawning::SpawnHistory::default();
     commands.remove_resource::<Nav>();
+    commands.remove_resource::<LocalObserver>();
     commands.insert_resource(crate::lagcomp::LagHistory::default());
     commands.insert_resource(crate::net::ServerClock::default());
     commands.insert_resource(NetLink::None);

@@ -25,6 +25,7 @@ mod shapes;
 mod station;
 mod street;
 mod themes;
+mod transport;
 mod zombie_maps;
 
 pub use audit::Finding;
@@ -33,7 +34,7 @@ pub use themes::Theme;
 pub use zombie_maps::{CHALK_FRAME, SILL as HORDE_SILL, HordeDoor, HordeLayout, HordeMachine, HordeTrap, HordeWindow, HordeZone, WallBuy, chalk_fit, perk_id};
 use shapes::{Furnish, Plan, Roof};
 
-use crate::{collide::{Aabb, Ramp, StaticWorld}, economy::Ore, model::{Hull, Paint, Part}, noise, rng::Rng};
+use crate::{collide::{Aabb, Ramp, StaticWorld}, economy::Ore, material::Material, model::{Hull, Paint, Part}, noise, rng::Rng};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
@@ -167,12 +168,20 @@ pub enum Layout {
     /// Horde map: a swamp research station in thick fog - a landing pad, a boardwalk, a
     /// greenhouse, a specimen lab, a pump house and a cold store.
     Blackfen,
+    /// A working quay, cargo ships and crane gantries over a tidal channel.
+    Shipyard,
+    /// A passenger terminal, railcar interiors and two elevated crossings.
+    TrainStation,
     /// The small random town (the original Iron Town map): a 5 x 5 grid of lots round a
     /// fountain plaza on an island about 116 m across. Different every seed.
     SmallTown,
     /// The medium random town: the same street grid at 7 x 7 lots, about 175 m across.
     /// Different every seed.
     MediumTown,
+    ShipyardSmall,
+    ShipyardLarge,
+    TrainStationSmall,
+    TrainStationLarge,
 }
 
 /// How big a versus map is: the lobby's MAP SIZE setting picks from the maps of one size.
@@ -212,8 +221,20 @@ impl Layout {
     }
 
     /// Versus map choices: the random town, then the fixed maps, then the smaller random towns.
-    pub const VERSUS: [Layout; 8] =
-        [Layout::Town, Layout::Crossroads, Layout::Dockyard, Layout::OfficeTower, Layout::SpaceStation, Layout::Mountainside, Layout::SmallTown, Layout::MediumTown];
+    pub const VERSUS: [Layout; 14] =
+        [Layout::Town, Layout::Crossroads, Layout::Dockyard, Layout::OfficeTower, Layout::SpaceStation, Layout::Mountainside, Layout::SmallTown, Layout::MediumTown, Layout::Shipyard, Layout::TrainStation, Layout::ShipyardSmall, Layout::ShipyardLarge, Layout::TrainStationSmall, Layout::TrainStationLarge];
+
+    pub fn transport_size(self, size: MapSize) -> Option<Self> {
+        match self {
+            Self::ShipyardSmall | Self::Shipyard | Self::ShipyardLarge => {
+                Some([Self::ShipyardSmall, Self::Shipyard, Self::ShipyardLarge][size as usize])
+            }
+            Self::TrainStationSmall | Self::TrainStation | Self::TrainStationLarge => {
+                Some([Self::TrainStationSmall, Self::TrainStation, Self::TrainStationLarge][size as usize])
+            }
+            _ => None,
+        }
+    }
 
     /// The random street-grid towns (a new town every seed, no theme).
     pub fn is_grid_town(self) -> bool {
@@ -223,9 +244,9 @@ impl Layout {
     /// Which size class the map belongs to.
     pub fn size(self) -> MapSize {
         match self {
-            Layout::SmallTown | Layout::Crossroads | Layout::Dockyard | Layout::CinderWorks | Layout::Blackfen => MapSize::Small,
-            Layout::MediumTown | Layout::OfficeTower | Layout::SpaceStation => MapSize::Medium,
-            Layout::Town | Layout::Mountainside | Layout::Archipelago => MapSize::Large,
+            Layout::SmallTown | Layout::Crossroads | Layout::Dockyard | Layout::CinderWorks | Layout::Blackfen | Layout::ShipyardSmall | Layout::TrainStationSmall => MapSize::Small,
+            Layout::MediumTown | Layout::OfficeTower | Layout::SpaceStation | Layout::Shipyard | Layout::TrainStation => MapSize::Medium,
+            Layout::Town | Layout::Mountainside | Layout::Archipelago | Layout::ShipyardLarge | Layout::TrainStationLarge => MapSize::Large,
         }
     }
 
@@ -242,6 +263,8 @@ impl Layout {
             Layout::Blackfen => "BLACKFEN STATION",
             Layout::SmallTown => "SMALL TOWN",
             Layout::MediumTown => "MEDIUM TOWN",
+            Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => "SHIPYARD",
+            Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => "TRAIN STATION",
         }
     }
 
@@ -325,6 +348,8 @@ impl WorldRecipe {
             Layout::MediumTown => 58.0 * MEDIUM_TOWN_SCALE,
             Layout::OfficeTower => 72.0,
             Layout::SpaceStation => 86.0,
+            Layout::Shipyard | Layout::TrainStation => 74.0,
+            Layout::ShipyardSmall | Layout::TrainStationSmall => 60.0,
             Layout::CinderWorks | Layout::Blackfen => 70.0,
             _ => 112.0,
         }
@@ -348,6 +373,8 @@ impl WorldRecipe {
             Layout::Mountainside => 0x3077_7A15,
             Layout::CinderWorks => 0xC1D3_0005,
             Layout::Blackfen => 0xB1AC_F3E0,
+            Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => 0x5A17_7A2D,
+            Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => 0x7AA1_610C,
             _ => 7,
         };
         // The compact maps keep the original island; the others get a square of land.
@@ -356,6 +383,9 @@ impl WorldRecipe {
             Layout::MediumTown => (96.0 * MEDIUM_TOWN_SCALE, 68.0 * MEDIUM_TOWN_SCALE),
             Layout::OfficeTower => (100.0, 84.0),
             Layout::SpaceStation => (104.0, 96.0),
+            Layout::Shipyard | Layout::TrainStation => (94.0, 80.0),
+            Layout::ShipyardSmall | Layout::TrainStationSmall => (80.0, 66.0),
+            Layout::ShipyardLarge | Layout::TrainStationLarge => (144.0, 120.0),
             // The horde maps' compounds sit off centre; room round them for the husks' lanes.
             Layout::CinderWorks => (96.0, 80.0),
             Layout::Blackfen => (80.0, 70.0),
@@ -595,6 +625,15 @@ pub struct Deposit {
     pub amount: f32,
 }
 
+/// A static environmental light placed by a map.
+#[derive(Clone, Copy, Debug)]
+pub struct MapLight {
+    pub at: Vec3,
+    pub paint: Paint,
+    pub intensity: f32,
+    pub range: f32,
+}
+
 /// Flat vertex data for one terrain chunk (non-indexed triangle list, linear RGB colours).
 #[derive(Default)]
 pub struct TerrainChunk {
@@ -658,6 +697,9 @@ pub struct World {
     pub pads: Vec<Vec2>,
     /// Spawn points per team for versus modes (empty on co-op maps).
     pub team_spawns: [Vec<Vec2>; 2],
+    /// Sealed interiors use authored standing volumes for starts and respawns.
+    spawn_volumes: Vec<Aabb>,
+    pub lights: Vec<MapLight>,
     pub doors: Vec<DoorSpec>,
     pub windows: Vec<WindowSpec>,
     pub ladders: Vec<Ladder>,
@@ -762,6 +804,8 @@ impl World {
             spawn: Vec2::new(0.0, 6.0),
             pads: Vec::new(),
             team_spawns: [Vec::new(), Vec::new()],
+            spawn_volumes: Vec::new(),
+            lights: Vec::new(),
             side,
             heights: Vec::new(),
             doors: Vec::new(),
@@ -816,6 +860,12 @@ impl World {
         world.clear_doorways();
         world.check_access();
         world.glaze_cars();
+        if world.recipe.layout.is_horde() {
+            for lamp in world.props.iter().filter(|prop| prop.kind == PropKind::Lamp) {
+                let paint = if world.recipe.layout == Layout::Blackfen { Paint::Aether } else { Paint::Spark };
+                world.lights.push(MapLight { at: lamp.pos + Vec3::Y * 2.8 * lamp.scale, paint, intensity: 85_000.0, range: 11.0 });
+            }
+        }
         world
     }
 
@@ -841,7 +891,8 @@ impl World {
         match self.recipe.layout {
             Layout::Town => return self.themed_height(x, z),
             Layout::Mountainside => return self.mountain_height(x, z),
-            Layout::OfficeTower | Layout::SpaceStation => return self.square_land(x, z),
+            Layout::OfficeTower | Layout::SpaceStation | Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => return self.square_land(x, z),
+            Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => return self.shipyard_height(x, z),
             Layout::CinderWorks | Layout::Blackfen => return self.horde_height(x, z),
             _ => {}
         }
@@ -906,16 +957,29 @@ impl World {
 
     /// Every collision box on the map: solid architecture plus props.
     pub fn solids(&self) -> impl Iterator<Item = Aabb> + '_ {
-        let architecture = self.blocks.iter().filter(|b| b.solid).map(|b| b.aabb);
-        let props = self.props.iter().filter_map(|p| p.solid_half().map(|half| Aabb::new(p.pos + Vec3::Y * half.y, half)));
+        self.surfaces().map(|(aabb, _)| aabb)
+    }
+
+    pub fn surfaces(&self) -> impl Iterator<Item = (Aabb, Material)> + '_ {
+        let architecture = self.blocks.iter().filter(|b| b.solid).map(|b| (b.aabb, Material::from_paint(b.paint)));
+        let props = self.props.iter().filter_map(|p| {
+            let half = p.solid_half()?;
+            let material = match p.kind {
+                PropKind::Palm | PropKind::Tree | PropKind::Crate => Material::Wood,
+                PropKind::Pylon | PropKind::Lamp => Material::Metal,
+                PropKind::Bush => Material::Vegetation,
+                PropKind::Rock | PropKind::Ruin => Material::Masonry,
+            };
+            Some((Aabb::new(p.pos + Vec3::Y * half.y, half), material))
+        });
         architecture.chain(props)
     }
 
     /// Static collision for the whole map: [`Self::solids`] and the roof [`Self::ramps`].
     pub fn statics(&self) -> StaticWorld {
         let mut statics = StaticWorld::new(self.recipe.half_extent);
-        for aabb in self.solids() {
-            statics.add(aabb);
+        for (aabb, material) in self.surfaces() {
+            statics.add_surface(aabb, material);
         }
         for ramp in &self.ramps {
             statics.add_ramp(ramp.clone());
@@ -938,6 +1002,20 @@ impl World {
 
     pub fn ground(&self, x: f32, z: f32) -> Vec3 {
         Vec3::new(x, self.height(x, z), z)
+    }
+
+    pub fn spawn_feet(&self, at: Vec2) -> Vec3 {
+        let floor = self.spawn_volumes.iter().find_map(|volume| {
+            let (min, max) = (volume.min(), volume.max());
+            (at.cmpge(Vec2::new(min.x, min.z)).all() && at.cmple(Vec2::new(max.x, max.z)).all()).then_some(min.y)
+        });
+        Vec3::new(at.x, floor.unwrap_or_else(|| self.height(at.x, at.y)), at.y)
+    }
+
+    pub fn allows_spawn(&self, feet: Vec3, headroom: f32) -> bool {
+        self.in_bounds(feet.x, feet.z) && (self.spawn_volumes.is_empty() || self.spawn_volumes.iter().any(|volume| {
+            feet.cmpge(volume.min() - Vec3::Y * 0.02).all() && (feet + Vec3::Y * headroom).cmple(volume.max()).all()
+        }))
     }
 
     pub fn in_bounds(&self, x: f32, z: f32) -> bool {
@@ -1033,6 +1111,8 @@ impl World {
             Layout::Mountainside => return self.mountainside(rng),
             Layout::CinderWorks => return self.cinder_works(rng),
             Layout::Blackfen => return self.blackfen(rng),
+            Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => return self.shipyard(rng),
+            Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => return self.train_station(rng),
             _ => return self.themed_town(rng),
         }
         self.finish_town(rng);
@@ -1103,6 +1183,15 @@ impl World {
         for x in [-36.0, -12.0, 12.0, 36.0] {
             self.courtyard(rng, Vec2::new(x, -26.0));
         }
+        for (x, z) in [(-28.0, 54.0), (28.0, 54.0), (-31.0, -51.0), (31.0, -51.0)] {
+            self.waiting_shelter(x, z);
+        }
+        for x in [-11.5, 11.5] {
+            let g = self.height(x, -4.6);
+            self.decor(Aabb::new(Vec3::new(x, g + 2.2, -4.6), Vec3::new(1.4, 0.42, 0.05)), Paint::Teal);
+            self.decor(Aabb::new(Vec3::new(x, g + 1.84, -4.54), Vec3::new(1.3, 0.08, 0.018)), Paint::Gold);
+            self.decor(Aabb::new(Vec3::new(x, g + 0.92, -4.6), Vec3::new(0.06, 1.0, 0.06)), Paint::Iron);
+        }
     }
 
     /// Fixed map: a container yard around a warehouse, with offices on the flanks.
@@ -1134,6 +1223,19 @@ impl World {
         // Loose single containers for cover in the open.
         for (x, z, along) in [(-30.0, 6.0, false), (30.0, -6.0, false), (-8.0, 14.0, true), (8.0, -14.0, true)] {
             container(self, Vec2::new(x, z), along, false, rng);
+        }
+        for x in [-25.0, 25.0] {
+            for z in [-9.0, -5.0, -1.0, 3.0, 7.0, 11.0] {
+                let g = self.height(x, z);
+                self.decor(Aabb::new(Vec3::new(x, g + 0.035, z), Vec3::new(0.12, 0.025, 1.28)), Paint::Gold);
+            }
+            let g = self.height(x, 12.0);
+            self.decor(Aabb::new(Vec3::new(x, g + 1.4, 12.0), Vec3::new(0.09, 1.4, 0.09)), Paint::Steel);
+            self.decor(Aabb::new(Vec3::new(x, g + 2.9, 12.0), Vec3::new(0.42, 0.13, 0.18)), Paint::Glow);
+            self.lights.push(MapLight { at: Vec3::new(x, g + 2.7, 12.0), paint: Paint::Spark, intensity: 92_000.0, range: 10.0 });
+        }
+        for (x, z) in [(-46.0, -49.0), (-26.0, 46.0), (28.0, -47.0), (46.0, 49.0)] {
+            self.freight_pallet(x, z, Paint::Rust);
         }
     }
 
@@ -2550,11 +2652,27 @@ mod tests {
         for team in 0..2 {
             assert_eq!(w.team_spawns[team].len(), 6, "{what}");
             for spawn in &w.team_spawns[team] {
+                let feet = w.spawn_feet(*spawn);
+                assert!(w.allows_spawn(feet, 1.7), "{what}: spawn {feet} is outside the playable area");
                 let terrain = w.height(spawn.x, spawn.y);
-                let ground = solids.iter().filter(|b| b.touches(spawn.x, spawn.y, 0.0) && b.top() < terrain + 0.5).map(|b| b.top()).fold(terrain, f32::max);
+                let ground = solids.iter().filter(|b| b.touches(spawn.x, spawn.y, 0.0) && b.top() < terrain + 0.5).map(|b| b.top()).fold(feet.y, f32::max);
                 assert!(w.walkable(spawn.x, spawn.y), "{what}: spawn {spawn:?} is not on land");
                 let blocked = solids.iter().find(|b| b.touches(spawn.x, spawn.y, 0.4) && b.top() > ground + 0.05 && b.bottom() < ground + 1.8);
                 assert!(blocked.is_none(), "{what}: spawn {spawn:?} is inside {blocked:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn compact_and_large_towns_have_clear_team_bases() {
+        for theme in Theme::ALL {
+            for (extent, radius) in [(136.0, 116.0), (182.0, 158.0)] {
+                let mut recipe = WorldRecipe::themed(9, Biome::IronShoals, theme);
+                recipe.half_extent = extent;
+                recipe.main_radius = radius;
+                let world = World::generate(recipe);
+                spawns_are_clear(&world, &format!("{theme:?} with half extent {extent}"));
+                assert!(world.team_spawns.iter().flatten().all(|at| at.length() < world.arena));
             }
         }
     }

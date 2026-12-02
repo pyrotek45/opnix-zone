@@ -9,13 +9,57 @@
 //! all come from the shared Opnix Zone crates.
 
 use bevy::prelude::*;
+use oz_core::kit::gun;
 use oz_sim::prelude::*;
 
 pub mod zombies;
+pub mod server;
 pub use zombies::horde_rules;
 
-pub fn catalog(_: &Rules) -> Catalog {
+pub const ROCKET_LAUNCHER: usize = gun::STINGER + 1;
+
+pub(crate) fn weapons() -> Vec<WeaponDef> {
     let mut weapons = oz_core::kit::standard_guns();
+    let launcher = &weapons[gun::LAUNCHER];
+    weapons.push(WeaponDef {
+        name: "HELIOS ROCKET LAUNCHER",
+        blurb: "Single-shot, straight-flying rockets. Hit hard, then take cover to reload.",
+        mag: 1,
+        reserve: 3,
+        damage: 120.0,
+        splash: 5.0,
+        interval: 1.2,
+        reload: 3.8,
+        spread: 0.006,
+        range: 100.0,
+        recoil: 2.2,
+        weight: 9.0,
+        mode: FireMode::Projectile { speed: 52.0, gravity: 0.0 },
+        frame: Some(GunFrame {
+            body: Paint::Iron, accent: Paint::Gold, furniture: Paint::Dark,
+            width: 0.16, height: 0.17, receiver: 0.48, barrel: 0.46, bore: 0.13,
+            shape: ReceiverShape::Round, barrel_shape: BarrelShape::Shroud, mag: MagShape::Internal,
+            stock: StockShape::None, fore: Foregrip::Vertical, handguard: false,
+            ..launcher.frame.unwrap_or(GunFrame::RIFLE)
+        }),
+        ..launcher.clone()
+    });
+    weapons
+}
+
+pub fn catalog(_: &Rules) -> Catalog {
+    let mut weapons = weapons();
+    // Competitive tuning only. The Horde catalog retains its own progression.
+    weapons[gun::SMG].damage = 22.0;
+    weapons[gun::PDW].damage = 17.0;
+    weapons[gun::DRUM_SMG].damage = 25.0;
+    weapons[gun::STINGER].damage = 18.0;
+    weapons[gun::SHOTGUN].damage = 25.0;
+    weapons[gun::SHOTGUN].spread = 0.09;
+    weapons[gun::BREACHER].damage = 14.0;
+    weapons[gun::DOUBLE].damage = 22.0;
+    weapons[gun::DOUBLE].interval = 0.26;
+    weapons[gun::AUTO_SHOTGUN].damage = 16.0;
     for weapon in &mut weapons {
         weapon.price = Cost::FREE;
         // Versus balance: generous reserves, no shopping. Launchers keep their small
@@ -46,7 +90,7 @@ pub fn catalog(_: &Rules) -> Catalog {
             PerkDef { name: "FREE RUNNER", blurb: "Climb ladders 40% faster and clear long vaults quicker", effect: PerkEffect::Climber(1.4) },
         ],
         gear: vec![
-            GearDef { name: "FRAG GRENADE", blurb: "Thrown explosive on a short fuse", kind: GearKind::Frag { damage: 170.0, radius: 10.0 }, count: 2, weight: 0.4 },
+            GearDef { name: "FRAG GRENADE", blurb: "Thrown explosive with a wide blast", kind: GearKind::Frag { damage: 205.0, radius: 11.5 }, count: 2, weight: 0.4 },
             GearDef { name: "STIM", blurb: "Instantly restores 70 health and puts out fire", kind: GearKind::Stim { heal: 70.0 }, count: 2, weight: 0.15 },
             GearDef { name: "SMOKE", blurb: "A thick cloud that blocks sight for 12 seconds", kind: GearKind::Smoke { radius: 5.5, seconds: 12.0 }, count: 2, weight: 0.35 },
             GearDef { name: "FLASHBANG", blurb: "Blinds and deafens anyone facing the blast", kind: GearKind::Flash { radius: 12.0, seconds: 3.5 }, count: 2, weight: 0.3 },
@@ -84,6 +128,8 @@ pub fn deathmatch_rules(seed: u64) -> Rules {
         domination: false,
         bomb: false,
         horde: false,
+        team_revives: true,
+        lobby_all_modes: false,
     }
 }
 
@@ -91,12 +137,12 @@ pub fn deathmatch_rules(seed: u64) -> Rules {
 /// held by a crowd of hostiles that hold posts, patrol, and come running at noise.
 /// Hostiles never respawn; the squad shares a few lives.
 pub fn hunt_rules(seed: u64) -> Rules {
-    Rules { hunt: true, team_size: 1, score_limit: 0, ..deathmatch_rules(seed) }
+    Rules { team_revives: false, hunt: true, team_size: 1, score_limit: 0, ..deathmatch_rules(seed) }
 }
 
 /// Ranked team deathmatch: the same fight, for rank points.
 pub fn ranked_rules(seed: u64) -> Rules {
-    Rules { ranked: true, team_size: 4, ..deathmatch_rules(seed) }
+    Rules { team_revives: false, ranked: true, team_size: 4, ..deathmatch_rules(seed) }
 }
 
 /// Scavenge: team deathmatch where you spawn with a pistol and loot the town for the rest.
@@ -112,7 +158,7 @@ pub fn domination_rules(seed: u64) -> Rules {
 
 /// Search and destroy: one life a round, attackers plant, defenders defuse. First to four rounds.
 pub fn search_rules(seed: u64) -> Rules {
-    Rules { bomb: true, team_size: 4, score_limit: 4, ..deathmatch_rules(seed) }
+    Rules { team_revives: false, bomb: true, team_size: 4, score_limit: 4, ..deathmatch_rules(seed) }
 }
 
 pub struct IronTownPlugin;

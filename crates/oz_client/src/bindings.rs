@@ -182,14 +182,15 @@ pub enum Action {
     Scoreboard,
     Chat,
     Killstreak,
-    NightVision,
+    TeamComms,
     Melee,
     Suppressor,
     Flashlight,
+    ScopeZoom,
 }
 
 impl Action {
-    pub const ALL: [Action; 23] = [
+    pub const ALL: [Action; 24] = [
         Action::Forward,
         Action::Back,
         Action::Left,
@@ -209,10 +210,11 @@ impl Action {
         Action::Scoreboard,
         Action::Chat,
         Action::Killstreak,
-        Action::NightVision,
+        Action::TeamComms,
         Action::Melee,
         Action::Suppressor,
         Action::Flashlight,
+        Action::ScopeZoom,
     ];
 
     /// Shown on the controls screen.
@@ -233,9 +235,10 @@ impl Action {
             Action::Melee => "MELEE",
             Action::Suppressor => "SUPPRESSOR ON / OFF",
             Action::Flashlight => "FLASHLIGHT",
+            Action::ScopeZoom => "CYCLE SCOPE ZOOM",
             Action::Cover => "TAKE COVER",
             Action::Killstreak => "KILLSTREAK",
-            Action::NightVision => "NIGHT VISION",
+            Action::TeamComms => "TEAM PING / HOLD FOR COMMS",
             Action::Gear => "THROW GEAR",
             Action::Inspect => "INSPECT WEAPON",
             Action::Loadout => "CHANGE CLASS",
@@ -262,9 +265,10 @@ impl Action {
             Action::Melee => "melee",
             Action::Suppressor => "suppressor",
             Action::Flashlight => "flashlight",
+            Action::ScopeZoom => "scope_zoom",
             Action::Cover => "cover",
             Action::Killstreak => "killstreak",
-            Action::NightVision => "night_vision",
+            Action::TeamComms => "team_comms",
             Action::Gear => "gear",
             Action::Inspect => "inspect",
             Action::Loadout => "loadout",
@@ -289,8 +293,7 @@ impl Action {
             Action::Crouch => Bind::Key(K::KeyC),
             Action::Prone => Bind::Key(K::KeyZ),
             Action::Cover => Bind::Key(K::KeyQ),
-            Action::Killstreak => Bind::Key(K::KeyX),
-            Action::NightVision => Bind::Key(K::KeyN),
+            Action::Killstreak => Bind::Key(K::Digit8),
             Action::Gear => Bind::Key(K::KeyG),
             Action::Inspect => Bind::Key(K::KeyI),
             Action::Loadout => Bind::Key(K::KeyL),
@@ -299,6 +302,8 @@ impl Action {
             Action::Melee => Bind::Key(K::KeyE),
             Action::Suppressor => Bind::Key(K::KeyU),
             Action::Flashlight => Bind::Key(K::KeyH),
+            Action::TeamComms => Bind::Key(K::KeyN),
+            Action::ScopeZoom => Bind::Key(K::KeyX),
         }
     }
 }
@@ -347,6 +352,17 @@ impl Bindings {
     pub fn save_lines(&self) -> String {
         Action::ALL.iter().map(|a| format!("bind.{}={}\n", a.id(), self.get(*a).name())).collect()
     }
+
+    // Older preferences could bind X to another action before zoom was added.
+    pub(crate) fn keep_scope_binding_unique(&mut self) {
+        let taken = |key| Action::ALL.iter().any(|&action| action != Action::ScopeZoom && self.get(action) == key);
+        if taken(self.get(Action::ScopeZoom)) {
+            let keys = [KeyCode::KeyO, KeyCode::KeyP].into_iter().chain(KEYS.iter().map(|&(key, _)| key));
+            if let Some(free) = keys.map(Bind::Key).find(|&key| !taken(key)) {
+                self.0[Action::ScopeZoom as usize] = free;
+            }
+        }
+    }
 }
 
 /// The action waiting for a new key, if any.
@@ -373,9 +389,16 @@ fn capture(
     mut controls: ResMut<Controls>,
     mut dirty: ResMut<UiDirty>,
     screen: Res<Screen>,
+    buttons: Query<(&Interaction, &ui::Clickable)>,
 ) {
     let Some(action) = capture.action else { return };
     if *screen != Screen::Controls {
+        capture.action = None;
+        return;
+    }
+    if mouse.just_pressed(MouseButton::Left)
+        && buttons.iter().any(|(interaction, button)| *interaction == Interaction::Pressed && button.act == Act::Back)
+    {
         capture.action = None;
         return;
     }
@@ -438,11 +461,9 @@ pub fn build_controls(mut commands: Commands, dirty: Res<UiDirty>, screen: Res<S
             let hint = if capture.action.is_some() { "PRESS ANY KEY OR MOUSE BUTTON.  ESC CANCELS." } else { "CLICK AN ACTION, THEN PRESS ITS NEW KEY. A KEY IN USE SWAPS PLACES." };
             ui::label(panel, hint, 13.0, if capture.action.is_some() { ui::GOOD } else { ui::DIM });
             ui::label(panel, "1-9 / SCROLL WEAPONS    ESC PAUSE    GAMEPAD: SEE README", 13.0, ui::DIM);
-            panel.spawn(ui::row(8.0)).with_children(|row| {
-                ui::sized_button(row, order, "RESET TO DEFAULTS", Act::ResetBindings, None, Val::Px(320.0));
-                ui::sized_button(row, order, "BACK", Act::Back, None, Val::Px(320.0));
-            });
+            ui::sized_button(panel, order, "RESET TO DEFAULTS", Act::ResetBindings, None, Val::Px(320.0));
         });
+        ui::back_button(root, order);
     });
 }
 
@@ -468,5 +489,14 @@ mod tests {
             loaded.load_line(key, value);
         }
         assert_eq!(loaded, binds);
+    }
+
+    #[test]
+    fn a_saved_x_binding_survives_introducing_scope_zoom() {
+        let mut binds = Bindings::default();
+        binds.load_line("bind.killstreak", "X");
+        binds.keep_scope_binding_unique();
+        assert_eq!(binds.get(Action::Killstreak), Bind::Key(KeyCode::KeyX));
+        assert_eq!(binds.get(Action::ScopeZoom), Bind::Key(KeyCode::KeyO));
     }
 }

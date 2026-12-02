@@ -118,7 +118,10 @@ fn start() -> (Option<Sender<String>>, Receiver<(String, Vec<u8>)>) {
 fn speak(time: Res<Time<Real>>, mut voice: ResMut<Voice>, mut lines: EventReader<Announce>, mut sources: ResMut<Assets<AudioSource>>, settings: Res<Settings>, mut commands: Commands) {
     let now = time.elapsed_secs_f64();
     let play = |commands: &mut Commands, clip: Handle<AudioSource>| {
-        commands.spawn((AudioPlayer::new(clip), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(settings.volume))));
+        let volume = settings.volume * settings.announcer_volume;
+        if volume >= 0.01 {
+            commands.spawn((AudioPlayer::new(clip), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(volume))));
+        }
     };
     // Finished renders: keep them, and say any that were asked for a moment ago.
     let finished: Vec<(String, Vec<u8>)> = voice.results.lock().map(|r| r.try_iter().collect()).unwrap_or_default();

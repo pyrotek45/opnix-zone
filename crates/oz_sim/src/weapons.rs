@@ -5,7 +5,7 @@ use crate::{
     combat::{Grid, Hit, Impact, Projectile, Solid, ray_box, ray_sphere, spawn_projectile, splash, throw},
     lagcomp::{LagHistory, ViewTime},
     net::NetIds,
-    player::{Arsenal, Health, Player, PlayerInput, buttons, damage_player, perk, stance},
+    player::{Arsenal, Health, Player, PlayerInput, ReloadMode, buttons, damage_player, perk, stance},
     session::{Content, Map, Statics},
     sim_dt,
     state::{FxEvent, MatchState, Phase, Rules, SimRng},
@@ -14,19 +14,16 @@ use crate::{
 use bevy::prelude::*;
 use oz_core::{
     arsenal::{Action, FireMode, GunClass, ReloadStyle, Resolved, WeaponDef, WeaponState, falloff as range_falloff, pellet_offset, resolve},
-    collide::StaticWorld,
+    collide::{Aabb, StaticWorld},
     content::{GearKind, PerkEffect, ShotLook, UpgradeEffect},
     synth::Sfx,
 };
 
 const SWAP_TIME: f32 = 0.3;
 const BEAM_RANGE: f32 = 7.5;
-/// Thickest wall a piercing round can punch through, and what it keeps.
-const PIERCE_DEPTH: f32 = 0.65;
-const PIERCE_KEEP: f32 = 0.6;
 const BURN_SECONDS: f32 = 3.0;
 /// Rounds fly until they hit something or leave the map: past a gun's effective range they
-/// only lose punch (see `falloff` in `fire_weapons`).
+/// only lose punch.
 pub const MAX_RANGE: f32 = 400.0;
 /// Hip fire is a spray: this much wider than a long gun's listed spread before parts and
 /// perks (run-and-gun classes are tighter: see [`GunClass::hip_width`]).
@@ -39,6 +36,11 @@ pub const PELLET_HEAD: f32 = 1.5;
 /// (the tangent of the widest stray).
 pub const BLIND_SPREAD: f32 = 3.2;
 pub const BLIND_MIN_SPREAD: f32 = 0.045;
+
+/// Hitscan damage stays full through effective range and falls to 55% at triple range.
+pub fn damage_falloff(distance: f32, effective_range: f32) -> f32 {
+    1.0 - 0.45 * ((distance - effective_range) / (2.0 * effective_range.max(f32::EPSILON))).clamp(0.0, 1.0)
+}
 
 /// How much moving opens the cone: walking nearly doubles it, sprinting about triples it,
 /// in the air worse still. Aiming down the sights barely blooms.
@@ -138,33 +140,56 @@ impl Body {
 
 /// How far a ray gets before something solid stops it.
 pub fn obstruction<F: bevy::ecs::query::QueryFilter>(map: &Map, statics: &StaticWorld, solids: &Query<(&Transform, &Solid), F>, origin: Vec3, dir: Vec3, range: f32) -> f32 {
-    let mut best = map.raycast(origin, dir, range);
-    if let Some((d, _)) = statics.raycast(origin, dir, best) {
-        best = best.min(d);
-    }
+    let mut best = statics.raycast(origin, dir, range).map_or(range, |(distance, _)| distance);
     for (transform, solid) in solids {
         if let Some(d) = ray_box(origin, dir, solid.center(transform), solid.half, best) {
             best = best.min(d);
         }
     }
-    best
+    // Do not march over terrain beyond the closest solid.
+    map.raycast(origin, dir, best)
 }
 
-/// Like [`obstruction`], but a piercing round may pass one thin wall.
-/// Returns (reach, damage multiplier at the target).
-fn reach_with_pierce<F: bevy::ecs::query::QueryFilter>(map: &Map, statics: &StaticWorld, solids: &Query<(&Transform, &Solid), F>, origin: Vec3, dir: Vec3, range: f32, pierce: bool) -> (f32, f32) {
-    let first = obstruction(map, statics, solids, origin, dir, range);
-    if !pierce || first >= range {
-        return (first, 1.0);
+pub struct BulletPath {
+    pub reach: f32,
+    pub surface: Option<usize>,
+    penetration: Option<(f32, f32)>,
+}
+
+impl BulletPath {
+    fn damage_scale(&self, distance: f32) -> f32 {
+        self.penetration.filter(|(entry, _)| distance > *entry).map_or(1.0, |(_, kept)| kept)
     }
-    match statics.raycast(origin, dir, first + 0.01) {
-        Some((d, index)) if (d - first).abs() < 0.02 && statics.thickness(index, origin, dir) < PIERCE_DEPTH => {
-            let exit = d + statics.thickness(index, origin, dir) + 0.02;
-            let beyond = obstruction(map, statics, solids, origin + dir * exit, dir, range - exit);
-            (exit + beyond, PIERCE_KEEP)
+}
+
+/// A piercing round can cross one sufficiently thin static surface. Terrain
+/// and moving cover remain solid. Damage loss applies only beyond the entry.
+pub fn bullet_path(map: &Map, statics: &StaticWorld, solids: impl Iterator<Item = Aabb>, origin: Vec3, dir: Vec3, range: f32, pierce: bool) -> BulletPath {
+    let mut limit = map.raycast(origin, dir, range);
+    let first = statics.raycast(origin, dir, limit);
+    for aabb in solids {
+        if let Some((entry, _)) = aabb.ray(origin, dir, limit) {
+            limit = entry;
         }
-        _ => (first, 1.0),
     }
+    let Some((entry, index)) = first.filter(|(entry, _)| *entry < limit) else {
+        return BulletPath { reach: limit, surface: None, penetration: None };
+    };
+    let stopped = BulletPath { reach: entry, surface: Some(index), penetration: None };
+    if !pierce {
+        return stopped;
+    }
+    let thickness = statics.thickness(index, origin, dir);
+    let Some(kept) = statics.material(index).and_then(|surface| surface.pierce(thickness)) else {
+        return stopped;
+    };
+    let exit = entry + thickness;
+    let next = statics.raycast_except(origin, dir, limit, Some(index));
+    let (reach, surface) = next.filter(|(at, _)| *at < limit).map_or((limit, None), |(at, surface)| (at, Some(surface)));
+    if reach <= exit {
+        return stopped;
+    }
+    BulletPath { reach, surface, penetration: Some((entry, kept)) }
 }
 
 fn spread_dir(look: Quat, spread: f32, rng: &mut SimRng) -> Vec3 {
@@ -227,7 +252,7 @@ pub fn fire_weapons(
     solids: Query<(&Transform, &Solid), (Or<(With<Structure>, With<crate::breakables::Door>, With<crate::breakables::ClutterPiece>)>, Without<OreNode>)>,
     mut ores: Query<(&Transform, &mut OreNode)>,
     (mut hits, mut traces, mut noises, mut aircraft): (EventWriter<Hit>, EventWriter<crate::breakables::Trace>, ResMut<crate::bots::Noises>, Query<(Entity, &Transform, &mut crate::killstreak::Aircraft), Without<Player>>),
-    mut fx: EventWriter<FxEvent>,
+    (mut fx, mut ignite): (EventWriter<FxEvent>, EventWriter<crate::fire::Ignition>),
     mut ore_carry: Local<[f32; 3]>,
 ) {
     let dt = sim_dt(&time);
@@ -262,7 +287,10 @@ pub fn fire_weapons(
         // Plain reborrow so separate fields can be borrowed at once.
         let arsenal = &mut *arsenal;
         arsenal.cooldown = (arsenal.cooldown - dt).max(0.0);
-        if !health.alive() || state.over() || lobby {
+        let reload_held = input.held(buttons::RELOAD);
+        let reload_pressed = reload_held && !player.reload_held;
+        player.reload_held = reload_held;
+        if !health.alive() || state.is_downed(player.id) || state.over() || lobby {
             // Killed with the pin out: the grenade drops at their feet and still goes off.
             if let Some(cooked) = player.cooking.take()
                 && !health.alive()
@@ -319,9 +347,6 @@ pub fn fire_weapons(
         let gear_held = input.held(buttons::GEAR);
         let gear_pressed = gear_held && !player.gear_latch;
         player.gear_latch = gear_held;
-        if !input.held(buttons::RELOAD) {
-            player.reload_block = false;
-        }
         let dir = look * Vec3::NEG_Z;
         if gear_pressed
             && player.gear_left > 0
@@ -344,8 +369,10 @@ pub fn fire_weapons(
                     player.cooking = Some(0.0);
                     arsenal.reload = 0.0;
                     arsenal.burst = 0;
-                    fx.write(FxEvent::Gear { by: player.id, stage: 0 });
-                    fx.write(FxEvent::Sound { sfx: Sfx::PinPull, at: Some(eye) });
+                    if !matches!(gear.kind, GearKind::Knife { .. }) {
+                        fx.write(FxEvent::Gear { by: player.id, stage: 0 });
+                        fx.write(FxEvent::Sound { sfx: Sfx::PinPull, at: Some(eye) });
+                    }
                 }
             }
         }
@@ -355,14 +382,13 @@ pub fn fire_weapons(
             let template = gear.and_then(|gear| throw(&gear.kind, dir));
             let knife = gear.is_some_and(|gear| matches!(gear.kind, GearKind::Knife { .. }));
             let fuse = template.as_ref().map_or(0.0, |(_, shot)| shot.life);
-            if input.held(buttons::RELOAD) && !player.reload_block {
+            if !knife && reload_pressed {
                 // Pin back in: nothing used.
                 player.cooking = None;
-                player.reload_block = true;
                 fx.write(FxEvent::Gear { by: player.id, stage: 2 });
             } else if let Some((velocity, shot)) = template {
                 let cooked_off = !knife && matches!(shot.effect, Impact::Blast) && cooked >= fuse;
-                if !gear_held || cooked_off {
+                if knife || !gear_held || cooked_off {
                     player.cooking = None;
                     player.gear_left = player.gear_left.saturating_sub(1);
                     let life = if knife { shot.life } else { (shot.life - cooked).max(0.03) };
@@ -467,22 +493,24 @@ pub fn fire_weapons(
                 arsenal.reload -= dt;
                 if arsenal.reload <= 0.0 {
                     arsenal.reload = 0.0;
+                    let previous_ammo = weapon.ammo;
                     finish_reload(def, &stats, weapon, &mut arsenal.reload, &mut arsenal.reload_total);
-                    if arsenal.reload > 0.0 {
-                        fx.write(FxEvent::Sound { sfx: Sfx::Reload, at: Some(transform.translation) });
+                    if def.reload_style == ReloadStyle::Single && weapon.ammo > previous_ammo {
+                        fx.write(FxEvent::Sound { sfx: Sfx::ShellInsert, at: Some(transform.translation) });
                     }
                 }
                 continue;
             }
         }
         let weapon = arsenal.weapons[index];
-        let can_reload = uses_ammo && weapon.ammo < stats.mag && (def.infinite_reserve || weapon.reserve > 0);
         let wants_fire = arsenal.burst > 0 || (fire_held && (def.auto() || pulled));
-        if arsenal.reload <= 0.0 && arsenal.burst == 0 && can_reload && ((input.held(buttons::RELOAD) && !player.reload_block) || (wants_fire && weapon.ammo == 0)) {
-            arsenal.reload_total = if def.reload_style == ReloadStyle::Single { stats.reload } else { stats.reload + if weapon.ammo == 0 { 0.25 } else { 0.0 } };
-            arsenal.reload = arsenal.reload_total;
-            arsenal.reload_empty = weapon.ammo == 0;
-            fx.write(FxEvent::Sound { sfx: Sfx::Reload, at: Some(transform.translation) });
+        let auto_reload = weapon.ammo == 0 && match input.reload_mode {
+            ReloadMode::OnEmpty => true,
+            ReloadMode::OnTrigger => wants_fire,
+            ReloadMode::Manual => false,
+        };
+        if arsenal.burst == 0 && can_reload(def, &stats, &weapon) && (reload_pressed || auto_reload) {
+            start_reload(def, &stats, arsenal, weapon.ammo == 0, &mut fx, transform.translation);
             continue;
         }
         if !wants_fire || arsenal.cooldown > 0.0 {
@@ -490,8 +518,10 @@ pub fn fire_weapons(
         }
         if uses_ammo && weapon.ammo == 0 {
             arsenal.burst = 0;
-            arsenal.cooldown = 0.3;
-            fx.write(FxEvent::Sound { sfx: Sfx::DryFire, at: Some(transform.translation) });
+            if pulled {
+                arsenal.cooldown = 0.3;
+                fx.write(FxEvent::Sound { sfx: Sfx::DryFire, at: Some(transform.translation) });
+            }
             continue;
         }
 
@@ -513,6 +543,9 @@ pub fn fire_weapons(
         }
         if uses_ammo {
             arsenal.weapons[index].ammo -= 1;
+            if arsenal.weapons[index].ammo == 0 {
+                arsenal.burst = 0;
+            }
         }
         let from = muzzle(eye, look, stats.length);
         let aiming = input.held(buttons::AIM);
@@ -523,9 +556,13 @@ pub fn fire_weapons(
         // Blind fire from cover: the gun is out, the eyes are not.
         let blind = if input.held(buttons::BLIND) { BLIND_SPREAD } else { 1.0 };
         let (speed, grounded) = mover.map_or((0.0, true), |m| (m.speed, m.grounded));
-        let spread = (shot_cone(def.class, &stats, aiming, hipfire, input.stance, speed, grounded) * blind).max(if blind > 1.0 { BLIND_MIN_SPREAD } else { 0.0 });
+        let supported = stats.with_support(input.brace_support(speed, grounded));
+        let spread = (shot_cone(def.class, &supported, aiming, hipfire, input.stance, speed, grounded) * blind).max(if blind > 1.0 { BLIND_MIN_SPREAD } else { 0.0 });
         noises.0.push(crate::bots::Noise { at: eye, radius: if stats.quiet { 9.0 } else { 80.0 }, team: player.team, shout: false });
-        let shot = |to: Vec3, beam: bool| FxEvent::Shot { by: player.id, sound: def.sound, from, to, beam, tracer: stats.tracer, quiet: stats.quiet, local: false };
+        let shot = |to: Vec3, beam: bool| FxEvent::Shot {
+            by: player.id, sound: def.sound, from, to, beam, tracer: stats.tracer,
+            quiet: stats.quiet, muzzle_flash: stats.muzzle_flash, local: false,
+        };
         // Nearest enemy-team player along a ray, within `reach`.
         let player_hit = |dir: Vec3, reach: f32| {
             targets
@@ -598,9 +635,10 @@ pub fn fire_weapons(
                 let spin = rng.0.range(0.0, std::f32::consts::TAU);
                 for pellet in 0..stats.pellets {
                     let dir = pellet_dir(look, spread, pellet, stats.pellets, spin, &mut rng);
-                    let (mut reach, kept) = reach_with_pierce(&map, &statics, &solids, eye, dir, MAX_RANGE, stats.pierce);
-                    // Full damage out to the effective range, then it eases off to the class's floor by three times it.
-                    let falloff = |d: f32| kept * range_falloff(def.class, stats.range, d);
+                    let boxes = solids.iter().map(|(transform, solid)| Aabb::new(solid.center(transform), solid.half));
+                    let path = bullet_path(&map, &statics, boxes, eye, dir, MAX_RANGE, stats.pierce);
+                    let mut reach = path.reach;
+                    let falloff = |d: f32| path.damage_scale(d) * range_falloff(def.class, stats.range, d);
                     // Enemy killstreak aircraft in the way take the round.
                     let plane = aircraft
                         .iter()
@@ -630,8 +668,13 @@ pub fn fire_weapons(
                         }
                     } else if let (Some((d, head, victim)), Some(me)) = (body, me) {
                         struck.push(Strike { victim, damage: stats.damage * falloff(d), attacker: me, burn: stats.burn, part: head, pellets: stats.pellets, class: def.class });
-                    } else if stats.splash > 0.0 && reach < MAX_RANGE {
-                        splash(&grid, &mut hits, end, stats.splash, stats.damage * 0.5, Some(player.id), None);
+                    } else {
+                        if stats.splash > 0.0 && reach < MAX_RANGE {
+                            splash(&grid, &mut hits, end, stats.splash, stats.damage * 0.5, Some(player.id), None);
+                        }
+                        if stats.burn > 0.0 && reach == path.reach && let Some(collider) = path.surface {
+                            ignite.write(crate::fire::Ignition { collider, at: end - dir * 0.05, owner: player.id, team: player.team, damage: stats.burn });
+                        }
                     }
                     // Explosive rounds also catch nearby players.
                     if stats.splash > 0.0
@@ -649,6 +692,12 @@ pub fn fire_weapons(
                 }
             }
         }
+        if uses_ammo && input.reload_mode == ReloadMode::OnEmpty {
+            let weapon = &arsenal.weapons[index];
+            if weapon.ammo == 0 && can_reload(def, &stats, weapon) {
+                start_reload(def, &stats, arsenal, true, &mut fx, transform.translation);
+            }
+        }
     }
 
     for (at, radius, team) in resupply {
@@ -662,10 +711,8 @@ pub fn fire_weapons(
     for Strike { victim, damage, attacker, burn, part, pellets, class } in struck {
         let attacker = &bodies[attacker];
         if let Ok((_, mut player, _, _, _, mut health, ..)) = players.get_mut(victim) {
-            if burn > 0.0 {
-                player.burn = burn;
-                player.burn_time = BURN_SECONDS;
-                player.burn_by = Some(attacker.id);
+            if burn > 0.0 && health.alive() && player.protect <= 0.0 && !state.is_downed(player.id) {
+                crate::fire::ignite_player(&mut player, burn, BURN_SECONDS, attacker.id);
             }
             // Limbs soak their share and can come off; the robot takes the rest scaled by where it was hit.
             crate::player::wound_limb(&mut player, part, damage, attacker.id, &mut fx);
@@ -679,6 +726,18 @@ pub fn fire_weapons(
     }
 }
 
+pub fn can_reload(def: &WeaponDef, stats: &Resolved, weapon: &WeaponState) -> bool {
+    def.mag > 0 && weapon.ammo < stats.mag && (def.infinite_reserve || weapon.reserve > 0)
+}
+
+fn start_reload(def: &WeaponDef, stats: &Resolved, arsenal: &mut Arsenal, empty: bool, fx: &mut EventWriter<FxEvent>, at: Vec3) {
+    let chamber = if empty && def.reload_style != ReloadStyle::Single { 0.25 } else { 0.0 };
+    arsenal.reload_total = stats.reload + chamber;
+    arsenal.reload = arsenal.reload_total;
+    arsenal.reload_empty = empty;
+    fx.write(FxEvent::Sound { sfx: Sfx::Reload, at: Some(at) });
+}
+
 /// End of one reload step. Shell-by-shell reloads queue the next round.
 fn finish_reload(def: &WeaponDef, stats: &Resolved, weapon: &mut WeaponState, reload: &mut f32, total: &mut f32) {
     let wanted = stats.mag.saturating_sub(weapon.ammo);
@@ -688,7 +747,7 @@ fn finish_reload(def: &WeaponDef, stats: &Resolved, weapon: &mut WeaponState, re
     if !def.infinite_reserve {
         weapon.reserve -= loaded;
     }
-    if def.reload_style == ReloadStyle::Single && weapon.ammo < stats.mag && (def.infinite_reserve || weapon.reserve > 0) {
+    if def.reload_style == ReloadStyle::Single && can_reload(def, stats, weapon) {
         *reload = stats.reload;
         *total = stats.reload;
     }
@@ -815,6 +874,37 @@ mod tests {
                 assert!(pull(def, 6.0, false, false, seed) * 2.0 >= 100.0, "{} two blasts at 6 m", def.name);
             }
         }
+    }
+
+    #[test]
+    fn bipods_and_grip_pods_require_still_supported_aim() {
+        use oz_core::arsenal::slot;
+
+        let guns = standard_guns();
+        let rifle = &guns[gun::CARBINE];
+        let parts = standard_attachments();
+        let mut fitted = WeaponState::fresh(rifle);
+        let stock = resolve(rifle, &fitted, &parts);
+        let mut aim = PlayerInput { stance: stance::CROUCH, buttons: buttons::AIM, ..default() };
+        fitted.equipped[slot::UNDER] = 3;
+        let bipod = resolve(rifle, &fitted, &parts);
+        assert_eq!(bipod.recoil, stock.recoil);
+        assert_eq!(bipod.with_support(aim.brace_support(0.0, true)).spread, stock.spread);
+        aim.stance = stance::PRONE;
+        let rested = bipod.with_support(aim.brace_support(0.0, true));
+        assert!((rested.recoil / stock.recoil - 0.82).abs() < 0.001);
+        assert!((rested.spread / stock.spread - 0.82).abs() < 0.001);
+        assert_eq!(bipod.with_support(aim.brace_support(1.0, true)).spread, stock.spread);
+        assert_eq!(bipod.with_support(aim.brace_support(0.0, false)).spread, stock.spread);
+        aim.buttons |= buttons::BLIND;
+        assert_eq!(bipod.with_support(aim.brace_support(0.0, true)).spread, stock.spread);
+        aim.buttons = buttons::AIM;
+        aim.stance = stance::CROUCH;
+        fitted.equipped[slot::UNDER] = 5;
+        let grip = resolve(rifle, &fitted, &parts);
+        let braced = grip.with_support(aim.brace_support(0.0, true));
+        assert!((braced.recoil / grip.recoil - 0.84).abs() < 0.001);
+        assert!((braced.spread / grip.spread - 0.90).abs() < 0.001);
     }
 
     #[test]
@@ -1010,5 +1100,33 @@ mod tests {
                 .collect();
             println!("| {} | {:?} | {} |", def.name, def.class, cells.join(" | "));
         }
+
+    }
+}
+
+#[cfg(test)]
+mod material_tests {
+    use super::*;
+    use oz_core::{material::Material, worldgen::{Biome, Layout, Weather, World, WorldRecipe}};
+    use std::sync::Arc;
+
+    #[test]
+    fn piercing_preserves_damage_before_cover_and_stops_at_the_next_solid() {
+        let map = Map(Arc::new(World::generate(WorldRecipe::preset(Layout::Crossroads, Biome::IronShoals, Weather::Clear))));
+        let origin = Vec3::Y * 70.0;
+        let board = Aabb::new(origin + Vec3::X * 3.0, Vec3::new(0.09, 1.0, 1.0));
+        let barrier = Aabb::new(origin + Vec3::X * 6.0, Vec3::new(0.09, 1.0, 1.0));
+        let mut statics = StaticWorld::new(map.recipe.half_extent);
+        statics.add_surface(board, Material::Wood);
+        statics.add_surface(barrier, Material::Armored);
+        let normal = bullet_path(&map, &statics, std::iter::empty(), origin, Vec3::X, 10.0, false);
+        let pierced = bullet_path(&map, &statics, std::iter::empty(), origin, Vec3::X, 10.0, true);
+        assert_eq!(normal.surface, Some(0));
+        assert_eq!(pierced.surface, Some(1));
+        assert_eq!(pierced.damage_scale(2.0), 1.0);
+        assert!((0.55..0.85).contains(&pierced.damage_scale(4.0)));
+        let door = Aabb::new(origin + Vec3::X * 2.0, Vec3::new(0.05, 1.0, 1.0));
+        let blocked = bullet_path(&map, &statics, [door].into_iter(), origin, Vec3::X, 10.0, true);
+        assert!(blocked.reach < normal.reach && blocked.surface.is_none());
     }
 }

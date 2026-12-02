@@ -9,8 +9,6 @@ oz_core.workspace = true
 oz_net.workspace = true
 serde.workspace = true
 bevy.workspace = true
-
-[dev-dependencies]
 bincode.workspace = true
 
 [lints]

@@ -134,10 +134,10 @@ pub enum ShotLook {
     Rocket = 0,
     Acid = 1,
     Bolt = 2,
-    /// Thrown frag or mine.
+    /// Thrown fragmentation grenade.
     Grenade = 3,
     Knife = 4,
-    /// Smoke and flash canisters.
+    /// Smoke canister.
     Canister = 5,
     /// A placed proximity mine.
     Mine = 6,
@@ -153,15 +153,16 @@ pub enum ShotLook {
     Shell = 11,
     /// A killstreak sentry gun on its tripod.
     Sentry = 12,
+    FlashCanister = 13,
 }
 
 impl ShotLook {
     pub fn from_index(i: u8) -> Self {
-        [ShotLook::Rocket, ShotLook::Acid, ShotLook::Bolt, ShotLook::Grenade, ShotLook::Knife, ShotLook::Canister, ShotLook::Mine, ShotLook::Drone, ShotLook::Jet, ShotLook::RadarPlane, ShotLook::Bomb, ShotLook::Shell, ShotLook::Sentry][(i as usize).min(12)]
+        [ShotLook::Rocket, ShotLook::Acid, ShotLook::Bolt, ShotLook::Grenade, ShotLook::Knife, ShotLook::Canister, ShotLook::Mine, ShotLook::Drone, ShotLook::Jet, ShotLook::RadarPlane, ShotLook::Bomb, ShotLook::Shell, ShotLook::Sentry, ShotLook::FlashCanister][(i as usize).min(13)]
     }
 
     pub fn paint(self) -> Paint {
-        [Paint::Glow, Paint::Green, Paint::Red, Paint::Iron, Paint::Metal, Paint::Concrete, Paint::Red, Paint::Dark, Paint::Dark, Paint::Steel, Paint::Iron, Paint::Iron, Paint::Dark][self as usize]
+        [Paint::Glow, Paint::Green, Paint::Red, Paint::Iron, Paint::Metal, Paint::Concrete, Paint::Red, Paint::Dark, Paint::Dark, Paint::Steel, Paint::Iron, Paint::Iron, Paint::Dark, Paint::Gold][self as usize]
     }
 
     /// Killstreak aircraft and what they drop: drawn as full models, not a dart.
@@ -174,11 +175,15 @@ impl ShotLook {
         match self {
             ShotLook::Grenade => [0.13, 0.13, 0.15],
             ShotLook::Knife => [0.04, 0.05, 0.32],
-            ShotLook::Canister => [0.1, 0.1, 0.2],
+            ShotLook::Canister | ShotLook::FlashCanister => [0.1, 0.1, 0.2],
             ShotLook::Mine => [0.22, 0.06, 0.22],
             ShotLook::Drone => [0.7, 0.16, 0.7],
             _ => [0.16, 0.16, 0.34],
         }
+    }
+
+    pub fn is_grenade(self) -> bool {
+        matches!(self, Self::Grenade | Self::Canister | Self::FlashCanister)
     }
 }
 
@@ -203,10 +208,6 @@ pub enum PerkEffect {
     Handling(f32),
     /// Hip-fire spread multiplier.
     Hipfire(f32),
-    /// Enemies glow hot while you aim, through smoke and darkness.
-    Thermal,
-    /// A night-vision visor you can switch on.
-    NightVision,
     /// Footsteps barely carry: other players hear them faintly, bots hardly at all.
     Quiet,
     /// This many extra pieces of gear every life.

@@ -30,10 +30,12 @@ pub mod art;
 pub mod audio;
 pub mod avatar;
 pub mod bindings;
+mod bot_pov;
 pub mod bushes;
 pub mod career;
 pub mod chat;
 pub mod clipboard;
+mod comms;
 pub mod cover;
 pub mod debuglog;
 pub mod devshots;
@@ -42,16 +44,18 @@ pub mod fx;
 pub mod gunsmith;
 pub mod hud;
 pub mod input;
+pub mod use_action;
 pub mod juice;
 pub mod killcam;
+mod death_scene;
 pub mod launch;
 pub mod loadout;
 pub mod lobby;
 pub mod menu;
 pub mod naming;
 pub mod objectives;
-pub mod optics;
 pub mod predict;
+mod pov_video;
 pub mod qol;
 pub mod props;
 pub mod punch;
@@ -62,15 +66,17 @@ pub mod settings;
 pub mod showroom;
 pub mod spectate;
 pub mod stations;
+pub mod theater;
 pub mod tactical;
 pub mod tags;
 pub mod typeface;
 pub mod ui;
 pub mod view;
+mod weapon_upgrades;
 pub mod wreck;
 pub mod zombies_hud;
 
-use bevy::{prelude::*, window::PresentMode};
+use bevy::{prelude::*, window::{ExitCondition, PresentMode}};
 
 /// Client-side frame ordering, all of it after the simulation has run.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -85,24 +91,35 @@ pub struct ClientPlugin {
     pub title: String,
 }
 
+/// Render on a dedicated host at this resolution, without a system window.
+#[derive(Resource)]
+pub struct ServerCapture(pub UVec2);
+
 impl Plugin for ClientPlugin {
     fn build(&self, app: &mut App) {
         let settings = settings::Settings::load();
-        app.add_plugins(
-            DefaultPlugins
+        let offscreen = app.world().contains_resource::<ServerCapture>();
+        let plugins = DefaultPlugins
                 .set(WindowPlugin {
-                    primary_window: Some(Window {
+                    primary_window: (!offscreen).then(|| Window {
                         title: self.title.clone(),
                         resolution: (1280.0_f32, 720.0_f32).into(),
                         present_mode: if settings.vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync },
                         ..default()
                     }),
+                    exit_condition: if offscreen { ExitCondition::DontExit } else { ExitCondition::OnAllClosed },
                     ..default()
                 })
                 .set(ImagePlugin::default_nearest())
-                .set(bevy::log::LogPlugin { custom_layer: debuglog::log_layer, ..default() }),
-        )
-        .insert_resource(settings)
+                .set(bevy::log::LogPlugin { custom_layer: debuglog::log_layer, ..default() });
+        if offscreen {
+            app.add_plugins(plugins.disable::<bevy::winit::WinitPlugin>())
+                .insert_resource(oz_sim::pov::HostCapture)
+                .configure_sets(Update, (ClientSet::Input.run_if(|| false), menu::BuildScreens.run_if(|| false)));
+        } else {
+            app.add_plugins(plugins);
+        }
+        app.insert_resource(settings)
         .insert_resource(GameTitle(self.title.clone()))
         .configure_sets(Update, ClientSet::Input.before(oz_sim::SimSet::Receive))
         .configure_sets(Update, ClientSet::Present.after(oz_sim::SimSet::Send))
@@ -131,16 +148,16 @@ impl Plugin for ClientPlugin {
             spectate::SpectatePlugin,
             predict::PredictPlugin,
             chat::ChatPlugin,
+            comms::CommsPlugin,
             tags::TagsPlugin,
             juice::JuicePlugin,
             wreck::WreckPlugin,
             ambient::AmbientPlugin,
-            optics::OpticsPlugin,
             props::PropsPlugin,
             tactical::TacticalPlugin,
         ));
         app.add_plugins((devshots::DevShotsPlugin, debuglog::DebugLogPlugin, frametime::FrameTimePlugin));
-        app.add_plugins((killcam::KillCamPlugin, bushes::BushesPlugin, career::CareerPlugin, typeface::TypefacePlugin, qol::QolPlugin, naming::NamingPlugin, objectives::ObjectivesPlugin, punch::PunchPlugin));
+        app.add_plugins((killcam::KillCamPlugin, pov_video::CameraRecordingPlugin, bot_pov::BotPovPlugin, bushes::BushesPlugin, career::CareerPlugin, typeface::TypefacePlugin, qol::QolPlugin, naming::NamingPlugin, objectives::ObjectivesPlugin, punch::PunchPlugin));
         #[cfg(feature = "audio")]
         app.add_plugins((audio::AudioFxPlugin, announcer::AnnouncerPlugin));
     }

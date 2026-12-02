@@ -150,7 +150,7 @@ fn match_header(rules: Option<Res<Rules>>, role: Option<Res<NetRole>>, mut statu
     write(&format!("rules {rules:?}"));
 }
 
-fn events(time: Res<Time>, mut fx: EventReader<FxEvent>, players: Query<(&Player, &Transform)>, cam: Res<KillCam>, mut was_playing: Local<bool>) {
+fn events(time: Res<Time>, mut fx: EventReader<FxEvent>, players: Query<(&Player, &Transform)>, cam: Res<KillCam>, video: Res<crate::pov_video::Video>, mut was_playing: Local<bool>) {
     let now = time.elapsed_secs();
     let name = |id: u8| players.iter().find(|(p, _)| p.id == id).map_or(format!("#{id}"), |(p, _)| format!("{} (#{id})", p.name));
     let at = |id: u8| players.iter().find(|(p, _)| p.id == id).map(|(_, t)| t.translation);
@@ -163,7 +163,7 @@ fn events(time: Res<Time>, mut fx: EventReader<FxEvent>, players: Query<(&Player
     let playing = cam.playing();
     if playing != *was_playing {
         *was_playing = playing;
-        write(&format!("[{now:8.2}] kill cam {}{}", if playing { "starts, replaying from " } else { "ends" }, cam.replay_clock().map_or(String::new(), |c| format!("{c:.2}"))));
+        write(&format!("[{now:8.2}] replay {} at {:?} ms", if playing { "starts" } else { "ends" }, video.position_ms()));
     }
 }
 
@@ -239,6 +239,7 @@ fn mark_issue(
     state: Option<Res<MatchState>>,
     content: Option<Res<Content>>,
     cam: Res<KillCam>,
+    video: Res<crate::pov_video::Video>,
     players: Query<(&Player, &Transform, &PlayerInput, &Health, Option<&Arsenal>, Option<&oz_sim::bots::Bot>, Has<LocalPlayer>)>,
     mut status: ResMut<Status>,
 ) {
@@ -253,7 +254,7 @@ fn mark_issue(
     if let Some(state) = &state {
         out.push(format!("-- match: phase {:?} scores {:?} --", state.phase, state.scores));
     }
-    out.push(format!("-- kill cam: playing {} clock {:?} --", cam.playing(), cam.replay_clock()));
+    out.push(format!("-- replay: playing {} position {:?} ms --", cam.playing(), video.position_ms()));
     out.push("-- players --".to_string());
     for (player, transform, input, health, arsenal, bot, local) in &players {
         let gun = arsenal.and_then(|a| {

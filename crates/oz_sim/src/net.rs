@@ -26,8 +26,9 @@ use crate::{
     combat::{Projectile, Solid},
     enemy::Enemy,
     player::{Arsenal, Health, LocalPlayer, Player, PlayerInput},
-    session::{Carry, Content, Map, MatchEntity, MatchSetup, PendingMatch, player_bundle},
-    state::{CommandEvent, FxEvent, MatchPhase, MatchState, NetRole, PlayerCommand, Rules},
+    pov,
+    session::{Carry, Content, LocalObserver, Map, MatchEntity, MatchSetup, PendingMatch, Seat, player_bundle},
+    state::{CommandEvent, FxEvent, LobbyAction, MatchPhase, MatchState, NetRole, Phase, PlayerCommand, Rules},
     structures::{OreNode, Structure},
 };
 use bevy::{platform::collections::HashMap, prelude::*};
@@ -45,7 +46,7 @@ use std::{
     time::Duration,
 };
 
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 32;
 /// How long the host remembers someone who dropped, so they can reconnect into the same seat.
 pub const REJOIN_WINDOW: f32 = 600.0;
 /// How far behind the host's clock clients play back remote entities.
@@ -223,6 +224,13 @@ impl ServerClock {
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct Ping(pub u16);
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum JoinRole {
+    #[default]
+    Player,
+    Spectator,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub enum C2S {
     /// `token` identifies this install across reconnects (0 = none).
@@ -234,33 +242,74 @@ pub enum C2S {
     /// `view` is the server time of the world the client is showing (for lag compensation).
     /// `warp` is the last [`Warp`] the client has jumped to; `pos` only counts once it is current.
     Input {
+        epoch: u32,
         input: PlayerInput,
         pos: Vec3,
         view: f32,
         warp: u16,
     },
-    Command(PlayerCommand),
+    Command { epoch: u32, command: PlayerCommand },
+    CameraUpload { epoch: u32, number: u32, clip: Option<pov::CameraClip> },
     /// `sent` comes back in a pong; `rtt` reports the last measured round trip in ms.
     Ping {
         sent: f32,
         rtt: u16,
     },
+    SpectatorHello { protocol: u32, name: String, token: u64 },
+    WatchSubject { epoch: u32, fighter: Option<u8> },
+}
+
+impl JoinRole {
+    fn hello(self, name: String, token: u64) -> C2S {
+        match self {
+            Self::Player => C2S::Hello { protocol: PROTOCOL, name, token },
+            Self::Spectator => C2S::SpectatorHello { protocol: PROTOCOL, name, token },
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug)]
 pub enum S2C {
     /// `epoch` counts the host's relaunches; snapshots from any other epoch are stale.
-    Welcome { player: u8, team: u8, rules: Rules, epoch: u32 },
+    Welcome { seat: Seat, role: JoinRole, rules: Rules, epoch: u32 },
     /// The lobby is reloading on new rules (a new mode or map, or the rematch): drop this
     /// match, build the world from `rules` and carry on as `team`, on the same connection.
-    Relaunch { rules: Rules, team: u8, epoch: u32 },
+    Relaunch { rules: Rules, team: u8, role: JoinRole, epoch: u32 },
     /// The host changed a setting that needs no new world (score limit, bots, ...).
-    Rules(Rules),
+    Rules { epoch: u32, rules: Rules },
     Refused(String),
     Snapshot(Snapshot),
-    You(Private),
-    Fx(Vec<FxEvent>),
+    You { epoch: u32, private: Private },
+    Fx { epoch: u32, effects: Vec<FxEvent> },
+    DeathReplay { epoch: u32, replay: crate::replay::DeathClip },
+    CameraRequest { epoch: u32, request: pov::CaptureRequest },
+    CameraPlayback { epoch: u32, death: pov::CameraDeath },
     Pong { sent: f32 },
+    LobbySeat { epoch: u32, seat: Seat, role: JoinRole },
+    Observers { epoch: u32, names: Vec<String> },
+    ObserverGear { epoch: u32, frame: ObserverGear },
+}
+
+/// One watched fighter's equipment at a snapshot timestamp.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ObserverGear {
+    time: f32,
+    fighter: u8,
+    slot: u8,
+    weapon: Option<oz_core::arsenal::WeaponState>,
+    health: Health,
+    shots: u32,
+    reload: f32,
+    reload_total: f32,
+    reload_empty: bool,
+    speed: f32,
+    vertical: f32,
+    grounded: bool,
+    climbing: bool,
+    sprinting: bool,
+    gear: u8,
+    gear_left: u8,
+    perk: u8,
 }
 
 mod kind {
@@ -296,8 +345,27 @@ pub struct EntState {
     pub flags: u8,
     /// Players: limbs shot off (`player::limb` bits).
     pub limbs: u8,
-    /// Players: bit 0 = flashlight on.
+    /// Players: bit 0 = flashlight on, upper bits = optic zoom step.
     pub extra: u8,
+}
+
+impl EntState {
+    fn apply_player_input(&self, input: &mut PlayerInput) {
+        input.weapon = self.aux & 0x3f;
+        input.pitch = unpack_pitch(self.pitch);
+        input.stance = self.flags & crate::player::flags::STANCE;
+        input.buttons = if self.flags & crate::player::flags::AIMING != 0 { crate::player::buttons::AIM } else { 0 };
+        input.lean = crate::player::flags::lean(self.flags);
+        input.cover = self.limbs >> 4;
+        input.light = self.extra & 1 != 0;
+        input.zoom_step = self.extra >> 1;
+    }
+
+    fn apply_player(&self, player: &mut Player) {
+        player.flags = self.flags;
+        player.lost = self.limbs & 0x0f;
+        player.team = self.aux >> 6;
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -324,14 +392,14 @@ pub struct Private {
     pub gear: u8,
     /// Killstreak progress and earned rewards.
     pub streak: u16,
+    pub streak_progress: u16,
     pub rewards: [u8; crate::killstreak::STACK],
     pub streaks: [u8; 3],
-    pub vision: u8,
     /// Limbs shot off, and how much each has left (0..255 of `LIMB_HP`).
     pub lost: u8,
     #[serde(default)]
     pub limbs: [u8; 4],
-    /// The perk in effect (client effects like thermal need it).
+    /// The active perk, for client-side prediction and presentation.
     pub perk: u8,
     /// The latest authority move of this player ([`Warp`]): its number and where to.
     pub warp: u16,
@@ -385,6 +453,8 @@ pub struct HostLink {
     pub host: Host<C2S, S2C>,
     /// Peer -> player id, once they have said hello.
     pub peers: HashMap<PeerId, u8>,
+    observers: HashMap<PeerId, Seat>,
+    observer_targets: HashMap<PeerId, u8>,
     send_timer: f32,
     full_timer: f32,
     /// The port players connect to.
@@ -437,13 +507,33 @@ struct Departed {
 
 /// Host: tells every guest the lobby is reloading on `rules`, with the team each will be on.
 pub fn announce_relaunch(host: &mut HostLink, rules: &Rules, teams: &[(u8, u8)]) {
-    host.epoch += 1;
+    host.epoch = host.epoch.wrapping_add(1);
+    host.observer_targets.clear();
+    // Disconnected guests can rejoin, but their saved combat state belongs to the old match.
+    host.departed.clear();
     let peers: Vec<(PeerId, u8)> = host.peers.iter().map(|(peer, id)| (*peer, *id)).collect();
     for (peer, id) in peers {
         let team = teams.iter().find(|(player, _)| *player == id).map_or(0, |(_, team)| *team);
-        host.host.send(peer, &S2C::Relaunch { rules: rules.clone(), team, epoch: host.epoch });
+        host.host.send(peer, &S2C::Relaunch { rules: rules.clone(), team, role: JoinRole::Player, epoch: host.epoch });
+    }
+    for (&peer, seat) in &mut host.observers {
+        if rules.hunt || !rules.pvp {
+            seat.team = 0;
+        }
+        host.host.send(peer, &S2C::Relaunch { rules: rules.clone(), team: seat.team, role: JoinRole::Spectator, epoch: host.epoch });
     }
     host.host.flush();
+}
+
+pub(crate) fn seat_ranked_guests(host: &mut HostLink) -> impl Iterator<Item = Seat> + '_ {
+    host.observers.drain().map(|(peer, seat)| {
+        host.peers.insert(peer, seat.id);
+        seat
+    })
+}
+
+pub fn spectators_allowed(rules: &Rules) -> bool {
+    !rules.ranked && (rules.pvp || rules.horde && rules.lobby_all_modes)
 }
 
 impl HostLink {
@@ -493,6 +583,7 @@ impl HostLink {
 pub struct ClientLink {
     pub client: Client<S2C, C2S>,
     pub player: u8,
+    pub role: JoinRole,
     /// Where we connected and who we are, for reconnecting.
     pub address: String,
     /// The join code used, if any (reconnects go through it again).
@@ -510,6 +601,22 @@ pub struct ClientLink {
     pub epoch: u32,
     /// The last [`Warp`] applied to our own player.
     warp: u16,
+    /// The remainder of a receive batch after a welcome or relaunch.
+    deferred: Vec<ClientEvent<S2C>>,
+    watched: Option<u8>,
+    observer_gear: VecDeque<ObserverGear>,
+}
+
+impl ClientLink {
+    pub fn watch_subject(&mut self, fighter: Option<u8>) {
+        if self.role != JoinRole::Spectator || self.watched == fighter {
+            return;
+        }
+        self.watched = fighter;
+        self.observer_gear.clear();
+        self.client.send(&C2S::WatchSubject { epoch: self.epoch, fighter });
+        self.client.flush();
+    }
 }
 
 #[derive(Resource, Default)]
@@ -525,6 +632,13 @@ impl NetLink {
     pub fn remote_players(&self) -> usize {
         match self {
             NetLink::Host(link) => link.peers.len(),
+            _ => 0,
+        }
+    }
+
+    pub fn remote_guests(&self) -> usize {
+        match self {
+            NetLink::Host(link) => link.peers.len() + link.observers.len(),
             _ => 0,
         }
     }
@@ -555,6 +669,8 @@ pub fn host_setup_with(rules: Rules, player_name: impl Into<String>, addr: &str,
     let link = NetLink::Host(HostLink {
         host,
         peers: HashMap::default(),
+        observers: HashMap::default(),
+        observer_targets: HashMap::default(),
         send_timer: 0.0,
         full_timer: 0.0,
         port: bound.port(),
@@ -575,7 +691,6 @@ pub fn host_setup_with(rules: Rules, player_name: impl Into<String>, addr: &str,
 #[derive(Resource)]
 pub struct Joining {
     client: Option<Client<S2C, C2S>>,
-    name: String,
     address: String,
     token: u64,
     waited: f32,
@@ -590,7 +705,12 @@ pub struct LostHost {
     pub code: Option<String>,
     pub name: String,
     pub token: u64,
+    pub role: JoinRole,
 }
+
+/// Lobby spectators are kept separate from the simulation's fighter roster.
+#[derive(Resource, Default, Debug, PartialEq)]
+pub struct ObserverList(pub Vec<String>);
 
 /// Outcome of the last join attempt, for menus to display.
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
@@ -609,11 +729,14 @@ pub fn join(commands: &mut Commands, addr: &str, name: impl Into<String>) {
 
 /// Joins with a reconnect token: a host that remembers the token gives back the same seat, team and score.
 pub fn join_as(commands: &mut Commands, addr: &str, name: impl Into<String>, token: u64) {
-    let name = name.into();
+    join_as_role(commands, addr, name, token, JoinRole::Player);
+}
+
+pub fn join_as_role(commands: &mut Commands, addr: &str, name: impl Into<String>, token: u64, role: JoinRole) {
     match Client::connect(addr) {
         Ok(mut client) => {
-            client.send(&C2S::Hello { protocol: PROTOCOL, name: name.clone(), token });
-            commands.insert_resource(Joining { client: Some(client), name, address: addr.to_string(), token, waited: 0.0, rendezvous: None });
+            client.send(&role.hello(name.into(), token));
+            commands.insert_resource(Joining { client: Some(client), address: addr.to_string(), token, waited: 0.0, rendezvous: None });
             commands.insert_resource(JoinStatus::Connecting);
         }
         Err(error) => commands.insert_resource(JoinStatus::Failed(format!("COULD NOT CONNECT: {error}"))),
@@ -623,22 +746,29 @@ pub fn join_as(commands: &mut Commands, addr: &str, name: impl Into<String>, tok
 /// Joins with a code from the host's lobby: finds the host through the public
 /// board, then both sides punch through their routers.
 pub fn join_code(commands: &mut Commands, code: &str, name: impl Into<String>, token: u64) {
-    join_code_with(commands, code, name, token, default_board());
+    join_code_role(commands, code, name, token, JoinRole::Player);
+}
+
+pub fn join_code_role(commands: &mut Commands, code: &str, name: impl Into<String>, token: u64, role: JoinRole) {
+    join_code_with_role(commands, code, name, token, role, default_board());
 }
 
 pub fn join_code_with(commands: &mut Commands, code: &str, name: impl Into<String>, token: u64, board: Arc<dyn Board>) {
+    join_code_with_role(commands, code, name, token, JoinRole::Player, board);
+}
+
+pub fn join_code_with_role(commands: &mut Commands, code: &str, name: impl Into<String>, token: u64, role: JoinRole, board: Arc<dyn Board>) {
     let Some(code) = rendezvous::normalize_code(code) else {
         commands.insert_resource(JoinStatus::Failed("THAT IS NOT A JOIN CODE".into()));
         return;
     };
     match Client::open() {
         Ok(mut client) => {
-            let name = name.into();
             client.discover_public_address();
             // Queued now, sent the moment the host answers.
-            client.send(&C2S::Hello { protocol: PROTOCOL, name: name.clone(), token });
+            client.send(&role.hello(name.into(), token));
             let rendezvous = Rendezvous::join(board, code.clone());
-            commands.insert_resource(Joining { client: Some(client), name, address: code, token, waited: 0.0, rendezvous: Some(rendezvous) });
+            commands.insert_resource(Joining { client: Some(client), address: code, token, waited: 0.0, rendezvous: Some(rendezvous) });
             commands.insert_resource(JoinStatus::Finding("LOOKING UP THE CODE...".into()));
         }
         Err(error) => commands.insert_resource(JoinStatus::Failed(format!("COULD NOT OPEN A SOCKET: {error}"))),
@@ -677,12 +807,21 @@ pub fn poll_joining(time: Res<Time>, joining: Option<ResMut<Joining>>, mut pendi
             commands.insert_resource(JoinStatus::Finding(status));
         }
     }
-    let events = joining.client.as_mut().map(|client| client.poll()).unwrap_or_default();
-    for event in events {
+    let mut events = joining.client.as_mut().map(|client| client.poll()).unwrap_or_default().into_iter();
+    for event in events.by_ref() {
         match event {
-            ClientEvent::Message(S2C::Welcome { player, team, rules, epoch }) => outcome = Some(Ok((player, team, rules, epoch))),
-            ClientEvent::Message(S2C::Refused(why)) => outcome = Some(Err(why)),
-            ClientEvent::Disconnected => outcome = Some(Err("HOST CLOSED THE CONNECTION".into())),
+            ClientEvent::Message(S2C::Welcome { seat, role, rules, epoch }) => {
+                outcome = Some(Ok((seat, role, rules, epoch)));
+                break;
+            }
+            ClientEvent::Message(S2C::Refused(why)) => {
+                outcome = Some(Err(why));
+                break;
+            }
+            ClientEvent::Disconnected => {
+                outcome = Some(Err("HOST CLOSED THE CONNECTION".into()));
+                break;
+            }
             ClientEvent::Message(_) => {}
         }
     }
@@ -697,9 +836,8 @@ pub fn poll_joining(time: Res<Time>, joining: Option<ResMut<Joining>>, mut pendi
     let Some(outcome) = outcome else { return };
     commands.remove_resource::<Joining>();
     match outcome {
-        Ok((player, team, rules, epoch)) => {
+        Ok((Seat { id: player, name, team }, role, rules, epoch)) => {
             // Take the socket out of the resource we are about to drop.
-            let name = joining.name.clone();
             let Some(client) = joining.client.take() else {
                 return;
             };
@@ -708,6 +846,7 @@ pub fn poll_joining(time: Res<Time>, joining: Option<ResMut<Joining>>, mut pendi
             let link = NetLink::Client(ClientLink {
                 client,
                 player,
+                role,
                 address,
                 code,
                 name: name.clone(),
@@ -719,8 +858,14 @@ pub fn poll_joining(time: Res<Time>, joining: Option<ResMut<Joining>>, mut pendi
                 entities: HashMap::default(),
                 epoch,
                 warp: 0,
+                deferred: events.collect(),
+                watched: None,
+                observer_gear: VecDeque::new(),
             });
-            pending.0 = Some(MatchSetup { rules, role: NetRole::Client, link, player_name: name, local_player: Some(player), local_team: team, carry: None });
+            pending.0 = Some(MatchSetup {
+                rules, role: NetRole::Client, link, player_name: name, local_player: Some(player), local_team: team,
+                carry: Some(Carry { observing: role == JoinRole::Spectator, ..default() }),
+            });
             commands.insert_resource(JoinStatus::Idle);
         }
         Err(why) => commands.insert_resource(JoinStatus::Failed(why)),
@@ -744,6 +889,7 @@ pub fn host_receive(
     everyone: Query<(&Player, Has<crate::bots::Bot>), Without<Remote>>,
     mut orders: EventWriter<CommandEvent>,
     mut fx: EventWriter<FxEvent>,
+    mut camera_uploads: EventWriter<pov::CaptureSubmission>,
 ) {
     let NetLink::Host(link) = &mut *link else {
         return;
@@ -789,20 +935,38 @@ pub fn host_receive(
         }
     }
     // Peers that went quiet are dropped as if they had disconnected.
-    let stale: Vec<PeerId> = link.peers.keys().copied().filter(|peer| link.host.silent_for(*peer).is_some_and(|d| d > HOST_TIMEOUT)).collect();
+    let stale: Vec<PeerId> = link.peers.keys().chain(link.observers.keys()).copied()
+        .filter(|peer| link.host.silent_for(*peer).is_some_and(|d| d > HOST_TIMEOUT)).collect();
     let mut events = link.host.poll();
     for peer in stale {
         link.host.kick(peer);
         events.push(HostEvent::Disconnected(peer));
     }
+    let may_switch = state.phase == Phase::Lobby && state.countdown <= 0.0
+        && spectators_allowed(&rules) && spectators_allowed(state.selected_rules(&rules));
+    let mut switched = Vec::new();
     for event in events {
         match event {
             HostEvent::Connected(_) => {}
-            HostEvent::Message(peer, C2S::Hello { protocol, name, token }) => {
+            HostEvent::Message(peer, hello @ (C2S::Hello { .. } | C2S::SpectatorHello { .. })) => {
+                let (protocol, name, token, role) = match hello {
+                    C2S::Hello { protocol, name, token } => (protocol, name, token, JoinRole::Player),
+                    C2S::SpectatorHello { protocol, name, token } => (protocol, name, token, JoinRole::Spectator),
+                    _ => unreachable!(),
+                };
                 if protocol != PROTOCOL {
                     link.host.send(peer, &S2C::Refused("VERSION MISMATCH".into()));
                     continue;
                 }
+                if link.peers.contains_key(&peer) || link.observers.contains_key(&peer) {
+                    continue;
+                }
+                let selected = state.selected_rules(&rules);
+                if role == JoinRole::Spectator && (!spectators_allowed(&rules) || !spectators_allowed(selected)) {
+                    link.host.send(peer, &S2C::Refused("SPECTATORS ARE UNAVAILABLE IN THIS MODE".into()));
+                    continue;
+                }
+                let mut returning_observer = None;
                 // The same install connecting again while its old connection lingers: drop the old
                 // one, and hand its robot straight over to the new connection below.
                 if token != 0 {
@@ -810,6 +974,8 @@ pub fn host_receive(
                     for old_peer in old {
                         link.host.kick(old_peer);
                         link.tokens.remove(&old_peer);
+                        link.observer_targets.remove(&old_peer);
+                        returning_observer = link.observers.remove(&old_peer).or(returning_observer);
                         if let Some(id) = link.peers.remove(&old_peer) {
                             link.orphans.retain(|o| o.id != id);
                             link.orphans.push(Orphan { token, id, left_at: now });
@@ -819,7 +985,7 @@ pub fn host_receive(
                 // Back while the robot is still in the match: take it over as it is (where it
                 // stands, its health, ammo, score and team), the host jumps the guest there.
                 let waiting = (token != 0).then(|| link.orphans.iter().position(|o| o.token == token)).flatten();
-                if let Some(index) = waiting
+                if role == JoinRole::Player && let Some(index) = waiting
                     && let Some((entity, player, mut input, mut remote, _, warp)) = players.iter_mut().find(|(_, player, ..)| player.id == link.orphans[index].id)
                 {
                     let orphan = link.orphans.remove(index);
@@ -839,15 +1005,17 @@ pub fn host_receive(
                     link.peers.insert(peer, orphan.id);
                     link.tokens.insert(peer, token);
                     link.full_timer = 0.0;
-                    link.host.send(peer, &S2C::Welcome { player: orphan.id, team: player.team, rules: rules.clone(), epoch: link.epoch });
+                    let seat = Seat { id: orphan.id, name: player.name.clone(), team: player.team };
+                    link.host.send(peer, &S2C::Welcome { seat, role, rules: rules.clone(), epoch: link.epoch });
                     fx.write(FxEvent::notice(format!("{} RECONNECTED", player.name)));
                     continue;
                 }
                 link.departed.retain(|d| now - d.left_at < REJOIN_WINDOW);
-                let back = (token != 0).then(|| link.departed.iter().position(|d| d.token == token)).flatten().map(|i| link.departed.remove(i));
+                let back = (token != 0 && role == JoinRole::Player).then(|| link.departed.iter().position(|d| d.token == token)).flatten().map(|i| link.departed.remove(i));
                 let held: Vec<u8> = link.orphans.iter().map(|o| o.id).collect();
-                let free = |id: u8| !link.peers.values().any(|used| *used == id) && !held.contains(&id);
-                let id = match back.as_ref().map(|d| d.id).filter(|id| free(*id)) {
+                let free = |id: u8| !link.peers.values().any(|used| *used == id)
+                    && !link.observers.values().any(|seat| seat.id == id) && !held.contains(&id);
+                let id = match back.as_ref().map(|d| d.id).or_else(|| returning_observer.as_ref().map(|seat| seat.id)).filter(|id| free(*id)) {
                     Some(id) => id,
                     None => {
                         let Some(id) = (1..crate::bots::FIRST_BOT_ID).find(|id| free(*id)) else {
@@ -862,18 +1030,38 @@ pub fn host_receive(
                     name = format!("PLAYER {id}");
                 }
                 // Two players with the same name get told apart.
-                let taken: Vec<&str> = everyone.iter().map(|(p, _)| p.name.as_str()).chain(players.iter().map(|(_, p, ..)| p.name.as_str())).collect();
+                let taken: Vec<&str> = everyone.iter().map(|(p, _)| p.name.as_str())
+                    .chain(players.iter().map(|(_, p, ..)| p.name.as_str()))
+                    .chain(link.observers.values().map(|seat| seat.name.as_str())).collect();
                 let name = crate::versus::unique_name(&name, &taken);
                 let team = match &back {
                     // (Unless the lobby has switched to a hunt since: then everyone is on the squad.)
-                    Some(seat) if rules.pvp && !rules.hunt => seat.team,
+                    Some(seat) if selected.pvp && !selected.hunt => seat.team,
                     // Terrorist hunt: every human is on the squad.
-                    _ if rules.hunt => 0,
+                    _ if selected.hunt || !selected.pvp => 0,
                     _ => crate::versus::team_for_newcomer(everyone.iter().map(|(p, bot)| (p.team, bot)).chain(players.iter().map(|(_, p, ..)| (p.team, false)))),
                 };
+                let seat = Seat { id, name: name.clone(), team };
+                if role == JoinRole::Spectator {
+                    link.observers.insert(peer, seat.clone());
+                    if token != 0 {
+                        link.tokens.insert(peer, token);
+                    }
+                    link.full_timer = 0.0;
+                    link.host.send(peer, &S2C::Welcome { seat, role, rules: rules.clone(), epoch: link.epoch });
+                    fx.write(FxEvent::notice(format!("{name} JOINED AS SPECTATOR")));
+                    continue;
+                }
                 let bundle = player_bundle(&content, &rules, &map, id, name.clone(), team);
                 let spawn = crate::player::spawn_point(&map, id, rules.pvp.then_some(team));
                 let entity = commands.spawn((bundle, ids.next(), remote_seat(now, spawn))).id();
+                if team != 0 && !rules.pvp {
+                    commands.entity(entity).queue(move |mut entity: EntityWorldMut| {
+                        if let Some(mut player) = entity.get_mut::<Player>() {
+                            player.team = team;
+                        }
+                    });
+                }
                 if let Some(seat) = back.clone() {
                     let gear_count = content.gear.get(seat.gear as usize).map_or(0, |g| g.count);
                     commands.entity(entity).queue(move |mut entity: EntityWorldMut| seat.restore(&mut entity, gear_count));
@@ -883,15 +1071,48 @@ pub fn host_receive(
                     link.tokens.insert(peer, token);
                 }
                 link.full_timer = 0.0;
-                link.host.send(peer, &S2C::Welcome { player: id, team, rules: rules.clone(), epoch: link.epoch });
+                link.host.send(peer, &S2C::Welcome { seat, role, rules: rules.clone(), epoch: link.epoch });
                 fx.write(FxEvent::notice(if back.is_some() { format!("{name} RECONNECTED") } else { format!("{name} JOINED") }));
             }
             HostEvent::Message(peer, message) => {
+                if let Some(seat) = link.observers.get_mut(&peer) {
+                    match message {
+                        C2S::Ping { sent, .. } => link.host.send_latest(peer, &S2C::Pong { sent }),
+                        C2S::WatchSubject { epoch, fighter } if epoch == link.epoch => {
+                            if let Some(fighter) = fighter {
+                                link.observer_targets.insert(peer, fighter);
+                            } else {
+                                link.observer_targets.remove(&peer);
+                            }
+                        }
+                        C2S::Command { epoch, command: PlayerCommand::Lobby(LobbyAction::Observe) }
+                            if epoch == link.epoch && may_switch && !switched.contains(&peer) =>
+                        {
+                            let seat = seat.clone();
+                            let spawn = crate::player::spawn_point(&map, seat.id, rules.pvp.then_some(seat.team));
+                            commands.spawn((player_bundle(&content, &rules, &map, seat.id, seat.name.clone(), seat.team), ids.next(), remote_seat(now, spawn)));
+                            link.observers.remove(&peer);
+                            link.observer_targets.remove(&peer);
+                            link.peers.insert(peer, seat.id);
+                            link.host.send(peer, &S2C::LobbySeat { seat, role: JoinRole::Player, epoch: link.epoch });
+                            switched.push(peer);
+                        }
+                        C2S::Command { epoch, command: PlayerCommand::Rename(name) } if epoch == link.epoch => {
+                            let name = crate::versus::clean_name(&name);
+                            if !name.is_empty() {
+                                seat.name = name;
+                                link.host.send(peer, &S2C::LobbySeat { seat: seat.clone(), role: JoinRole::Spectator, epoch: link.epoch });
+                            }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
                 let Some(&id) = link.peers.get(&peer) else {
                     continue;
                 };
                 match message {
-                    C2S::Input { input, pos, view, warp } => {
+                    C2S::Input { epoch, input, pos, view, warp } if epoch == link.epoch => {
                         if let Some((entity, _, mut current, mut remote, _, moved)) = players.iter_mut().find(|(_, player, ..)| player.id == id) {
                             *current = input;
                             // Reports from before the guest heard about a teleport would undo it.
@@ -916,14 +1137,34 @@ pub fn host_receive(
                             player.ping = rtt;
                         }
                     }
-                    C2S::Command(command) => {
+                    C2S::Command { epoch, command: PlayerCommand::Lobby(LobbyAction::Observe) } if epoch == link.epoch => {
+                        if may_switch && !switched.contains(&peer)
+                            && let Some((entity, player, ..)) = players.iter().find(|(_, player, ..)| player.id == id)
+                        {
+                            let seat = Seat { id, name: player.name.clone(), team: player.team };
+                            commands.entity(entity).despawn();
+                            link.peers.remove(&peer);
+                            link.observers.insert(peer, seat.clone());
+                            link.host.send(peer, &S2C::LobbySeat { seat, role: JoinRole::Spectator, epoch: link.epoch });
+                            switched.push(peer);
+                        }
+                    }
+                    C2S::Command { epoch, command } if epoch == link.epoch => {
                         orders.write(CommandEvent { player: id, command });
                     }
-                    C2S::Hello { .. } => {}
+                    C2S::CameraUpload { epoch, number, clip } if epoch == link.epoch => {
+                        camera_uploads.write(pov::CaptureSubmission { killer: id, number, clip });
+                    }
+                    _ => {}
                 }
             }
             HostEvent::Disconnected(peer) => {
                 let token = link.tokens.remove(&peer).unwrap_or(0);
+                link.observer_targets.remove(&peer);
+                if let Some(seat) = link.observers.remove(&peer) {
+                    fx.write(FxEvent::notice(format!("{} LEFT", seat.name)));
+                    continue;
+                }
                 let Some(id) = link.peers.remove(&peer) else {
                     continue;
                 };
@@ -946,6 +1187,62 @@ pub fn host_receive(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn camera_clips(
+    time: Res<Time>,
+    mut link: ResMut<NetLink>,
+    local: Query<&Player, With<LocalPlayer>>,
+    observer: Option<Res<crate::session::LocalObserver>>,
+    capture_host: Option<Res<pov::HostCapture>>,
+    bots: Query<&Player, With<crate::bots::Bot>>,
+    mut kills: EventReader<FxEvent>,
+    mut relay: ResMut<pov::Relay>,
+    mut requests: EventWriter<pov::CaptureRequest>,
+    mut uploads: EventReader<pov::CaptureSubmission>,
+    mut playback: ResMut<pov::ReceivedCamera>,
+) {
+    let me = local.single().ok().map(|player| player.id);
+    if let NetLink::Client(client) = &mut *link {
+        kills.clear();
+        for upload in uploads.read().filter(|upload| Some(upload.killer) == me) {
+            client.client.send_bulk(&C2S::CameraUpload { epoch: client.epoch, number: upload.number, clip: upload.clip.clone() });
+        }
+        return;
+    }
+    let host = match &mut *link { NetLink::Host(host) => Some(host), _ => None };
+    let peer_for = |host: &HostLink, player| host.peers.iter().find_map(|(peer, id)| (*id == player).then_some(*peer));
+    let mut host = host;
+    let now = time.elapsed_secs();
+    for event in kills.read() {
+        let FxEvent::Killed { victim, by: killer, .. } = *event else { continue };
+        if victim == killer || Some(victim) != me && host.as_deref().and_then(|host| peer_for(host, victim)).is_none() {
+            continue;
+        }
+        let peer = host.as_deref().and_then(|host| peer_for(host, killer));
+        let rendered_host = me.is_some() || observer.is_some() || capture_host.is_some();
+        let recorded_locally = Some(killer) == me || (rendered_host && bots.iter().any(|bot| bot.id == killer));
+        if peer.is_none() && !recorded_locally {
+            continue;
+        }
+        let Some(request) = relay.request(killer, victim, now, recorded_locally && Some(victim) == me) else { continue };
+        if let (Some(host), Some(peer)) = (host.as_deref_mut(), peer) {
+            host.host.send(peer, &S2C::CameraRequest { epoch: host.epoch, request });
+        } else {
+            requests.write(request);
+        }
+    }
+    for upload in uploads.read() {
+        let Some(death) = relay.receive(upload.clone(), now) else { continue };
+        if Some(death.victim) == me {
+            playback.0 = Some(death);
+        } else if let Some(host) = host.as_deref_mut()
+            && let Some(peer) = peer_for(host, death.victim)
+        {
+            host.host.send_bulk(peer, &S2C::CameraPlayback { epoch: host.epoch, death });
+        }
+    }
+}
+
 /// Host: broadcast snapshots, private state and effects.
 #[allow(clippy::too_many_arguments)]
 pub fn host_send(
@@ -953,7 +1250,7 @@ pub fn host_send(
     mut link: ResMut<NetLink>,
     rules: Res<Rules>,
     state: Res<MatchState>,
-    players: Query<(&NetId, &Player, &Transform, &Health, &Arsenal, &PlayerInput, Option<&Warp>)>,
+    players: Query<(&NetId, &Player, &Transform, &Health, &Arsenal, &PlayerInput, &crate::player::Mover, Option<&Warp>)>,
     enemies: Query<(&NetId, &Enemy, &Transform, &Health)>,
     (shots, mines, drones, pickups): (Query<(&NetId, &Projectile, &Transform)>, Query<(&NetId, &crate::combat::Mine, &Transform)>, Query<(&NetId, &crate::killstreak::Aircraft, &Transform)>, Query<(&NetId, &crate::loot::Pickup, &Transform)>),
     structures: Query<(&NetId, &Structure, &Transform, &Health)>,
@@ -967,17 +1264,35 @@ pub fn host_send(
         return;
     };
     let statics_changed = !changed.is_empty() || removed.read().count() > 0;
-    if link.peers.is_empty() {
+    if link.peers.is_empty() && link.observers.is_empty() {
         fx.clear();
         return;
     }
     // Settings changed in the lobby reach every guest before anything that follows them.
     if rules.is_changed() {
-        link.host.broadcast(&S2C::Rules(rules.clone()));
+        link.host.broadcast(&S2C::Rules { epoch: link.epoch, rules: rules.clone() });
     }
-    let effects: Vec<FxEvent> = fx.read().cloned().collect();
+    let mut effects = Vec::new();
+    let mut team_effects = [Vec::new(), Vec::new()];
+    for event in fx.read() {
+        if let FxEvent::TeamSignal { team, .. } = event {
+            team_effects[usize::from((*team).min(1))].push(event.clone());
+        } else {
+            effects.push(event.clone());
+        }
+    }
     if !effects.is_empty() {
-        link.host.broadcast(&S2C::Fx(effects));
+        link.host.broadcast(&S2C::Fx { epoch: link.epoch, effects });
+    }
+    if team_effects.iter().any(|effects| !effects.is_empty()) {
+        for (&peer, &id) in &link.peers {
+            if let Some(entry) = state.roster.iter().find(|entry| entry.id == id) {
+                let effects = &team_effects[usize::from(entry.team.min(1))];
+                if !effects.is_empty() {
+                    link.host.send(peer, &S2C::Fx { epoch: link.epoch, effects: effects.clone() });
+                }
+            }
+        }
     }
 
     let dt = time.delta_secs();
@@ -998,7 +1313,7 @@ pub fn host_send(
 
     let q = Quant::new(&rules);
     let mut entities = Vec::with_capacity(players.iter().len() + enemies.iter().len() + shots.iter().len());
-    for (id, player, transform, health, arsenal, input, _) in &players {
+    for (id, player, transform, health, arsenal, input, ..) in &players {
         let pitch = pack_pitch(input.pitch);
         entities.push(EntState {
             id: id.0,
@@ -1012,7 +1327,7 @@ pub fn host_send(
             flags: player.flags,
             // Low four bits: limbs lost; high four: the cover facing (others see your back to the wall).
             limbs: player.lost | (input.cover & 0x0F) << 4,
-            extra: input.light as u8,
+            extra: (input.zoom_step.min(127) << 1) | u8::from(input.light),
         });
     }
     for (id, enemy, transform, health) in &enemies {
@@ -1027,7 +1342,7 @@ pub fn host_send(
             aux: enemy.attacks,
             flags: 0,
             limbs: 0,
-            extra: 0,
+            extra: enemy.melee_progress,
         });
     }
     for (id, shot, transform) in &shots {
@@ -1092,34 +1407,92 @@ pub fn host_send(
             entities.push(EntState { id: id.0, kind: kind::ORE, sub: node.ore as u8, pos: q.pack(transform.translation), yaw: 0, pitch: 0, hp: left, aux: 0, flags: 0, limbs: 0, extra: 0 });
         }
     }
-    link.host.broadcast_latest(&S2C::Snapshot(Snapshot { time: time.elapsed_secs(), epoch: link.epoch, full, state: state.clone(), entities }));
+    let stamp = time.elapsed_secs();
+    link.host.broadcast_latest(&S2C::Snapshot(Snapshot { time: stamp, epoch: link.epoch, full, state: state.clone(), entities }));
+
+    if state.phase != Phase::Lobby && spectators_allowed(&rules) {
+        let team_only = rules.horde || rules.bomb && state.phase == Phase::Live;
+        for (&peer, &id) in &link.observer_targets {
+            let Some(seat) = link.observers.get(&peer) else { continue };
+            let Some((_, player, _, health, arsenal, input, mover, _)) = players.iter().find(|(_, player, ..)| player.id == id && (!team_only || player.team == seat.team)) else { continue };
+            let frame = ObserverGear {
+                time: stamp, fighter: id, slot: arsenal.current, weapon: arsenal.state().copied(), health: *health,
+                shots: arsenal.shots, reload: arsenal.reload, reload_total: arsenal.reload_total, reload_empty: arsenal.reload_empty,
+                speed: mover.speed, vertical: mover.vertical, grounded: mover.grounded, climbing: mover.climbing,
+                sprinting: input.held(crate::player::buttons::SPRINT),
+                gear: player.gear, gear_left: player.gear_left, perk: player.perk,
+            };
+            link.host.send_latest(peer, &S2C::ObserverGear { epoch: link.epoch, frame });
+        }
+    }
 
     let peers: Vec<(PeerId, u8)> = link.peers.iter().map(|(peer, id)| (*peer, *id)).collect();
     for (peer, id) in peers {
-        if let Some((_, player, _, health, arsenal, _, warp)) = players.iter().find(|(_, player, ..)| player.id == id) {
+        if let Some((_, player, _, health, arsenal, _, _, warp)) = players.iter().find(|(_, player, ..)| player.id == id) {
             let (warp, warp_at) = warp.map_or((0, Vec3::ZERO), |w| (w.seq, w.at));
             link.host.send_latest(
                 peer,
-                &S2C::You(Private {
-                    health: *health,
-                    arsenal: arsenal.clone(),
-                    respawn: player.respawn,
-                    team: player.team,
-                    gear_left: player.gear_left,
-                    gear: player.gear,
-                    streak: player.streak,
-                    rewards: player.rewards,
-                    streaks: player.streaks, vision: player.vision,
-                    lost: player.lost,
-                    limbs: player.limb_hp.map(|hp| (hp / crate::player::LIMB_HP * 255.0).clamp(0.0, 255.0) as u8),
-                    perk: player.perk,
-                    warp,
-                    warp_at,
-                }),
+                &S2C::You {
+                    epoch: link.epoch,
+                    private: Private {
+                        health: *health,
+                        arsenal: arsenal.clone(),
+                        respawn: player.respawn,
+                        team: player.team,
+                        gear_left: player.gear_left,
+                        gear: player.gear,
+                        streak: player.streak,
+                        streak_progress: player.streak_progress,
+                        rewards: player.rewards,
+                        streaks: player.streaks,
+                        lost: player.lost,
+                        limbs: player.limb_hp.map(|hp| (hp / crate::player::LIMB_HP * 255.0).clamp(0.0, 255.0) as u8),
+                        perk: player.perk,
+                        warp,
+                        warp_at,
+                    },
+                },
             );
         }
     } // Out now rather than on next frame's poll.
     link.host.flush();
+}
+
+pub(crate) fn replay_send(
+    mut net: ResMut<NetLink>,
+    mut deliveries: EventReader<crate::replay::DeliverDeath>,
+    mut inbox: ResMut<crate::replay::DeathReplay>,
+    local: Query<&Player, With<LocalPlayer>>,
+) {
+    let local_id = local.single().ok().map(|player| player.id);
+    for delivery in deliveries.read() {
+        let replay = &delivery.0;
+        if local_id == Some(replay.victim) {
+            inbox.0 = Some(Arc::clone(replay));
+        } else if let NetLink::Host(link) = &mut *net
+            && let Some((&peer, _)) = link.peers.iter().find(|(_, player)| **player == replay.victim)
+        {
+            link.host.send(peer, &S2C::DeathReplay { epoch: link.epoch, replay: (**replay).clone() });
+        }
+    }
+}
+
+pub(crate) fn sync_observers(mut net: ResMut<NetLink>, local: Option<Res<LocalObserver>>, mut list: ResMut<ObserverList>) {
+    if matches!(*net, NetLink::Client(_)) {
+        return;
+    }
+    let mut names: Vec<&str> = local.iter().map(|observer| observer.0.name.as_str()).collect();
+    if let NetLink::Host(host) = &*net {
+        names.extend(host.observers.values().map(|seat| seat.name.as_str()));
+    }
+    names.sort_unstable();
+    let changed = !names.iter().copied().eq(list.0.iter().map(String::as_str));
+    if changed {
+        list.0 = names.into_iter().map(str::to_owned).collect();
+    }
+    if let NetLink::Host(host) = &mut *net && (changed || host.full_timer <= 0.0) && (!host.peers.is_empty() || !host.observers.is_empty()) {
+        host.host.broadcast(&S2C::Observers { epoch: host.epoch, names: list.0.clone() });
+    }
 }
 
 /// Client: apply snapshots, private state and effects.
@@ -1133,11 +1506,14 @@ pub fn client_receive(
     mut rules: ResMut<Rules>,
     mut state: ResMut<MatchState>,
     mut commands: Commands,
-    mut local: Query<(&mut Health, &mut Arsenal, &mut Player, &mut Transform, Option<&mut crate::player::Mover>), With<LocalPlayer>>,
+    mut local: Query<(Entity, &mut Health, &mut Arsenal, &mut Player, &mut Transform, Option<&mut crate::player::Mover>), With<LocalPlayer>>,
     mut remotes: Query<(&mut Remote, Option<&mut Health>, Option<&mut Enemy>, Option<&mut Structure>, Option<&mut OreNode>, Option<&mut PlayerInput>, Option<&mut Player>), Without<LocalPlayer>>,
     mut fx: EventWriter<FxEvent>,
     mut next: ResMut<NextState<MatchPhase>>,
     mut pending: ResMut<PendingMatch>,
+    mut replays: ResMut<crate::replay::DeathReplay>,
+    (mut camera_requests, mut camera_playback): (EventWriter<pov::CaptureRequest>, ResMut<pov::ReceivedCamera>),
+    (map, mut observers): (Res<Map>, ResMut<ObserverList>),
 ) {
     let NetLink::Client(link) = &mut *net else {
         return;
@@ -1145,11 +1521,13 @@ pub fn client_receive(
     let q = Quant::new(&rules);
     let mut relaunch = None;
     let local_now = time.elapsed_secs();
-    let mut events = link.client.poll();
+    let mut events = std::mem::take(&mut link.deferred);
+    events.extend(link.client.poll());
     if link.client.silent_for() > CLIENT_TIMEOUT && link.client.is_connected() {
         events.push(ClientEvent::Disconnected);
     }
-    for event in events {
+    let mut events = events.into_iter();
+    for event in events.by_ref() {
         match event {
             ClientEvent::Message(S2C::Pong { sent }) => {
                 link.rtt = ((local_now - sent).max(0.0) * 1000.0) as u16;
@@ -1157,11 +1535,45 @@ pub fn client_receive(
             }
             // Left over from before a relaunch (or ahead of one we have not heard about yet).
             ClientEvent::Message(S2C::Snapshot(snapshot)) if snapshot.epoch != link.epoch => {}
-            ClientEvent::Message(S2C::Relaunch { rules, team, epoch }) => {
-                relaunch = Some((rules, team, epoch));
+            ClientEvent::Message(S2C::Relaunch { rules, team, role, epoch }) if epoch != link.epoch => {
+                relaunch = Some((rules, team, role, epoch));
                 break;
             }
-            ClientEvent::Message(S2C::Rules(new)) => {
+            ClientEvent::Message(S2C::LobbySeat { epoch, seat, role }) if epoch == link.epoch && seat.id == link.player => {
+                let changed = link.role != role;
+                link.name = seat.name.clone();
+                link.role = role;
+                if role == JoinRole::Spectator {
+                    if let Ok((entity, ..)) = local.single() {
+                        commands.entity(entity).despawn();
+                    }
+                    commands.insert_resource(LocalObserver(seat));
+                } else if changed {
+                    commands.remove_resource::<LocalObserver>();
+                    commands.spawn((player_bundle(&content, &rules, &map, seat.id, seat.name, seat.team), LocalPlayer));
+                    link.warp = 0;
+                }
+                if changed {
+                    link.latched = 0;
+                    link.watched = None;
+                    link.observer_gear.clear();
+                    link.deferred = events.by_ref().collect();
+                    break;
+                }
+            }
+            ClientEvent::Message(S2C::Observers { epoch, names }) if epoch == link.epoch => {
+                observers.set_if_neq(ObserverList(names));
+            }
+            ClientEvent::Message(S2C::ObserverGear { epoch, frame }) if epoch == link.epoch
+                && link.role == JoinRole::Spectator && link.watched == Some(frame.fighter)
+                && frame.time.is_finite() && link.observer_gear.back().is_none_or(|last| last.time < frame.time) =>
+            {
+                link.observer_gear.push_back(frame);
+                if link.observer_gear.len() > 24 {
+                    link.observer_gear.pop_front();
+                }
+            }
+            ClientEvent::Message(S2C::Rules { epoch, rules: new }) if epoch == link.epoch => {
                 // Only settings that keep the same world; anything else comes as a relaunch.
                 if new.mode == rules.mode && new.recipe == rules.recipe && new != *rules {
                     *rules = new;
@@ -1175,7 +1587,7 @@ pub fn client_receive(
                     && entry.name != link.name
                 {
                     link.name = entry.name.clone();
-                    if let Ok((_, _, mut player, ..)) = local.single_mut() {
+                    if let Ok((_, _, _, mut player, ..)) = local.single_mut() {
                         player.name = entry.name.clone();
                     }
                 }
@@ -1196,6 +1608,7 @@ pub fn client_receive(
                         }
                         if let Some(mut enemy) = enemy {
                             enemy.attacks = e.aux;
+                            enemy.melee_progress = e.extra;
                         }
                         if let Some(mut structure) = structure {
                             structure.shots = e.aux;
@@ -1224,25 +1637,20 @@ pub fn client_receive(
                     let base = (MatchEntity, NetId(e.id), remote, Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(yaw)));
                     let hp = e.hp as f32 / 255.0;
                     let entity = match e.kind {
-                        kind::PLAYER => commands
-                            .spawn((
-                                base,
-                                Player { flags: e.flags, ..Player::new(e.sub, format!("PLAYER {}", e.sub + 1), e.aux >> 6) },
-                                PlayerInput {
-                                    weapon: e.aux & 0x3f,
-                                    pitch: unpack_pitch(e.pitch),
-                                    stance: e.flags & crate::player::flags::STANCE,
-                                    lean: crate::player::flags::lean(e.flags),
-                                    ..default()
-                                },
-                                Health { hp: 100.0 * hp, max: 100.0 },
-                            ))
-                            .id(),
+                        kind::PLAYER => {
+                            let name = snapshot.state.roster.iter().find(|entry| entry.id == e.sub)
+                                .map_or_else(|| format!("PLAYER {}", e.sub as u16 + 1), |entry| entry.name.clone());
+                            let mut player = Player::new(e.sub, name, 0);
+                            e.apply_player(&mut player);
+                            let mut input = PlayerInput::default();
+                            e.apply_player_input(&mut input);
+                            commands.spawn((base, player, input, Health { hp: 100.0 * hp, max: 100.0 })).id()
+                        }
                         kind::ENEMY => {
                             let Some(def) = content.enemies.get(e.sub as usize) else {
                                 continue;
                             };
-                            commands.spawn((base, Enemy { kind: e.sub as u16, attacks: e.aux, ..default() }, Health { hp: def.hp * hp, max: def.hp })).id()
+                            commands.spawn((base, Enemy { kind: e.sub as u16, attacks: e.aux, melee_progress: e.extra, ..default() }, Health { hp: def.hp * hp, max: def.hp })).id()
                         }
                         kind::PROJECTILE => {
                             let shot = Projectile {
@@ -1283,8 +1691,8 @@ pub fn client_receive(
                     keep
                 });
             }
-            ClientEvent::Message(S2C::You(private)) => {
-                if let Ok((mut health, mut arsenal, mut player, mut transform, mover)) = local.single_mut() {
+            ClientEvent::Message(S2C::You { epoch, private }) if epoch == link.epoch => {
+                if let Ok((_, mut health, mut arsenal, mut player, mut transform, mover)) = local.single_mut() {
                     *health = private.health;
                     *arsenal = private.arsenal;
                     player.respawn = private.respawn;
@@ -1292,9 +1700,9 @@ pub fn client_receive(
                     player.gear_left = private.gear_left;
                     player.gear = private.gear;
                     player.streak = private.streak;
+                    player.streak_progress = private.streak_progress;
                     player.rewards = private.rewards;
                     player.streaks = private.streaks;
-                    player.vision = private.vision;
                     player.lost = private.lost;
                     player.limb_hp = private.limbs.map(|v| v as f32 / 255.0 * crate::player::LIMB_HP);
                     player.perk = private.perk;
@@ -1311,12 +1719,23 @@ pub fn client_receive(
                     }
                 }
             }
-            ClientEvent::Message(S2C::Fx(effects)) => {
+            ClientEvent::Message(S2C::Fx { epoch, effects }) if epoch == link.epoch => {
                 fx.write_batch(effects);
+            }
+            ClientEvent::Message(S2C::DeathReplay { epoch, replay })
+                if epoch == link.epoch && replay.victim == link.player && replay.clip.version() == crate::replay::FORMAT_VERSION =>
+            {
+                replays.0 = Some(Arc::new(replay));
+            }
+            ClientEvent::Message(S2C::CameraRequest { epoch, request }) if epoch == link.epoch && request.killer == link.player => {
+                camera_requests.write(request);
+            }
+            ClientEvent::Message(S2C::CameraPlayback { epoch, death }) if epoch == link.epoch && death.victim == link.player && death.clip.valid() => {
+                camera_playback.0 = Some(death);
             }
             ClientEvent::Message(_) => {}
             ClientEvent::Disconnected => {
-                commands.insert_resource(LostHost { address: link.address.clone(), code: link.code.clone(), name: link.name.clone(), token: link.token });
+                commands.insert_resource(LostHost { address: link.address.clone(), code: link.code.clone(), name: link.name.clone(), token: link.token, role: link.role });
                 let why = if link.client.silent_for() > CLIENT_TIMEOUT { "THE HOST STOPPED RESPONDING" } else { "THE HOST CLOSED THE MATCH" };
                 commands.insert_resource(JoinStatus::Failed(why.into()));
                 crate::session::end_match(&mut next);
@@ -1325,14 +1744,18 @@ pub fn client_receive(
         }
     }
     // The host is reloading the lobby: take the connection over to the new match.
-    if let Some((rules, team, epoch)) = relaunch
+    if let Some((rules, team, role, epoch)) = relaunch
         && let NetLink::Client(mut link) = std::mem::take(&mut *net)
     {
         link.entities.clear();
         link.epoch = epoch;
+        link.role = role;
+        link.watched = None;
+        link.observer_gear.clear();
         link.latched = 0;
         // The new match numbers its moves from the start again.
         link.warp = 0;
+        link.deferred = events.collect();
         let (name, player) = (link.name.clone(), link.player);
         pending.0 = Some(MatchSetup {
             rules,
@@ -1341,7 +1764,7 @@ pub fn client_receive(
             player_name: name,
             local_player: Some(player),
             local_team: team,
-            carry: Some(Carry::default()),
+            carry: Some(Carry { observing: role == JoinRole::Spectator, ..default() }),
         });
         crate::session::end_match(&mut next);
     }
@@ -1353,27 +1776,89 @@ pub fn client_send(time: Res<Time>, clock: Res<ServerClock>, mut link: ResMut<Ne
         return;
     };
     for order in orders.read() {
-        link.client.send(&C2S::Command(order.command.clone()));
+        link.client.send(&C2S::Command { epoch: link.epoch, command: order.command.clone() });
     }
-    let Ok((input, transform)) = local.single() else {
-        return;
-    };
-    link.latched |= input.buttons;
     let now = time.elapsed_secs();
     link.ping_timer -= time.delta_secs();
     if link.ping_timer <= 0.0 {
         link.ping_timer = PING_EVERY;
         link.client.send_latest(&C2S::Ping { sent: now, rtt: link.rtt });
     }
-    link.send_timer -= time.delta_secs();
-    if link.send_timer <= 0.0 {
-        link.send_timer = INPUT_RATE;
-        // Anything pressed since the last send counts, so a quick tap still fires.
-        let sent = PlayerInput { buttons: input.buttons | link.latched, ..*input };
-        link.latched = 0;
-        link.client.send(&C2S::Input { input: sent, pos: transform.translation, view: clock.view(now), warp: link.warp });
+    if let Ok((input, transform)) = local.single() {
+        link.latched |= input.buttons;
+        link.send_timer -= time.delta_secs();
+        if link.send_timer <= 0.0 {
+            link.send_timer = INPUT_RATE;
+            // Anything pressed since the last send counts, so a quick tap still fires.
+            let sent = PlayerInput { buttons: input.buttons | link.latched, ..*input };
+            link.latched = 0;
+            link.client.send(&C2S::Input { epoch: link.epoch, input: sent, pos: transform.translation, view: clock.view(now), warp: link.warp });
+        }
     }
     link.client.flush();
+}
+
+/// Keep the observed inventory on the same delayed timeline as the robot's pose.
+pub(crate) fn apply_observer_gear(
+    time: Res<Time>, clock: Res<ServerClock>, net: Res<NetLink>, mut commands: Commands,
+    mut previous: Local<Option<Entity>>,
+    mut fighters: Query<(Entity, &mut Player, &mut Health, &mut PlayerInput, Option<&mut Arsenal>, Option<&mut crate::player::Mover>), (With<Remote>, Without<LocalPlayer>)>,
+) {
+    let frame = match &*net {
+        NetLink::Client(link) if link.role == JoinRole::Spectator => {
+            let at = clock.view(time.elapsed_secs());
+            link.observer_gear.iter().rev().find(|frame| frame.time <= at && frame.time > at - 0.5)
+        }
+        _ => None,
+    };
+    let active = frame.and_then(|frame| fighters.iter().find(|(_, player, ..)| player.id == frame.fighter).map(|(entity, ..)| entity));
+    if *previous != active {
+        if let Some(old) = *previous && let Ok((_, _, mut health, ..)) = fighters.get_mut(old) {
+            health.hp = health.fraction() * 100.0;
+            health.max = 100.0;
+            commands.entity(old).remove::<(Arsenal, crate::player::Mover)>();
+        }
+        *previous = active;
+    }
+    let (Some(frame), Some(entity)) = (frame, active) else { return };
+    let Ok((_, mut player, mut health, mut input, arsenal, mover)) = fighters.get_mut(entity) else { return };
+    let update_arsenal = |arsenal: &mut Arsenal| {
+        if let Some(state) = frame.weapon {
+            let index = usize::from(frame.slot);
+            if arsenal.weapons.len() <= index {
+                arsenal.weapons.resize(index + 1, default());
+            }
+            arsenal.weapons[index] = state;
+        }
+        arsenal.current = frame.slot;
+        arsenal.shots = frame.shots;
+        arsenal.reload = frame.reload;
+        arsenal.reload_total = frame.reload_total;
+        arsenal.reload_empty = frame.reload_empty;
+    };
+    if let Some(mut arsenal) = arsenal {
+        update_arsenal(&mut arsenal);
+    } else {
+        let mut arsenal = Arsenal::default();
+        update_arsenal(&mut arsenal);
+        commands.entity(entity).insert(arsenal);
+    }
+    let motion = crate::player::Mover {
+        speed: frame.speed, vertical: frame.vertical, grounded: frame.grounded, climbing: frame.climbing, ..default()
+    };
+    if let Some(mut mover) = mover {
+        *mover = motion;
+    } else {
+        commands.entity(entity).insert(motion);
+    }
+    input.weapon = frame.slot;
+    if frame.sprinting {
+        input.buttons |= crate::player::buttons::SPRINT;
+    }
+    *health = frame.health;
+    player.gear = frame.gear;
+    player.gear_left = frame.gear_left;
+    player.perk = frame.perk;
 }
 
 /// Plays networked entities back from their sample buffers, a little in the past.
@@ -1394,12 +1879,15 @@ pub fn smooth_remote(time: Res<Time>, role: Res<NetRole>, clock: Res<ServerClock
             continue;
         }
         let (Some(mut input), Some(mut player), Some(look)) = (input, player, remote.look_at(playback)) else { continue };
+        input.yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
         input.weapon = look.aux & 0x3f;
         input.pitch = unpack_pitch(look.pitch);
         input.stance = look.flags & crate::player::flags::STANCE;
         input.lean = crate::player::flags::lean(look.flags);
         input.cover = look.limbs >> 4;
         input.light = look.extra & 1 != 0;
+        input.zoom_step = look.extra >> 1;
+        input.buttons = if look.flags & crate::player::flags::AIMING != 0 { crate::player::buttons::AIM } else { 0 };
         if player.flags != look.flags {
             player.flags = look.flags;
         }

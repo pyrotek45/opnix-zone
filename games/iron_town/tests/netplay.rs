@@ -191,8 +191,8 @@ fn open_spot(map: &GameMap, statics: &oz_core::collide::StaticWorld, around: Vec
 }
 
 /// Puts player `id` out at a spot `k` far from its base, kills it there, and checks that
-/// it comes back at a team spawn - on the host and on the guest's screen (the guest's own
-/// predicted body for the guest, its played-back copy for anyone else) - soon, and stays.
+/// it comes back at the authority's spawn on both machines, then stays there.
+/// Hunt still uses the squad's base. Team deathmatch can choose any safe spawn.
 fn die_and_respawn(game: &mut Game, id: u8, k: usize) {
     let guest_id = game.guest_me().unwrap().1;
     let map = game.host.world().resource::<Map>().clone();
@@ -231,16 +231,23 @@ fn die_and_respawn(game: &mut Game, id: u8, k: usize) {
         game.frame();
         assert!(started.elapsed() < Duration::from_secs(8), "player {id} never respawned");
     }
-    // Within a couple of round trips the guest has them at the base too...
+    let spawn = game.host.world().get::<Transform>(on_host).unwrap().translation;
+    let hunt = game.host.world().resource::<Rules>().hunt;
+    assert!(spawn.distance(fell) > 12.0, "player {id} respawned near where they fell");
+    if hunt {
+        assert!(at_base(spawn), "the hunt squad must respawn at its base");
+    }
+    let near_spawn = |at: Vec3| spawn.xz().distance(at.xz()) < 1.4;
+    // Within a couple of round trips the guest has them at the authority's spawn.
     let back = Instant::now();
     loop {
         game.frame();
         let seen = on_guest(game);
         let seen = game.guest.world().get::<Transform>(seen).unwrap().translation;
-        if at_base(seen) {
+        if near_spawn(seen) {
             break;
         }
-        assert!(back.elapsed() < Duration::from_millis(800), "player {id} is at {seen} on the guest's screen, not at a team {team} spawn (fell at {fell})");
+        assert!(back.elapsed() < Duration::from_millis(800), "player {id} is at {seen} on the guest's screen, expected host spawn {spawn} (fell at {fell})");
     }
     // ...and they stay there: no stale report drags them back.
     let until = Instant::now() + Duration::from_millis(1500);
@@ -250,14 +257,14 @@ fn die_and_respawn(game: &mut Game, id: u8, k: usize) {
         let guest = on_guest(game);
         let guest_view = game.guest.world().get::<Transform>(guest).unwrap().translation;
         assert!(game.guest.world().get::<Health>(guest).unwrap().alive(), "alive again on the guest");
-        assert!(at_base(host_view), "host has player {id} at {host_view}, not at a team {team} spawn (fell at {fell})");
-        assert!(at_base(guest_view), "the guest has player {id} at {guest_view}, not at a team {team} spawn (fell at {fell})");
+        assert!(near_spawn(host_view), "host has player {id} at {host_view}, expected host spawn {spawn} (fell at {fell})");
+        assert!(near_spawn(guest_view), "the guest has player {id} at {guest_view}, expected host spawn {spawn} (fell at {fell})");
         assert!(host_view.distance(guest_view) < 0.6, "host {host_view} and guest {guest_view} disagree on player {id}");
     }
 }
 
 #[test]
-fn a_guest_who_dies_respawns_at_their_base_not_where_they_fell() {
+fn a_guest_who_dies_respawns_where_the_host_placed_them() {
     let mut game = Game::new(11, 1.0);
     let guest = game.guest_me().unwrap().1;
     // Again and again, and the host too.

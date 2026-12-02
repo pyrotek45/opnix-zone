@@ -5,12 +5,14 @@
 //! [`Client`] joins one. Both are non-blocking and are polled once per frame.
 //! Messages are any `serde` types, encoded with bincode.
 //!
-//! Underneath is one UDP socket per side with two lanes:
+//! Underneath is one UDP socket per side with three lanes:
 //!
 //! * **Reliable, ordered** ([`Host::send`], [`Client::send`]): a byte stream
 //!   cut into numbered segments, acknowledged with a cumulative ack plus a
 //!   32-bit selective bitmap, resent on a round-trip-based timeout. Used for
 //!   commands, effects and anything that must arrive.
+//! * **Bulk** ([`Host::send_bulk`], [`Client::send_bulk`]): a separately ordered
+//!   stream and bounded send window for large recordings.
 //! * **Latest-only** ([`Host::send_latest`], ...): fragmented if large, never
 //!   resent, and older messages are dropped if a newer one already arrived.
 //!   Used for snapshots and pings, where only the newest state matters.
@@ -27,7 +29,7 @@ mod stun;
 
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     io::{self, ErrorKind},
     marker::PhantomData,
     net::{SocketAddr, ToSocketAddrs, UdpSocket},
@@ -38,18 +40,22 @@ use stun::Stun;
 pub const DEFAULT_PORT: u16 = 27_650;
 /// Frames larger than this are treated as a protocol violation.
 const MAX_FRAME: usize = 4 * 1024 * 1024;
+const MAX_BULK_FRAME: usize = 17 * 1024 * 1024;
 /// Payload bytes per reliable segment or latest-only fragment; keeps datagrams under common MTUs.
 const SEGMENT: usize = 1_100;
 const DATAGRAM: usize = 1_200;
 /// Reliable segments in flight before the sender waits for acks.
 const WINDOW: usize = 1_024;
+const BULK_WINDOW: usize = 256;
+const BULK_ACK_WORDS: usize = BULK_WINDOW / u32::BITS as usize;
+const BULK_BURST: usize = 72;
 /// Latest-only messages larger than this many fragments go reliable instead.
 const MAX_FRAGMENTS: usize = 64;
 const KEEPALIVE: Duration = Duration::from_millis(250);
 const HELLO_EVERY: Duration = Duration::from_millis(100);
 
 const MAGIC: [u8; 2] = *b"OZ";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 mod kind {
     pub const HELLO: u8 = 1;
     pub const WELCOME: u8 = 2;
@@ -59,6 +65,7 @@ mod kind {
 }
 const RELIABLE: u8 = 0;
 const LATEST: u8 = 1;
+const BULK: u8 = 2;
 
 pub type PeerId = u32;
 
@@ -121,19 +128,141 @@ struct Partial {
     have: usize,
 }
 
-/// One end of a connection: both lanes, acks and timers.
-struct Session {
-    addr: SocketAddr,
-    conn: u64,
-    // Reliable sending: bytes waiting to be cut into segments, and segments not yet acknowledged.
-    stream: Vec<u8>,
+/// An ordered byte stream with its own resend window and acknowledgments.
+#[derive(Default)]
+struct Reliable {
+    stream: VecDeque<u8>,
     next_seq: u32,
+    peer_expected: u32,
     unacked: BTreeMap<u32, Sent>,
-    // Reliable receiving.
     expected: u32,
     early: BTreeMap<u32, Vec<u8>>,
     inbox: Vec<u8>,
     need_ack: bool,
+}
+
+impl Reliable {
+    fn queue(&mut self, body: &[u8]) {
+        self.stream.extend((body.len() as u32).to_le_bytes());
+        self.stream.extend(body);
+    }
+
+    fn write_ack(&self, packet: &mut Vec<u8>, words: usize) {
+        packet.extend_from_slice(&self.expected.to_le_bytes());
+        for word in 0..words {
+            let mut bits = 0u32;
+            let start = self.expected.wrapping_add(1 + word as u32 * u32::BITS);
+            for offset in 0..u32::BITS {
+                if self.early.contains_key(&start.wrapping_add(offset)) {
+                    bits |= 1 << offset;
+                }
+            }
+            packet.extend_from_slice(&bits.to_le_bytes());
+        }
+    }
+
+    fn acknowledge(&mut self, ack: u32, words: &[u32], now: Instant, srtt: &mut Option<f32>) {
+        if (ack.wrapping_sub(self.peer_expected) as i32) > 0 {
+            self.peer_expected = ack;
+        }
+        let acked = |seq, unacked: &mut BTreeMap<u32, Sent>, srtt: &mut Option<f32>| {
+            if let Some(sent) = unacked.remove(&seq)
+                && !sent.resent {
+                let sample = now.duration_since(sent.first).as_secs_f32();
+                *srtt = Some(srtt.map_or(sample, |s| s * 0.875 + sample * 0.125));
+            }
+        };
+        let done: Vec<u32> = self.unacked.range(..ack).map(|(seq, _)| *seq).collect();
+        for seq in done {
+            acked(seq, &mut self.unacked, srtt);
+        }
+        for (index, mut bits) in words.iter().copied().enumerate() {
+            let start = ack.wrapping_add(1 + index as u32 * u32::BITS);
+            while bits != 0 {
+                let offset = bits.trailing_zeros();
+                acked(start.wrapping_add(offset), &mut self.unacked, srtt);
+                bits &= bits - 1;
+            }
+        }
+    }
+
+    fn receive(&mut self, seq: u32, data: &[u8], window: usize) {
+        self.need_ack = true;
+        if (seq.wrapping_sub(self.expected) as usize) < window {
+            self.early.entry(seq).or_insert_with(|| data.to_vec());
+        }
+        while let Some(data) = self.early.remove(&self.expected) {
+            self.inbox.extend_from_slice(&data);
+            self.expected = self.expected.wrapping_add(1);
+        }
+    }
+
+    /// Complete messages become visible independently of the other lane.
+    fn deliver<T: DeserializeOwned>(&mut self, max_frame: usize, out: &mut impl FnMut(T)) -> bool {
+        let mut cursor = 0;
+        while self.inbox.len() - cursor >= 4 {
+            let length = u32::from_le_bytes(self.inbox[cursor..cursor + 4].try_into().unwrap()) as usize;
+            if length > max_frame {
+                return false;
+            }
+            if self.inbox.len() - cursor - 4 < length {
+                break;
+            }
+            let Ok(message) = bincode::deserialize(&self.inbox[cursor + 4..cursor + 4 + length]) else { return false };
+            out(message);
+            cursor += 4 + length;
+        }
+        self.inbox.drain(..cursor);
+        true
+    }
+
+    fn packets(&mut self, tag: u8, window: usize, mut budget: usize, now: Instant, rto: Duration, entries: &mut Vec<Vec<u8>>) {
+        let segment = |seq: u32, data: &[u8]| {
+            let mut entry = Vec::with_capacity(data.len() + 7);
+            entry.push(tag);
+            entry.extend_from_slice(&seq.to_le_bytes());
+            entry.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            entry.extend_from_slice(data);
+            entry
+        };
+        for (seq, sent) in self.unacked.iter_mut() {
+            if budget == 0 {
+                return;
+            }
+            if now.duration_since(sent.last) >= rto {
+                sent.last = now;
+                sent.resent = true;
+                entries.push(segment(*seq, &sent.data));
+                budget -= 1;
+            }
+        }
+        while budget > 0 && !self.stream.is_empty() && (self.next_seq.wrapping_sub(self.peer_expected) as usize) < window {
+            let take = self.stream.len().min(SEGMENT);
+            let data: Vec<u8> = self.stream.drain(..take).collect();
+            let seq = self.next_seq;
+            self.next_seq = self.next_seq.wrapping_add(1);
+            entries.push(segment(seq, &data));
+            self.unacked.insert(seq, Sent { data, first: now, last: now, resent: false });
+            budget -= 1;
+        }
+    }
+}
+
+fn read_ack<const WORDS: usize>(reader: &mut Reader<'_>) -> Option<(u32, [u32; WORDS])> {
+    let sequence = reader.u32()?;
+    let mut bits = [0; WORDS];
+    for word in &mut bits {
+        *word = reader.u32()?;
+    }
+    Some((sequence, bits))
+}
+
+/// One end of a connection: reliable messages, bulk data, and latest snapshots.
+struct Session {
+    addr: SocketAddr,
+    conn: u64,
+    reliable: Reliable,
+    bulk: Reliable,
     // Latest-only lane.
     next_msg: u32,
     outgoing: Vec<Vec<u8>>,
@@ -156,13 +285,8 @@ impl Session {
         Self {
             addr,
             conn,
-            stream: Vec::new(),
-            next_seq: 0,
-            unacked: BTreeMap::new(),
-            expected: 0,
-            early: BTreeMap::new(),
-            inbox: Vec::new(),
-            need_ack: false,
+            reliable: Reliable::default(),
+            bulk: Reliable::default(),
             next_msg: 0,
             outgoing: Vec::new(),
             partial: HashMap::new(),
@@ -182,8 +306,13 @@ impl Session {
     }
 
     fn queue(&mut self, body: &[u8]) {
-        self.stream.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        self.stream.extend_from_slice(body);
+        self.reliable.queue(body);
+    }
+
+    fn queue_bulk(&mut self, body: &[u8]) {
+        if body.len() <= MAX_BULK_FRAME && self.bulk.stream.len() + body.len() <= MAX_BULK_FRAME {
+            self.bulk.queue(body);
+        }
     }
 
     fn queue_latest(&mut self, body: &[u8]) {
@@ -206,51 +335,22 @@ impl Session {
         }
     }
 
-    fn ack_fields(&self) -> (u32, u32) {
-        let mut bits = 0u32;
-        for i in 0..32 {
-            if self.early.contains_key(&self.expected.wrapping_add(1 + i)) {
-                bits |= 1 << i;
-            }
-        }
-        (self.expected, bits)
-    }
-
     /// Handles one DATA body from the other side.
     fn receive(&mut self, body: &[u8]) {
         self.heard = Instant::now();
         let mut r = Reader(body);
-        let (Some(ack), Some(bits)) = (r.u32(), r.u32()) else { return };
         let now = Instant::now();
-        let acked = |seq: u32, unacked: &mut BTreeMap<u32, Sent>, srtt: &mut Option<f32>| {
-            if let Some(sent) = unacked.remove(&seq)
-                && !sent.resent {
-                    let sample = now.duration_since(sent.first).as_secs_f32();
-                    *srtt = Some(srtt.map_or(sample, |s| s * 0.875 + sample * 0.125));
-                }
-        };
-        let done: Vec<u32> = self.unacked.range(..ack).map(|(seq, _)| *seq).collect();
-        for seq in done {
-            acked(seq, &mut self.unacked, &mut self.srtt);
-        }
-        for i in 0..32 {
-            if bits & (1 << i) != 0 {
-                acked(ack.wrapping_add(1 + i), &mut self.unacked, &mut self.srtt);
-            }
-        }
+        let Some((ack, bits)) = read_ack::<1>(&mut r) else { return };
+        let Some((bulk_ack, bulk_bits)) = read_ack::<BULK_ACK_WORDS>(&mut r) else { return };
+        self.reliable.acknowledge(ack, &bits, now, &mut self.srtt);
+        self.bulk.acknowledge(bulk_ack, &bulk_bits, now, &mut None);
         while let Some(tag) = r.u8() {
             match tag {
-                RELIABLE => {
+                RELIABLE | BULK => {
                     let (Some(seq), Some(len)) = (r.u32(), r.u16()) else { return };
                     let Some(data) = r.take(len as usize) else { return };
-                    self.need_ack = true;
-                    if seq >= self.expected {
-                        self.early.entry(seq).or_insert_with(|| data.to_vec());
-                    }
-                    while let Some(data) = self.early.remove(&self.expected) {
-                        self.inbox.extend_from_slice(&data);
-                        self.expected += 1;
-                    }
+                    let (lane, window) = if tag == BULK { (&mut self.bulk, BULK_WINDOW) } else { (&mut self.reliable, WINDOW) };
+                    lane.receive(seq, data, window);
                 }
                 LATEST => {
                     let (Some(msg), Some(index), Some(count), Some(len)) = (r.u32(), r.u16(), r.u16(), r.u16()) else { return };
@@ -277,25 +377,11 @@ impl Session {
         }
     }
 
-    /// Decodes everything that has fully arrived, in order: reliable first, then latest-only.
     fn deliver<T: DeserializeOwned>(&mut self, mut out: impl FnMut(T)) {
-        let mut cursor = 0;
-        while self.inbox.len() - cursor >= 4 {
-            let length = u32::from_le_bytes(self.inbox[cursor..cursor + 4].try_into().unwrap()) as usize;
-            if length > MAX_FRAME {
-                self.closed = true;
-                break;
-            }
-            if self.inbox.len() - cursor - 4 < length {
-                break;
-            }
-            match bincode::deserialize(&self.inbox[cursor + 4..cursor + 4 + length]) {
-                Ok(message) => out(message),
-                Err(_) => self.closed = true,
-            }
-            cursor += 4 + length;
+        if !self.reliable.deliver(MAX_FRAME, &mut out) || !self.bulk.deliver(MAX_BULK_FRAME, &mut out) {
+            self.closed = true;
+            return;
         }
-        self.inbox.drain(..cursor);
         for body in std::mem::take(&mut self.latest_in) {
             if let Ok(message) = bincode::deserialize(&body) {
                 out(message);
@@ -321,51 +407,31 @@ impl Session {
     fn flush(&mut self, socket: &UdpSocket) {
         let now = Instant::now();
         let rto = self.rto();
-        let mut entries: Vec<Vec<u8>> = Vec::new();
-        let segment = |seq: u32, data: &[u8]| {
-            let mut entry = Vec::with_capacity(data.len() + 7);
-            entry.push(RELIABLE);
-            entry.extend_from_slice(&seq.to_le_bytes());
-            entry.extend_from_slice(&(data.len() as u16).to_le_bytes());
-            entry.extend_from_slice(data);
-            entry
-        };
-        for (seq, sent) in self.unacked.iter_mut() {
-            if now.duration_since(sent.last) >= rto {
-                sent.last = now;
-                sent.resent = true;
-                entries.push(segment(*seq, &sent.data));
-            }
-        }
-        while !self.stream.is_empty() && self.unacked.len() < WINDOW {
-            let take = self.stream.len().min(SEGMENT);
-            let data: Vec<u8> = self.stream.drain(..take).collect();
-            let seq = self.next_seq;
-            self.next_seq += 1;
-            entries.push(segment(seq, &data));
-            self.unacked.insert(seq, Sent { data, first: now, last: now, resent: false });
-        }
+        let mut entries = Vec::new();
+        self.reliable.packets(RELIABLE, WINDOW, usize::MAX, now, rto, &mut entries);
         entries.append(&mut self.outgoing);
+        self.bulk.packets(BULK, BULK_WINDOW, BULK_BURST, now, rto, &mut entries);
 
         let start = |session: &Session| {
             let mut packet = header(kind::DATA, session.conn);
-            let (ack, bits) = session.ack_fields();
-            packet.extend_from_slice(&ack.to_le_bytes());
-            packet.extend_from_slice(&bits.to_le_bytes());
+            session.reliable.write_ack(&mut packet, 1);
+            session.bulk.write_ack(&mut packet, BULK_ACK_WORDS);
             packet
         };
-        let mut packet = start(self);
+        let packet_header = start(self);
+        let mut packet = packet_header.clone();
         let empty = packet.len();
         for entry in entries {
             if packet.len() + entry.len() > DATAGRAM && packet.len() > empty {
                 self.send_raw(socket, &packet);
-                packet = start(self);
+                packet.clone_from(&packet_header);
             }
             packet.extend_from_slice(&entry);
         }
-        if packet.len() > empty || self.need_ack || now.duration_since(self.last_sent) > KEEPALIVE {
+        if packet.len() > empty || self.reliable.need_ack || self.bulk.need_ack || now.duration_since(self.last_sent) > KEEPALIVE {
             self.send_raw(socket, &packet);
-            self.need_ack = false;
+            self.reliable.need_ack = false;
+            self.bulk.need_ack = false;
         }
     }
 
@@ -532,6 +598,15 @@ impl<In: DeserializeOwned, Out: Serialize> Host<In, Out> {
         let Ok(body) = bincode::serialize(message) else { return };
         if let Some((_, session)) = self.peers.iter_mut().find(|(id, _)| *id == peer) {
             session.queue(&body);
+        }
+    }
+
+    /// Sends a bounded large message on a separate reliable stream so gameplay
+    /// messages can arrive even when the transfer needs retransmissions.
+    pub fn send_bulk(&mut self, peer: PeerId, message: &Out) {
+        let Ok(body) = bincode::serialize(message) else { return };
+        if let Some((_, session)) = self.peers.iter_mut().find(|(id, _)| *id == peer) {
+            session.queue_bulk(&body);
         }
     }
 
@@ -721,6 +796,13 @@ impl<In: DeserializeOwned, Out: Serialize> Client<In, Out> {
         }
     }
 
+    /// Sends a bounded large message independently of normal gameplay messages.
+    pub fn send_bulk(&mut self, message: &Out) {
+        if let Ok(body) = bincode::serialize(message) {
+            self.session.queue_bulk(&body);
+        }
+    }
+
     pub fn send_latest(&mut self, message: &Out) {
         if let Ok(body) = bincode::serialize(message) {
             self.session.queue_latest(&body);
@@ -863,6 +945,34 @@ mod tests {
         });
         let expected: Vec<Up> = (0..500).map(Up::Count).chain([Up::Blob(vec![3; 40_000])]).collect();
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn a_large_recording_cannot_hold_up_gameplay_messages() {
+        let mut host: Host<Up, Down> = Host::bind("127.0.0.1:0").unwrap();
+        let mut client: Client<Down, Up> = Client::connect(host.local_addr().unwrap()).unwrap();
+        host.simulate_loss(0.03);
+        client.simulate_loss(0.03);
+        let large = Up::Blob(vec![19; MAX_FRAME + 72_000]);
+        client.send_bulk(&large);
+        client.send(&Up::Count(42));
+        client.send_latest(&Up::Count(43));
+        let mut got = Vec::new();
+        pump(|| {
+            client.poll();
+            for event in host.poll() {
+                if let HostEvent::Message(_, message) = event {
+                    got.push(message);
+                }
+            }
+            got.contains(&large).then_some(())
+        });
+        assert!(got.iter().position(|message| *message == Up::Count(42)).unwrap() < got.iter().position(|message| *message == large).unwrap());
+        // Latest-only delivery can legitimately be lost. When received, it
+        // also arrives without waiting for the big reliable transfer.
+        if let Some(index) = got.iter().position(|message| *message == Up::Count(43)) {
+            assert!(index < got.iter().position(|message| *message == large).unwrap());
+        }
     }
 
     #[test]

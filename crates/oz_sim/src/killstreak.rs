@@ -7,7 +7,7 @@
 //! | 3 | Recon UAV | 30 s of every enemy showing on your team's radar |
 //! | 4 | Supply drop | your whole team healed and rearmed, gear included |
 //! | 5 | Airstrike | a jet drops a line of bombs where you are aiming |
-//! | 7 | Attack drone | hovers over you for 30 s and shoots enemies it can see |
+//! | 7 | Attack drone | launches a guided missile, then shoots enemies it can see |
 //! | 5 | Drone strike | a kamikaze drone dives on the enemy nearest where you aim |
 //! | 6 | Sentry gun | a turret set down in front of you that guards the spot for 45 s |
 //! | 8 | EMP | the enemy team's radar and minimap go dark for 20 s; their aircraft and sentries drop |
@@ -18,19 +18,19 @@
 //!
 //! Earned rewards go on a stack of at most three; calling one in (a key /
 //! button that sends [`PlayerCommand::UseStreak`]) uses the newest first.
-//! Streaks reset on death; earned rewards wait until used. Kills made by a
-//! reward count toward the next one.
+//! Streaks reset on death; earned rewards wait until used. Reward kills count
+//! on the scoreboard and do not earn replacements.
 
 use crate::{
-    combat::{SmokeCloud, smoke_between},
+    combat::{Impact, Projectile, SmokeCloud, smoke_between, spawn_projectile},
     net::NetIds,
-    player::{Arsenal, Health, Player, PlayerInput, damage_player, eye_point},
+    player::{Arsenal, Health, Player, PlayerInput, buttons, damage_with_reward_credit, eye_point},
     session::{Content, Map, MatchEntity, Statics},
     sim_dt,
     state::{CommandEvent, FxEvent, MatchState, Phase, PlayerCommand, Rules},
 };
 use bevy::prelude::*;
-use oz_core::synth::Sfx;
+use oz_core::{content::ShotLook, synth::Sfx};
 
 /// Reward ids (0 = none).
 pub mod reward {
@@ -59,7 +59,7 @@ pub const STREAKS: [StreakDef; 9] = [
     StreakDef { kills: 5, id: reward::AIRSTRIKE, name: "AIRSTRIKE", blurb: "A jet drops a line of bombs where you aim" },
     StreakDef { kills: 5, id: reward::DRONE_STRIKE, name: "DRONE STRIKE", blurb: "A kamikaze drone dives on the enemy nearest where you aim" },
     StreakDef { kills: 6, id: reward::SENTRY, name: "SENTRY GUN", blurb: "A turret in front of you guards the spot for 45 seconds" },
-    StreakDef { kills: 7, id: reward::DRONE, name: "ATTACK DRONE", blurb: "Hovers over you for 30 seconds, shooting enemies it sees" },
+    StreakDef { kills: 7, id: reward::DRONE, name: "ATTACK DRONE", blurb: "Hold Aim to guide its missile. The drone then covers you for 30 seconds." },
     StreakDef { kills: 8, id: reward::EMP, name: "EMP", blurb: "Enemy radar and minimap go dark for 20 seconds; their aircraft and sentries drop" },
     StreakDef { kills: 9, id: reward::ARTILLERY, name: "ARTILLERY BARRAGE", blurb: "Shells rain down around where you aim" },
     StreakDef { kills: 10, id: reward::ADVANCED_UAV, name: "ADVANCED UAV", blurb: "40 seconds of every enemy on radar - Ghosts too - flying too high for most guns" },
@@ -87,6 +87,22 @@ pub fn kills_needed(def: &StreakDef, hardline: bool) -> u16 {
 /// Does this player carry the Hardline perk?
 pub fn hardline(content: &oz_core::content::Catalog, player: &Player) -> bool {
     matches!(crate::player::perk(content, player), Some(oz_core::content::PerkEffect::Hardline))
+}
+
+fn cycle_length(choices: &[u8; 3], hardline: bool) -> u16 {
+    choices.iter().filter_map(|id| def(*id)).map(|reward| kills_needed(reward, hardline)).max().unwrap_or(1)
+}
+
+pub fn earned_at(choices: &[u8; 3], progress: u16, hardline: bool) -> Option<&'static StreakDef> {
+    let cycle = cycle_length(choices, hardline);
+    let step = progress.checked_sub(1)? % cycle + 1;
+    STREAKS.iter().find(|reward| choices.contains(&reward.id) && kills_needed(reward, hardline) == step)
+}
+
+pub fn next_reward(choices: &[u8; 3], progress: u16, hardline: bool) -> Option<(&'static StreakDef, u16)> {
+    let steps = progress % cycle_length(choices, hardline);
+    STREAKS.iter().find(|reward| choices.contains(&reward.id) && kills_needed(reward, hardline) > steps)
+        .map(|reward| (reward, kills_needed(reward, hardline) - steps))
 }
 
 /// A class's chosen streaks, made valid: known ids, no repeats, at least one.
@@ -177,6 +193,7 @@ const BOMB_FALL: f32 = 1.1;
 
 const SHELLS: u8 = 16;
 const SHELL_SPREAD: f32 = 13.0;
+pub const ARTILLERY_RADIUS: f32 = SHELL_SPREAD + BOMB_RADIUS;
 const BARRAGE_DELAY: f32 = 3.0;
 const UAV_SECONDS: f32 = 30.0;
 const STRIKE_DELAY: f32 = 2.6;
@@ -199,10 +216,51 @@ const SWEEP_HEIGHT: f32 = 140.0;
 const STRIKE_SPEED: f32 = 34.0;
 const STRIKE_DAMAGE: f32 = 200.0;
 const STRIKE_SPLASH: f32 = 6.0;
+
+pub fn uses_target_map(reward: u8) -> bool {
+    matches!(reward, reward::ARTILLERY | reward::AIRSTRIKE | reward::DRONE_STRIKE)
+}
+
+/// The ground footprints shown by the client before it sends a call-in.
+pub fn target_footprints(reward: u8) -> impl Iterator<Item = (f32, f32)> {
+    let (count, spacing, radius) = match reward {
+        reward::ARTILLERY => (1, 0.0, ARTILLERY_RADIUS),
+        reward::AIRSTRIKE => (BOMBS, BOMB_SPACING, BOMB_RADIUS),
+        reward::DRONE_STRIKE => (1, 0.0, STRIKE_SPLASH),
+        _ => (0, 0.0, 0.0),
+    };
+    (0..count).map(move |index| ((f32::from(index) - f32::from(count - 1) * 0.5) * spacing, radius))
+}
+
+pub fn aim_point(map: &Map, statics: &Statics, transform: &Transform, input: &PlayerInput) -> Vec3 {
+    let eye = eye_point(statics, transform.translation, input);
+    let dir = input.aim_dir();
+    let reach = map.raycast(eye, dir, 150.0);
+    let reach = statics.raycast(eye, dir, reach).map_or(reach, |(distance, _)| distance);
+    eye + dir * reach
+}
+
+/// Ground contact for a reward placed relative to the operator.
+pub fn placement(reward: u8, map: &Map, statics: &Statics, feet: Vec3, yaw: f32) -> Option<Vec3> {
+    let forward = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+    let (spot, reach) = match reward {
+        reward::SENTRY => {
+            let blocked = statics.raycast(feet + Vec3::Y * 0.6, forward, 1.9).is_some();
+            (if blocked { feet } else { feet + forward * 1.6 }, 0.5)
+        }
+        reward::SUPPLY => (feet + forward * 5.0, 1.0),
+        _ => return None,
+    };
+    let ground = map.height(spot.x, spot.z).max(statics.support(spot.x, spot.z, feet.y + reach));
+    Some(Vec3::new(spot.x, ground, spot.z))
+}
 const STRIKE_HEIGHT: f32 = 45.0;
 const DRONE_RANGE: f32 = 45.0;
 const DRONE_DAMAGE: f32 = 13.0;
 const DRONE_RATE: f32 = 0.32;
+const MISSILE_DROP: f32 = 28.0;
+const MISSILE_DESCENT: f32 = 14.0;
+const MISSILE_LATERAL_SPEED: f32 = 24.0;
 /// A sentinel shooter id for drone tracers, so the owner's client does not
 /// mistake them for its own predicted shots.
 pub const DRONE_SHOOTER: u8 = 254;
@@ -228,7 +286,12 @@ pub struct Drone {
     pub cooldown: f32,
     /// Where it circles, around the owner.
     pub orbit: f32,
+    missile: Option<f32>,
 }
+
+/// The player can nudge a descending drone missile with their current aim.
+#[derive(Component)]
+pub struct GuidedMissile;
 
 /// A cargo plane on its way to drop supplies at `at`.
 #[derive(Component, Clone, Copy, Debug)]
@@ -267,8 +330,9 @@ pub fn run_supply(
     mut commands: Commands,
     mut ids: ResMut<NetIds>,
     mut planes: Query<(Entity, &mut Cargo, &mut Transform), (Without<SupplyCrate>, Without<Player>)>,
-    mut crates: Query<(Entity, &mut SupplyCrate, &mut Transform, &mut crate::loot::Pickup), (Without<Cargo>, Without<Player>)>,
-    mut players: Query<(&Transform, &mut Player, &mut Health, &mut Arsenal, &PlayerInput), (Without<Cargo>, Without<SupplyCrate>)>,
+    mut crates: Query<(Entity, &crate::net::NetId, &mut SupplyCrate, &mut Transform, &mut crate::loot::Pickup), (Without<Cargo>, Without<Player>)>,
+    mut players: Query<(&Transform, &mut Player, &mut Health, &mut Arsenal), (Without<Cargo>, Without<SupplyCrate>)>,
+    mut orders: EventReader<CommandEvent>,
     mut fx: EventWriter<FxEvent>,
 ) {
     let dt = sim_dt(&time);
@@ -289,7 +353,11 @@ pub fn run_supply(
             commands.entity(entity).despawn();
         }
     }
-    for (entity, mut supply, mut transform, mut pickup) in &mut crates {
+    let requests: Vec<_> = orders.read().filter_map(|event| match event.command {
+        PlayerCommand::Resupply(id) => Some((event.player, id)),
+        _ => None,
+    }).collect();
+    for (entity, net, mut supply, mut transform, mut pickup) in &mut crates {
         if transform.translation.y > supply.ground + 0.01 {
             // Under the chute: a slow, slightly swaying descent.
             transform.translation.y = (transform.translation.y - CHUTE_SPEED * dt).max(supply.ground);
@@ -308,9 +376,10 @@ pub fn run_supply(
             pickup.life = Some(life.min(8.0));
             continue;
         }
-        for (body, mut mate, mut health, mut arsenal, input) in &mut players {
+        if requests.is_empty() { continue; }
+        for (body, mut mate, mut health, mut arsenal) in &mut players {
             // Walk up and press Use to open it and take a resupply (once each).
-            if mate.team != supply.team || !health.alive() || !input.interact || supply.used.contains(&mate.id) || body.translation.distance(at) > 2.2 {
+            if mate.team != supply.team || !health.alive() || !requests.contains(&(mate.id, net.0)) || supply.used.contains(&mate.id) || body.translation.distance(at) > 2.2 {
                 continue;
             }
             let crate::loot::Loot::Supply { uses, .. } = pickup.loot else { break };
@@ -339,34 +408,46 @@ pub fn use_streaks(
     mut state: ResMut<MatchState>,
     mut ids: ResMut<NetIds>,
     mut commands: Commands,
-    mut players: Query<(&mut Player, &Transform, &PlayerInput, &mut Health, &mut Arsenal)>,
+    mut players: Query<(&mut Player, &Transform, &PlayerInput, &Health, Has<crate::bots::Bot>)>,
     mut aircraft: Query<(&mut Aircraft, Option<&Recon>)>,
     mut fx: EventWriter<FxEvent>,
 ) {
     for order in orders.read() {
-        // Who is where, for a drone strike to pick its target: (team, alive, id, chest).
-        let targets: Vec<(u8, bool, u8, Vec3)> = players.iter().map(|(p, t, _, h, _)| (p.team, h.alive() && p.protect <= 0.0, p.id, t.translation + Vec3::Y * 1.1)).collect();
-        if order.command != PlayerCommand::UseStreak {
-            continue;
-        }
-        let Some((mut player, transform, input, health, _)) = players.iter_mut().find(|(p, ..)| p.id == order.player) else {
+        let (expected, target, heading) = match order.command {
+            PlayerCommand::UseStreak => (None, None, None),
+            PlayerCommand::TargetStreak { reward, at } => (Some(reward), at, None),
+            PlayerCommand::TargetAirstrike { at, direction } => (Some(reward::AIRSTRIKE), Some(at), Some(direction)),
+            _ => continue,
+        };
+        let targets: Vec<_> = players.iter().map(|(player, transform, _, health, _)| {
+            (player.team, health.alive() && player.protect <= 0.0, player.id, transform.translation + Vec3::Y * 1.1)
+        }).collect();
+        let Some((mut player, transform, input, health, bot)) = players.iter_mut().find(|(p, ..)| p.id == order.player) else {
             continue;
         };
-        let Some(def) = next(&player.rewards).filter(|_| rules.pvp && health.alive() && state.phase == Phase::Live) else {
+        let Some(def) = next(&player.rewards).filter(|_| rules.pvp && health.alive() && !state.is_downed(player.id) && state.phase == Phase::Live) else {
             fx.write(FxEvent::Cue { to: order.player, sfx: Sfx::UiDeny });
             continue;
         };
+        let invalid = expected.is_some_and(|reward| reward != def.id || (reward == reward::ARTILLERY && target.is_none()))
+            || target.is_some_and(|at| !uses_target_map(def.id) || !at.is_finite() || !map.in_bounds(at.x, at.y) || at.abs().max_element() > map.arena)
+            || heading.is_some_and(|dir| !dir.is_finite() || !(0.9..=1.1).contains(&dir.length_squared()));
+        if invalid {
+            fx.write(FxEvent::Cue { to: order.player, sfx: Sfx::UiDeny });
+            continue;
+        }
         pop(&mut player.rewards);
         let team = player.team;
         let (name, id) = (player.name.clone(), player.id);
-        let aim = |transform: &Transform, input: &PlayerInput| {
-            let eye = eye_point(&statics, transform.translation, input);
+        let aim = || {
             let dir = input.aim_dir();
-            let mut reach = map.raycast(eye, dir, 150.0);
-            if let Some((d, _)) = statics.raycast(eye, dir, reach) {
-                reach = reach.min(d);
-            }
-            (eye + dir * reach, Vec3::new(dir.x, 0.0, dir.z).normalize_or(Vec3::NEG_Z))
+            let at = target.map_or_else(|| aim_point(&map, &statics, transform, input), |point| {
+                let mut ground = map.ground(point.x, point.y);
+                ground.y = ground.y.max(statics.support(point.x, point.y, 80.0));
+                ground
+            });
+            let direction = heading.map_or_else(|| dir.xz().normalize_or(Vec2::NEG_Y), Vec2::normalize);
+            (at, Vec3::new(direction.x, 0.0, direction.y))
         };
         match def.id {
             reward::UAV | reward::ADVANCED_UAV => {
@@ -403,11 +484,7 @@ pub fn use_streaks(
             reward::SENTRY => {
                 // Set down a couple of steps ahead (or at your feet if there is no room there).
                 let forward = Vec3::new(-input.yaw.sin(), 0.0, -input.yaw.cos());
-                let feet = transform.translation;
-                let blocked = statics.raycast(feet + Vec3::Y * 0.6, forward, 1.9).is_some();
-                let spot = if blocked { feet } else { feet + forward * 1.6 };
-                let ground = map.height(spot.x, spot.z).max(statics.support(spot.x, spot.z, feet.y + 0.5));
-                let at = Vec3::new(spot.x, ground + SENTRY_HEIGHT, spot.z);
+                let at = placement(def.id, &map, &statics, transform.translation, input.yaw).unwrap() + Vec3::Y * SENTRY_HEIGHT;
                 commands.spawn((
                     MatchEntity,
                     ids.next(),
@@ -420,10 +497,11 @@ pub fn use_streaks(
             reward::DRONE_STRIKE => {
                 // Comes down out of the sky over where you aim and steers itself onto the
                 // enemy nearest that spot (or the nearest one to you, if nobody is near it).
-                let (at, flat) = aim(transform, input);
+                let (at, flat) = aim();
                 let me = transform.translation;
                 let score = |p: Vec3| p.distance(at).min(25.0) * 4.0 + p.distance(me) * 0.05;
-                let target = targets.iter().filter(|t| t.0 != team && t.1).min_by(|a, b| score(a.3).total_cmp(&score(b.3))).map(|t| t.2);
+                let target = targets.iter().filter(|t| t.0 != team && t.1 && target.is_none_or(|_| t.3.distance(at) < 18.0))
+                    .min_by(|a, b| score(a.3).total_cmp(&score(b.3))).map(|t| t.2);
                 let from = Vec3::new(at.x, at.y.max(me.y) + STRIKE_HEIGHT, at.z) - flat * 12.0;
                 let velocity = (at - from).normalize_or(Vec3::NEG_Y) * STRIKE_SPEED;
                 let shot = crate::combat::Projectile { velocity, gravity: 0.0, damage: STRIKE_DAMAGE, splash: STRIKE_SPLASH, look: oz_core::content::ShotLook::Drone, owner: Some(id), team, life: 9.0, effect: crate::combat::Impact::Blast };
@@ -437,8 +515,7 @@ pub fn use_streaks(
                 // A cargo plane flies over and drops a crate on a parachute a few steps
                 // ahead of you; teammates walk up to it to heal and rearm.
                 let forward = Vec3::new(-input.yaw.sin(), 0.0, -input.yaw.cos());
-                let spot = transform.translation + forward * 5.0;
-                let at = Vec3::new(spot.x, map.height(spot.x, spot.z).max(statics.support(spot.x, spot.z, transform.translation.y + 1.0)), spot.z);
+                let at = placement(def.id, &map, &statics, transform.translation, input.yaw).unwrap();
                 let start = at + Vec3::Y * CARGO_HEIGHT - forward * CARGO_SPEED * CARGO_DELAY;
                 commands.spawn((
                     MatchEntity,
@@ -451,12 +528,12 @@ pub fn use_streaks(
                 fx.write(FxEvent::tell(id, "SUPPLY DROP INBOUND"));
             }
             reward::ARTILLERY => {
-                let (at, dir) = aim(transform, input);
+                let (at, dir) = aim();
                 commands.spawn((MatchEntity, Airstrike { at, dir, owner: id, team, timer: BARRAGE_DELAY, flown: true, dropped: 0, barrage: true }));
             }
             reward::AIRSTRIKE => {
                 // Bombs fall along the line you are looking down, centred where you aim.
-                let (at, flat) = aim(transform, input);
+                let (at, flat) = aim();
                 let start = at + Vec3::Y * JET_HEIGHT - flat * JET_SPEED * STRIKE_DELAY;
                 commands.spawn((
                     MatchEntity,
@@ -467,17 +544,53 @@ pub fn use_streaks(
                 ));
             }
             _ => {
-                let at = transform.translation + Vec3::Y * 4.5;
+                let missile = (!bot).then_some(1.2);
+                let at = transform.translation + Vec3::Y * if bot { 4.5 } else { 8.0 };
                 commands.spawn((
                     MatchEntity,
                     ids.next(),
-                    Drone { owner: id, team, life: DRONE_SECONDS, cooldown: 1.0, orbit: 0.0 },
+                    Drone { owner: id, team, life: DRONE_SECONDS, cooldown: 1.0, orbit: 0.0, missile },
                     Aircraft { look: oz_core::content::ShotLook::Drone, hp: DRONE_HP, team, owner: id, radius: 0.9, hit_by: None },
                     Transform::from_translation(at),
                 ));
             }
         }
         fx.write(FxEvent::StreakUsed { name, team, reward: def.id });
+    }
+}
+
+pub(crate) fn steer_missiles(
+    time: Res<Time>, map: Res<Map>, statics: Res<Statics>, mut state: ResMut<MatchState>,
+    players: Query<(&Player, &Health, &PlayerInput, &Transform)>,
+    mut missiles: Query<(&mut Projectile, &Transform), With<GuidedMissile>>,
+) {
+    state.missile_guidance.clear();
+    if state.phase != Phase::Live {
+        return;
+    }
+    let dt = sim_dt(&time);
+    for (mut missile, pose) in &mut missiles {
+        let Some(owner) = missile.owner else { continue };
+        let Some((_, _, input, operator)) = players.iter().find(|(player, hp, ..)| {
+            player.id == owner && hp.alive() && !state.is_downed(owner)
+        }) else { continue };
+        if !state.missile_guidance.contains(&owner) {
+            state.missile_guidance.push(owner);
+        }
+        if !input.held(buttons::AIM) {
+            continue;
+        }
+        let eye = eye_point(&statics, operator.translation, input);
+        let forward = input.aim_dir();
+        let terrain = map.raycast(eye, forward, 65.0);
+        let distance = statics.raycast(eye, forward, terrain).map_or(terrain, |(distance, _)| distance);
+        let aim = eye + forward * distance;
+        let target = aim.xz().clamp(Vec2::splat(-map.arena), Vec2::splat(map.arena));
+        let remaining = ((pose.translation.y - aim.y) / MISSILE_DESCENT).clamp(0.2, 2.0);
+        let desired = ((target - pose.translation.xz()) / remaining).clamp_length_max(MISSILE_LATERAL_SPEED);
+        let change = (desired - missile.velocity.xz()).clamp_length_max(52.0 * dt);
+        missile.velocity.x += change.x;
+        missile.velocity.z += change.y;
     }
 }
 
@@ -494,7 +607,7 @@ pub fn run_streaks(
     mut ids: ResMut<NetIds>,
     mut drones: Query<(Entity, &mut Drone, &mut Transform), (Without<Player>, Without<Airstrike>, Without<Recon>, Without<Sentry>)>,
     mut sentries: Query<(Entity, &mut Sentry, &mut Transform), (Without<Player>, Without<Airstrike>, Without<Recon>, Without<Drone>)>,
-    mut players: Query<(&Transform, &mut Health, &mut Player), (Without<crate::combat::Projectile>, Without<crate::structures::Structure>, Without<Drone>, Without<Sentry>)>,
+    mut players: Query<(&Transform, &mut Health, &mut Player, &PlayerInput), (Without<crate::combat::Projectile>, Without<crate::structures::Structure>, Without<Drone>, Without<Sentry>)>,
     smokes: Query<(&Transform, &SmokeCloud), (Without<Player>, Without<Drone>, Without<Airstrike>, Without<Recon>, Without<Sentry>)>,
     mut fx: EventWriter<FxEvent>,
 ) {
@@ -578,8 +691,8 @@ pub fn run_streaks(
         let at = transform.translation + Vec3::Y * 0.25;
         let target = players
             .iter()
-            .filter(|(_, h, p)| p.team != sentry.team && h.alive() && p.protect <= 0.0)
-            .map(|(t, _, p)| (p.id, t.translation + Vec3::Y * 1.1))
+            .filter(|(_, h, p, _)| p.team != sentry.team && h.alive() && p.protect <= 0.0)
+            .map(|(t, _, p, _)| (p.id, t.translation + Vec3::Y * 1.1))
             .filter(|(_, chest)| {
                 let span = *chest - at;
                 let d = span.length();
@@ -595,16 +708,16 @@ pub fn run_streaks(
             continue;
         }
         sentry.cooldown = SENTRY_RATE;
-        fx.write(FxEvent::Shot { by: DRONE_SHOOTER, sound: 1, from: at, to: chest, beam: false, tracer: oz_core::model::Paint::Gold, quiet: false, local: false });
+        fx.write(FxEvent::Shot { by: DRONE_SHOOTER, sound: 1, from: at, to: chest, beam: false, tracer: oz_core::model::Paint::Gold, quiet: false, muzzle_flash: 100, local: false });
         let name = name_of(&state, sentry.owner);
-        if let Some((_, mut health, mut player)) = players.iter_mut().find(|(_, _, p)| p.id == victim) {
-            damage_player(&mut health, &mut player, SENTRY_DAMAGE, Some((&name, sentry.team, sentry.owner)), &mut state, &mut fx);
+        if let Some((_, mut health, mut player, _)) = players.iter_mut().find(|(_, _, p, _)| p.id == victim) {
+            crate::player::damage_player(&mut health, &mut player, SENTRY_DAMAGE, Some((&name, sentry.team, sentry.owner)), &mut state, &mut fx);
         }
     }
 
     for (entity, mut drone, mut transform) in &mut drones {
         drone.life -= dt;
-        let owner = players.iter().find(|(_, _, p)| p.id == drone.owner).map(|(t, h, _)| (t.translation, h.alive()));
+        let owner = players.iter().find(|(_, _, player, _)| player.id == drone.owner).map(|(pose, health, _, input)| (pose.translation, health.alive(), input.aim_dir()));
         if drone.life <= 0.0 || owner.is_none() || state.phase != Phase::Live {
             fx.write(FxEvent::Explosion { at: transform.translation, radius: 1.5 });
             commands.entity(entity).despawn();
@@ -612,7 +725,25 @@ pub fn run_streaks(
         }
         // Circle above the owner (or where they fell).
         drone.orbit += dt * 0.9;
-        let (owner_at, _) = owner.unwrap_or((transform.translation, false));
+        let (owner_at, alive, aim) = owner.unwrap_or((transform.translation, false, Vec3::NEG_Z));
+        if let Some(countdown) = drone.missile {
+            let ahead = (owner_at.xz() + aim.xz().normalize_or_zero() * 13.0).clamp(Vec2::splat(-map.arena), Vec2::splat(map.arena));
+            let roof = statics.support(ahead.x, ahead.y, 95.0).max(map.height(ahead.x, ahead.y));
+            let flight = Vec3::new(ahead.x, roof + MISSILE_DROP, ahead.y);
+            transform.translation = transform.translation.lerp(flight, 1.0 - (-dt * 5.0).exp());
+            drone.missile = (alive && countdown > dt).then_some(countdown - dt);
+            if alive && drone.missile.is_none() {
+                let shot = Projectile {
+                    velocity: Vec3::NEG_Y * MISSILE_DESCENT, gravity: 0.0,
+                    damage: 125.0, splash: 6.5, look: ShotLook::Rocket,
+                    owner: Some(drone.owner), team: drone.team, life: 4.0, effect: Impact::Blast,
+                };
+                let missile = spawn_projectile(&mut commands, &mut ids, transform.translation - Vec3::Y * 0.6, shot);
+                commands.entity(missile).insert(GuidedMissile);
+                fx.write(FxEvent::Sound { sfx: Sfx::Shot(5), at: Some(transform.translation) });
+            }
+            continue;
+        }
         let wanted = owner_at + Vec3::new(drone.orbit.cos() * 2.5, 4.5, drone.orbit.sin() * 2.5);
         transform.translation = transform.translation.lerp(wanted, 1.0 - (-dt * 2.5).exp());
         let at = transform.translation;
@@ -621,8 +752,8 @@ pub fn run_streaks(
         // Nearest enemy it can actually see.
         let target = players
             .iter()
-            .filter(|(_, h, p)| p.team != drone.team && h.alive() && p.protect <= 0.0)
-            .map(|(t, _, p)| (p.id, t.translation + Vec3::Y * 1.1))
+            .filter(|(_, h, p, _)| p.team != drone.team && h.alive() && p.protect <= 0.0)
+            .map(|(t, _, p, _)| (p.id, t.translation + Vec3::Y * 1.1))
             .filter(|(_, chest)| {
                 let span = *chest - at;
                 let d = span.length();
@@ -637,10 +768,10 @@ pub fn run_streaks(
             continue;
         }
         drone.cooldown = DRONE_RATE;
-        fx.write(FxEvent::Shot { by: DRONE_SHOOTER, sound: 1, from: at - Vec3::Y * 0.3, to: chest, beam: false, tracer: oz_core::model::Paint::Red, quiet: false, local: false });
+        fx.write(FxEvent::Shot { by: DRONE_SHOOTER, sound: 1, from: at - Vec3::Y * 0.3, to: chest, beam: false, tracer: oz_core::model::Paint::Red, quiet: false, muzzle_flash: 100, local: false });
         let name = name_of(&state, drone.owner);
-        if let Some((_, mut health, mut player)) = players.iter_mut().find(|(_, _, p)| p.id == victim) {
-            damage_player(&mut health, &mut player, DRONE_DAMAGE, Some((&name, drone.team, drone.owner)), &mut state, &mut fx);
+        if let Some((_, mut health, mut player, _)) = players.iter_mut().find(|(_, _, p, _)| p.id == victim) {
+            damage_with_reward_credit(&mut health, &mut player, DRONE_DAMAGE, Some((&name, drone.team, drone.owner)), false, &mut state, &mut fx);
         }
     }
 }
