@@ -707,7 +707,10 @@ pub fn spawn_bot(commands: &mut Commands, ids: &mut NetIds, content: &Content, r
         return entity;
     };
     let secondary = if !launchers.is_empty() && rng.0.chance(0.1) { launchers[rng.0.below(launchers.len())] } else { sidearm };
-    let loadout = Loadout { primary, secondary, perk: rng.0.below(content.perks.len().max(1)) as u8, gear: rng.0.below(content.gear.len().max(1)) as u8, parts: None, streaks: crate::killstreak::bot_streaks(&mut rng.0) };
+    // Any perk but Second Chance: a downed bot does not fight on, so it would only lie there.
+    let perks: Vec<u8> = (0..content.perks.len() as u8).filter(|i| content.perks[*i as usize].effect != oz_core::content::PerkEffect::SecondChance).collect();
+    let perk = rng.0.pick(&perks).copied().unwrap_or(0);
+    let loadout = Loadout { primary, secondary, perk, gear: rng.0.below(content.gear.len().max(1)) as u8, parts: None, streaks: crate::killstreak::bot_streaks(&mut rng.0) };
     // Kit the primary out: each slot has an even chance of a random part that fits.
     let mut parts = content.weapons[primary as usize].defaults;
     for (slot_index, part) in parts.iter_mut().enumerate().take(SLOT_COUNT) {
