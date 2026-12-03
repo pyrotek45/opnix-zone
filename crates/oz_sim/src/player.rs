@@ -614,6 +614,9 @@ pub struct PlayerInput {
     /// Magnification selection on optics with more than one setting.
     #[serde(default)]
     pub zoom_step: u8,
+    /// The pause menu is open. When every human in the match has it open, the match pauses.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 /// Mechanical aim movement from firing. Controllers apply this to their look
@@ -671,6 +674,16 @@ impl AimRecoil {
             self.climbed = (self.climbed - pull_down).max(0.0);
         }
         look
+    }
+}
+
+/// Authority: the match pauses while every human in it has the pause menu open (bots never
+/// pause, and a match with nobody in it never does).
+pub fn everyone_paused(mut state: ResMut<MatchState>, players: Query<(&PlayerInput, Has<crate::bots::Bot>)>) {
+    let mut humans = players.iter().filter(|(_, bot)| !bot).peekable();
+    let paused = humans.peek().is_some() && humans.all(|(input, _)| input.paused);
+    if state.paused != paused {
+        state.paused = paused;
     }
 }
 

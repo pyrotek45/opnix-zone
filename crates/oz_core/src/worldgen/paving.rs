@@ -234,7 +234,17 @@ impl World {
                     let b_far = if (b.a - be).length() < 0.01 { b.b } else { b.a };
                     let out_a = (ae - a_far).normalize_or_zero();
                     let out_b = -(b_far - be).normalize_or_zero();
-                    if seen.iter().any(|q| q.distance(centre) < 0.05) {
+                    // Only a real bend: if either road carries straight on past its end (a
+                    // through road drawn in two pieces meeting at a T), this is a junction, and
+                    // an outside kerb would cut across the road that carries on.
+                    let carries_on = |me: usize, end: Vec2, out: Vec2| {
+                        let ahead = end + out * 1.0;
+                        lanes.iter().enumerate().any(|(i, l)| {
+                            let (llo, lhi) = l.rect();
+                            i != me && !l.pavement() && l.along_x() == lanes[me].along_x() && ahead.x > llo.x && ahead.x < lhi.x && ahead.y > llo.y && ahead.y < lhi.y
+                        })
+                    };
+                    if carries_on(k, ae, out_a) || carries_on(m, be, out_b) || seen.iter().any(|q| q.distance(centre) < 0.05) {
                         continue;
                     }
                     seen.push(centre);

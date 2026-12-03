@@ -1182,6 +1182,7 @@ pub fn host_receive(
 #[allow(clippy::too_many_arguments)]
 pub fn host_send(
     time: Res<Time>,
+    real: Res<Time<Real>>,
     mut link: ResMut<NetLink>,
     rules: Res<Rules>,
     state: Res<MatchState>,
@@ -1230,7 +1231,8 @@ pub fn host_send(
         }
     }
 
-    let dt = time.delta_secs();
+    // Sending keeps to the wall clock: a paused match still keeps everyone connected.
+    let dt = real.delta_secs().min(0.25);
     link.send_timer -= dt;
     link.full_timer -= dt;
     if statics_changed {
@@ -1674,7 +1676,7 @@ pub fn client_receive(
 }
 
 /// Client: send input at a fixed rate, and commands immediately.
-pub fn client_send(time: Res<Time>, clock: Res<ServerClock>, mut link: ResMut<NetLink>, local: Query<(&PlayerInput, &Transform), With<LocalPlayer>>, mut orders: EventReader<CommandEvent>) {
+pub fn client_send(time: Res<Time>, real: Res<Time<Real>>, clock: Res<ServerClock>, mut link: ResMut<NetLink>, local: Query<(&PlayerInput, &Transform), With<LocalPlayer>>, mut orders: EventReader<CommandEvent>) {
     let NetLink::Client(link) = &mut *link else {
         return;
     };
@@ -1682,14 +1684,14 @@ pub fn client_send(time: Res<Time>, clock: Res<ServerClock>, mut link: ResMut<Ne
         link.client.send(&C2S::Command { epoch: link.epoch, command: order.command.clone() });
     }
     let now = time.elapsed_secs();
-    link.ping_timer -= time.delta_secs();
+    link.ping_timer -= real.delta_secs().min(0.25);
     if link.ping_timer <= 0.0 {
         link.ping_timer = PING_EVERY;
         link.client.send_latest(&C2S::Ping { sent: now, rtt: link.rtt });
     }
     if let Ok((input, transform)) = local.single() {
         link.latched |= input.buttons;
-        link.send_timer -= time.delta_secs();
+        link.send_timer -= real.delta_secs().min(0.25);
         if link.send_timer <= 0.0 {
             link.send_timer = INPUT_RATE;
             // Anything pressed since the last send counts, so a quick tap still fires.

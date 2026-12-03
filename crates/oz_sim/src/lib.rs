@@ -136,6 +136,7 @@ impl Plugin for SimPlugin {
             .add_systems(Update, (net::host_receive, net::client_receive).in_set(SimSet::Receive).run_if(in_state(Active)))
             .add_systems(Update, (orders::process_commands, killstreak::use_streaks, breakables::work_doors).chain().in_set(SimSet::Orders))
             .add_systems(Update, comms::send_signals.in_set(SimSet::Orders))
+            .add_systems(Update, player::everyone_paused.run_if(authority).run_if(in_state(Active)))
             .add_systems(Update, revival::constrain_input.after(SimSet::Receive).before(player::move_players).run_if(in_state(Active)))
             .add_systems(Update, revival::tick.in_set(SimSet::Orders).after(orders::process_commands))
             .add_systems(OnEnter(Active), (breakables::spawn_breakables, session::announce_arrival))

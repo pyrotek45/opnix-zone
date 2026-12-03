@@ -281,7 +281,9 @@ fn watch_match(
             dirty.0 = true;
         }
     }
-    let pause = active && *role == NetRole::Offline && (screen.is_settings() || matches!(*screen, Screen::Pause | Screen::Name));
+    // Offline the menus pause the game; online it pauses when everyone has paused (the host
+    // decides, see `oz_sim::player::everyone_paused`).
+    let pause = active && ((*role == NetRole::Offline && (screen.is_settings() || matches!(*screen, Screen::Pause | Screen::Name))) || state.as_ref().is_some_and(|state| state.paused));
     if pause != time.is_paused() {
         if pause { time.pause() } else { time.unpause() }
     }

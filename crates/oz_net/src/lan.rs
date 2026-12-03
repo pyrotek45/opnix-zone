@@ -23,11 +23,15 @@ pub struct Found {
     pub name: String,
     pub mode: String,
     pub players: u8,
+    /// Which hosting game answered (random per game). Two hosts can share a name and the
+    /// default port; one host answering on two addresses has the same id on both.
+    pub host: u64,
 }
 
 /// Host side: replies to discovery broadcasts. Poll once per frame.
 pub struct Beacon {
     socket: UdpSocket,
+    id: u64,
 }
 
 impl Beacon {
@@ -35,7 +39,9 @@ impl Beacon {
     pub fn bind() -> Option<Self> {
         let socket = UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT)).ok()?;
         socket.set_nonblocking(true).ok()?;
-        Some(Self { socket })
+        let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+        let id = (time ^ ((std::process::id() as u64) << 40)).wrapping_mul(0x9e37_79b9_7f4a_7c15).max(1);
+        Some(Self { socket, id })
     }
 
     /// Answers any pending queries with this game's details.
@@ -44,7 +50,7 @@ impl Beacon {
         while let Ok((n, from)) = self.socket.recv_from(&mut buffer) {
             if &buffer[..n] == ASK {
                 let clean = |s: &str| s.replace('|', " ").chars().take(32).collect::<String>();
-                let reply = format!("{ANSWER}|{game_port}|{}|{}|{players}", clean(name), clean(mode));
+                let reply = format!("{ANSWER}|{game_port}|{}|{}|{players}|{}", clean(name), clean(mode), self.id);
                 let _ = self.socket.send_to(reply.as_bytes(), from);
             }
         }
@@ -75,11 +81,14 @@ impl Finder {
         while let Ok((n, from)) = self.socket.recv_from(&mut buffer) {
             let text = String::from_utf8_lossy(&buffer[..n]).to_string();
             let fields: Vec<&str> = text.split('|').collect();
-            if fields.len() == 5 && fields[0] == ANSWER {
+            if (fields.len() == 5 || fields.len() == 6) && fields[0] == ANSWER {
                 let Ok(port) = fields[1].parse::<u16>() else { continue };
-                let found = Found { address: SocketAddr::new(from.ip(), port), name: fields[2].into(), mode: fields[3].into(), players: fields[4].parse().unwrap_or(0) };
-                // The same host can answer on loopback and on its LAN address; keep one.
-                if !self.found.iter().any(|f| f.name == found.name && f.address.port() == port) {
+                let host = fields.get(5).and_then(|id| id.parse().ok()).unwrap_or(0);
+                let found = Found { address: SocketAddr::new(from.ip(), port), name: fields[2].into(), mode: fields[3].into(), players: fields[4].parse().unwrap_or(0), host };
+                // The same host can answer on loopback and on its LAN address; keep one. Two
+                // hosts with the same name are two games (older builds send no id: by name).
+                let same = |f: &Found| if host != 0 && f.host != 0 { f.host == host } else { f.name == found.name && f.address.port() == port };
+                if !self.found.iter().any(same) {
                     self.found.push(found);
                 }
             }

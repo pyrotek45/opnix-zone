@@ -103,15 +103,19 @@ impl Game {
     }
 
     fn with(rules: Rules) -> Self {
+        Self::named(rules, "HOST", "GUEST")
+    }
+
+    fn named(rules: Rules, host_name: &str, guest_name: &str) -> Self {
         let mut host = app();
-        host.world_mut().resource_mut::<PendingMatch>().0 = Some(net::host_setup(rules, "HOST", "127.0.0.1:0", false).unwrap());
+        host.world_mut().resource_mut::<PendingMatch>().0 = Some(net::host_setup(rules, host_name, "127.0.0.1:0", false).unwrap());
         for _ in 0..4 {
             host.update();
         }
         let NetLink::Host(link) = host.world().resource::<NetLink>() else { panic!("not hosting") };
         let lag = Lag::new(link.host.local_addr().unwrap(), ONE_WAY);
         let mut game = Self { host, guest: app(), _lag: lag };
-        game.connect(TOKEN);
+        game.connect_as(TOKEN, guest_name);
         // Co-op runs start straight away; versus goes through the lobby.
         if !game.host.world().resource::<Rules>().pvp {
             game.run(0.5);
@@ -129,9 +133,13 @@ impl Game {
 
     /// A fresh guest game joins (through the lag) with `token` and waits until it is in.
     fn connect(&mut self, token: u64) {
+        self.connect_as(token, "GUEST");
+    }
+
+    fn connect_as(&mut self, token: u64, name: &str) {
         self.guest = app();
         let world = self.guest.world_mut();
-        net::join_as(&mut world.commands(), &self._lag.addr.to_string(), "GUEST", token);
+        net::join_as(&mut world.commands(), &self._lag.addr.to_string(), name, token);
         world.flush();
         let started = Instant::now();
         loop {
@@ -494,4 +502,45 @@ fn a_dropped_guest_gets_their_robot_back_or_rejoins_at_their_base_with_their_sco
     let own_view = game.guest.world().get::<Transform>(me).unwrap().translation;
     assert!(at_base(host_view) && at_base(own_view), "back at {host_view} (host) / {own_view} (guest), not at a team {team} spawn; fell at {fell}");
     assert!(host_view.distance(own_view) < 0.5);
+}
+
+#[test]
+fn a_guest_with_the_hosts_name_still_joins() {
+    let mut rules = deathmatch_rules(4);
+    rules.team_size = 1;
+    rules.no_bots = true;
+    let mut game = Game::named(rules, "OPERATOR", "OPERATOR");
+    let names: Vec<String> = game.host.world_mut().query::<&Player>().iter(game.host.world()).map(|p| p.name.clone()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names[0] != names[1], "the two are told apart: {names:?}");
+    game.run(1.0);
+}
+
+#[test]
+fn the_match_pauses_only_when_everyone_has_paused() {
+    let mut game = Game::new(6, 3.0);
+    let set_paused = |app: &mut App, on: bool| {
+        app.world_mut().query_filtered::<&mut PlayerInput, With<LocalPlayer>>().single_mut(app.world_mut()).unwrap().paused = on;
+    };
+    let paused = |app: &App| app.world().resource::<MatchState>().paused;
+    // The host alone pausing does not stop a guest's game.
+    set_paused(&mut game.host, true);
+    game.run(0.5);
+    assert!(!paused(&game.host));
+    // Both: the match pauses, and the guest hears it.
+    set_paused(&mut game.guest, true);
+    let started = Instant::now();
+    while !(paused(&game.host) && paused(&game.guest)) {
+        set_paused(&mut game.guest, true);
+        game.frame();
+        assert!(started.elapsed() < Duration::from_secs(5), "the match never paused");
+    }
+    // Either one coming back unpauses it.
+    let started = Instant::now();
+    while paused(&game.guest) {
+        set_paused(&mut game.guest, false);
+        game.frame();
+        assert!(started.elapsed() < Duration::from_secs(5), "the match never unpaused");
+    }
+    assert!(!paused(&game.host));
 }

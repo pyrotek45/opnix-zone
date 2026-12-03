@@ -125,6 +125,10 @@ pub struct MatchState {
     /// Everyone in the match, for lobbies, scoreboards and names.
     pub roster: Vec<RosterEntry>,
     pub team_revives: bool,
+    /// Everyone in the match has the pause menu open: the host stops the clock, and so does
+    /// every guest when it hears.
+    #[serde(default)]
+    pub paused: bool,
     pub downed: Vec<crate::revival::Downed>,
     /// Versus: players per team (humans first, bots fill the rest).
     pub team_size: u8,

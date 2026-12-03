@@ -986,3 +986,27 @@ fn a_bot_buys_ammo_off_the_wall_with_its_points() {
     println!("bought ammo after {seconds:.1} s, {points} points left");
     assert!(points < 5000, "the ammo was paid for");
 }
+
+#[test]
+fn a_husk_that_walks_up_to_a_robot_standing_still_hits_it() {
+    let mut app = start(Layout::CinderWorks, 1);
+    let me = |app: &mut App| {
+        let world = app.world_mut();
+        let (t, h) = world.query_filtered::<(&Transform, &Health), With<LocalPlayer>>().single(world).unwrap();
+        (t.translation, h.hp)
+    };
+    // Wait for the first husk to come within arm's length of the player, who never moves.
+    let close = (0..7200).any(|_| {
+        app.update();
+        let (at, _) = me(&mut app);
+        let world = app.world_mut();
+        world.query_filtered::<&Transform, With<Husk>>().iter(world).any(|t| t.translation.xz().distance(at.xz()) < 2.0)
+    });
+    assert!(close, "no husk ever reached the player");
+    let (_, before) = me(&mut app);
+    let hit = (0..(4.0 / (1.0 / 30.0)) as usize).any(|_| {
+        app.update();
+        me(&mut app).1 < before
+    });
+    assert!(hit, "a husk stood next to the player for four seconds without landing a blow");
+}

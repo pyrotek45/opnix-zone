@@ -540,6 +540,11 @@ fn drive_player(
         input.lean = 0;
         input.cover = 0;
     }
+    // The pause menu (or settings opened from it): when everyone has it open, the match pauses.
+    let paused = matches!(*screen, Screen::Pause) || screen.is_settings();
+    if input.paused != paused {
+        input.paused = paused;
+    }
     if *screen != Screen::None || !health.alive() || killcam.playing() || spectate.enabled {
         // A menu is open (or we are down): stand still, keep looking where we were.
         input.movement = Vec2::ZERO;

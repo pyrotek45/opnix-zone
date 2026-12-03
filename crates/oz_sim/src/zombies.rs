@@ -1780,7 +1780,15 @@ fn husk_brains(
             }
         };
         let lane = |w: &oz_core::worldgen::HordeWindow, lane: f32| w.outside + Vec3::new(-w.out.y, 0.0, w.out.x) * lane;
+        let reach = def.radius + 0.75;
+        let swipe_time = if enemy.kind == kind::BRUTE { 1.0 } else { 0.72 };
+        // The swing is traced at shoulder height: waist-high cover (a counter, sandbags, a
+        // sill) between a husk and a robot does not stop it, only a real wall or door does.
+        let claw_height = if enemy.kind == kind::CRAWLER { 0.43 } else { 1.35 };
+        // Mid-swing at a window: let the swing play out below.
+        let swinging = husk.swipe.is_some();
         match husk.phase {
+            Phase2::Tear { .. } if swinging => {}
             Phase2::Approach { window } => {
                 let w = layout.windows[window as usize];
                 let to = (lane(&w, husk.lane) - here).xz();
@@ -1797,6 +1805,16 @@ fn husk_brains(
             Phase2::Tear { window } => {
                 let w = layout.windows[window as usize];
                 face(&mut transform, -w.out, dt);
+                // A robot right behind the window gets clawed through it instead.
+                if husk.cooldown <= 0.0
+                    && let Some(&(target, _)) = targets.iter().find(|(_, at)| swipe_reaches(here, *at, claw_height, reach + 0.4, &statics, &closed))
+                {
+                    husk.swipe = Some(Swipe { target, progress: 0.0 });
+                    husk.cooldown = swipe_time * SWIPE_IMPACT + def.attack_interval;
+                    enemy.attacks = enemy.attacks.wrapping_add(1);
+                    enemy.melee_progress = 1;
+                    continue;
+                }
                 let planks = state.horde.planks.get(window as usize).copied().unwrap_or(0);
                 if planks == 0 {
                     // Through the gap one at a time.
@@ -1830,9 +1848,6 @@ fn husk_brains(
         }
 
         // A committed swipe stays on its original target, even during a dodge.
-        let reach = def.radius + 0.75;
-        let swipe_time = if enemy.kind == kind::BRUTE { 1.0 } else { 0.72 };
-        let claw_height = if enemy.kind == kind::CRAWLER { 0.43 } else { 1.0 };
         husk.cooldown -= dt;
         if let Some(mut swipe) = husk.swipe {
             let previous = swipe.progress;
@@ -1845,7 +1860,7 @@ fn husk_brains(
                 }
                 if previous < SWIPE_IMPACT && swipe.progress >= SWIPE_IMPACT
                     && health.alive() && !state.horde.is_down(player.id)
-                    && swipe_reaches(here, goal, claw_height, reach + 0.15, &statics, &closed)
+                    && swipe_reaches(here, goal, claw_height, reach + 0.45, &statics, &closed)
                 {
                     health.hp -= def.damage;
                     fx.write(FxEvent::hurt(player.id, def.damage, health.max));
@@ -1908,7 +1923,9 @@ fn husk_brains(
             dir = (Vec2::new(-dir.y, dir.x) * husk.dodge_side + dir * 0.4).normalize_or_zero();
         }
         let pace = if hurry { husk.speed.max(if enemy.kind == kind::CRAWLER { 1.7 } else { 3.0 }) } else { husk.speed };
-        let speed = if direct && distance < reach + 0.3 { 0.0 } else { pace * slow };
+        // Close in until well inside claw reach (stopping just outside it left husks standing
+        // next to a robot that never moved, never swinging).
+        let speed = if direct && distance < reach * 0.7 { 0.0 } else { pace * slow };
         let mut step = dir * speed;
         // Shoulder past other husks instead of stacking up.
         let mut push = Vec2::ZERO;
@@ -1983,6 +2000,17 @@ fn swipe_reaches(here: Vec3, goal: Vec3, claw_height: f32, reach: f32, statics: 
     let from = here + Vec3::Y * claw_height;
     let to = goal + Vec3::Y * claw_height.max(0.55);
     clear_segment(from, to, statics, closed)
+}
+
+#[cfg(test)]
+#[test]
+fn a_swing_carries_over_waist_high_cover() {
+    use oz_core::collide::StaticWorld;
+    use std::sync::Arc;
+    let mut world = StaticWorld::new(10.0);
+    // A counter 1.1 m high between them.
+    world.add(Aabb::new(Vec3::new(0.5, 0.55, 0.0), Vec3::new(0.15, 0.55, 0.6)));
+    assert!(swipe_reaches(Vec3::ZERO, Vec3::X, 1.35, 1.2, &Statics(Arc::new(world)), &[]));
 }
 
 fn closed_doors(layout: &HordeLayout, state: &HordeState) -> Vec<Aabb> {
