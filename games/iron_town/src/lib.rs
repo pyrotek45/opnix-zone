@@ -75,7 +75,7 @@ pub fn catalog(_: &Rules) -> Catalog {
         attachments: standard_attachments(),
         perks: vec![
             PerkDef { name: "LIGHTWEIGHT", blurb: "Move 12% faster", effect: PerkEffect::Speed(1.12) },
-            PerkDef { name: "PLATE CARRIER", blurb: "+30 health, but the plates weigh 3 kg", effect: PerkEffect::Health(30.0) },
+            PerkDef { name: "PLATE CARRIER", blurb: "A 30-point plate shield on every spawn (it does not grow back), but the plates weigh 3 kg", effect: PerkEffect::Health(30.0) },
             PerkDef { name: "FAST HANDS", blurb: "Reload 35% faster", effect: PerkEffect::Reload(0.65) },
             PerkDef { name: "DEADEYE", blurb: "30% tighter spread", effect: PerkEffect::Spread(0.7) },
             PerkDef { name: "SCAVENGER", blurb: "Kills refill a magazine of reserve ammo", effect: PerkEffect::Scavenger },

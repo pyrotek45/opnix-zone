@@ -252,7 +252,10 @@ fn a_knife_throws_on_press_and_drops_the_first_opponent() {
     app.update();
     let shot = grenades(&mut app).into_iter().find(|shot| shot.look == oz_core::content::ShotLook::Knife).unwrap();
     assert!(shot.velocity.y <= 0.0);
-    assert!(shot.gravity > 30.0 && shot.splash == 0.0);
+    // Flies flat and fast: under a metre of drop over its first 20 m.
+    let speed = shot.velocity.length();
+    let drop = 0.5 * shot.gravity * (20.0 / speed).powi(2);
+    assert!(speed >= 40.0 && drop < 1.0 && shot.splash == 0.0, "speed {speed}, drop over 20 m {drop}");
     run(&mut app, 0.25);
     assert!(!app.world().get::<Health>(enemy).unwrap().alive());
     let world = app.world_mut();

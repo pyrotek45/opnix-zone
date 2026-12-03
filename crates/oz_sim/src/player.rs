@@ -1230,6 +1230,12 @@ pub fn vitals(
                 damage(&mut health, &mut player, amount, attacker.as_ref().map(|(n, t, i)| (n.as_str(), *t, *i)), true, false, &mut state, &mut fx);
                 continue;
             }
+            // Health over the base is a shield (armour, plates): once it is shot through, it is
+            // gone for this life and regeneration only brings you back to the base. (Horde's
+            // perks are part of you and refill.)
+            if !rules.horde && health.max > BASE_HEALTH && health.hp < BASE_HEALTH {
+                health.max = BASE_HEALTH;
+            }
             let (delay, rate) = regen(&content, &player);
             if player.calm > delay && health.hp < health.max {
                 health.hp = (health.hp + rate * dt).min(health.max);
@@ -1373,6 +1379,10 @@ pub fn clear_spawn(map: &GameMap, team: u8, id: u8, enemies: &[Vec3], friends: &
 
 /// Enemies at least this far from a spawn spot make it as safe as it gets.
 pub const SAFE_DISTANCE: f32 = 70.0;
+
+/// Everyone's health before armour and perks: what regeneration brings you back to once a
+/// shield is spent.
+pub const BASE_HEALTH: f32 = 100.0;
 
 pub fn max_health(catalog: &Catalog, state: &MatchState, player: &Player) -> f32 {
     let bonus = match perk(catalog, player) {

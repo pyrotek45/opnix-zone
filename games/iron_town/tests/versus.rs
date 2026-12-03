@@ -1040,6 +1040,33 @@ fn second_chance_downs_you_with_your_sidearm_until_your_systems_fail() {
 }
 
 #[test]
+fn a_shot_through_shield_does_not_grow_back() {
+    let mut app = app();
+    let mut rules = deathmatch_rules(4);
+    rules.team_size = 1;
+    rules.no_bots = true;
+    start(&mut app, MatchSetup::offline(rules, "TEST"));
+    lobby(&mut app, LobbyAction::Start);
+    run_for(&mut app, 6.0);
+    let set = |app: &mut App, hp: f32, max: f32| {
+        let mut health = app.world_mut().query_filtered::<&mut Health, With<LocalPlayer>>().single_mut(app.world_mut()).unwrap();
+        health.hp = hp;
+        health.max = max;
+    };
+    let health = |app: &mut App| *app.world_mut().query_filtered::<&Health, With<LocalPlayer>>().single(app.world()).unwrap();
+    // Armoured (150), knocked to 120: still shielded, and it heals back to the full 150.
+    set(&mut app, 120.0, 150.0);
+    run_for(&mut app, 15.0);
+    assert_eq!(health(&mut app).max, 150.0);
+    // Shot through to 60: the shield is gone, and it only heals back to the base 100.
+    set(&mut app, 60.0, 150.0);
+    run_for(&mut app, 20.0);
+    let h = health(&mut app);
+    assert_eq!(h.max, oz_sim::player::BASE_HEALTH);
+    assert!((h.hp - 100.0).abs() < 0.01, "healed to {}", h.hp);
+}
+
+#[test]
 fn the_respawn_waits_for_the_kill_cam() {
     let mut app = app();
     let mut rules = deathmatch_rules(4);

@@ -272,7 +272,8 @@ pub fn throw(kind: &oz_core::content::GearKind, dir: Vec3) -> Option<(Vec3, Proj
         GearKind::Smoke { radius, seconds } => (Impact::Smoke { radius, seconds }, 0.0, 0.0, 17.0, 13.0, 2.5, ShotLook::Canister),
         GearKind::Flash { radius, seconds } => (Impact::Flash { radius, seconds }, 0.0, 0.0, 18.0, 13.0, 2.2, ShotLook::FlashCanister),
         GearKind::Mine { damage, radius } => (Impact::Mine { damage, radius }, 0.0, 0.0, 7.0, 13.0, 3.0, ShotLook::Mine),
-        GearKind::Knife { damage } => (Impact::Blast, damage, 0.0, 32.0, 36.0, 0.65, ShotLook::Knife),
+        // A knife flies flat and fast, dipping only near the end of its reach (about 34 m).
+        GearKind::Knife { damage } => (Impact::Blast, damage, 0.0, 42.0, 6.0, 0.8, ShotLook::Knife),
         GearKind::Stim { .. } | GearKind::Ammo { .. } => return None,
     };
     let velocity = dir * speed + if look == ShotLook::Knife { Vec3::ZERO } else { Vec3::Y * 4.5 };
@@ -460,8 +461,12 @@ pub fn fly_projectiles(
                 let direct = players.iter()
                     .filter(|(_, health, player)| player.team != shot.team && health.alive())
                     .filter_map(|(target, _, player)| {
-                        ray_sphere(from, dir, target.translation + Vec3::Y, 0.6)
-                            .filter(|distance| *distance <= wall)
+                        // The body, and the head on top of it (a flat throw at eye height
+                        // would otherwise pass over the body's sphere).
+                        let body = ray_sphere(from, dir, target.translation + Vec3::Y, 0.6);
+                        let head = ray_sphere(from, dir, target.translation + Vec3::Y * 1.6, 0.3);
+                        body.into_iter().chain(head).filter(|distance| *distance <= wall)
+                            .min_by(|a, b| a.total_cmp(b))
                             .map(|distance| (player.id, distance))
                     })
                     .min_by(|(_, a), (_, b)| a.total_cmp(b));

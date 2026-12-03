@@ -327,8 +327,9 @@ pub fn run_loot(
             let taken = match pickup.loot {
                 Loot::Ammo => take_ammo(&content, &mut arsenal).then(|| "AMMO".to_string()),
                 Loot::Armor => (health.max < ARMORED).then(|| {
+                    // Patched up to the base, with a fresh plate shield over it.
                     health.max = ARMORED;
-                    health.hp = (health.hp + 50.0).min(ARMORED);
+                    health.hp = (health.hp.max(crate::player::BASE_HEALTH) + 50.0).min(ARMORED);
                     "ARMOUR PLATES".to_string()
                 }),
                 Loot::Gear(index) => content.gear.get(index as usize).and_then(|gear| {
