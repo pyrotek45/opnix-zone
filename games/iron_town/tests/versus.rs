@@ -835,7 +835,8 @@ fn the_helios_fires_a_straight_rocket_from_a_saved_class() {
     rules.no_bots = true;
     start(&mut app, MatchSetup::offline(rules, "TEST"));
     let weapon = iron_town::ROCKET_LAUNCHER as u8;
-    let loadout = Loadout { primary: weapon, secondary: oz_core::kit::gun::PISTOL as u8, perk: 0, gear: 0, parts: None, streaks: [0; 3] };
+    // A launcher is a secondary: carried with a primary, never in place of one.
+    let loadout = Loadout { primary: oz_core::kit::gun::CARBINE as u8, secondary: weapon, perk: 0, gear: 0, parts: None, streaks: [0; 3] };
     app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::Loadout(loadout) });
     app.update();
     lobby(&mut app, LobbyAction::Start);

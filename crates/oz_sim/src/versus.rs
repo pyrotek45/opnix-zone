@@ -351,8 +351,8 @@ pub fn hunt_hostiles(rules: &Rules, squad: u8) -> usize {
 /// so they cannot camp the respawn.
 pub const HUNT_SAFE: f32 = 26.0;
 
-/// Terrorist hunt: the share of hostiles guarding a post indoors (the rest patrol).
-pub const HUNT_GUARDS: f32 = 0.6;
+/// Terrorist hunt: how many hostiles in every five guard a post indoors (the rest patrol).
+pub const HUNT_GUARDS_OF_FIVE: u8 = 3;
 
 /// The middle of the squad's safe zone.
 pub fn hunt_base(map: &crate::session::Map) -> Vec2 {
@@ -513,7 +513,7 @@ pub fn fill_teams(
                 let bot = spawn_bot(&mut commands, &mut ids, &content, &rules, &map, &mut rng, id, team);
                 if rules.hunt && selected.hunt && team == 1 {
                     // A hostile at its own post: most guard a room indoors, the rest patrol.
-                    let guard = rng.0.chance(HUNT_GUARDS);
+                    let guard = (id % 5) < HUNT_GUARDS_OF_FIVE;
                     let post = hunt_post(&map, &statics, &mut rng, guard);
                     let yaw = rng.0.range(0.0, std::f32::consts::TAU);
                     let brain = Bot::sentry(post, guard);
