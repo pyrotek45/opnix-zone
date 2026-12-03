@@ -1800,20 +1800,127 @@ fn fine_detail(mut m: BlockModel, f: &GunFrame, class: GunClass, (w, h, r, mid, 
 pub fn assemble_enhanced(def: &WeaponDef, equipped: &[u8; SLOT_COUNT], appearance: u8) -> BlockModel {
     let model = assemble(def, equipped);
     let Some(frame) = def.frame.filter(|_| appearance > 0) else { return model };
-    let grade = appearance.min(5);
-    let color = [Paint::Glow, Paint::Green, Paint::Blue, Paint::Violet, Paint::White][(grade - 1) as usize];
+    let grade = appearance.min(crate::weapon_progression::MAX_APPEARANCE);
+    let colors = [Paint::Glow, Paint::Green, Paint::Blue, Paint::Violet, Paint::White];
+    let color = colors[((grade - 1) as usize).min(4)];
     let length = frame.receiver * stretch(def.class);
     let mut model = model;
     for side in [-1.0, 1.0] {
         let x = side * frame.width * 0.51;
         let center = BACK - length * 0.49;
         model = model.cube(Paint::Iron, [x, frame.height * 0.12, center], [0.018, frame.height * 0.37, length * 0.46]);
-        for cell in 0..grade {
+        for cell in 0..grade.min(5) {
             let z = center + (2.0 - cell as f32) * length * 0.078;
             model = model.cube(color, [x + side * 0.010, frame.height * 0.12, z], [0.009, frame.height * 0.16, length * 0.052]);
         }
     }
+    // Past the fifth grade: an energy sleeve grows along the barrel and a crown of points
+    // rises round the muzzle, brighter and fuller with every grade.
+    if grade > 5 {
+        let more = (grade - 5) as f32;
+        let bore_y = frame.height * 0.12;
+        let barrel = barrel_length(&frame, def.class, equipped).max(0.08);
+        let front = BACK - length;
+        let tip = front - barrel;
+        let bore = barrel_bore(&frame, equipped).max(0.02);
+        let hot = colors[((grade - 6) as usize).min(4)];
+        let sleeve = barrel * (0.25 + 0.12 * more).min(0.85);
+        model = model.cylinder(hot, [0.0, bore_y, front - sleeve * 0.5], [bore * 1.55, sleeve, bore * 1.55]).rotated([90.0, 0.0, 0.0]);
+        let points = 2 + grade as usize - 5;
+        for i in 0..points {
+            let a = i as f32 / points as f32 * std::f32::consts::TAU;
+            model = model.shard(hot, [a.cos() * bore * 1.8, bore_y + a.sin() * bore * 1.8, tip + 0.01], [0.018, 0.018, 0.05]);
+        }
+    }
     model
+}
+
+/// Every installed mod's hardware on the gun, more of it at each level, so a modded gun
+/// looks it: coils round the barrel (arc), frost fins (frost), venom canisters, scrap
+/// magnets at the muzzle (scavenger), red armour plates and a shroud (heavy), a split muzzle
+/// (split), capacitor cells on the receiver (capacitor), a repair cross (repair).
+pub fn mod_dressing(model: BlockModel, def: &WeaponDef, equipped: &[u8; SLOT_COUNT], mods: &[Option<(ModKind, u8)>; MOD_SLOTS]) -> BlockModel {
+    let Some(f) = def.frame else { return model };
+    let (w, h, r) = (f.width, f.height, f.receiver * stretch(def.class));
+    let front = BACK - r;
+    let bore_y = h * 0.12;
+    let barrel = barrel_length(&f, def.class, equipped).max(0.08);
+    let tip = front - barrel;
+    let bore = barrel_bore(&f, equipped).max(0.02);
+    let along = |k: f32| front - barrel * k;
+    let mut m = model;
+    for (kind, level) in mods.iter().flatten() {
+        let n = (*level).clamp(1, MOD_MAX_LEVEL) as usize;
+        let glow = kind.paint();
+        match kind {
+            ModKind::Arc => {
+                // Copper coils wound round the barrel, a charged tip.
+                let coils = 2 * n + 1;
+                for i in 0..coils {
+                    let z = along(0.15 + 0.7 * (i as f32 + 0.5) / coils as f32);
+                    m = m.cylinder(Paint::Copper, [0.0, bore_y, z], [bore * 2.2, 0.014, bore * 2.2]).rotated([90.0, 0.0, 0.0]);
+                }
+                m = m.shard(glow, [0.0, bore_y, tip - 0.015], [bore * 1.3, bore * 1.3, bore * 1.3]);
+            }
+            ModKind::Frost => {
+                // Cooling fins standing off both sides of the barrel, rimed white.
+                for i in 0..n + 1 {
+                    let z = along(0.2 + 0.6 * i as f32 / (n as f32).max(1.0));
+                    for side in [-1.0f32, 1.0] {
+                        m = m.cube(Paint::White, [side * (bore * 1.1 + 0.012), bore_y, z], [0.008, bore * 2.6, 0.022]);
+                    }
+                }
+                m = m.cube(glow, [0.0, bore_y + bore * 1.2, along(0.5)], [0.012, 0.008, barrel * 0.6]);
+            }
+            ModKind::Venom => {
+                // Canisters slung under the barrel, a sickly glow in each window.
+                for i in 0..n {
+                    let x = (i as f32 - (n - 1) as f32 * 0.5) * 0.045;
+                    let (y, z) = (bore_y - h * 0.42 - 0.03, along(0.35));
+                    m = m.cylinder(Paint::Dark, [x, y, z], [0.042, 0.13, 0.042]).rotated([90.0, 0.0, 0.0]);
+                    m = m.cylinder(glow, [x, y, z], [0.046, 0.07, 0.046]).rotated([90.0, 0.0, 0.0]);
+                }
+            }
+            ModKind::Scavenger => {
+                // Magnet rings at the muzzle.
+                for i in 0..n {
+                    m = m.cylinder(Paint::Gold, [0.0, bore_y, tip + 0.02 + i as f32 * 0.035], [bore * 2.8, 0.022, bore * 2.8]).rotated([90.0, 0.0, 0.0]);
+                }
+            }
+            ModKind::Repair => {
+                for side in [-1.0f32, 1.0] {
+                    let x = side * (w * 0.5 + 0.006);
+                    m = m.cube(glow, [x, h * 0.05, BACK - r * 0.55], [0.006, 0.05 + 0.01 * n as f32, 0.016]);
+                    m = m.cube(glow, [x, h * 0.05, BACK - r * 0.55], [0.006, 0.016, 0.05 + 0.01 * n as f32]);
+                }
+            }
+            ModKind::Heavy => {
+                // Red armour plates on the receiver, a heavy shroud on the barrel.
+                for side in [-1.0f32, 1.0] {
+                    m = m.cube(Paint::Red, [side * (w * 0.5 + 0.008), h * 0.02, BACK - r * 0.5], [0.012, h * (0.45 + 0.08 * n as f32), r * 0.55]);
+                }
+                m = m.cylinder(Paint::Iron, [0.0, bore_y, along(0.25)], [bore * (2.0 + 0.35 * n as f32), barrel * 0.35, bore * (2.0 + 0.35 * n as f32)]).rotated([90.0, 0.0, 0.0]);
+            }
+            ModKind::Split => {
+                // The muzzle splits into prongs.
+                let prongs = n + 2;
+                for i in 0..prongs {
+                    let a = i as f32 / prongs as f32 * std::f32::consts::TAU;
+                    let out = [a.cos() * bore * 2.2, bore_y + a.sin() * bore * 2.2, tip - 0.07];
+                    m = m.segment(Paint::Spark, [0.0, bore_y, tip + 0.01], out, 0.012);
+                }
+            }
+            ModKind::Capacitor => {
+                // Charge cells along the left of the receiver.
+                for i in 0..n + 1 {
+                    let z = BACK - r * (0.25 + 0.17 * i as f32);
+                    m = m.cube(Paint::Dark, [-(w * 0.5 + 0.022), h * 0.22, z], [0.03, 0.055, 0.06]);
+                    m = m.cube(glow, [-(w * 0.5 + 0.038), h * 0.22, z], [0.004, 0.04, 0.045]);
+                }
+            }
+        }
+    }
+    m
 }
 
 /// A cheek riser on the comb and a short rear monopod under the butt.

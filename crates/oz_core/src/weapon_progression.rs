@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The last distinct look an upgraded gun reaches (see [`WeaponProgression::appearance`]).
+pub const MAX_APPEARANCE: u8 = 10;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UpgradeTrack {
     Firepower,
@@ -69,10 +72,11 @@ impl WeaponProgression {
         self.levels.into_iter().fold(0u32, u32::saturating_add)
     }
 
-    /// A small set of model variants covers all possible levels.
+    /// A small set of model variants covers all possible levels: the gun keeps changing
+    /// look for a long while, up to [`MAX_APPEARANCE`].
     pub fn appearance(self) -> u8 {
         let level = self.total();
-        [1, 5, 12, 24, 45].partition_point(|threshold| *threshold <= level) as u8
+        [1, 5, 12, 24, 45, 70, 100, 140, 190, 250].partition_point(|threshold| *threshold <= level) as u8
     }
 
     pub fn multiplier(self, track: UpgradeTrack) -> f32 {

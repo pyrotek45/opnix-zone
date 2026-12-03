@@ -215,6 +215,9 @@ pub struct RosterEntry {
     #[serde(default)]
     pub perk: u8,
     pub weapon_appearance: u8,
+    /// The mods on the gun in hand, so everyone sees its hardware.
+    #[serde(default)]
+    pub weapon_mods: [Option<(oz_core::arsenal::ModKind, u8)>; oz_core::arsenal::MOD_SLOTS],
 }
 
 impl MatchState {
@@ -275,6 +278,8 @@ pub enum PlayerCommand {
     TargetStreak { reward: u8, at: Option<Vec2> },
     /// Purchase one or five levels for the equipped reforged weapon.
     EnhanceWeapon { weapon: u8, track: oz_core::weapon_progression::UpgradeTrack, count: u8 },
+    /// Horde: fit (or level up) a mod on the gun in hand at the mod bench, for points.
+    FitMod { weapon: u8, kind: oz_core::arsenal::ModKind },
     /// Open or close the door with this index (see `breakables`).
     Door(u16),
     /// Scavenge: swap the gun in hand for the one on the floor here.

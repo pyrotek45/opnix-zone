@@ -104,7 +104,7 @@ pub struct ViewState {
     last_weapon: Option<u8>,
     last_shots: u32,
     /// (weapon, equipped parts) currently shown in the hands.
-    shown: Option<(u8, [u8; SLOT_COUNT], u8)>,
+    shown: Option<(u8, [u8; SLOT_COUNT], u8, [Option<(oz_core::arsenal::ModKind, u8)>; oz_core::arsenal::MOD_SLOTS])>,
     /// How far ahead of the eye the shown gun's rear sight sits when aimed ([`eye_relief`]).
     relief: f32,
     /// Smoothed eye height (crouching and going prone glide).
@@ -771,12 +771,7 @@ fn bump(t: f32, a: f32, b: f32) -> f32 {
 }
 
 pub(crate) fn first_person_gun_models(def: &WeaponDef, state: &WeaponState, appearance: u8) -> [BlockModel; 4] {
-    let mut model = assemble_enhanced(def, &state.equipped, appearance);
-    for (slot, installed) in state.mods.iter().enumerate() {
-        if let Some((kind, _)) = installed {
-            model = model.cube(kind.paint(), [-0.07, 0.02 + 0.045 * slot as f32, -0.16], [0.025, 0.03, 0.1]);
-        }
-    }
+    let model = oz_core::arsenal::mod_dressing(assemble_enhanced(def, &state.equipped, appearance), def, &state.equipped, &state.mods);
     let shell = BlockModel::new()
         .cylinder(Paint::Red, [0.0, 0.0, 0.0], [0.035, 0.09, 0.035])
         .rotated([90.0, 0.0, 0.0])
@@ -912,7 +907,7 @@ fn viewmodel(
 
     // Rebuild the hands only when the weapon or its attachments change.
     let appearance = state.progression.map_or(0, |progress| progress.appearance());
-    let signature = (held, state.equipped, appearance);
+    let signature = (held, state.equipped, appearance, state.mods);
     if view.shown != Some(signature) {
         view.shown = Some(signature);
         let models = first_person_gun_models(def, state, appearance);

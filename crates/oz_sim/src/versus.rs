@@ -457,6 +457,7 @@ pub fn update_roster(
             parts: arsenal.state().map_or([0; oz_core::arsenal::SLOT_COUNT], |w| w.equipped),
             perk: p.perk,
             weapon_appearance: arsenal.state().and_then(|w| w.progression).map_or(0, |p| p.appearance()),
+            weapon_mods: arsenal.state().map_or([None; oz_core::arsenal::MOD_SLOTS], |w| w.mods),
         })
         .collect();
     roster.sort_by_key(|entry| (entry.team, entry.bot, entry.id));

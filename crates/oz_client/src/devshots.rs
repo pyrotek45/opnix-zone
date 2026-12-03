@@ -379,6 +379,19 @@ fn hold_sights(mut controls: ResMut<crate::input::Controls>, mut players: Query<
     for (slot, part) in parts.iter().enumerate().take(oz_core::arsenal::SLOT_COUNT) {
         state.equipped[slot] = *part;
     }
+    // `OPNIX_ADS_MODS=arc:3,heavy:2`: those mods fitted, to photograph their hardware.
+    if let Ok(list) = std::env::var("OPNIX_ADS_MODS") {
+        let mut mods = [None; oz_core::arsenal::MOD_SLOTS];
+        for (slot, item) in list.split(',').take(oz_core::arsenal::MOD_SLOTS).enumerate() {
+            let mut bits = item.split(':');
+            let name = bits.next().unwrap_or("").trim().to_uppercase();
+            let level = bits.next().and_then(|l| l.parse().ok()).unwrap_or(1u8);
+            if let Some(kind) = oz_core::arsenal::ModKind::ALL.into_iter().find(|k| k.name() == name) {
+                mods[slot] = Some((kind, level));
+            }
+        }
+        state.mods = mods;
+    }
     arsenal.current = weapon as u8;
     input.weapon = weapon as u8;
     input.pitch = std::env::var("OPNIX_ADS_PITCH").ok().and_then(|p| p.parse().ok()).unwrap_or(0.0);

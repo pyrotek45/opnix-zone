@@ -100,7 +100,7 @@ impl Plugin for MenuPlugin {
                     ui::clear_screen,
                     build_menu,
                     crate::stations::build_station,
-                    crate::weapon_upgrades::build,
+                    (crate::weapon_upgrades::build, crate::weapon_upgrades::build_mods),
                     crate::loadout::build_loadout,
                     crate::gunsmith::build_gunsmith,
                     crate::lobby::build_lobby,
@@ -331,7 +331,7 @@ fn menu_actions(
                 Screen::Lineup => *screen = menu.lineup_back.clone(),
                 Screen::Settings => *screen = menu.settings_back.clone(),
                 Screen::Controls | Screen::Aim | Screen::HudOptions | Screen::Display | Screen::Audio | Screen::Accessibility | Screen::WeaponHandling => *screen = Screen::Settings,
-                Screen::Pause | Screen::Chat | Screen::Comms | Screen::Reforge => *screen = Screen::None,
+                Screen::Pause | Screen::Chat | Screen::Comms | Screen::Reforge | Screen::ModBench => *screen = Screen::None,
                 Screen::GameOver => *screen = Screen::None,
                 _ => {}
             },
@@ -866,7 +866,7 @@ fn build_menu(
                 });
             });
         }
-        Screen::None | Screen::Station { .. } | Screen::Reforge | Screen::Loadout | Screen::Lobby | Screen::Gunsmith { .. } | Screen::Controls | Screen::Name | Screen::Theater => {}
+        Screen::None | Screen::Station { .. } | Screen::Reforge | Screen::ModBench | Screen::Loadout | Screen::Lobby | Screen::Gunsmith { .. } | Screen::Controls | Screen::Name | Screen::Theater => {}
     }
 }
 

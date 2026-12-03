@@ -101,6 +101,14 @@ enum Num {
     Reserve,
     Weapon,
     WeaponStatus,
+    /// The other guns carried (the secondary, or the rest in Horde).
+    Carry,
+    /// Horde: the gun's upgrade level and its mods.
+    Mods,
+    /// The gear and how many are left.
+    Gear,
+    /// The perk (in Horde, every perk held).
+    Perk,
     Reload,
     Credits,
     Ore(u8),
@@ -340,12 +348,16 @@ fn spawn_hud(mut commands: Commands, mut notices: ResMut<Notices>, scopes: Res<S
                         gear.spawn((Seg::Gear(i), block(10.0, 10.0, OFF)));
                     }
                 });
+                number(line, Num::Gear, 13.0, ui::TEXT);
             });
+            number(panel, Num::Perk, 12.0, ui::ACCENT);
         });
 
         // Bottom right: weapon slots, the round counter, and one pip per round.
         hud.spawn(framed(at(Node { right: Val::Px(20.0), bottom: Val::Px(20.0), ..column(5.0, AlignItems::End) }))).with_children(|panel| {
+            number(panel, Num::Carry, 11.0, ui::DIM);
             number(panel, Num::Weapon, 13.0, ui::DIM);
+            number(panel, Num::Mods, 12.0, ui::ACCENT);
             panel.spawn(Node { align_items: AlignItems::End, column_gap: Val::Px(8.0), ..default() }).with_children(|count| {
                 number(count, Num::Ammo, 34.0, ui::TEXT);
                 number(count, Num::Reserve, 16.0, ui::DIM);
@@ -748,6 +760,29 @@ fn update_text(
             }),
             Num::Weapon => weapon.map_or(String::new(), |(def, _)| def.name.to_string()),
             Num::WeaponStatus => weapon_status.clone(),
+            Num::Carry => {
+                let others: Vec<&str> = (0..arsenal.weapons.len()).filter(|i| *i != index && arsenal.owns(*i)).filter_map(|i| content.weapons.get(i)).filter(|w| w.frame.is_some()).map(|w| w.name).collect();
+                if others.is_empty() { String::new() } else { format!("ALSO  {}", others.join("  /  ")) }
+            }
+            Num::Mods => weapon.map_or(String::new(), |(_, w)| {
+                let level = w.progression.map_or(0, |p| p.total());
+                let mods: Vec<String> = w.mods.iter().flatten().map(|(kind, l)| format!("{} {l}", kind.name())).collect();
+                let mut parts = Vec::new();
+                if level > 0 {
+                    parts.push(format!("LV {level}"));
+                }
+                parts.extend(mods);
+                parts.join("  /  ")
+            }),
+            Num::Gear => content.gear.get(player.gear as usize).map_or(String::new(), |g| format!("{} x{}", g.name, player.gear_left)),
+            Num::Perk => if rules.horde {
+                state.horde.survivor(player.id).map_or(String::new(), |s| {
+                    let held: Vec<&str> = (0..oz_sim::zombies::perk::COUNT as u8).filter(|p| s.has(*p)).map(|p| oz_sim::zombies::perk::NAMES[p as usize]).collect();
+                    held.join("  /  ")
+                })
+            } else {
+                content.perks.get(player.perk as usize).map_or(String::new(), |p| format!("PERK  {}", p.name))
+            },
             Num::Reload => weapon.map_or("RELOADING", |(def, _)| {
                 use oz_core::arsenal::{GunClass, ReloadStyle};
                 if def.reload_style != ReloadStyle::Single { "RELOADING" }

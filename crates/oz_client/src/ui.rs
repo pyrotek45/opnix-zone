@@ -46,6 +46,8 @@ pub enum Screen {
         page: usize,
     },
     Reforge,
+    /// Horde: the mod bench (fit and level up mods on the gun in hand).
+    ModBench,
     /// Versus class editor.
     Loadout,
     /// Versus pre-match lobby.

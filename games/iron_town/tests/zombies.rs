@@ -1010,3 +1010,48 @@ fn a_husk_that_walks_up_to_a_robot_standing_still_hits_it() {
     });
     assert!(hit, "a husk stood next to the player for four seconds without landing a blow");
 }
+
+#[test]
+fn the_gun_bench_and_the_mod_bench_upgrade_any_gun_without_power() {
+    use oz_core::{arsenal::ModKind, weapon_progression::{UpgradeTrack, WeaponProgression}};
+    for layout in Layout::HORDE {
+        let mut app = start(layout, 1);
+        let catalog = app.world().resource::<Content>().clone();
+        let map = app.world().resource::<Map>().horde.clone().unwrap();
+        let (bench, mod_bench) = (map.bench.expect("a gun bench"), map.mod_bench.expect("a mod bench"));
+        assert!(bench.zone == 0 && mod_bench.zone == 0, "both benches are in the starting room");
+        let gun = local_arsenal(&mut app).current as usize;
+        assert!(!zombies::is_upgraded(&catalog, gun), "a stock gun");
+        app.world_mut().resource_mut::<MatchState>().horde.survivor_mut(0).unwrap().points = 50_000;
+        assert!(!state(&app).horde.power);
+
+        // The gun bench: no power, no reforge needed.
+        at_machine(&mut app, &bench);
+        let quote = WeaponProgression::default().quote(UpgradeTrack::Firepower, 5).unwrap();
+        app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::EnhanceWeapon { weapon: gun as u8, track: UpgradeTrack::Firepower, count: 5 } });
+        app.update();
+        assert_eq!(local_arsenal(&mut app).weapons[gun].progression, Some(quote.after), "{layout:?}");
+        assert_eq!(points(&app), 50_000 - quote.cost);
+
+        // The mod bench: fit a mod, level it, and only three kinds fit.
+        at_machine(&mut app, &mod_bench);
+        let fit = |app: &mut App, kind| {
+            app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::FitMod { weapon: gun as u8, kind } });
+            app.update();
+        };
+        fit(&mut app, ModKind::Arc);
+        fit(&mut app, ModKind::Arc);
+        let weapon = local_arsenal(&mut app).weapons[gun];
+        assert_eq!(weapon.mod_level(ModKind::Arc), 2, "{layout:?}");
+        for kind in [ModKind::Frost, ModKind::Heavy, ModKind::Venom] {
+            fit(&mut app, kind);
+        }
+        let weapon = local_arsenal(&mut app).weapons[gun];
+        assert_eq!((weapon.mod_level(ModKind::Frost), weapon.mod_level(ModKind::Heavy), weapon.mod_level(ModKind::Venom)), (1, 1, 0), "three slots");
+        // Away from the bench nothing is sold.
+        let funds = points(&app);
+        at_machine(&mut app, &bench);
+        fit(&mut app, ModKind::Frost);
+        assert_eq!(points(&app), funds);
+    }
+}

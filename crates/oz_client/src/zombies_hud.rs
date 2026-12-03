@@ -36,7 +36,7 @@ impl Plugin for HordeHudPlugin {
             .add_systems(OnEnter(MatchPhase::Active), (dress_map, spawn_hud).run_if(zombies::horde))
             .add_systems(Update, demo.in_set(ClientSet::Input).after(crate::input::DrivePlayer).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde))
             .add_systems(Update, send_use.in_set(ClientSet::Input).after(crate::input::ReadDevices).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde))
-            .add_systems(Update, crate::weapon_upgrades::actions.in_set(ClientSet::Input)
+            .add_systems(Update, (crate::weapon_upgrades::actions, crate::weapon_upgrades::mod_actions).in_set(ClientSet::Input)
                 .after(ui::UiInteract).before(send_use).before(crate::input::DrivePlayer).before(crate::menu::MenuActions)
                 .run_if(in_state(MatchPhase::Active)).run_if(zombies::horde))
             .add_systems(Update, (attach_husks, animate_husks, update_map, update_extras, update_drops, update_hud, mark_last_husk, float_popups).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde));
@@ -195,6 +195,32 @@ fn dress_map(mut commands: Commands, map: Res<Map>, content: Res<Content>, art: 
             let g = baked(&mut commands, &art, root, gun, Transform::from_xyz(0.0, 2.15, -0.1).with_rotation(Quat::from_rotation_y(FRAC_PI_2)));
             commands.entity(g).insert((ForgeGun(i as u8), Visibility::Hidden));
         }
+    }
+    // The gun bench: a workbench with a pegboard of tools behind it, a vice and a lamp.
+    if let Some(bench) = layout.bench {
+        let root = commands.spawn((MatchEntity, Transform::from_translation(machine_center(&bench)).with_rotation(facing_rotation(bench.facing)), Visibility::Inherited)).id();
+        piece(&mut commands, &art, root, Shape::Cube, Paint::Wood, Vec3::new(0.0, 1.02, 0.0), Vec3::new(1.3, 0.08, 0.9), Quat::IDENTITY);
+        piece(&mut commands, &art, root, Shape::Cube, Paint::Steel, Vec3::new(0.0, 1.9, 0.42), Vec3::new(1.3, 1.5, 0.05), Quat::IDENTITY);
+        for (x, y) in [(-0.45, 1.6), (-0.15, 2.1), (0.2, 1.7), (0.45, 2.2)] {
+            piece(&mut commands, &art, root, Shape::Cube, Paint::Iron, Vec3::new(x, y, 0.38), Vec3::new(0.06, 0.35, 0.03), Quat::from_rotation_z(0.3));
+        }
+        piece(&mut commands, &art, root, Shape::Cube, Paint::Dark, Vec3::new(-0.4, 1.17, -0.1), Vec3::new(0.25, 0.22, 0.2), Quat::IDENTITY);
+        piece(&mut commands, &art, root, Shape::Cube, Paint::Gold, Vec3::new(0.0, 2.75, 0.2), Vec3::new(0.9, 0.12, 0.3), Quat::IDENTITY);
+        piece(&mut commands, &art, root, Shape::Cube, Paint::Glow, Vec3::new(0.0, 2.68, 0.2), Vec3::new(0.7, 0.04, 0.22), Quat::IDENTITY);
+        if let Some(gun) = guns.get(oz_core::kit::gun::CARBINE) {
+            baked(&mut commands, &art, root, gun, Transform::from_xyz(0.2, 1.12, -0.05).with_rotation(Quat::from_rotation_y(FRAC_PI_2)));
+        }
+    }
+    // The mod bench: a cabinet of glowing mod cells, one shelf per kind.
+    if let Some(bench) = layout.mod_bench {
+        let root = commands.spawn((MatchEntity, Transform::from_translation(machine_center(&bench)).with_rotation(facing_rotation(bench.facing)), Visibility::Inherited)).id();
+        piece(&mut commands, &art, root, Shape::Cube, Paint::Dark, Vec3::new(0.0, 1.02, 0.0), Vec3::new(1.3, 0.08, 0.9), Quat::IDENTITY);
+        piece(&mut commands, &art, root, Shape::Cube, Paint::Iron, Vec3::new(0.0, 1.95, 0.35), Vec3::new(1.3, 1.6, 0.2), Quat::IDENTITY);
+        for (i, kind) in oz_sim::zombies::HORDE_MODS.iter().enumerate() {
+            let (x, y) = (-0.42 + (i % 3) as f32 * 0.42, 1.55 + (i / 3) as f32 * 0.55);
+            piece(&mut commands, &art, root, Shape::Cylinder, kind.paint(), Vec3::new(x, y, 0.22), Vec3::new(0.16, 0.3, 0.16), Quat::IDENTITY);
+        }
+        piece(&mut commands, &art, root, Shape::Cube, Paint::Violet, Vec3::new(0.0, 2.85, 0.3), Vec3::new(1.0, 0.14, 0.25), Quat::IDENTITY);
     }
     // The power switch: a box on the wall with a big lever and a lamp.
     if let Some(power) = layout.power {

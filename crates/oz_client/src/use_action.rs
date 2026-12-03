@@ -8,7 +8,7 @@ pub const GIVE_UP_SECONDS: f32 = 2.0;
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub enum UseTarget {
     #[default]
-    None, Door(usize), Station(Entity), Horde(Interact), Reforge,
+    None, Door(usize), Station(Entity), Horde(Interact), Reforge, ModBench,
     Help, Revive(u8), Bomb, Supply(u32), Pickup(Entity),
 }
 #[derive(Resource, Default)]
@@ -37,7 +37,12 @@ pub fn find(
         && state.is_downed(mate.id) && oz_sim::revival::can_reach(&map, &statics, &solids, feet, at.translation))
         .min_by(|(a, at), (b, bt)| feet.distance_squared(at.translation).total_cmp(&feet.distance_squared(bt.translation)).then(a.id.cmp(&b.id))) { UseTarget::Revive(mate.id) }
     else if rules.horde && let Some(action) = horde.and_then(|prompt| prompt.0) {
-        if action == Interact::Forge && oz_sim::zombies::is_upgraded(&content, arsenal.current as usize) { UseTarget::Reforge } else { UseTarget::Horde(action) }
+        match action {
+            Interact::Forge if oz_sim::zombies::is_upgraded(&content, arsenal.current as usize) => UseTarget::Reforge,
+            Interact::Bench => UseTarget::Reforge,
+            Interact::ModBench => UseTarget::ModBench,
+            _ => UseTarget::Horde(action),
+        }
     } else if obj.kind == objective::kind::BOMB && ((obj.bomb == objective::bomb::CARRIED
         && obj.carrier == player.id && obj.points.iter().any(|p| objective::in_site(p.at, feet)))
         || (obj.bomb == objective::bomb::PLANTED && player.team != obj.attackers && feet.distance(obj.bomb_at) < objective::DEFUSE_REACH)) { UseTarget::Bomb }

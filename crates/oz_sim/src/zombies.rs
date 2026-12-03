@@ -83,6 +83,14 @@ pub mod act {
     pub const READY: u8 = 43;
 }
 
+/// The mods the mod bench sells (repair and scavenger belong to the other game).
+pub const HORDE_MODS: [ModKind; 6] = [ModKind::Heavy, ModKind::Capacitor, ModKind::Arc, ModKind::Frost, ModKind::Venom, ModKind::Split];
+
+/// Points for the next level of a mod already at `level` (0: fitting it).
+pub fn mod_price(level: u8) -> u32 {
+    [1500, 3000, 5000].get(level as usize).copied().unwrap_or(5000)
+}
+
 /// Catalog enemy indices the horde mode expects.
 pub mod kind {
     pub const HUSK: u16 = 0;
@@ -640,6 +648,10 @@ pub enum Interact {
     CrateTake,
     Forge,
     ForgeTake,
+    /// The gun bench: endless upgrades for the gun in hand.
+    Bench,
+    /// The mod bench: fit and level up mods on the gun in hand.
+    ModBench,
     /// Hold: crank the generator.
     Power,
     /// Switch an arc grate on.
@@ -719,6 +731,12 @@ pub fn interaction(layout: &HordeLayout, state: &HordeState, me: u8, feet: Vec3,
             _ => {}
         }
     }
+    if let Some(bench) = layout.bench.as_ref() {
+        consider(1, bench.pos, 1.6, Interact::Bench);
+    }
+    if let Some(bench) = layout.mod_bench.as_ref() {
+        consider(1, bench.pos, 1.6, Interact::ModBench);
+    }
     if let Some(power) = layout.power.as_ref()
         && !state.power
     {
@@ -792,6 +810,14 @@ pub fn describe(layout: &HordeLayout, state: &HordeState, catalog: &Catalog, me:
             }
         }
         Interact::ForgeTake => (format!("TAKE {}", weapon_name(state.forge_weapon as usize)), None),
+        Interact::Bench => {
+            let current = arsenal.current as usize;
+            if arsenal.owns(current) { (format!("GUN BENCH - UPGRADE {}", weapon_name(current)), None) } else { ("GUN BENCH - HOLD A GUN".to_string(), None) }
+        }
+        Interact::ModBench => {
+            let current = arsenal.current as usize;
+            if arsenal.owns(current) { (format!("MOD BENCH - MODS FOR {}", weapon_name(current)), None) } else { ("MOD BENCH - HOLD A GUN".to_string(), None) }
+        }
         Interact::Power => {
             if state.charge > 0.0 {
                 (format!("CRANK THE GENERATOR - {:.0}%", state.charge * 100.0), None)
@@ -864,6 +890,7 @@ fn horde_commands(
         if state.over() {
             continue;
         }
+        let mut fitting = None;
         let enhancement = match order.command {
             PlayerCommand::Mode(act::READY) => {
                 let h = &mut state.horde;
@@ -888,6 +915,10 @@ fn horde_commands(
             }
             PlayerCommand::Mode(act::USE) => None,
             PlayerCommand::EnhanceWeapon { weapon, track, count } => Some((weapon, track, count)),
+            PlayerCommand::FitMod { weapon, kind } => {
+                fitting = Some((weapon, kind));
+                None
+            }
             _ => continue,
         };
         let Some((player, transform, input, mut arsenal, health)) = players.iter_mut().find(|(p, ..)| p.id == id) else { continue };
@@ -895,7 +926,7 @@ fn horde_commands(
             continue;
         }
         if state.horde.is_down(id) {
-            if enhancement.is_some() {
+            if enhancement.is_some() || fitting.is_some() {
                 continue;
             }
             let now = time.elapsed_secs();
@@ -917,10 +948,34 @@ fn horde_commands(
             fx.write(FxEvent::Sound { sfx: Sfx::Buy, at: Some(at) });
         };
         let h = &mut state.horde;
+        if let Some((weapon, kind)) = fitting {
+            let current = arsenal.current as usize;
+            if what != Interact::ModBench || arsenal.current != weapon || !arsenal.owns(current) || !HORDE_MODS.contains(&kind) {
+                deny(&mut fx, "TAKE THE GUN IN YOUR HANDS TO THE MOD BENCH");
+                continue;
+            }
+            let level = arsenal.weapons[current].mod_level(kind);
+            let mut trial = arsenal.weapons[current];
+            if !trial.add_mod(kind) {
+                deny(&mut fx, if level > 0 { "MOD AT MAX LEVEL" } else { "ALL THREE MOD SLOTS ARE FULL" });
+                continue;
+            }
+            if !h.pay(id, mod_price(level)) {
+                deny(&mut fx, "NOT ENOUGH POINTS");
+                continue;
+            }
+            arsenal.weapons[current] = trial;
+            bought(&mut fx, feet);
+            fx.write(FxEvent::tell(id, format!("{} MOD LEVEL {}", kind.name(), level + 1)));
+            continue;
+        }
         if let Some((weapon, track, count)) = enhancement {
             let current = arsenal.current as usize;
-            if what != Interact::Forge || !h.power || arsenal.current != weapon || !is_upgraded(&content, current) || !arsenal.owns(current) {
-                deny(&mut fx, "BRING YOUR EQUIPPED REFORGED GUN TO THE PRESS");
+            // The gun bench upgrades any gun; the reforge press only the reforged ones, with power.
+            let at_bench = what == Interact::Bench;
+            let at_press = what == Interact::Forge && h.power && is_upgraded(&content, current);
+            if !(at_bench || at_press) || arsenal.current != weapon || !arsenal.owns(current) {
+                deny(&mut fx, "TAKE THE GUN IN YOUR HANDS TO THE GUN BENCH");
                 continue;
             }
             let current_level = arsenal.weapons[current].progression.unwrap_or_default();
@@ -1063,6 +1118,8 @@ fn horde_commands(
                     fx.write(FxEvent::Sound { sfx: Sfx::Build, at: Some(forge.pos) });
                 }
             }
+            // Use at a bench opens its menu on the player's own screen; buying comes as its own command.
+            Interact::Bench | Interact::ModBench => {}
             Interact::ForgeTake => {
                 if h.forge_phase != forge_phase::OFFER || h.forge_for != id {
                     continue;
@@ -2244,10 +2301,13 @@ fn perk_effects(time: Res<Time>, state: Res<MatchState>, mut players: Query<(&mu
         if s.has(perk::QUICKFIX) && arsenal.reload > 0.0 {
             arsenal.reload = (arsenal.reload - dt * 0.85).max(0.001);
         }
-        let mods = if s.has(perk::HAIR_TRIGGER) { [Some((ModKind::Capacitor, 2)), Some((ModKind::Heavy, 1)), None] } else { [None; 3] };
-        for weapon in arsenal.weapons.iter_mut() {
-            if weapon.mods != mods {
-                weapon.mods = mods;
+        // Hair Trigger tops every gun up to capacitor 2 and heavy 1, never taking away mods
+        // bought at the mod bench.
+        if s.has(perk::HAIR_TRIGGER) {
+            for weapon in arsenal.weapons.iter_mut().filter(|w| w.owned) {
+                for (kind, floor) in [(ModKind::Capacitor, 2), (ModKind::Heavy, 1)] {
+                    while weapon.mod_level(kind) < floor && weapon.add_mod(kind) {}
+                }
             }
         }
     }

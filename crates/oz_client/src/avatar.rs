@@ -114,7 +114,7 @@ pub struct Rig {
     pub(crate) last_hp: f32,
     pub(crate) last_pos: Vec3,
     /// The weapon (index, parts) currently in its hands.
-    pub(crate) held: Option<(u8, [u8; SLOT_COUNT], u8)>,
+    pub(crate) held: Option<(u8, [u8; SLOT_COUNT], u8, Mods)>,
     /// Smoothed stance weights (0..1) and how much it is moving: everything blends.
     pub(crate) crouch: f32,
     pub(crate) prone: f32,
@@ -431,19 +431,23 @@ pub fn spawn_robot(commands: &mut Commands, art: &Art, parts: &RobotParts, root:
     }
 }
 
+/// The mods on a gun (see `oz_core::arsenal::mod_dressing`).
+pub(crate) type Mods = [Option<(oz_core::arsenal::ModKind, u8)>; oz_core::arsenal::MOD_SLOTS];
+
 /// Third-person gun meshes, baked once per (weapon, parts) combination.
 #[derive(Resource, Default)]
-pub struct GunCache(HashMap<(u8, [u8; SLOT_COUNT], u8), Baked>);
+pub struct GunCache(HashMap<(u8, [u8; SLOT_COUNT], u8, Mods), Baked>);
 
 impl GunCache {
     pub fn get(&mut self, art: &Art, meshes: &mut Assets<Mesh>, content: &Content, weapon: u8, parts: [u8; SLOT_COUNT]) -> Option<Baked> {
-        self.enhanced(art, meshes, content, weapon, parts, 0)
+        self.enhanced(art, meshes, content, weapon, parts, 0, [None; oz_core::arsenal::MOD_SLOTS])
     }
 
-    fn enhanced(&mut self, art: &Art, meshes: &mut Assets<Mesh>, content: &Content, weapon: u8, parts: [u8; SLOT_COUNT], appearance: u8) -> Option<Baked> {
+    #[allow(clippy::too_many_arguments)]
+    fn enhanced(&mut self, art: &Art, meshes: &mut Assets<Mesh>, content: &Content, weapon: u8, parts: [u8; SLOT_COUNT], appearance: u8, mods: Mods) -> Option<Baked> {
         let def = content.weapons.get(weapon as usize)?;
-        let appearance = appearance.min(5);
-        Some(self.0.entry((weapon, parts, appearance)).or_insert_with(|| art.bake(&assemble_enhanced(def, &parts, appearance), meshes)).clone())
+        let appearance = appearance.min(oz_core::weapon_progression::MAX_APPEARANCE);
+        Some(self.0.entry((weapon, parts, appearance, mods)).or_insert_with(|| art.bake(&oz_core::arsenal::mod_dressing(assemble_enhanced(def, &parts, appearance), def, &parts, &mods), meshes)).clone())
     }
 
     pub fn clear(&mut self) {
@@ -557,7 +561,8 @@ fn hold_weapons(
             .or_else(|| content.weapons.get(weapon as usize).map(|d| d.defaults))
             .unwrap_or([0; SLOT_COUNT]);
         let appearance = state.map_or_else(|| roster.map_or(0, |r| r.weapon_appearance), |w| w.progression.map_or(0, |p| p.appearance()));
-        equip_rig(&mut commands, &art, &content, &mut cache, &mut meshes, &mut rig, (weapon, parts, appearance));
+        let mods = state.map_or_else(|| roster.map_or([None; oz_core::arsenal::MOD_SLOTS], |r| r.weapon_mods), |w| w.mods);
+        equip_rig(&mut commands, &art, &content, &mut cache, &mut meshes, &mut rig, (weapon, parts, appearance, mods));
     }
 }
 
@@ -568,15 +573,15 @@ pub(crate) fn equip_rig(
     cache: &mut GunCache,
     meshes: &mut Assets<Mesh>,
     rig: &mut Rig,
-    (weapon, parts, appearance): (u8, [u8; SLOT_COUNT], u8),
+    (weapon, parts, appearance, mods): (u8, [u8; SLOT_COUNT], u8, Mods),
 ) {
-    let wanted = Some((weapon, parts, appearance));
+    let wanted = Some((weapon, parts, appearance, mods));
     if rig.held == wanted {
         return;
     }
     rig.held = wanted;
     commands.entity(rig.gun).despawn_related::<Children>();
-    if let Some(baked) = cache.enhanced(art, meshes, content, weapon, parts, appearance) {
+    if let Some(baked) = cache.enhanced(art, meshes, content, weapon, parts, appearance, mods) {
         for (mesh, material, _) in meshes_of(art, &baked) {
             commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), ChildOf(rig.gun)));
         }

@@ -18,8 +18,10 @@ pub(crate) fn actions(
     mut last: Local<Option<(u32, u8, oz_core::weapon_progression::WeaponProgression)>>,
 ) {
     let Ok((player, arsenal, health)) = players.single() else { return };
-    let available = health.alive() && state.phase == Phase::Night && state.horde.power && !state.horde.is_down(player.id)
-        && prompt.0 == Some(Interact::Forge) && zombies::is_upgraded(&content, arsenal.current as usize);
+    // The gun bench upgrades any gun in hand; the reforge press only reforged ones, with power.
+    let at_bench = prompt.0 == Some(Interact::Bench) && arsenal.owns(arsenal.current as usize);
+    let at_press = prompt.0 == Some(Interact::Forge) && state.horde.power && zombies::is_upgraded(&content, arsenal.current as usize);
+    let available = health.alive() && state.phase == Phase::Night && !state.horde.is_down(player.id) && (at_bench || at_press);
     if *screen != Screen::Reforge {
         *last = None;
         events.clear();
@@ -100,6 +102,94 @@ pub(crate) fn build(
                         }
                     }
                 });
+            }
+        });
+        ui::back_button(root, &mut order);
+    });
+}
+
+/// The mod bench menu: opens on Use at the bench, sends what is bought.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mod_actions(
+    controls: Res<Controls>,
+    state: Res<MatchState>,
+    mut screen: ResMut<Screen>,
+    mut dirty: ResMut<UiDirty>,
+    players: Query<(&Player, &Arsenal, &Health), With<LocalPlayer>>,
+    prompt: Res<crate::zombies_hud::Prompt>,
+    mut events: EventReader<ActEvent>,
+    mut orders: EventWriter<CommandEvent>,
+    mut last: Local<Option<(u32, u8, [Option<(oz_core::arsenal::ModKind, u8)>; oz_core::arsenal::MOD_SLOTS])>>,
+) {
+    let Ok((player, arsenal, health)) = players.single() else { return };
+    let available = health.alive() && state.phase == Phase::Night && !state.horde.is_down(player.id)
+        && prompt.0 == Some(Interact::ModBench) && arsenal.owns(arsenal.current as usize);
+    if *screen != Screen::ModBench {
+        *last = None;
+        if available && controls.interact && controls.use_target == crate::use_action::UseTarget::ModBench && *screen == Screen::None {
+            *screen = Screen::ModBench;
+            dirty.0 = true;
+        }
+        return;
+    }
+    if !available {
+        *screen = if state.over() { Screen::GameOver } else { Screen::None };
+        dirty.0 = true;
+        events.clear();
+        return;
+    }
+    let points = state.horde.survivor(player.id).map_or(0, |seat| seat.points);
+    let mods = arsenal.state().map_or([None; oz_core::arsenal::MOD_SLOTS], |w| w.mods);
+    let signature = (points, arsenal.current, mods);
+    if *last != Some(signature) {
+        *last = Some(signature);
+        dirty.0 = true;
+    }
+    for ActEvent(action) in events.read() {
+        if let Act::Order(PlayerCommand::FitMod { weapon, kind }) = *action {
+            orders.write(CommandEvent { player: player.id, command: PlayerCommand::FitMod { weapon, kind } });
+        }
+    }
+}
+
+pub(crate) fn build_mods(
+    mut commands: Commands,
+    screen: Res<Screen>,
+    dirty: Res<UiDirty>,
+    state: Option<Res<MatchState>>,
+    content: Option<Res<Content>>,
+    players: Query<(&Player, &Arsenal), With<LocalPlayer>>,
+) {
+    use oz_core::arsenal::{MOD_MAX_LEVEL, MOD_SLOTS};
+    if *screen != Screen::ModBench || !dirty.0 {
+        return;
+    }
+    let (Some(state), Some(content), Ok((player, arsenal))) = (state, content, players.single()) else { return };
+    let Some((weapon, value)) = content.weapons.get(arsenal.current as usize).zip(arsenal.state()) else { return };
+    let points = state.horde.survivor(player.id).map_or(0, |seat| seat.points);
+    let fitted = value.mods.iter().flatten().count();
+    let mut order = Order::default();
+    ui::root(&mut commands, 0.86).with_children(|root| {
+        ui::label(root, format!("MODS FOR {}", weapon.name), 32.0, ui::TEXT);
+        root.spawn(ui::panel(760.0)).with_children(|panel| {
+            ui::label(panel, format!("{fitted} OF {MOD_SLOTS} SLOTS FITTED    {points} POINTS"), 17.0, ui::ACCENT);
+            for (i, kind) in zombies::HORDE_MODS.into_iter().enumerate() {
+                let level = value.mod_level(kind);
+                let price = zombies::mod_price(level);
+                let label = format!("{:<10} {}   {}", kind.name(), "*".repeat(level as usize) + &"-".repeat((MOD_MAX_LEVEL - level) as usize), kind.blurb());
+                let (caption, open) = if level >= MOD_MAX_LEVEL {
+                    (format!("{label}   MAXED"), false)
+                } else if level == 0 && fitted >= MOD_SLOTS {
+                    (format!("{label}   SLOTS FULL"), false)
+                } else {
+                    (format!("{label}   {} {price} PTS", if level == 0 { "FIT" } else { "LEVEL UP" }), price <= points)
+                };
+                let width = Val::Px(720.0);
+                if open {
+                    ui::grid_button(panel, &mut order, caption, Act::Order(PlayerCommand::FitMod { weapon: arsenal.current, kind }), None, width, 0, i as i32);
+                } else {
+                    ui::disabled(panel, caption, width);
+                }
             }
         });
         ui::back_button(root, &mut order);

@@ -184,7 +184,7 @@ fn refresh_lobby(
         _ => String::new(),
     };
     // Ping changes constantly; leave it out so the lobby does not rebuild every frame.
-    let roster: Vec<RosterEntry> = state.roster.iter().map(|r| RosterEntry { ping: 0, weapon: 0, parts: Default::default(), weapon_appearance: 0, ..r.clone() }).collect();
+    let roster: Vec<RosterEntry> = state.roster.iter().map(|r| RosterEntry { ping: 0, weapon: 0, parts: Default::default(), weapon_appearance: 0, weapon_mods: Default::default(), ..r.clone() }).collect();
     let picking = (state.selected_rules(&rules).clone(), state.next_mode, state.next_map, state.change_in > 0.0);
     let signature = (roster, observers.0.clone(), state.team_size, state.countdown.ceil() as i32, state.phase, router, (state.time_mode, state.weather_mode), picking);
     if last.as_ref() != Some(&signature) {

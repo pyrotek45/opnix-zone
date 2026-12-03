@@ -163,6 +163,10 @@ pub struct HordeLayout {
     /// Where the salvage crate can be; it starts at the first.
     pub crates: Vec<HordeMachine>,
     pub forge: Option<HordeMachine>,
+    /// The gun bench in the starting room: endless upgrades for any gun, no power needed.
+    pub bench: Option<HordeMachine>,
+    /// The mod bench beside it: fit and level up weapon mods.
+    pub mod_bench: Option<HordeMachine>,
     /// The generator: crank it (hold Use) to bring the power back.
     pub power: Option<HordeMachine>,
     pub traps: Vec<HordeTrap>,
@@ -181,7 +185,7 @@ impl HordeLayout {
     /// Every machine on the map: perks, crate spots, the reforge, the generator, trap panels
     /// and relays.
     pub fn machines(&self) -> impl Iterator<Item = &HordeMachine> {
-        self.perks.iter().chain(&self.crates).chain(self.forge.iter()).chain(self.power.iter()).chain(self.traps.iter().map(|t| &t.panel)).chain(&self.relays)
+        self.perks.iter().chain(&self.crates).chain(self.forge.iter()).chain(self.bench.iter()).chain(self.mod_bench.iter()).chain(self.power.iter()).chain(self.traps.iter().map(|t| &t.panel)).chain(&self.relays)
     }
 
     /// Zones that are open with doors `open` (a bitmask of door indices) open.
@@ -548,6 +552,9 @@ impl World {
         Self::wall_buy(lay, Vec2::new(11.8, 5.0), Vec2::NEG_X, gun::MACHINE_PISTOL, 600, 0);
         let m = self.machine(lay, Vec2::new(-11.8, -10.0), Vec2::X, 0, perk_id::PATCH_UP, 2.2);
         lay.perks.push(m);
+        // The gun bench and the mod bench, side by side on the west wall.
+        lay.bench = Some(self.machine(lay, Vec2::new(-11.8, -3.5), Vec2::X, 0, 0, 1.0));
+        lay.mod_bench = Some(self.machine(lay, Vec2::new(-11.8, 2.5), Vec2::X, 0, 0, 1.0));
         let _ = rng;
     }
 
@@ -991,6 +998,9 @@ impl World {
         Self::wall_buy(lay, Vec2::new(-9.8, -5.5), Vec2::X, gun::MACHINE_PISTOL, 600, 0);
         let m = self.machine(lay, Vec2::new(9.8, 7.0), Vec2::NEG_X, 0, perk_id::PATCH_UP, 2.2);
         lay.perks.push(m);
+        // The gun bench and the mod bench on the east wall, south of the door.
+        lay.bench = Some(self.machine(lay, Vec2::new(9.8, -4.0), Vec2::NEG_X, 0, 0, 1.0));
+        lay.mod_bench = Some(self.machine(lay, Vec2::new(9.8, -8.0), Vec2::NEG_X, 0, 0, 1.0));
         let _ = rng;
     }
 
