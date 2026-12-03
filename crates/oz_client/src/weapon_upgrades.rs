@@ -95,11 +95,10 @@ pub(crate) fn build(
                             format!("+{count}   {value}    {} PTS", quote.cost)
                         });
                         let width = Val::Px(310.0);
-                        if quote.is_some_and(|quote| quote.cost <= points) {
-                            ui::grid_button(row, &mut order, caption, Act::Order(PlayerCommand::EnhanceWeapon { weapon: arsenal.current, track, count }), None, width, col as i32, i as i32);
-                        } else {
-                            ui::disabled(row, caption, width);
-                        }
+                        // Always selectable (a controller always has somewhere to be); the
+                        // bench turns down what you cannot afford, with a sound.
+                        let caption = if quote.is_some_and(|quote| quote.cost > points) { format!("{caption}   (SHORT)") } else { caption };
+                        ui::grid_button(row, &mut order, caption, Act::Order(PlayerCommand::EnhanceWeapon { weapon: arsenal.current, track, count }), None, width, col as i32, i as i32);
                     }
                 });
             }
@@ -177,19 +176,17 @@ pub(crate) fn build_mods(
                 let level = value.mod_level(kind);
                 let price = zombies::mod_price(level);
                 let label = format!("{:<10} {}   {}", kind.name(), "*".repeat(level as usize) + &"-".repeat((MOD_MAX_LEVEL - level) as usize), kind.blurb());
-                let (caption, open) = if level >= MOD_MAX_LEVEL {
-                    (format!("{label}   MAXED"), false)
+                let caption = if level >= MOD_MAX_LEVEL {
+                    format!("{label}   MAXED")
                 } else if level == 0 && fitted >= MOD_SLOTS {
-                    (format!("{label}   SLOTS FULL"), false)
+                    format!("{label}   SLOTS FULL")
                 } else {
-                    (format!("{label}   {} {price} PTS", if level == 0 { "FIT" } else { "LEVEL UP" }), price <= points)
+                    let short = if price > points { "   (SHORT)" } else { "" };
+                    format!("{label}   {} {price} PTS{short}", if level == 0 { "FIT" } else { "LEVEL UP" })
                 };
-                let width = Val::Px(720.0);
-                if open {
-                    ui::grid_button(panel, &mut order, caption, Act::Order(PlayerCommand::FitMod { weapon: arsenal.current, kind }), None, width, 0, i as i32);
-                } else {
-                    ui::disabled(panel, caption, width);
-                }
+                // Every row is selectable, so a controller always has a cursor; the bench
+                // turns down what cannot be bought, with a sound.
+                ui::grid_button(panel, &mut order, caption, Act::Order(PlayerCommand::FitMod { weapon: arsenal.current, kind }), None, Val::Px(720.0), 0, i as i32);
             }
         });
         ui::back_button(root, &mut order);

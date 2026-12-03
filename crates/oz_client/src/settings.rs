@@ -172,7 +172,8 @@ impl Settings {
                 "auto_swap" => s.auto_swap = flag,
                 "vibration" => s.vibration = number.unwrap_or(0.6).clamp(0.0, 1.0),
                 "ui_scale" => s.ui_scale = number.unwrap_or(1.0).clamp(0.9, 1.25),
-                "hud_inset" => s.hud_inset = value.parse::<u8>().unwrap_or(0).min(8),
+                // (The older `hud_inset` key measured across the width; it is left behind.)
+                "hud_margin" => s.hud_inset = value.parse::<u8>().unwrap_or(0).min(8),
                 "blue_gold_markers" => s.blue_gold_markers = flag,
                 "minimap_size" => s.minimap_size = value.parse::<u8>().unwrap_or(1).min(2),
                 "minimap_zoom" => s.minimap_zoom = value.parse::<u8>().unwrap_or(0).min(2),
@@ -233,7 +234,7 @@ impl Settings {
         let text = text + &format!("camera_shake={}\nhead_bob={}\ndark_flashbangs={}\n", self.camera_shake, self.head_bob, self.dark_flashbangs);
         let text = text + &format!("aim_assist={}\nstick_curve={}\n", if self.aim_assist { "on" } else { "off" }, if self.dynamic_curve { "dynamic" } else { "standard" });
         let text = text + &format!("lobby_mode={}\nlobby_map={}\n", self.lobby_mode, self.lobby_map);
-        let text = text + &format!("minimap_size={}\nminimap_zoom={}\nminimap_heading={}\nhud_inset={}\nblue_gold_markers={}\n",
+        let text = text + &format!("minimap_size={}\nminimap_zoom={}\nminimap_heading={}\nhud_margin={}\nblue_gold_markers={}\n",
             self.minimap_size, self.minimap_zoom, self.minimap_heading, self.hud_inset, self.blue_gold_markers);
         let text = text + &format!(
             "move_deadzone={}\nlook_deadzone={}\ntoggle_aim={}\nvibration={}\nui_scale={}\nreduced_debris={}\ncrosshair={}\n",

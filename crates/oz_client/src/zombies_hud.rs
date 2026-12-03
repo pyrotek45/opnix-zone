@@ -702,6 +702,10 @@ struct HuskCount;
 struct LastHuskMarker;
 #[derive(Component)]
 struct PointsText;
+
+/// Your own points: big and gold, apart from everyone else's.
+#[derive(Component)]
+struct MyPoints;
 #[derive(Component)]
 struct PerkRow;
 #[derive(Component)]
@@ -734,7 +738,8 @@ fn spawn_hud(mut commands: Commands) {
         // Right, above the weapon panel: everyone's points.
         hud.spawn(at(Node { right: Val::Px(22.0), bottom: Val::Px(215.0), flex_direction: FlexDirection::Column, align_items: AlignItems::End, ..default() })).with_children(|col| {
             col.spawn((PopupAnchor, Node { height: Val::Px(0.0), ..default() }));
-            col.spawn((PointsText, Text::new(""), TextFont { font_size: 18.0, ..default() }, TextColor(ui::TEXT), TextLayout::new_with_justify(JustifyText::Right), TextShadow::default()));
+            col.spawn((MyPoints, Text::new(""), TextFont { font_size: 30.0, ..default() }, TextColor(Color::srgb(1.0, 0.82, 0.25)), TextLayout::new_with_justify(JustifyText::Right), TextShadow { offset: Vec2::splat(2.0), color: Color::srgba(0.0, 0.0, 0.0, 0.9) }));
+            col.spawn((PointsText, Text::new(""), TextFont { font_size: 15.0, ..default() }, TextColor(ui::DIM), TextLayout::new_with_justify(JustifyText::Right), TextShadow::default()));
         });
         // Lower middle: what Use does here; status (down, reviving, next round); the bar.
         hud.spawn(at(Node { width: Val::Percent(100.0), top: Val::Percent(64.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(6.0), ..default() })).with_children(|mid| {
@@ -777,6 +782,7 @@ fn update_hud(
         Query<&mut Text, With<PointsText>>,
         Query<&mut Text, With<PowerUps>>,
         Query<&mut Text, With<HuskCount>>,
+        Query<&mut Text, With<MyPoints>>,
     )>,
     (mut bar, mut overlay): (
         Query<&mut Visibility, (With<BarBack>, Without<HordeOverlay>)>,
@@ -821,10 +827,13 @@ fn update_hud(
         }
     }
 
-    // Points: you first and bigger, then the squad.
+    // Points: yours big and gold, then the squad's, smaller and dimmer.
     let mut lines = Vec::new();
-    if let Some(s) = mine {
-        lines.push(format!("{}   {}", name_of(id), s.points));
+    if let Ok(mut text) = texts.p6().single_mut() {
+        let wanted = mine.map_or(String::new(), |s| format!("> {}  {}", name_of(id), s.points));
+        if text.0 != wanted {
+            text.0 = wanted;
+        }
     }
     for s in h.survivors.iter().filter(|s| s.id != id) {
         if state.roster.iter().any(|r| r.id == s.id) {

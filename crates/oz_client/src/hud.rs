@@ -274,12 +274,16 @@ fn at(node: Node) -> Node {
 }
 
 fn safe_area(settings: Res<crate::settings::Settings>, mut roots: Query<&mut Node, With<HudRoot>>) {
-    let inset = f32::from(settings.hud_inset);
+    // Measured from the screen's height, so an ultrawide screen does not push the HUD far
+    // in from its corners; at 0 it sits right in them.
+    let inset = Val::Vh(f32::from(settings.hud_inset));
     for mut root in &mut roots {
-        set(&mut root.left, Val::Percent(inset));
-        set(&mut root.top, Val::Percent(inset));
-        set(&mut root.width, Val::Percent(100.0 - 2.0 * inset));
-        set(&mut root.height, Val::Percent(100.0 - 2.0 * inset));
+        let root = &mut *root;
+        for side in [&mut root.left, &mut root.right, &mut root.top, &mut root.bottom] {
+            set(side, inset);
+        }
+        set(&mut root.width, Val::Auto);
+        set(&mut root.height, Val::Auto);
     }
 }
 
