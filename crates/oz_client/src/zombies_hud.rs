@@ -732,7 +732,7 @@ fn spawn_hud(mut commands: Commands) {
             corner.spawn((PerkRow, Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(5.0), ..default() }));
         });
         // Right, above the weapon panel: everyone's points.
-        hud.spawn(at(Node { right: Val::Px(22.0), bottom: Val::Px(150.0), flex_direction: FlexDirection::Column, align_items: AlignItems::End, ..default() })).with_children(|col| {
+        hud.spawn(at(Node { right: Val::Px(22.0), bottom: Val::Px(215.0), flex_direction: FlexDirection::Column, align_items: AlignItems::End, ..default() })).with_children(|col| {
             col.spawn((PopupAnchor, Node { height: Val::Px(0.0), ..default() }));
             col.spawn((PointsText, Text::new(""), TextFont { font_size: 18.0, ..default() }, TextColor(ui::TEXT), TextLayout::new_with_justify(JustifyText::Right), TextShadow::default()));
         });

@@ -242,7 +242,7 @@ fn spawn(mut commands: Commands) {
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(20.0),
-                bottom: Val::Px(128.0),
+                bottom: Val::Px(200.0),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::End,
                 row_gap: Val::Px(3.0),

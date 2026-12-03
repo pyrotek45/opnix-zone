@@ -42,7 +42,9 @@ const SCORE_TRACK: f32 = 190.0;
 const RELOAD_TRACK: f32 = 144.0;
 
 const OFF: Color = Color::srgba(0.10, 0.14, 0.17, 0.75);
-const FRAME: Color = Color::srgba(0.02, 0.04, 0.06, 0.72);
+const FRAME: Color = Color::srgba(0.02, 0.04, 0.06, 0.82);
+/// The HUD's panels, pips and text are drawn this much bigger than their nominal sizes.
+const HUD_SIZE: f32 = 1.3;
 const AMBER: Color = Color::srgb(1.0, 0.80, 0.40);
 const RED: Color = Color::srgb(1.0, 0.33, 0.37);
 const TEAL: Color = Color::srgb(0.25, 0.80, 0.82);
@@ -264,7 +266,7 @@ impl Plugin for HudPlugin {
 }
 
 fn block(width: f32, height: f32, color: Color) -> impl Bundle {
-    (Node { width: Val::Px(width), height: Val::Px(height), ..default() }, BackgroundColor(color))
+    (Node { width: Val::Px(width * HUD_SIZE), height: Val::Px(height * HUD_SIZE), ..default() }, BackgroundColor(color))
 }
 
 fn at(node: Node) -> Node {
@@ -282,7 +284,14 @@ fn safe_area(settings: Res<crate::settings::Settings>, mut roots: Query<&mut Nod
 }
 
 fn number(parent: &mut ChildSpawnerCommands, kind: Num, size: f32, color: Color) {
-    parent.spawn((kind, Text::new(""), TextFont { font_size: size, ..default() }, TextColor(color)));
+    // Bigger than nominal, with a hard dark shadow so it reads over a bright sky or a wall.
+    parent.spawn((
+        kind,
+        Text::new(""),
+        TextFont { font_size: (size * HUD_SIZE).round(), ..default() },
+        TextColor(color),
+        TextShadow { offset: Vec2::splat(2.0), color: Color::srgba(0.0, 0.0, 0.0, 0.9) },
+    ));
 }
 
 fn row(gap: f32) -> Node {
@@ -294,7 +303,7 @@ fn column(gap: f32, align: AlignItems) -> Node {
 }
 
 fn framed(node: Node) -> impl Bundle {
-    (Node { padding: UiRect::all(Val::Px(8.0)), border: UiRect::all(Val::Px(2.0)), ..node }, BackgroundColor(FRAME), BorderColor(Color::srgba(0.30, 0.40, 0.42, 0.8)))
+    (Node { padding: UiRect::all(Val::Px(10.0)), border: UiRect::all(Val::Px(2.0)), ..node }, BackgroundColor(FRAME), BorderColor(Color::srgba(0.30, 0.40, 0.42, 0.8)))
 }
 
 fn spawn_hud(mut commands: Commands, mut notices: ResMut<Notices>, scopes: Res<ScopeImages>) {
@@ -363,14 +372,14 @@ fn spawn_hud(mut commands: Commands, mut notices: ResMut<Notices>, scopes: Res<S
                 number(count, Num::Reserve, 16.0, ui::DIM);
             });
             number(panel, Num::WeaponStatus, 13.0, ui::ACCENT);
-            panel.spawn(Node { width: Val::Px(AMMO_PIPS as f32 * 6.0), column_gap: Val::Px(2.0), ..default() }).with_children(|pips| {
+            panel.spawn(Node { width: Val::Px(AMMO_PIPS as f32 * 6.0 * HUD_SIZE), column_gap: Val::Px(2.0), ..default() }).with_children(|pips| {
                 for i in 0..AMMO_PIPS {
                     pips.spawn((Seg::Ammo(i), block(4.0, 11.0, OFF)));
                 }
             });
             panel.spawn(row(3.0)).with_children(|slots| {
                 for i in 0..SLOTS {
-                    slots.spawn((Seg::Slot(i), Node { width: Val::Px(20.0), height: Val::Px(7.0), ..default() }, BackgroundColor(OFF)));
+                    slots.spawn((Seg::Slot(i), Node { width: Val::Px(20.0 * HUD_SIZE), height: Val::Px(7.0 * HUD_SIZE), ..default() }, BackgroundColor(OFF)));
                 }
             });
         });
@@ -432,11 +441,23 @@ fn spawn_hud(mut commands: Commands, mut notices: ResMut<Notices>, scopes: Res<S
                 radar.spawn((Seg::Blip(i), at(Node::default()), BackgroundColor(Color::NONE), BorderRadius::ZERO));
             }
             radar.spawn(center()).with_children(|anchor| {
-                anchor.spawn((crate::tactical::RadarArrow, at(Node { left: Val::Px(-5.0), top: Val::Px(-5.0), width: Val::Px(10.0), height: Val::Px(10.0), ..default() })))
+                // You: an arrowhead pointing the way you face, cyan with a dark outline.
+                anchor.spawn((crate::tactical::RadarArrow, at(Node { left: Val::Px(-8.0), top: Val::Px(-9.0), width: Val::Px(16.0), height: Val::Px(18.0), ..default() })))
                     .with_children(|arrow| {
-                        arrow.spawn((at(Node { left: Val::Px(4.0), top: Val::Px(0.0), width: Val::Px(2.0), height: Val::Px(9.0), ..default() }), BackgroundColor(ui::TEXT)));
-                        arrow.spawn((at(Node { left: Val::Px(2.0), top: Val::Px(2.0), width: Val::Px(6.0), height: Val::Px(2.0), ..default() }), BackgroundColor(ui::TEXT)));
-                        arrow.spawn((at(Node { left: Val::Px(1.0), top: Val::Px(7.0), width: Val::Px(8.0), height: Val::Px(3.0), ..default() }), BackgroundColor(ui::TEXT)));
+                        // (top, half width) of each 2-px row: widening from the tip, then the notch.
+                        let rows: [(f32, f32); 8] = [(0.0, 1.0), (2.0, 2.0), (4.0, 3.0), (6.0, 4.0), (8.0, 5.0), (10.0, 6.0), (12.0, 7.0), (14.0, 8.0)];
+                        for (outline, grow, color) in [(true, 1.0, Color::srgba(0.0, 0.0, 0.0, 0.85)), (false, 0.0, Color::srgb(0.35, 0.95, 1.0))] {
+                            for (top, half) in rows {
+                                let half = half + grow;
+                                // The back of the arrow is cut in: the last rows leave a gap in the middle.
+                                let notch = if top >= 12.0 { (top - 10.0) * 0.75 } else { 0.0 };
+                                let pieces = if notch > 0.0 { vec![(8.0 - half, half - notch), (8.0 + notch, half - notch)] } else { vec![(8.0 - half, half * 2.0)] };
+                                for (left, width) in pieces {
+                                    let _ = outline;
+                                    arrow.spawn((at(Node { left: Val::Px(left), top: Val::Px(top - grow), width: Val::Px(width.max(1.0)), height: Val::Px(2.0 + grow * 2.0), ..default() }), BackgroundColor(color)));
+                                }
+                            }
+                        }
                     });
             });
         });
@@ -464,7 +485,7 @@ fn spawn_hud(mut commands: Commands, mut notices: ResMut<Notices>, scopes: Res<S
                 });
             });
         });
-        for (kind, top, size, color) in [(Num::Notice, 21.0, 21.0, ui::TEXT), (Num::Prompt, 62.0, 19.0, ui::ACCENT), (Num::Hint, 85.0, 13.0, ui::DIM)] {
+        for (kind, top, size, color) in [(Num::Notice, 21.0, 21.0, ui::TEXT), (Num::Prompt, 62.0, 19.0, ui::ACCENT), (Num::Hint, 79.0, 13.0, ui::DIM)] {
             hud.spawn(centered(top)).with_children(|c| {
                 let hint = matches!(kind, Num::Hint);
                 let mut line = c.spawn((kind, Text::new(""), TextFont { font_size: size, ..default() }, TextColor(color), TextLayout::new_with_justify(JustifyText::Center)));
@@ -517,7 +538,7 @@ struct StripLabel(usize);
 pub struct HandActions(pub Vec<(String, String)>);
 
 fn spawn_strip(hud: &mut ChildSpawnerCommands) {
-    hud.spawn(at(Node { left: Val::Px(20.0), bottom: Val::Px(104.0), ..column(4.0, AlignItems::Start) })).with_children(|strip| {
+    hud.spawn(at(Node { left: Val::Px(20.0), bottom: Val::Px(134.0), ..column(4.0, AlignItems::Start) })).with_children(|strip| {
         // Top row is the newest thing to do; keep rows in a fixed order so they never jump.
         for i in 0..STRIP_ROWS {
             strip.spawn((StripRow(i), row(7.0), Visibility::Hidden)).with_children(|line| {

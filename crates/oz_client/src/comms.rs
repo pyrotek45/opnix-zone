@@ -54,7 +54,7 @@ fn spawn_downed_message(mut commands: Commands) {
         TextColor(ui::WARN),
         TextFont { font_size: 19.0, ..default() },
         TextShadow::default(),
-        Node { position_type: PositionType::Absolute, left: Val::Px(24.0), bottom: Val::Px(155.0), ..default() },
+        Node { position_type: PositionType::Absolute, left: Val::Px(24.0), bottom: Val::Px(180.0), ..default() },
         Visibility::Hidden,
     ));
 }
