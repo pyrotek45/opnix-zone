@@ -655,6 +655,18 @@ pub struct MapLight {
     pub paint: Paint,
     pub intensity: f32,
     pub range: f32,
+    /// What it does over time; a steady light takes the map's [`crate::lighting::mood`].
+    pub flicker: crate::lighting::Flicker,
+    /// Whether it may cast shadows when it is one of the nearest (key lights only).
+    pub key: bool,
+    /// A street lamp: it comes on at dusk and is dark by day.
+    pub dusk: bool,
+}
+
+impl Default for MapLight {
+    fn default() -> Self {
+        Self { at: Vec3::ZERO, paint: Paint::Spark, intensity: 60_000.0, range: 10.0, flicker: crate::lighting::Flicker::Steady, key: false, dusk: false }
+    }
 }
 
 /// Flat vertex data for one terrain chunk (non-indexed triangle list, linear RGB colours).
@@ -895,10 +907,32 @@ impl World {
                     Layout::Isle => Paint::Green,
                     _ => Paint::Spark,
                 };
-                world.lights.push(MapLight { at: lamp.pos + Vec3::Y * 2.8 * lamp.scale, paint, intensity: 85_000.0, range: 11.0 });
+                world.lights.push(MapLight { at: lamp.pos + Vec3::Y * 2.8 * lamp.scale, paint, intensity: 85_000.0, range: 11.0, ..Default::default() });
+            }
+        } else {
+            // Street lamps everywhere else light their pools once the sun is down.
+            let lamps: Vec<_> = world.props.iter().filter(|prop| prop.kind == PropKind::Lamp).map(|p| (p.pos, p.scale)).collect();
+            for (pos, scale) in lamps {
+                world.lights.push(MapLight { at: pos + Vec3::Y * 2.8 * scale, paint: Paint::Spark, intensity: 70_000.0, range: 12.0, dusk: true, ..Default::default() });
             }
         }
+        world.settle_lights(&mut rng.fork());
         world
+    }
+
+    /// Gives every light its behaviour: the steady ones take the map's mood, a few street
+    /// lamps and office tubes are on their way out, and the strong ones are key lights.
+    fn settle_lights(&mut self, rng: &mut Rng) {
+        let mood = crate::lighting::mood(self.recipe.layout);
+        for light in &mut self.lights {
+            if light.flicker == crate::lighting::Flicker::Steady {
+                light.flicker = mood;
+                if mood == crate::lighting::Flicker::Steady && rng.chance(0.08) {
+                    light.flicker = crate::lighting::Flicker::Failing;
+                }
+            }
+            light.key |= light.intensity >= 60_000.0 && light.range >= 8.0;
+        }
     }
 
     /// Every parked car gets its windows: panes like any window's, that shots and blasts shatter.
@@ -1267,7 +1301,7 @@ impl World {
             let g = self.height(x, 12.0);
             self.decor(Aabb::new(Vec3::new(x, g + 1.4, 12.0), Vec3::new(0.09, 1.4, 0.09)), Paint::Steel);
             self.decor(Aabb::new(Vec3::new(x, g + 2.9, 12.0), Vec3::new(0.42, 0.13, 0.18)), Paint::Glow);
-            self.lights.push(MapLight { at: Vec3::new(x, g + 2.7, 12.0), paint: Paint::Spark, intensity: 92_000.0, range: 10.0 });
+            self.lights.push(MapLight { at: Vec3::new(x, g + 2.7, 12.0), paint: Paint::Spark, intensity: 92_000.0, range: 10.0, ..Default::default() });
         }
         for (x, z) in [(-46.0, -49.0), (-26.0, 46.0), (28.0, -47.0), (46.0, 49.0)] {
             self.freight_pallet(x, z, Paint::Rust);

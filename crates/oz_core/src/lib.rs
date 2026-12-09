@@ -14,6 +14,7 @@
 //! * [`kit`] - a ready-made arsenal games can reuse.
 //! * [`economy`] - shared stock and costs.
 //! * [`synth`] - procedural sound effects.
+//! * [`lighting`] - light behaviours, sky rigs, flares and the light budget.
 
 
 
@@ -22,6 +23,7 @@ pub mod collide;
 pub mod content;
 pub mod economy;
 pub mod kit;
+pub mod lighting;
 pub mod material;
 pub mod model;
 pub mod noise;

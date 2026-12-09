@@ -120,6 +120,11 @@ pub struct Art {
 }
 
 impl Art {
+    /// The self-lit paints' materials, with their paints.
+    pub fn glowing(&self) -> impl Iterator<Item = (Paint, &Handle<StandardMaterial>)> {
+        self.paints.iter().filter(|(paint, _)| paint.unlit()).map(|(paint, handle)| (*paint, handle))
+    }
+
     pub fn primitive(&self, shape: Shape) -> Handle<Mesh> {
         self.primitives[&shape].clone()
     }

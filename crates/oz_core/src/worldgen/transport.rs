@@ -59,7 +59,7 @@ impl World {
             self.transport_box([x - 0.65, quay + 5.7, -16.7], [x + 0.65, quay + 6.1, -15.7], Paint::Steel);
             let at = Vec3::new(x, quay + 12.6, -16.3);
             self.decor(Aabb::new(at, Vec3::new(1.05, 0.12, 0.42)), Paint::Spark);
-            self.lights.push(MapLight { at: at - Vec3::Y * 0.2, paint: Paint::Spark, intensity: 200_000.0, range: 16.0 });
+            self.lights.push(MapLight { at: at - Vec3::Y * 0.2, paint: Paint::Spark, intensity: 200_000.0, range: 16.0, ..Default::default() });
         }
         if size == MapSize::Large {
             for (x, z, front) in [(-74.0, 27.0, 0), (73.0, 39.0, 1), (-52.0, 64.0, 3)] {
@@ -152,7 +152,7 @@ impl World {
         for x in [-30.0, -24.0, -18.0, -12.0] {
             let at = Vec3::new(x, ground + 3.58, 20.4);
             self.decor(Aabb::new(at, Vec3::new(1.35, 0.04, 0.21)), Paint::White);
-            self.lights.push(MapLight { at: at - Vec3::Y * 0.15, paint: Paint::White, intensity: 64_000.0, range: 8.5 });
+            self.lights.push(MapLight { at: at - Vec3::Y * 0.15, paint: Paint::White, intensity: 64_000.0, range: 8.5, ..Default::default() });
         }
         let bridge = ground + 4.65;
         for x in [-34.0, 4.0] {

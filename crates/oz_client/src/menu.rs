@@ -467,7 +467,7 @@ fn apply_settings(
     settings: Res<Settings>,
     mut scale: ResMut<UiScale>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
-    mut cameras: Query<(&mut crate::retro::Retro, &mut Camera, Option<&bevy::core_pipeline::bloom::Bloom>, Entity)>,
+    mut cameras: Query<(&mut crate::retro::Retro, &mut Camera, Option<&bevy::core_pipeline::bloom::Bloom>, Has<bevy::pbr::ScreenSpaceAmbientOcclusion>, Entity)>,
 ) {
     // Also when a world camera is made, so it takes its glow.
     let fresh = cameras.iter_mut().any(|(retro, ..)| bevy::ecs::change_detection::DetectChanges::is_added(&retro));
@@ -487,7 +487,15 @@ fn apply_settings(
             window.present_mode = present;
         }
     }
-    for (mut retro, mut camera, bloom, entity) in &mut cameras {
+    for (mut retro, mut camera, bloom, occluded, entity) in &mut cameras {
+        // With shadows on, the world camera also darkens corners and contact points (SSAO).
+        if settings.shadows != occluded {
+            if settings.shadows {
+                commands.entity(entity).insert(crate::lighting::occlusion());
+            } else {
+                commands.entity(entity).remove::<(bevy::pbr::ScreenSpaceAmbientOcclusion, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::prepass::NormalPrepass)>();
+            }
+        }
         retro.enabled = settings.dither as u8 as f32;
         // Glow: an HDR camera with bloom (only the world camera has a retro pass).
         if camera.hdr != settings.glow {

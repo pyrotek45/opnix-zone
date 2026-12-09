@@ -241,6 +241,8 @@ struct Flare {
     life: f32,
     initial: f32,
     intensity: f32,
+    /// How hard it shivers, and where in its shiver it started.
+    shiver: f32,
     flicker: f32,
 }
 
@@ -352,16 +354,21 @@ impl Kit<'_, '_, '_> {
         self.spawn(Shape::Shard, Paint::Spark, at, Bit::new(Vec3::ZERO, life, Vec3::splat(size)).grow(0.6, 1.6).ramp(Ramp::Fire));
     }
 
-    /// A short real light; skipped when too many are already burning.
-    fn light(&mut self, at: Vec3, color: Color, intensity: f32, range: f32, life: f32, flares: usize) {
+    /// A short real light shaped by the core's flare of that kind (its own colour unless
+    /// given one); skipped when too many are already burning.
+    fn light(&mut self, at: Vec3, kind: oz_core::lighting::Flare, scale: f32, color: Option<Color>, flares: usize) {
         if flares >= MAX_FLARES {
             return;
         }
+        let spec = kind.spec(scale);
+        let [r, g, b] = spec.colour;
+        let color = color.unwrap_or(Color::srgb(r, g, b));
+        let (intensity, life) = (spec.intensity, spec.life);
         self.commands.spawn((
             MatchEntity,
-            PointLight { color, intensity, range, shadows_enabled: false, ..default() },
+            PointLight { color, intensity, range: spec.range, shadows_enabled: false, ..default() },
             Transform::from_translation(at),
-            Flare { life, initial: life, intensity, flicker: self.rng.range(0.0, TAU) },
+            Flare { life, initial: life, intensity, shiver: spec.flicker, flicker: self.rng.range(0.0, TAU) },
         ));
     }
 }
@@ -445,7 +452,7 @@ fn react(
                     }
                     kit.flash(muzzle + dir * size, size * 1.3, 0.05);
                     if !mine && full && camera.translation.distance(muzzle) < 35.0 {
-                        kit.light(muzzle, Color::srgb(1.0, 0.75, 0.4), 120_000.0 * intensity.powi(2), 7.0 * intensity.sqrt(), 0.05, flare_count);
+                        kit.light(muzzle, oz_core::lighting::Flare::Muzzle, intensity, None, flare_count);
                         flare_count += 1;
                     }
                     if !mine && let Some((rig, _)) = rigs.iter().find(|(_, p)| p.id == *by)
@@ -594,7 +601,7 @@ fn react(
                 punch.xp_age = 0.0;
                 punch.xp_target += 100.0 + if *head { 50.0 } else { 0.0 } + if *blast { 25.0 } else { 0.0 };
                 if full && near {
-                    kit.light(chest, Color::srgb(1.0, 0.7, 0.4), 400_000.0, 9.0, 0.18, flare_count);
+                    kit.light(chest, oz_core::lighting::Flare::Spark, 1.0, None, flare_count);
                     flare_count += 1;
                 }
             }
@@ -663,7 +670,7 @@ fn tint_rgb(paint: Paint) -> Color {
 /// the ground. No smoke and no debris: energy, not fire.
 fn plasma_burst(kit: &mut Kit, at: Vec3, radius: f32, map: &Map, tint: Paint, flares: usize) {
     let r = radius.clamp(1.0, 8.0);
-    kit.light(at + Vec3::Y * 0.5, tint_rgb(tint), 1_500_000.0 * (r / 4.0).max(0.5), r * 4.0 + 3.0, 0.3, flares);
+    kit.light(at + Vec3::Y * 0.5, oz_core::lighting::Flare::Plasma, r / 4.0, Some(tint_rgb(tint)), flares);
     kit.spawn(Shape::Shard, Paint::White, at, Bit::new(Vec3::ZERO, 0.1, Vec3::splat(r * 0.14)).grow(0.6, 1.6));
     kit.spawn(Shape::Shard, tint, at, Bit::new(Vec3::ZERO, 0.22, Vec3::splat(r * 0.22)).grow(0.5, 1.5));
     // The shell of the burst: glowing shards flung evenly outward, slowing as they fade.
@@ -688,7 +695,7 @@ fn explode(kit: &mut Kit, at: Vec3, radius: f32, map: &Map, distance: f32, flare
     let floor = map.height(at.x, at.z);
     let grounded = at.y - floor < r * 0.6;
     // Light first: a blinding flicker that lights the street.
-    kit.light(at + Vec3::Y * 0.8, Color::srgb(1.0, 0.62, 0.28), 6_000_000.0 * (r / 4.0), r * 7.0, 0.42, flares);
+    kit.light(at + Vec3::Y * 0.8, oz_core::lighting::Flare::Blast, r / 4.0, None, flares);
     // White-hot core.
     kit.flash(at + Vec3::Y * 0.3, r * 0.32, 0.16);
     // Fire lobes rolling out and up, cooling as they go.
@@ -839,9 +846,7 @@ fn tick_flares(time: Res<Time>, mut commands: Commands, mut flares: Query<(Entit
             commands.entity(entity).despawn();
             continue;
         }
-        let k = flare.life / flare.initial;
-        let flicker = 0.75 + 0.25 * (t * 47.0 + flare.flicker).sin() * (t * 31.0 + flare.flicker * 2.0).cos();
-        light.intensity = flare.intensity * k * k * flicker;
+        light.intensity = flare.intensity * oz_core::lighting::flare_level(flare.life, flare.initial, flare.shiver, t, flare.flicker);
     }
 }
 

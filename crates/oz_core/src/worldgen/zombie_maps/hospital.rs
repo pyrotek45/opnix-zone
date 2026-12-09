@@ -240,7 +240,7 @@ impl World {
         for x in [-10.5, 10.5] {
             self.decor(Aabb::span(Vec3::new(x - 0.1, g, -28.8), Vec3::new(x + 0.1, g + 3.1, -28.6)), Paint::Dark);
         }
-        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(0.0, g + 6.5, -26.0), paint: Paint::Red, intensity: 40_000.0, range: 12.0 });
+        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(0.0, g + 6.5, -26.0), paint: Paint::Red, intensity: 40_000.0, range: 12.0, ..Default::default() });
     }
 
     /// A hospital bed: a frame, a stained mattress and a pillow, along x or z.
@@ -297,7 +297,7 @@ impl World {
         for (x, lit) in [(-6.0, true), (0.0, false), (6.0, true)] {
             self.tube(Vec2::new(x, -16.0), g + CEILING, lit);
         }
-        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(0.0, g + 3.3, -16.0), paint: Paint::White, intensity: 26_000.0, range: 10.0 });
+        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(0.0, g + 3.3, -16.0), paint: Paint::White, intensity: 26_000.0, range: 10.0, ..Default::default() });
         Self::wall_buy(lay, Vec2::new(-11.8, -20.0), Vec2::X, gun::MACHINE_PISTOL, 600, 0);
         Self::wall_buy(lay, Vec2::new(11.8, -12.0), Vec2::NEG_X, gun::DMR, 500, 0);
         let m = self.machine(lay, Vec2::new(11.8, -20.5), Vec2::NEG_X, 0, perk_id::PATCH_UP, 2.2);
@@ -327,7 +327,7 @@ impl World {
         for (x, lit) in [(-30.0, false), (-24.0, true), (-18.0, false)] {
             self.tube(Vec2::new(x, -12.0), g + CEILING, lit);
         }
-        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(-24.0, g + 3.3, -12.0), paint: Paint::White, intensity: 18_000.0, range: 9.0 });
+        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(-24.0, g + 3.3, -12.0), paint: Paint::White, intensity: 18_000.0, range: 9.0, ..Default::default() });
         self.horde_trap(lay, (-25.0, -15.0, -14.0, -9.5), Vec2::new(-12.2, -6.0), Vec2::NEG_X, 1);
         Self::wall_buy(lay, Vec2::new(-33.0, -0.2), Vec2::NEG_Y, gun::SMG, 1000, 1);
         Self::wall_buy(lay, Vec2::new(-35.8, -8.0), Vec2::X, gun::BREACHER, 1500, 1);
@@ -362,7 +362,7 @@ impl World {
         for (x, lit) in [(18.0, true), (24.0, false), (30.0, true)] {
             self.tube(Vec2::new(x, -12.0), g + CEILING, lit);
         }
-        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(24.0, g + 3.3, -12.0), paint: Paint::Red, intensity: 16_000.0, range: 10.0 });
+        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(24.0, g + 3.3, -12.0), paint: Paint::Red, intensity: 16_000.0, range: 10.0, ..Default::default() });
         Self::wall_buy(lay, Vec2::new(30.0, -0.2), Vec2::NEG_Y, gun::CARBINE, 1200, 2);
         Self::wall_buy(lay, Vec2::new(35.8, -8.0), Vec2::NEG_X, gun::BURST, 1100, 2);
         let m = self.machine(lay, Vec2::new(12.2, -3.0), Vec2::X, 2, perk_id::HAIR_TRIGGER, 2.2);
@@ -393,7 +393,7 @@ impl World {
         self.flat(-26.0, -24.0, 11.0, 13.0, g + 0.006, Paint::Dark);
         self.tube(Vec2::new(-24.0, 8.0), g + CEILING, true);
         self.tube(Vec2::new(-24.0, 18.0), g + CEILING, false);
-        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(-24.0, g + 3.3, 10.0), paint: Paint::Green, intensity: 16_000.0, range: 10.0 });
+        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(-24.0, g + 3.3, 10.0), paint: Paint::Green, intensity: 16_000.0, range: 10.0, ..Default::default() });
         Self::wall_buy(lay, Vec2::new(-12.2, 4.0), Vec2::NEG_X, gun::LEVER, 1000, 3);
         let m = self.machine(lay, Vec2::new(-20.0, 23.8), Vec2::NEG_Y, 3, perk_id::FLEETFOOT, 2.2);
         lay.perks.push(m);
@@ -420,7 +420,7 @@ impl World {
             self.decor(Aabb::new(Vec3::new(13.42, g + 0.62, z), Vec3::new(0.02, 0.3, 0.3)), Paint::Screen);
         }
         self.flames.push(Vec3::new(26.0, g + 0.55, 16.6));
-        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(23.0, g + 2.0, 15.0), paint: Paint::Glow, intensity: 40_000.0, range: 12.0 });
+        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(23.0, g + 2.0, 15.0), paint: Paint::Glow, intensity: 40_000.0, range: 12.0, ..Default::default() });
         self.horde_trap(lay, (16.0, 24.0, 7.0, 12.0), Vec2::new(12.2, 9.5), Vec2::X, 4);
         Self::wall_buy(lay, Vec2::new(12.2, 4.0), Vec2::X, gun::SHOTGUN, 900, 4);
         let m = self.machine(lay, Vec2::new(28.0, 23.8), Vec2::NEG_Y, 4, perk_id::SCRAP_MAGNET, 2.2);
@@ -448,7 +448,7 @@ impl World {
             self.solid(Aabb::span(Vec3::new(x - 0.35, g, z - 1.0), Vec3::new(x + 0.35, g + 0.45, z + 1.0)), Paint::Wood);
         }
         self.decor(Aabb::span(Vec3::new(-6.0, g + ROOF - 0.3, 2.0), Vec3::new(6.0, g + ROOF - 0.26, 14.0)), Paint::Screen);
-        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(0.0, g + 6.5, 6.0), paint: Paint::Aether, intensity: 50_000.0, range: 16.0 });
+        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(0.0, g + 6.5, 6.0), paint: Paint::Aether, intensity: 50_000.0, range: 16.0, ..Default::default() });
         Self::wall_buy(lay, Vec2::new(-11.8, 0.0), Vec2::X, gun::BULLPUP, 1500, 5);
         Self::wall_buy(lay, Vec2::new(11.8, 6.0), Vec2::NEG_X, gun::CQB, 1300, 5);
         let m = self.machine(lay, Vec2::new(11.8, 0.0), Vec2::NEG_X, 5, perk_id::IRON_HIDE, 2.2);
@@ -469,7 +469,7 @@ impl World {
             self.decor(Aabb::span(Vec3::new(x + 1.3, f, z + 0.6), Vec3::new(x + 2.0, f + 0.9, z + 1.1)), Paint::Steel);
             self.decor(Aabb::span(Vec3::new(x + 1.35, f + 0.9, z + 0.65), Vec3::new(x + 1.95, f + 0.93, z + 1.05)), Paint::Red);
         }
-        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(-25.0, f + 2.0, -14.0), paint: Paint::White, intensity: 30_000.0, range: 10.0 });
+        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(-25.0, f + 2.0, -14.0), paint: Paint::White, intensity: 30_000.0, range: 10.0, ..Default::default() });
         Self::wall_buy_on(lay, Vec2::new(-35.8, -6.0), Vec2::X, gun::BATTLE_RIFLE, 1700, 6, f);
         let m = self.machine_on(lay, Vec2::new(-24.0, -23.8), Vec2::Y, 6, perk_id::SPARE_SOCKET, 2.2, f);
         lay.perks.push(m);
@@ -496,7 +496,7 @@ impl World {
         for (x, paint) in [(18.0, Paint::Mustard), (24.0, Paint::Teal), (30.0, Paint::Coral)] {
             self.decor(Aabb::span(Vec3::new(x - 1.5, f + 1.0, -0.25), Vec3::new(x + 1.5, f + 2.6, -0.22)), paint);
         }
-        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(24.0, f + 2.8, -12.0), paint: Paint::Violet, intensity: 14_000.0, range: 10.0 });
+        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(24.0, f + 2.8, -12.0), paint: Paint::Violet, intensity: 14_000.0, range: 10.0, ..Default::default() });
         Self::wall_buy_on(lay, Vec2::new(35.8, -12.0), Vec2::NEG_X, gun::PDW, 1200, 7, f);
         self.relay(lay, Vec2::new(18.0, -0.2), Vec2::NEG_Y, 7, f);
     }
@@ -517,7 +517,7 @@ impl World {
         self.decor(Aabb::span(Vec3::new(-35.75, f + 1.2, 4.0), Vec3::new(-35.7, f + 1.9, 5.4)), Paint::Red);
         self.tube(Vec2::new(-24.0, 6.0), f + CEILING, true);
         self.tube(Vec2::new(-24.0, 20.0), f + CEILING, false);
-        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(-22.0, f + 3.0, 10.0), paint: Paint::Aether, intensity: 14_000.0, range: 10.0 });
+        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(-22.0, f + 3.0, 10.0), paint: Paint::Aether, intensity: 14_000.0, range: 10.0, ..Default::default() });
         Self::wall_buy_on(lay, Vec2::new(-12.2, 16.0), Vec2::NEG_X, gun::DRUM_SMG, 1500, 8, f);
     }
 
@@ -541,7 +541,7 @@ impl World {
         self.solid(Aabb::span(Vec3::new(30.0, f, 3.0), Vec3::new(33.0, f + 0.8, 4.4)), Paint::Wood);
         self.decor(Aabb::span(Vec3::new(30.4, f + 0.8, 3.5), Vec3::new(31.2, f + 1.0, 4.0)), Paint::Dark);
         self.decor(Aabb::span(Vec3::new(32.2, f + 0.8, 3.4), Vec3::new(32.5, f + 1.3, 3.7)), Paint::Glow);
-        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(32.4, f + 1.5, 3.6), paint: Paint::Glow, intensity: 8_000.0, range: 6.0 });
+        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(32.4, f + 1.5, 3.6), paint: Paint::Glow, intensity: 8_000.0, range: 6.0, ..Default::default() });
         Self::wall_buy_on(lay, Vec2::new(35.8, 8.0), Vec2::NEG_X, gun::SNIPER, 1500, 9, f);
         self.relay(lay, Vec2::new(26.0, 23.8), Vec2::NEG_Y, 9, f);
     }
@@ -562,7 +562,7 @@ impl World {
             self.decor(Aabb::span(Vec3::new(x - 0.06, f, z - 0.06), Vec3::new(x + 0.06, f + 1.1, z + 0.06)), Paint::Gold);
             self.flames.push(Vec3::new(x, f + 1.2, z));
         }
-        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(0.0, f + 2.0, -10.0), paint: Paint::Glow, intensity: 18_000.0, range: 10.0 });
+        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(0.0, f + 2.0, -10.0), paint: Paint::Glow, intensity: 18_000.0, range: 10.0, ..Default::default() });
         Self::wall_buy_on(lay, Vec2::new(-11.8, -11.0), Vec2::X, gun::HAND_CANNON, 1400, 10, f);
     }
 
@@ -595,7 +595,7 @@ impl World {
         // The skylight over the hall, glowing faintly from below.
         self.solid(Aabb::span(Vec3::new(-6.2, r, 1.8), Vec3::new(6.2, r + 1.1, 14.2)), Paint::Steel);
         self.decor(Aabb::span(Vec3::new(-6.0, r + 1.1, 2.0), Vec3::new(6.0, r + 1.16, 14.0)), Paint::Aether);
-        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(-24.0, r + 3.0, -14.0), paint: Paint::Glow, intensity: 30_000.0, range: 12.0 });
+        self.lights.push(crate::worldgen::MapLight { at: Vec3::new(-24.0, r + 3.0, -14.0), paint: Paint::Glow, intensity: 30_000.0, range: 12.0, ..Default::default() });
         let forge = self.machine_on(lay, Vec2::new(-20.0, 23.8), Vec2::NEG_Y, 11, 0, 1.6, r);
         lay.forge = Some(forge);
         Self::wall_buy_on(lay, Vec2::new(13.4, 9.0), Vec2::NEG_X, gun::ROTARY, 3000, 11, r);

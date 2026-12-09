@@ -47,6 +47,7 @@ pub mod use_action;
 pub mod juice;
 pub mod killcam;
 pub mod launch;
+pub mod lighting;
 pub mod loadout;
 pub mod lobby;
 pub mod menu;
@@ -120,7 +121,7 @@ impl Plugin for ClientPlugin {
             cover::CoverPlugin,
             (art::ArtPlugin, surfaces::SurfacesPlugin, dread::DreadPlugin, particles::ParticlesPlugin),
             view::ViewPlugin,
-            scene::ScenePlugin,
+            (scene::ScenePlugin, lighting::LightingPlugin),
             actors::ActorsPlugin,
             fx::FxPlugin,
             ui::UiKitPlugin,

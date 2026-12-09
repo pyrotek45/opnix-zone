@@ -207,7 +207,7 @@ impl World {
             let at = Vec3::new(x, g + roof, z);
             self.decor(Aabb::new(at - Vec3::Y * 0.12, Vec3::new(1.5, 0.12, 0.33)), Paint::Iron);
             self.decor(Aabb::new(at - Vec3::Y * 0.24, Vec3::new(1.36, 0.035, 0.23)), paint);
-            self.lights.push(MapLight { at: at - Vec3::Y * 0.4, paint, intensity: range * 24_000.0, range });
+            self.lights.push(MapLight { at: at - Vec3::Y * 0.4, paint, intensity: range * 24_000.0, range, ..Default::default() });
         };
         for side in [-1.0f32, 1.0] {
             let bay = if side < 0.0 { Paint::Blue } else { Paint::Spark };

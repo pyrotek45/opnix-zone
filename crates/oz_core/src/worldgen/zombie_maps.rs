@@ -1660,7 +1660,7 @@ impl World {
         self.decor(Aabb::span(Vec3::new(p.x - 0.42, floor + 0.95, p.y - 0.42), Vec3::new(p.x + 0.42, floor + 1.2, p.y + 0.42)), Paint::Copper);
         self.decor(Aabb::span(Vec3::new(p.x - 0.3, floor + 1.2, p.y - 0.3), Vec3::new(p.x + 0.3, floor + 1.42, p.y + 0.3)), Paint::Glow);
         self.decor(Aabb::span(Vec3::new(p.x - 0.14, floor + 1.42, p.y - 0.14), Vec3::new(p.x + 0.14, floor + 1.7, p.y + 0.14)), Paint::Spark);
-        self.lights.push(super::MapLight { at: Vec3::new(p.x, floor + 2.0, p.y), paint: Paint::Glow, intensity: 60_000.0, range: 10.0 });
+        self.lights.push(super::MapLight { at: Vec3::new(p.x, floor + 2.0, p.y), paint: Paint::Glow, intensity: 60_000.0, range: 10.0, ..Default::default() });
         self.flames.push(Vec3::new(p.x, floor + 1.4, p.y));
     }
 
@@ -1907,7 +1907,7 @@ impl World {
         self.solid(Aabb::span(Vec3::new(38.4, g + 0.8, 8.4), Vec3::new(39.6, g + 1.8, 9.6)), Paint::Sandstone);
         self.decor(Aabb::new(Vec3::new(39.0, g + 3.2, 9.0), Vec3::new(0.08, 1.2, 1.2)), Paint::Gold);
         self.decor(Aabb::new(Vec3::new(39.0, g + 3.2, 9.0), Vec3::new(0.1, 0.5, 0.5)), Paint::Glow);
-        self.lights.push(super::MapLight { at: Vec3::new(37.5, g + 3.0, 9.0), paint: Paint::Gold, intensity: 70_000.0, range: 12.0 });
+        self.lights.push(super::MapLight { at: Vec3::new(37.5, g + 3.0, 9.0), paint: Paint::Gold, intensity: 70_000.0, range: 12.0, ..Default::default() });
         for (x, z) in [(22.0, 2.0), (22.0, 16.0)] {
             self.pillar(Vec2::new(x, z), 4.4, Paint::Glyph);
         }
@@ -1936,7 +1936,7 @@ impl World {
         for (x, z) in [(-30.0, 24.0), (-30.0, 40.0)] {
             self.hanging_light(Vec2::new(x, z), g + 4.5, Paint::Aether);
         }
-        self.lights.push(super::MapLight { at: Vec3::new(-37.5, g + 4.0, 32.0), paint: Paint::Aether, intensity: 50_000.0, range: 12.0 });
+        self.lights.push(super::MapLight { at: Vec3::new(-37.5, g + 4.0, 32.0), paint: Paint::Aether, intensity: 50_000.0, range: 12.0, ..Default::default() });
         Self::wall_buy(lay, Vec2::new(-18.2, 24.0), Vec2::NEG_X, gun::CQB, 1200, 7);
         let m = self.machine(lay, Vec2::new(-18.2, 41.0), Vec2::NEG_X, 7, perk_id::SCRAP_MAGNET, 2.2);
         lay.perks.push(m);
@@ -2027,10 +2027,10 @@ impl World {
         self.decor(Aabb::span(Vec3::new(-1.3, c + 3.4, -1.3), Vec3::new(1.3, c + 4.1, 1.3)), Paint::Gold);
         self.decor(Aabb::span(Vec3::new(-0.5, c + 4.1, -0.5), Vec3::new(0.5, c + 4.6, 0.5)), Paint::Gold);
         self.decor(Aabb::new(Vec3::new(0.0, c + 1.6, -3.02), Vec3::new(0.5, 0.5, 0.02)), Paint::Aether);
-        self.lights.push(super::MapLight { at: Vec3::new(0.0, c + 5.2, 0.0), paint: Paint::Aether, intensity: 120_000.0, range: 18.0 });
+        self.lights.push(super::MapLight { at: Vec3::new(0.0, c + 5.2, 0.0), paint: Paint::Aether, intensity: 120_000.0, range: 18.0, ..Default::default() });
         // The burial chamber: a coffin under a faint light, the perk and the crate spot.
         self.sarcophagus(Vec2::new(0.0, -2.9), true, g);
-        self.lights.push(super::MapLight { at: Vec3::new(0.0, g + 2.2, 0.0), paint: Paint::Aether, intensity: 30_000.0, range: 8.0 });
+        self.lights.push(super::MapLight { at: Vec3::new(0.0, g + 2.2, 0.0), paint: Paint::Aether, intensity: 30_000.0, range: 8.0, ..Default::default() });
         for x in [-3.9, 3.9] {
             self.decor(Aabb::span(Vec3::new(x - 0.1, g + 1.6, -3.9), Vec3::new(x + 0.1, g + 1.9, -3.4)), Paint::Glow);
         }

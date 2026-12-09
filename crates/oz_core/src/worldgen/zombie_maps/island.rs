@@ -328,7 +328,7 @@ impl World {
         }
         if lit {
             let at = if along_x { Vec3::new(c.x - half * 0.8, w + 7.0, c.y) } else { Vec3::new(c.x, w + 7.0, c.y - half * 0.8) };
-            self.lights.push(MapLight { at, paint: Paint::Green, intensity: 60_000.0, range: 22.0 });
+            self.lights.push(MapLight { at, paint: Paint::Green, intensity: 60_000.0, range: 22.0, ..Default::default() });
         }
     }
 
@@ -372,7 +372,7 @@ impl World {
         }
         self.decor(Aabb::new(Vec3::new(fire.x, g + 0.25, fire.y), Vec3::new(0.35, 0.25, 0.35)), Paint::Green);
         self.decor(Aabb::new(Vec3::new(fire.x, g + 0.6, fire.y), Vec3::new(0.15, 0.2, 0.15)), Paint::Aether);
-        self.lights.push(MapLight { at: Vec3::new(fire.x, g + 1.0, fire.y), paint: Paint::Green, intensity: 30_000.0, range: 12.0 });
+        self.lights.push(MapLight { at: Vec3::new(fire.x, g + 1.0, fire.y), paint: Paint::Green, intensity: 30_000.0, range: 12.0, ..Default::default() });
         // A message in a bottle, glinting in the sand.
         self.decor(Aabb::span(Vec3::new(10.5, g, -53.3), Vec3::new(10.8, g + 0.12, -52.7)), Paint::Aether);
         self.decor(Aabb::span(Vec3::new(10.58, g + 0.04, -52.75), Vec3::new(10.72, g + 0.1, -52.55)), Paint::Bone);
@@ -505,7 +505,7 @@ impl World {
         for x in [-62.0, -52.0] {
             self.hanging_light(Vec2::new(x, -42.5), g + WALL, Paint::Glow);
         }
-        self.lights.push(MapLight { at: Vec3::new(-56.0, g + 3.0, -42.0), paint: Paint::Glow, intensity: 14_000.0, range: 12.0 });
+        self.lights.push(MapLight { at: Vec3::new(-56.0, g + 3.0, -42.0), paint: Paint::Glow, intensity: 14_000.0, range: 12.0, ..Default::default() });
         Self::wall_buy(lay, Vec2::new(-42.2, -50.0), Vec2::NEG_X, gun::DOUBLE, 1000, 3);
         let c = self.machine(lay, Vec2::new(-69.8, -32.0), Vec2::X, 3, 0, 0.0);
         lay.crates.push(c);
@@ -544,7 +544,7 @@ impl World {
         for z in [-46.0, -26.0, -6.0] {
             self.lantern(Vec2::new(49.0, z), g + 2.4, f2 - 0.55, Paint::Green);
         }
-        self.lights.push(MapLight { at: Vec3::new(56.0, g + 2.5, -28.0), paint: Paint::Green, intensity: 18_000.0, range: 16.0 });
+        self.lights.push(MapLight { at: Vec3::new(56.0, g + 2.5, -28.0), paint: Paint::Green, intensity: 18_000.0, range: 16.0, ..Default::default() });
         Self::wall_buy(lay, Vec2::new(62.0, -55.8), Vec2::Y, gun::LIGHT_LMG, 1750, 4);
         let m = self.machine(lay, Vec2::new(60.0, -0.2), Vec2::NEG_Y, 4, perk_id::SCRAP_MAGNET, 2.2);
         lay.perks.push(m);
@@ -599,7 +599,7 @@ impl World {
         // A band of gilt along both her sides.
         self.decor(Aabb::span(Vec3::new(70.2, f2 - 0.6, -55.8), Vec3::new(70.28, f2 - 0.45, -0.2)), Paint::Gold);
         self.decor(Aabb::span(Vec3::new(41.72, f2 - 0.6, -55.8), Vec3::new(41.8, f2 - 0.45, -0.2)), Paint::Gold);
-        self.lights.push(MapLight { at: Vec3::new(56.0, f2 + 4.0, -30.0), paint: Paint::Green, intensity: 40_000.0, range: 24.0 });
+        self.lights.push(MapLight { at: Vec3::new(56.0, f2 + 4.0, -30.0), paint: Paint::Green, intensity: 40_000.0, range: 24.0, ..Default::default() });
         self.relay(lay, Vec2::new(69.8, -36.0), Vec2::NEG_X, 5, f2);
     }
 
@@ -667,8 +667,8 @@ impl World {
             self.decor(Aabb::new(Vec3::new(-13.55, y - 0.28, z), Vec3::new(0.05, 0.16, 0.04)), Paint::Bone);
         }
         self.decor(Aabb::span(Vec3::new(-13.8, g + 2.9, -27.4), Vec3::new(-13.2, g + 3.6, -26.0)), Paint::Bone);
-        self.lights.push(MapLight { at: Vec3::new(0.0, g + 3.0, -14.0), paint: Paint::Glow, intensity: 26_000.0, range: 16.0 });
-        self.lights.push(MapLight { at: Vec3::new(-8.0, g + 1.0, -26.5), paint: Paint::Green, intensity: 12_000.0, range: 9.0 });
+        self.lights.push(MapLight { at: Vec3::new(0.0, g + 3.0, -14.0), paint: Paint::Glow, intensity: 26_000.0, range: 16.0, ..Default::default() });
+        self.lights.push(MapLight { at: Vec3::new(-8.0, g + 1.0, -26.5), paint: Paint::Green, intensity: 12_000.0, range: 9.0, ..Default::default() });
         Self::wall_buy(lay, Vec2::new(13.8, -24.0), Vec2::NEG_X, gun::BURST, 1100, 6);
         Self::wall_buy(lay, Vec2::new(-13.8, -22.0), Vec2::X, gun::CARBINE, 1200, 6);
         let m = self.machine(lay, Vec2::new(-8.0, -0.2), Vec2::NEG_Y, 6, perk_id::QUICKFIX, 2.2);
@@ -757,7 +757,7 @@ impl World {
         for x in [-62.0, -50.0] {
             self.hanging_light(Vec2::new(x, -16.0), g + WALL, Paint::Glow);
         }
-        self.lights.push(MapLight { at: Vec3::new(-56.0, g + 3.0, -16.0), paint: Paint::Glow, intensity: 14_000.0, range: 13.0 });
+        self.lights.push(MapLight { at: Vec3::new(-56.0, g + 3.0, -16.0), paint: Paint::Glow, intensity: 14_000.0, range: 13.0, ..Default::default() });
         self.horde_trap(lay, (-68.0, -60.0, -24.0, -19.0), Vec2::new(-69.8, -14.0), Vec2::X, 8);
         Self::wall_buy(lay, Vec2::new(-42.2, -24.0), Vec2::NEG_X, gun::LEVER, 900, 8);
     }
@@ -854,7 +854,7 @@ impl World {
                 self.decor(Aabb::new(Vec3::new(x + dx, g + h + 0.05, z), Vec3::splat(0.035)), Paint::Glow);
             }
         }
-        self.lights.push(MapLight { at: Vec3::new(-6.0, g + 2.0, 24.0), paint: Paint::Green, intensity: 16_000.0, range: 12.0 });
+        self.lights.push(MapLight { at: Vec3::new(-6.0, g + 2.0, 24.0), paint: Paint::Green, intensity: 16_000.0, range: 12.0, ..Default::default() });
         Self::wall_buy(lay, Vec2::new(-13.8, 4.0), Vec2::X, gun::HAND_CANNON, 1500, 10);
         let m = self.machine(lay, Vec2::new(13.8, 8.0), Vec2::NEG_X, 10, perk_id::IRON_HIDE, 2.2);
         lay.perks.push(m);
@@ -903,7 +903,7 @@ impl World {
             let e = Vec3::new(dx.abs() * l * 0.5 + 0.06, 0.06, dz.abs() * l * 0.5 + 0.06);
             self.decor(Aabb::new(Vec3::new(t.x + dx * l * 0.5, g + y + 0.3, t.y + dz * l * 0.5), e), Paint::Dark);
         }
-        self.lights.push(MapLight { at: Vec3::new(-28.0, g + 2.0, 14.0), paint: Paint::Green, intensity: 14_000.0, range: 16.0 });
+        self.lights.push(MapLight { at: Vec3::new(-28.0, g + 2.0, 14.0), paint: Paint::Green, intensity: 14_000.0, range: 16.0, ..Default::default() });
         Self::wall_buy(lay, Vec2::new(-14.2, 6.0), Vec2::NEG_X, gun::BREACHER, 1250, 11);
     }
 
@@ -938,7 +938,7 @@ impl World {
         }
         self.decor(Aabb::span(Vec3::new(-67.4, hut, 37.0), Vec3::new(-66.0, hut + 0.9, 38.5)), Paint::Iron);
         self.decor(Aabb::span(Vec3::new(-67.2, hut + 0.88, 37.2), Vec3::new(-66.2, hut + 0.94, 38.3)), Paint::Green);
-        self.lights.push(MapLight { at: Vec3::new(-64.0, hut + 1.5, 39.0), paint: Paint::Green, intensity: 12_000.0, range: 10.0 });
+        self.lights.push(MapLight { at: Vec3::new(-64.0, hut + 1.5, 39.0), paint: Paint::Green, intensity: 12_000.0, range: 10.0, ..Default::default() });
         // Mangroves, and will-o'-the-wisps drifting over the pools.
         for _ in 0..12 {
             let p = Vec2::new(rng.range(-68.0, -44.0), rng.range(2.0, 54.0));
@@ -1020,7 +1020,7 @@ impl World {
         self.solid(Aabb::span(Vec3::new(14.2, g, 5.0), Vec3::new(14.9, g + 2.4, 9.0)), Paint::Rock);
         self.decor(Aabb::span(Vec3::new(14.9, g, 5.8), Vec3::new(14.95, g + 1.2, 8.2)), Paint::Dark);
         self.decor(Aabb::span(Vec3::new(14.95, g, 6.2), Vec3::new(15.05, g + 0.6, 7.8)), Paint::Glow);
-        self.lights.push(MapLight { at: Vec3::new(16.0, g + 1.0, 7.0), paint: Paint::Glow, intensity: 10_000.0, range: 9.0 });
+        self.lights.push(MapLight { at: Vec3::new(16.0, g + 1.0, 7.0), paint: Paint::Glow, intensity: 10_000.0, range: 9.0, ..Default::default() });
         self.solid(Aabb::span(Vec3::new(36.0, g, 26.6), Vec3::new(36.8, g + 1.9, 27.4)), Paint::Iron);
         self.decor(Aabb::new(Vec3::new(36.4, g + 2.1, 27.0), Vec3::new(0.22, 0.22, 0.22)), Paint::Iron);
         self.decor(Aabb::span(Vec3::new(36.3, g + 2.1, 26.76), Vec3::new(36.5, g + 2.15, 26.78)), Paint::Red);
@@ -1051,7 +1051,7 @@ impl World {
             self.decor(Aabb::span(Vec3::new(x - w * 0.5, f2 + 0.93, z - d * 0.5), Vec3::new(x + w * 0.5, f2 + 0.96, z + d * 0.5)), Paint::Sand);
         }
         self.decor(Aabb::new(Vec3::new(21.4, f2 + 0.98, 19.1), Vec3::new(0.08, 0.02, 0.08)), Paint::Red);
-        self.lights.push(MapLight { at: Vec3::new(22.0, f2 + 1.6, 19.5), paint: Paint::Aether, intensity: 6_000.0, range: 6.0 });
+        self.lights.push(MapLight { at: Vec3::new(22.0, f2 + 1.6, 19.5), paint: Paint::Aether, intensity: 6_000.0, range: 6.0, ..Default::default() });
         self.solid(Aabb::span(Vec3::new(30.0, f2, 26.6), Vec3::new(32.2, f2 + 0.8, 27.6)), Paint::Wood);
         self.decor(Aabb::span(Vec3::new(29.95, f2 + 0.3, 26.55), Vec3::new(32.25, f2 + 0.4, 27.65)), Paint::Gold);
         self.decor(Aabb::span(Vec3::new(30.9, f2 + 0.5, 26.52), Vec3::new(31.3, f2 + 0.7, 26.56)), Paint::Gold);
@@ -1124,8 +1124,8 @@ impl World {
             self.decor(Aabb::span(Vec3::new(x - 0.08, g, z - 0.08), Vec3::new(x + 0.08, g + 2.6, z + 0.08)), Paint::Dark);
             self.decor(Aabb::new(Vec3::new(x, g + 2.75, z), Vec3::new(0.25, 0.2, 0.25)), Paint::Spark);
         }
-        self.lights.push(MapLight { at: Vec3::new(56.0, g + 3.0, 36.0), paint: Paint::Glow, intensity: 30_000.0, range: 20.0 });
-        self.lights.push(MapLight { at: Vec3::new(65.0, bastion + 2.0, 51.0), paint: Paint::Red, intensity: 18_000.0, range: 12.0 });
+        self.lights.push(MapLight { at: Vec3::new(56.0, g + 3.0, 36.0), paint: Paint::Glow, intensity: 30_000.0, range: 20.0, ..Default::default() });
+        self.lights.push(MapLight { at: Vec3::new(65.0, bastion + 2.0, 51.0), paint: Paint::Red, intensity: 18_000.0, range: 12.0, ..Default::default() });
         Self::wall_buy(lay, Vec2::new(52.0, 4.0), Vec2::Y, gun::ROTARY, 2500, 15);
         self.relay(lay, Vec2::new(69.8, 16.0), Vec2::NEG_X, 15, g);
         lay.forge = Some(self.machine_on(lay, Vec2::new(65.0, 55.8), Vec2::NEG_Y, 15, 0, 1.2, bastion));
@@ -1150,7 +1150,7 @@ impl World {
         let c = Vec3::new((x0 + x1) * 0.5, top + 1.5, (z0 + z1) * 0.5);
         // The beam itself is the client's: it sweeps round (see `zombies_flourish`).
         lay.beacon = Some(c);
-        self.lights.push(MapLight { at: c, paint: Paint::Glow, intensity: 200_000.0, range: 40.0 });
+        self.lights.push(MapLight { at: c, paint: Paint::Glow, intensity: 200_000.0, range: 40.0, ..Default::default() });
         // The keeper's platform and its stair.
         let deck = g + 3.5;
         self.solid(Aabb::span(Vec3::new(2.0, deck - 0.3, 42.0), Vec3::new(12.0, deck, 46.0)), Paint::Planks);
@@ -1198,7 +1198,7 @@ impl World {
         }
         self.flat(-38.0, -30.0, 34.0, 40.0, g + 0.01, Paint::Teal);
         self.flat(-37.5, -30.5, 34.5, 39.5, g + 0.02, Paint::Aether);
-        self.lights.push(MapLight { at: Vec3::new(-34.0, g + 1.0, 37.0), paint: Paint::Aether, intensity: 16_000.0, range: 12.0 });
+        self.lights.push(MapLight { at: Vec3::new(-34.0, g + 1.0, 37.0), paint: Paint::Aether, intensity: 16_000.0, range: 12.0, ..Default::default() });
         // The hoard, and the skeleton crew guarding it.
         for (x, z, w, h) in [(-34.0f32, 54.0f32, 2.4f32, 0.5f32), (-22.0, 54.0, 2.0, 0.6), (-32.5, 52.5, 1.0, 0.3)] {
             self.decor(Aabb::span(Vec3::new(x - w * 0.5, g, z - w * 0.4), Vec3::new(x + w * 0.5, g + h, z + w * 0.4)), Paint::Gold);
@@ -1225,7 +1225,7 @@ impl World {
             let x = -29.5 + k as f32 * 0.6;
             self.decor(Aabb::span(Vec3::new(x - 0.2, g + 2.7, 55.55), Vec3::new(x + 0.2, g + 3.1, 55.6)), Paint::Bone);
         }
-        self.lights.push(MapLight { at: Vec3::new(-28.0, g + 4.4, 54.0), paint: Paint::Green, intensity: 22_000.0, range: 12.0 });
+        self.lights.push(MapLight { at: Vec3::new(-28.0, g + 4.4, 54.0), paint: Paint::Green, intensity: 22_000.0, range: 12.0, ..Default::default() });
         for (x, z) in [(-41.6, 36.0), (-14.4, 50.0), (-24.0, 28.4)] {
             self.decor(Aabb::new(Vec3::new(x, g + 2.4, z), Vec3::new(0.1, 0.3, 0.1)), Paint::Wood);
             self.decor(Aabb::new(Vec3::new(x, g + 2.8, z), Vec3::new(0.14, 0.16, 0.14)), Paint::Spark);
@@ -1258,7 +1258,7 @@ impl World {
         self.solid(Aabb::span(Vec3::new(17.8, g, 50.8), Vec3::new(18.2, g + 7.0, 51.2)), Paint::Wood);
         self.decor(Aabb::span(Vec3::new(17.4, g + 7.0, 50.6), Vec3::new(18.6, g + 7.2, 51.4)), Paint::Iron);
         self.decor(Aabb::span(Vec3::new(17.6, g + 7.2, 50.8), Vec3::new(18.4, g + 7.9, 51.2)), Paint::Glow);
-        self.lights.push(MapLight { at: Vec3::new(18.0, g + 7.5, 51.0), paint: Paint::Glow, intensity: 40_000.0, range: 18.0 });
+        self.lights.push(MapLight { at: Vec3::new(18.0, g + 7.5, 51.0), paint: Paint::Glow, intensity: 40_000.0, range: 18.0, ..Default::default() });
         for z in [36.0, 39.0] {
             self.decor(Aabb::span(Vec3::new(39.95, g, z - 0.05), Vec3::new(40.05, g + 2.6, z + 0.05)), Paint::Wood);
         }

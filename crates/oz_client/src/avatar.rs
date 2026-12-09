@@ -506,7 +506,8 @@ fn shine_torches(
     state: Res<MatchState>,
     added: Query<(Entity, &Rig), (Added<Rig>, With<PlayerRobot>, Without<LocalPlayer>)>,
     owners: Query<(&PlayerInput, &Health)>,
-    mut torches: Query<(&Torch, Option<&mut SpotLight>, &mut Visibility)>,
+    mut torches: Query<(&Torch, Option<&mut SpotLight>, &mut Visibility, &GlobalTransform)>,
+    statics: Res<Statics>,
 ) {
     for (owner, rig) in &added {
         commands.spawn((
@@ -528,14 +529,16 @@ fn shine_torches(
         ));
     }
     let night = (1.0 - state.daylight.clamp(0.0, 1.0) * 2.0).clamp(0.0, 1.0);
-    for (torch, light, mut visibility) in &mut torches {
+    for (torch, light, mut visibility, at) in &mut torches {
         let on = night > 0.0 && owners.get(torch.owner).is_ok_and(|(input, health)| input.light && health.alive());
         let wanted = if on { Visibility::Inherited } else { Visibility::Hidden };
         if *visibility != wanted {
             *visibility = wanted;
         }
         if let Some(mut light) = light {
-            light.intensity = if on { 1_200_000.0 * night } else { 0.0 };
+            // Turned down with a wall in its face, like the player's own lamp.
+            let near = if on { statics.0.raycast(at.translation(), at.forward().as_vec3(), 16.0).map_or(16.0, |(d, _)| d) } else { 16.0 };
+            light.intensity = if on { 500_000.0 * night * oz_core::lighting::torch_scale(near) } else { 0.0 };
         }
     }
 }

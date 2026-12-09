@@ -450,6 +450,22 @@ flames, zaps, beams, plasma, acid, smoke, scrap, dust and mist). The client
 and drives it from the game's events: explosions, deaths, impacts, beams,
 arcs, spit, landings, projectile trails, map fires and the ground mist.
 
+## Lighting
+
+`oz_core::lighting` decides how every light behaves, apart from the renderer:
+fixture behaviours (steady, fire, failing tubes, guttering torches, buzzing
+neon, a slow pulse), colour temperatures, each map's sky rig (sun or moon,
+ambient fill, fog and sky through day, night and weather, with a moon and
+murk of its own on every horde map), the flares thrown by shots, blasts and
+plasma, and a light budget. Maps give each light a behaviour, mark the strong
+ones as key lights, and street lamps come on at dusk. The client
+(`oz_client::lighting`) spawns them all, lights only the 40 that matter to the
+camera (fading, never popping), lets the two nearest key lights cast shadows,
+and eases hand-held lamps down when a wall or body is right in front of them.
+With SHADOWS on the world also gets ambient occlusion; with GLOW on it renders
+in HDR with bloom, and lamps, screens and plasma burn past white so only real
+light sources glow.
+
 ## The armory and your career
 
 You have **five classes**. The armory shows one thing at a time: pick a

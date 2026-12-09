@@ -43,7 +43,7 @@ pub(crate) fn glow() -> bevy::core_pipeline::bloom::Bloom {
         intensity: 0.22,
         low_frequency_boost: 0.5,
         high_pass_frequency: 0.8,
-        prefilter: BloomPrefilter { threshold: 0.75, threshold_softness: 0.35 },
+        prefilter: BloomPrefilter { threshold: 1.3, threshold_softness: 0.4 },
         composite_mode: BloomCompositeMode::Additive,
         ..Bloom::NATURAL
     }
@@ -521,6 +521,9 @@ fn follow_player(
     view.sprint += (sprinting as u8 as f32 - view.sprint) * (1.0 - (-dt * 8.0).exp());
     if let Ok(mut light) = lights.single_mut() {
         light.intensity = if view.flash > 0.0 && health.alive() { 90_000.0 * view.flash_strength.powi(2) } else { 0.0 };
+        // Powder burns warm; energy guns light the hands in their own colour.
+        let [r, g, b] = view.flash_paint.map_or(oz_core::lighting::Flare::Muzzle.spec(1.0).colour, oz_core::lighting::light_colour);
+        light.color = Color::srgb(r, g, b);
     }
     view.hurt = (view.hurt - dt * 5.5).max(0.0);
     view.hurt_sound = (view.hurt_sound - dt).max(0.0);
