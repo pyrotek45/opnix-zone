@@ -13,7 +13,7 @@ use oz_core::{
 #[test]
 fn every_horde_gun_has_level_clear_sights() {
     let (mut checked, mut faults) = (0, Vec::new());
-    for layout in [Layout::CinderWorks, Layout::Blackfen, Layout::Necropolis] {
+    for layout in Layout::HORDE {
         let mut rules = horde_rules(1);
         rules.recipe = WorldRecipe::horde(layout);
         let catalog = iron_town::zombies::catalog(&rules);
