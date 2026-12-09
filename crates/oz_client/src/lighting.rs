@@ -59,7 +59,10 @@ pub struct LightingPlugin;
 
 impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (light_lamps.in_set(ClientSet::Present), flashlight.in_set(ClientSet::Present), emitters, wet_surfaces.in_set(ClientSet::Present), grade_picture.in_set(ClientSet::Present)));
+        // The menus run before any match (and its state, rules and map) exists.
+        let in_match = resource_exists::<MatchState>.and(resource_exists::<Rules>).and(resource_exists::<Statics>);
+        app.add_systems(Update, emitters)
+            .add_systems(Update, (light_lamps, flashlight, wet_surfaces, grade_picture).in_set(ClientSet::Present).run_if(in_match));
     }
 }
 
@@ -184,7 +187,9 @@ fn wet_surfaces(
 }
 
 /// The map's colour grade (and the grain's clock) for the world camera's final pass.
-fn grade_picture(time: Res<Time>, state: Res<MatchState>, rules: Res<Rules>, mut cameras: Query<&mut crate::retro::Retro, With<WorldCamera>>) {
+fn grade_picture(time: Res<Time>, state: Option<Res<MatchState>>, rules: Option<Res<Rules>>, mut cameras: Query<&mut crate::retro::Retro, With<WorldCamera>>) {
+    // The menus run before any match exists: nothing to grade yet.
+    let (Some(state), Some(rules)) = (state, rules) else { return };
     let grade = lighting::grade(rules.recipe.layout, state.daylight, state.weather);
     for mut retro in &mut cameras {
         retro.shadows = Vec3::from(grade.shadows);
