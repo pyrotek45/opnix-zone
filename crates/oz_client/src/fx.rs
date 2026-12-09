@@ -425,7 +425,7 @@ fn spawn_effects(
                                 BulletHole,
                                 Mesh3d(fx.art.primitive(Shape::Shard)),
                                 MeshMaterial3d(fx.art.paint(if dark { Paint::Dark } else { Paint::Steel })),
-                                Transform::from_translation(Vec3::new(x, ground + 0.015 + if dark { 0.002 } else { 0.0 }, z)).with_rotation(Quat::from_rotation_y(fx.rng.range(0.0, 6.28))).with_scale(size),
+                                Transform::from_translation(Vec3::new(x, ground + 0.015 + if dark { 0.002 } else { 0.0 }, z)).with_rotation(Quat::from_rotation_y(fx.rng.range(0.0, std::f32::consts::TAU))).with_scale(size),
                                 NotShadowCaster,
                             ));
                         }
