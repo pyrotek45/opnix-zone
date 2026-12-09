@@ -443,9 +443,11 @@ fn horde_maps_connect_through_their_doors() {
         let what = format!("{layout:?}");
         let ground = |p: Vec2| Vec3::new(p.x, lay.ground, p.y);
         let start = ground(map.spawn);
+        // A zone's middle, on its own storey.
+        let floor = |z: usize| if lay.zones[z].levels.0 == f32::MIN { lay.ground } else { lay.zones[z].levels.0 + 1.0 };
         let center = |z: usize| {
             let (x0, x1, z0, z1) = lay.zones[z].rect;
-            ground(Vec2::new((x0 + x1) * 0.5, (z0 + z1) * 0.5))
+            Vec3::new((x0 + x1) * 0.5, floor(z), (z0 + z1) * 0.5)
         };
         let reaches = |nav: &mut HordeNav, to: Vec3| nav.path(start, to).is_some_and(|p| p.last().unwrap().xz().distance(to.xz()) < 1.6 && (p.last().unwrap().y - to.y).abs() < 1.0);
         // Doors shut: the start zone is sealed off from the rest.
@@ -466,7 +468,8 @@ fn horde_maps_connect_through_their_doors() {
             spots.push((format!("trap {i}"), ground(Vec2::new((t.floor.0 + t.floor.1) * 0.5, (t.floor.2 + t.floor.3) * 0.5))));
         }
         for (i, b) in lay.buys.iter().enumerate() {
-            spots.push((format!("wall buy {i}"), ground(b.pos.xz() + b.normal * 0.7)));
+            let at = b.pos.xz() + b.normal * 0.7;
+            spots.push((format!("wall buy {i}"), Vec3::new(at.x, floor(b.zone as usize), at.y)));
         }
         for z in 0..lay.zones.len() {
             spots.push((lay.zones[z].name.to_string(), center(z)));
@@ -494,9 +497,11 @@ fn every_zone_opens_up_door_by_door() {
         let what = format!("{layout:?}");
         let ground = |p: Vec2| Vec3::new(p.x, lay.ground, p.y);
         let start = ground(map.spawn);
+        // A zone's middle, on its own storey.
+        let floor = |z: usize| if lay.zones[z].levels.0 == f32::MIN { lay.ground } else { lay.zones[z].levels.0 + 1.0 };
         let center = |z: usize| {
             let (x0, x1, z0, z1) = lay.zones[z].rect;
-            ground(Vec2::new((x0 + x1) * 0.5, (z0 + z1) * 0.5))
+            Vec3::new((x0 + x1) * 0.5, floor(z), (z0 + z1) * 0.5)
         };
         let reaches = |nav: &mut HordeNav, to: Vec3| nav.path(start, to).is_some_and(|p| p.last().unwrap().xz().distance(to.xz()) < 1.6 && (p.last().unwrap().y - to.y).abs() < 1.0);
         let mut doors = 0u64;
@@ -525,7 +530,8 @@ fn every_zone_opens_up_door_by_door() {
                 spots.push((format!("window {k}"), w.inside));
             }
             for (k, b) in lay.buys.iter().enumerate().filter(|(_, b)| b.zone as usize == fresh) {
-                spots.push((format!("wall buy {k}"), ground(b.pos.xz() + b.normal * 0.7)));
+                let at = b.pos.xz() + b.normal * 0.7;
+                spots.push((format!("wall buy {k}"), Vec3::new(at.x, floor(fresh), at.y)));
             }
             for (k, m) in lay.machines().enumerate().filter(|(_, m)| m.zone as usize == fresh) {
                 spots.push((format!("machine {k}"), m.pos));
@@ -1107,7 +1113,7 @@ fn a_husk_climbs_down_off_a_block_to_reach_its_robot() {
         let pick = map.solids().filter(|b| {
             let rise = b.top() - ground;
             (0.8..=1.4).contains(&rise) && (b.bottom() - ground).abs() < 0.1 && b.half.x > 0.4 && b.half.z > 0.4 && b.half.x < 2.0 && b.half.z < 2.0
-                && walls.tops_at(b.center.x, b.center.z).iter().all(|t| *t <= b.top() + 0.01)
+                && walls.tops_at(b.center.x, b.center.z).iter().all(|t| *t <= b.top() + 0.01 || *t > b.top() + 2.5)
                 && !walls.blocked(b.center.x, b.center.z, b.top(), 2.0, 0.35)
         }).find_map(|b| {
             [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z].into_iter().find_map(|d| {

@@ -167,6 +167,21 @@ fn wonder(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> WeaponDef
             frame: Some(GunFrame { body: Paint::Gold, accent: Paint::Glow, furniture: Paint::Sandstone, barrel: 0.7, bore: 0.07, barrel_shape: BarrelShape::Shroud, ..frame }),
             ..lance.clone()
         },
+        // A crash cart that never stopped: a ball of lightning that stops every heart in the room.
+        Layout::Hospital => WeaponDef {
+            name: "LAZARUS ENGINE",
+            blurb: "The crash cart that never stopped. Hurls a crackling ball of lightning that stops every heart in the room.",
+            caliber: Caliber::Energy,
+            mag: 4,
+            reserve: 32,
+            damage: 1100.0,
+            splash: 5.5,
+            interval: 0.75,
+            reload: 2.6,
+            mode: FireMode::Projectile { speed: 38.0, gravity: 0.5 },
+            frame: Some(GunFrame { body: Paint::White, accent: Paint::Aether, furniture: Paint::Red, ..launcher.frame.unwrap_or(GunFrame::RIFLE) }),
+            ..launcher.clone()
+        },
         // The foundry's heart: lobs molten slag that bursts in a sea of fire.
         _ => WeaponDef {
             name: "CINDER HEART",

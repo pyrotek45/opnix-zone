@@ -26,6 +26,8 @@ use crate::{collide::Aabb, kit::gun, model::Paint, noise, rng::Rng};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::f32::consts::TAU;
 
+mod hospital;
+
 /// Wall thickness.
 const T: f32 = 0.4;
 /// Window openings: sill and top above the floor, and width.
@@ -45,12 +47,23 @@ pub struct HordeZone {
     pub name: &'static str,
     /// (x0, x1, z0, z1).
     pub rect: (f32, f32, f32, f32),
+    /// The heights it spans, (bottom, top): a storey of a building, or everything.
+    pub levels: (f32, f32),
 }
 
+/// A zone's `levels` when it is the only thing over its patch of ground.
+pub const EVERY_LEVEL: (f32, f32) = (f32::MIN, f32::MAX);
+
 impl HordeZone {
+    /// Is `p` over this zone's floor plan (at any height)?
     pub fn contains(&self, p: Vec2) -> bool {
         let (x0, x1, z0, z1) = self.rect;
         p.x >= x0 && p.x <= x1 && p.y >= z0 && p.y <= z1
+    }
+
+    /// Is `p` in this zone: over its floor plan, and on its storey?
+    pub fn holds(&self, p: Vec3) -> bool {
+        self.contains(p.xz()) && p.y >= self.levels.0 && p.y < self.levels.1
     }
 }
 
@@ -185,9 +198,14 @@ pub struct HordeLayout {
 }
 
 impl HordeLayout {
-    /// The zone a point lies in, if any.
+    /// The zone over a point of the floor plan, if any (the lowest storey, where zones stack).
     pub fn zone_at(&self, p: Vec2) -> Option<u8> {
         self.zones.iter().position(|z| z.contains(p)).map(|i| i as u8)
+    }
+
+    /// The zone a point is in, storey and all.
+    pub fn zone_of(&self, p: Vec3) -> Option<u8> {
+        self.zones.iter().position(|z| z.holds(p)).map(|i| i as u8)
     }
 
     /// Every machine on the map: perks, crate spots, the reforge, the generator, trap panels
@@ -250,6 +268,12 @@ impl World {
                 let dunes = (noise::fbm(seed ^ 0xd00e, x * 0.03, z * 0.045, 3) * 0.5 + 0.5).clamp(0.0, 1.0);
                 NECRO_GROUND + rise * rise * (0.8 + 5.0 * dunes) + 0.12 * rise * noise::value(seed ^ 0x5a, x * 0.25, z * 0.25)
             }
+            Layout::Hospital => {
+                // The hospital's lawns are level; past the fence the hill falls away in hummocks.
+                let out = (x.abs() - 62.0).max(z.abs() - 50.0).max(0.0);
+                let fall = (out / 18.0).clamp(0.0, 1.0);
+                hospital::HOSPITAL_GROUND - fall * 1.2 + fall * 1.6 * noise::fbm(seed ^ 0x405, x * 0.04, z * 0.04, 3)
+            }
             _ => {
                 let out = ((x - 17.0).abs() - 46.0).max((z - 12.0).abs() - 63.0).max(0.0);
                 FOUNDRY_GROUND + (out / 12.0).clamp(0.0, 1.0) * 0.6 * noise::fbm(seed ^ 0xc1d, x * 0.05, z * 0.05, 2)
@@ -305,6 +329,12 @@ impl World {
     /// A wall buy on the face of a wall: `at` is the point on the face, `normal` points out of it.
     fn wall_buy(lay: &mut HordeLayout, at: Vec2, normal: Vec2, weapon: usize, price: u32, zone: u8) {
         lay.buys.push(WallBuy { pos: Vec3::new(at.x, lay.ground + 1.45, at.y), normal, weapon: weapon as u8, price, zone });
+    }
+
+    /// A wall buy on an upper storey's wall (its floor at `floor`).
+    #[allow(clippy::too_many_arguments)]
+    fn wall_buy_on(lay: &mut HordeLayout, at: Vec2, normal: Vec2, weapon: usize, price: u32, zone: u8, floor: f32) {
+        lay.buys.push(WallBuy { pos: Vec3::new(at.x, floor + 1.45, at.y), normal, weapon: weapon as u8, price, zone });
     }
 
     /// A machine body against a wall (`back` is the point on the wall face behind it).
@@ -432,16 +462,16 @@ impl World {
         use Cut::{Door, Window};
         let v = Vec2::new;
         lay.zones = vec![
-            HordeZone { name: "COURTYARD", rect: (-12.0, 12.0, -12.0, 10.0) },
-            HordeZone { name: "WAREHOUSE", rect: (-22.0, 14.0, 10.0, 32.0) },
-            HordeZone { name: "OFFICES", rect: (12.0, 32.0, -12.0, 8.0) },
-            HordeZone { name: "FURNACE HALL", rect: (14.0, 44.0, 8.0, 32.0) },
-            HordeZone { name: "LOADING DOCK", rect: (-22.0, 12.0, -32.0, -12.0) },
-            HordeZone { name: "ROLLING MILL", rect: (-26.0, 60.0, 32.0, 44.0) },
-            HordeZone { name: "SCRAP YARD", rect: (44.0, 60.0, -32.0, 32.0) },
-            HordeZone { name: "CABLE TUNNEL", rect: (-26.0, -22.0, -32.0, 32.0) },
-            HordeZone { name: "RAIL SIDING", rect: (-26.0, 60.0, -48.0, -32.0) },
-            HordeZone { name: "CASTING FLOOR", rect: (14.0, 60.0, 44.0, 72.0) },
+            HordeZone { name: "COURTYARD", rect: (-12.0, 12.0, -12.0, 10.0), levels: EVERY_LEVEL },
+            HordeZone { name: "WAREHOUSE", rect: (-22.0, 14.0, 10.0, 32.0), levels: EVERY_LEVEL },
+            HordeZone { name: "OFFICES", rect: (12.0, 32.0, -12.0, 8.0), levels: EVERY_LEVEL },
+            HordeZone { name: "FURNACE HALL", rect: (14.0, 44.0, 8.0, 32.0), levels: EVERY_LEVEL },
+            HordeZone { name: "LOADING DOCK", rect: (-22.0, 12.0, -32.0, -12.0), levels: EVERY_LEVEL },
+            HordeZone { name: "ROLLING MILL", rect: (-26.0, 60.0, 32.0, 44.0), levels: EVERY_LEVEL },
+            HordeZone { name: "SCRAP YARD", rect: (44.0, 60.0, -32.0, 32.0), levels: EVERY_LEVEL },
+            HordeZone { name: "CABLE TUNNEL", rect: (-26.0, -22.0, -32.0, 32.0), levels: EVERY_LEVEL },
+            HordeZone { name: "RAIL SIDING", rect: (-26.0, 60.0, -48.0, -32.0), levels: EVERY_LEVEL },
+            HordeZone { name: "CASTING FLOOR", rect: (14.0, 60.0, 44.0, 72.0), levels: EVERY_LEVEL },
         ];
         let brick = Paint::Brick;
         let sheet = Paint::Steel;
@@ -874,17 +904,17 @@ impl World {
         use Cut::{Door, Window};
         let v = Vec2::new;
         lay.zones = vec![
-            HordeZone { name: "LANDING PAD", rect: (-10.0, 10.0, -10.0, 10.0) },
-            HordeZone { name: "BOARDWALK", rect: (-36.0, -10.0, -7.0, 10.0) },
-            HordeZone { name: "GREENHOUSE", rect: (-14.0, 14.0, 10.0, 30.0) },
-            HordeZone { name: "SPECIMEN LAB", rect: (10.0, 34.0, -12.0, 10.0) },
-            HordeZone { name: "PUMP HOUSE", rect: (-26.0, -2.0, -32.0, -10.0) },
-            HordeZone { name: "COLD STORE", rect: (-36.0, -14.0, 10.0, 30.0) },
-            HordeZone { name: "GLASS GALLERY", rect: (-40.0, 44.0, 30.0, 40.0) },
-            HordeZone { name: "OBSERVATORY", rect: (14.0, 44.0, 10.0, 30.0) },
-            HordeZone { name: "PIPE TUNNEL", rect: (-40.0, -36.0, -32.0, 30.0) },
-            HordeZone { name: "REED YARD", rect: (-40.0, 54.0, -48.0, -32.0) },
-            HordeZone { name: "HANGAR", rect: (34.0, 54.0, -32.0, 10.0) },
+            HordeZone { name: "LANDING PAD", rect: (-10.0, 10.0, -10.0, 10.0), levels: EVERY_LEVEL },
+            HordeZone { name: "BOARDWALK", rect: (-36.0, -10.0, -7.0, 10.0), levels: EVERY_LEVEL },
+            HordeZone { name: "GREENHOUSE", rect: (-14.0, 14.0, 10.0, 30.0), levels: EVERY_LEVEL },
+            HordeZone { name: "SPECIMEN LAB", rect: (10.0, 34.0, -12.0, 10.0), levels: EVERY_LEVEL },
+            HordeZone { name: "PUMP HOUSE", rect: (-26.0, -2.0, -32.0, -10.0), levels: EVERY_LEVEL },
+            HordeZone { name: "COLD STORE", rect: (-36.0, -14.0, 10.0, 30.0), levels: EVERY_LEVEL },
+            HordeZone { name: "GLASS GALLERY", rect: (-40.0, 44.0, 30.0, 40.0), levels: EVERY_LEVEL },
+            HordeZone { name: "OBSERVATORY", rect: (14.0, 44.0, 10.0, 30.0), levels: EVERY_LEVEL },
+            HordeZone { name: "PIPE TUNNEL", rect: (-40.0, -36.0, -32.0, 30.0), levels: EVERY_LEVEL },
+            HordeZone { name: "REED YARD", rect: (-40.0, 54.0, -48.0, -32.0), levels: EVERY_LEVEL },
+            HordeZone { name: "HANGAR", rect: (34.0, 54.0, -32.0, 10.0), levels: EVERY_LEVEL },
         ];
         let panel = Paint::Shell;
         let metal = Paint::Steel;
@@ -1293,9 +1323,13 @@ impl World {
     /// windows, doorways, trap floors and other machines.
     fn free_spot(&self, lay: &HordeLayout, want: Vec2, zone: u8, margin: f32) -> Vec2 {
         let (x0, x1, z0, z1) = lay.zones[zone as usize].rect;
+        let floor = Self::zone_floor(lay, zone);
+        let storeyed = lay.zones[zone as usize].levels != EVERY_LEVEL;
+        // On a storey of a building, only what stands on that floor is in the way.
+        let taken = |p: Vec2| if storeyed { self.solids().any(|b| b.touches(p.x, p.y, margin) && b.top() > floor + 0.05 && b.bottom() < floor + 2.0) } else { self.occupied(p, margin) };
         let ok = |p: Vec2| {
             p.x > x0 + 1.2 && p.x < x1 - 1.2 && p.y > z0 + 1.2 && p.y < z1 - 1.2
-                && !self.occupied(p, margin)
+                && !taken(p)
                 && lay.windows.iter().all(|w| w.inside.xz().distance(p) > 2.0)
                 && lay.doors.iter().all(|d| Vec2::new(d.aabb.center.x, d.aabb.center.z).distance(p) > 2.5)
                 && lay.traps.iter().all(|t| !t.covers(p) && t.panel.pos.xz().distance(p) > 1.5)
@@ -1317,24 +1351,41 @@ impl World {
     /// The wonder weapon's three parts (near the `spots` asked for, one per zone) and the altar
     /// (free-standing near `altar`, or against the wall at `altar.0` facing `altar.2` if given).
     fn wonder_parts(&mut self, lay: &mut HordeLayout, spots: [(Vec2, u8); 3], altar: (Vec2, u8, Option<Vec2>)) {
-        let g = lay.ground;
         for (i, (want, zone)) in spots.into_iter().enumerate() {
             let p = self.free_spot(lay, want, zone, 0.9);
-            lay.parts.push(HordeMachine { pos: Vec3::new(p.x, g, p.y), facing: Vec2::Y, zone, kind: i as u8 });
+            lay.parts.push(HordeMachine { pos: Vec3::new(p.x, Self::zone_floor(lay, zone), p.y), facing: Vec2::Y, zone, kind: i as u8 });
         }
         let (want, zone, facing) = altar;
+        let floor = Self::zone_floor(lay, zone);
         let m = match facing {
-            Some(facing) => self.machine(lay, want, facing, zone, 0, 0.0),
+            Some(facing) => self.machine_on(lay, want, facing, zone, 0, 0.0, floor),
             None => {
                 // Free-standing: face it towards the middle of its room.
                 let (x0, x1, z0, z1) = lay.zones[zone as usize].rect;
                 let middle = Vec2::new((x0 + x1) * 0.5, (z0 + z1) * 0.5);
                 let p = self.free_spot(lay, want, zone, 1.9);
                 let facing = (middle - p).try_normalize().map_or(Vec2::Y, |d| if d.x.abs() > d.y.abs() { Vec2::new(d.x.signum(), 0.0) } else { Vec2::new(0.0, d.y.signum()) });
-                self.machine(lay, p - facing * 1.4, facing, zone, 0, 1.0)
+                self.machine_on(lay, p - facing * 1.4, facing, zone, 0, 1.0, floor)
             }
         };
         lay.altar = Some(m);
+    }
+
+    /// The floor a zone stands on: the map's ground, or its storey's floor (a storey's
+    /// `levels` start a metre under its floor).
+    fn zone_floor(lay: &HordeLayout, zone: u8) -> f32 {
+        let bottom = lay.zones[zone as usize].levels.0;
+        if bottom == f32::MIN { lay.ground } else { bottom + 1.0 }
+    }
+
+    /// Runs `build` as if the map's ground were at `floor` (walls, doors, traps and machines on
+    /// an upper storey).
+    fn on_floor<R>(&mut self, lay: &mut HordeLayout, floor: f32, build: impl FnOnce(&mut Self, &mut HordeLayout) -> R) -> R {
+        let ground = lay.ground;
+        lay.ground = floor;
+        let r = build(self, lay);
+        lay.ground = ground;
+        r
     }
 
     /// Done: no swinging doors or glass on these maps (the horde mode has its own), and the
@@ -1422,17 +1473,17 @@ impl World {
         use Cut::{Door, Window};
         let v = Vec2::new;
         lay.zones = vec![
-            HordeZone { name: "DIG CAMP", rect: (-18.0, 18.0, -46.0, -18.0) },
-            HordeZone { name: "EMBALMING HALL", rect: (-46.0, -18.0, -46.0, -18.0) },
-            HordeZone { name: "SCRIBE HOUSE", rect: (18.0, 46.0, -46.0, -18.0) },
-            HordeZone { name: "WEST COLONNADE", rect: (-46.0, -18.0, -18.0, 0.0) },
-            HordeZone { name: "EAST COLONNADE", rect: (18.0, 46.0, -18.0, 0.0) },
-            HordeZone { name: "SERPENT WELL", rect: (-46.0, -18.0, 0.0, 18.0) },
-            HordeZone { name: "SUN SHRINE", rect: (18.0, 46.0, 0.0, 18.0) },
-            HordeZone { name: "TOMB OF KINGS", rect: (-46.0, -18.0, 18.0, 46.0) },
-            HordeZone { name: "OBELISK GARDEN", rect: (18.0, 46.0, 18.0, 46.0) },
-            HordeZone { name: "PROCESSIONAL", rect: (-18.0, 18.0, 18.0, 46.0) },
-            HordeZone { name: "GREAT PYRAMID", rect: (-18.0, 18.0, -18.0, 18.0) },
+            HordeZone { name: "DIG CAMP", rect: (-18.0, 18.0, -46.0, -18.0), levels: EVERY_LEVEL },
+            HordeZone { name: "EMBALMING HALL", rect: (-46.0, -18.0, -46.0, -18.0), levels: EVERY_LEVEL },
+            HordeZone { name: "SCRIBE HOUSE", rect: (18.0, 46.0, -46.0, -18.0), levels: EVERY_LEVEL },
+            HordeZone { name: "WEST COLONNADE", rect: (-46.0, -18.0, -18.0, 0.0), levels: EVERY_LEVEL },
+            HordeZone { name: "EAST COLONNADE", rect: (18.0, 46.0, -18.0, 0.0), levels: EVERY_LEVEL },
+            HordeZone { name: "SERPENT WELL", rect: (-46.0, -18.0, 0.0, 18.0), levels: EVERY_LEVEL },
+            HordeZone { name: "SUN SHRINE", rect: (18.0, 46.0, 0.0, 18.0), levels: EVERY_LEVEL },
+            HordeZone { name: "TOMB OF KINGS", rect: (-46.0, -18.0, 18.0, 46.0), levels: EVERY_LEVEL },
+            HordeZone { name: "OBELISK GARDEN", rect: (18.0, 46.0, 18.0, 46.0), levels: EVERY_LEVEL },
+            HordeZone { name: "PROCESSIONAL", rect: (-18.0, 18.0, 18.0, 46.0), levels: EVERY_LEVEL },
+            HordeZone { name: "GREAT PYRAMID", rect: (-18.0, 18.0, -18.0, 18.0), levels: EVERY_LEVEL },
         ];
         let stone = Paint::Sandstone;
         let carved = Paint::Glyph;
@@ -2026,7 +2077,9 @@ mod tests {
             for (i, a) in lay.zones.iter().enumerate() {
                 for b in &lay.zones[i + 1..] {
                     let overlap = (a.rect.1.min(b.rect.1) - a.rect.0.max(b.rect.0)).min(a.rect.3.min(b.rect.3) - a.rect.2.max(b.rect.2));
-                    assert!(overlap <= 0.0, "{what}: {} and {} overlap", a.name, b.name);
+                    // Storeys stack over one another; nothing else may overlap.
+                    let stacked = a.levels.1 <= b.levels.0 || b.levels.1 <= a.levels.0;
+                    assert!(overlap <= 0.0 || stacked, "{what}: {} and {} overlap", a.name, b.name);
                 }
                 let doors = lay.doors.iter().filter(|d| d.zones.0 as usize == i || d.zones.1 as usize == i).count();
                 assert!(doors >= 2, "{what}: {} is a dead end ({doors} door)", a.name);
@@ -2064,7 +2117,7 @@ mod tests {
             }
             for (i, m) in lay.machines().enumerate() {
                 clear(m.pos, &format!("machine {i}"));
-                assert_eq!(lay.zone_at(m.pos.xz()), Some(m.zone), "{what}: machine {i} at {:?}", m.pos);
+                assert_eq!(lay.zone_of(m.pos + Vec3::Y * 0.5), Some(m.zone), "{what}: machine {i} at {:?}", m.pos);
                 // Standing on something: the ground, or a deck.
                 let floor = s.tops_at(m.pos.x, m.pos.z).into_iter().any(|t| (t - m.pos.y).abs() < 0.05) || (m.pos.y - lay.ground).abs() < 0.05;
                 assert!(floor, "{what}: machine {i} floats at {:?}", m.pos);
@@ -2082,11 +2135,13 @@ mod tests {
             }
             for (i, buy) in lay.buys.iter().enumerate() {
                 let stand = buy.pos + Vec3::new(buy.normal.x, 0.0, buy.normal.y) * 0.9;
-                clear(Vec3::new(stand.x, lay.ground, stand.z), &format!("wall buy {i}"));
+                // Which storey: the highest floor under the outline.
+                let floor = s.tops_at(stand.x, stand.z).into_iter().filter(|t| *t <= buy.pos.y - 0.3).fold(lay.ground, f32::max);
+                clear(Vec3::new(stand.x, floor, stand.z), &format!("wall buy {i}"));
                 // The outline sits on a wall face.
                 let behind = buy.pos - Vec3::new(buy.normal.x, 0.0, buy.normal.y) * 0.3;
-                assert!(s.blocked(behind.x, behind.z, lay.ground, 1.7, 0.05), "{what}: wall buy {i} is not on a wall");
-                assert_eq!(lay.zone_at(stand.xz()), Some(buy.zone), "{what}: wall buy {i}");
+                assert!(s.blocked(behind.x, behind.z, floor, 1.7, 0.05), "{what}: wall buy {i} is not on a wall");
+                assert_eq!(lay.zone_of(Vec3::new(stand.x, floor + 0.5, stand.z)), Some(buy.zone), "{what}: wall buy {i}");
                 // The whole chalk frame is on solid wall (no window, door or corner under it).
                 let along = Vec3::new(-buy.normal.y, 0.0, buy.normal.x);
                 for (a, b) in [(-0.5, -0.5), (-0.5, 0.5), (0.5, -0.5), (0.5, 0.5), (0.0, 0.0)] {
@@ -2097,7 +2152,8 @@ mod tests {
             for (i, door) in lay.doors.iter().enumerate() {
                 let c = door.aabb.center;
                 // A doorway: nothing solid in it.
-                assert!(!s.blocked(c.x, c.z, lay.ground, 1.7, 0.3), "{what}: door {i} is walled up");
+                let floor = (door.aabb.center.y - door.aabb.half.y).max(lay.ground);
+                assert!(!s.blocked(c.x, c.z, floor, 1.7, 0.3), "{what}: door {i} is walled up");
                 assert!(door.price >= 500);
             }
         }

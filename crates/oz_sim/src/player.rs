@@ -150,7 +150,7 @@ pub struct Perches {
 impl Perches {
     /// The highest a robot may stand at `p`.
     pub fn limit(&self, p: Vec3) -> f32 {
-        self.reach.highest_near(p.xz(), 0.75).max(self.ground) + PERCH
+        self.reach.highest_below(p, 0.75).max(self.ground) + PERCH
     }
 
     pub fn allows(&self, p: Vec3) -> bool {
@@ -1034,7 +1034,7 @@ pub fn move_players(
     // Horde: a vault may only land in an area that is open (no hopping the fence out of the
     // map, or past a door nobody has paid for).
     let open = map.horde.as_ref().map(|layout| (layout, layout.open_zones(state.horde.doors)));
-    let allowed = |to: Vec3| open.is_none_or(|(layout, open)| layout.zone_at(to.xz()).is_some_and(|z| open & (1 << z) != 0)) && perches.is_none_or(|p| p.allows(to));
+    let allowed = |to: Vec3| open.is_none_or(|(layout, open)| layout.zone_of(to).is_some_and(|z| open & (1 << z) != 0)) && perches.is_none_or(|p| p.allows(to));
     for (mut transform, mut input, mut mover, health, player, arsenal) in &mut players {
         // Legless robots crawl; one leg short, they cannot stand.
         if player.lost & limb::LEGS == limb::LEGS {

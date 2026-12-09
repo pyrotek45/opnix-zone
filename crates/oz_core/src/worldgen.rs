@@ -31,7 +31,7 @@ mod zombie_maps;
 pub use audit::Finding;
 pub use paving::Lane;
 pub use themes::Theme;
-pub use zombie_maps::{CHALK_FRAME, SILL as HORDE_SILL, HordeDoor, HordeLayout, HordeMachine, HordeTrap, HordeWindow, HordeZone, WallBuy, chalk_fit, perk_id};
+pub use zombie_maps::{CHALK_FRAME, SILL as HORDE_SILL, HordeDoor, HordeLayout, HordeMachine, HordeTrap, HordeWindow, HordeZone, WallBuy, chalk_fit, perk_id, EVERY_LEVEL};
 use shapes::{Furnish, Plan, Roof};
 
 use crate::{collide::{Aabb, Ramp, StaticWorld}, economy::Ore, material::Material, model::{Hull, Paint, Part}, noise, rng::Rng};
@@ -186,6 +186,9 @@ pub enum Layout {
     /// colonnades and tomb halls round it, terraces climbing its faces and the burial chamber
     /// inside (see `zombie_maps`).
     Necropolis,
+    /// Horde map: a derelict three-storey hospital on a fog-bound hill (see
+    /// `zombie_maps::hospital`).
+    Hospital,
 }
 
 /// How big a versus map is: the lobby's MAP SIZE setting picks from the maps of one size.
@@ -214,14 +217,14 @@ impl MapSize {
 impl Layout {
     /// Built as a town (flat ground, streets, team bases).
     pub fn is_town(self) -> bool {
-        !matches!(self, Layout::Archipelago | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis)
+        !matches!(self, Layout::Archipelago | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital)
     }
 
     /// Horde (round survival) maps.
-    pub const HORDE: [Layout; 3] = [Layout::CinderWorks, Layout::Blackfen, Layout::Necropolis];
+    pub const HORDE: [Layout; 4] = [Layout::CinderWorks, Layout::Blackfen, Layout::Necropolis, Layout::Hospital];
 
     pub fn is_horde(self) -> bool {
-        matches!(self, Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis)
+        matches!(self, Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital)
     }
 
     /// Versus map choices: the random town, then the fixed maps, then the smaller random towns.
@@ -248,7 +251,7 @@ impl Layout {
     /// Which size class the map belongs to.
     pub fn size(self) -> MapSize {
         match self {
-            Layout::SmallTown | Layout::Crossroads | Layout::Dockyard | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::ShipyardSmall | Layout::TrainStationSmall => MapSize::Small,
+            Layout::SmallTown | Layout::Crossroads | Layout::Dockyard | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital | Layout::ShipyardSmall | Layout::TrainStationSmall => MapSize::Small,
             Layout::MediumTown | Layout::OfficeTower | Layout::SpaceStation | Layout::Shipyard | Layout::TrainStation => MapSize::Medium,
             Layout::Town | Layout::Mountainside | Layout::Archipelago | Layout::ShipyardLarge | Layout::TrainStationLarge => MapSize::Large,
         }
@@ -266,6 +269,7 @@ impl Layout {
             Layout::CinderWorks => "CINDER WORKS",
             Layout::Blackfen => "BLACKFEN STATION",
             Layout::Necropolis => "DUSKFALL PYRAMID",
+            Layout::Hospital => "HOLLOWMERE HOSPITAL",
             Layout::SmallTown => "SMALL TOWN",
             Layout::MediumTown => "MEDIUM TOWN",
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => "SHIPYARD",
@@ -355,7 +359,7 @@ impl WorldRecipe {
             Layout::SpaceStation => 86.0,
             Layout::Shipyard | Layout::TrainStation => 74.0,
             Layout::ShipyardSmall | Layout::TrainStationSmall => 60.0,
-            Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis => 70.0,
+            Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital => 70.0,
             _ => 112.0,
         }
     }
@@ -365,6 +369,7 @@ impl WorldRecipe {
         match layout {
             Layout::Blackfen => Self::preset(layout, Biome::SunkenReach, Weather::Fog),
             Layout::Necropolis => Self::preset(layout, Biome::EmberAtoll, Weather::Clear),
+            Layout::Hospital => Self::preset(layout, Biome::IronShoals, Weather::Fog),
             _ => Self::preset(Layout::CinderWorks, Biome::BlackwaterCaldera, Weather::Overcast),
         }
     }
@@ -380,6 +385,7 @@ impl WorldRecipe {
             Layout::CinderWorks => 0xC1D3_0005,
             Layout::Blackfen => 0xB1AC_F3E0,
             Layout::Necropolis => 0xD05C_FA11,
+            Layout::Hospital => 0x4057_1DAE,
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => 0x5A17_7A2D,
             Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => 0x7AA1_610C,
             _ => 7,
@@ -397,6 +403,7 @@ impl WorldRecipe {
             Layout::CinderWorks => (96.0, 80.0),
             Layout::Blackfen => (80.0, 70.0),
             Layout::Necropolis => (92.0, 80.0),
+            Layout::Hospital => (92.0, 80.0),
             _ => (150.0, 128.0),
         };
         Self { layout, weather, half_extent, main_radius, ..Self::town(seed, biome) }
@@ -876,6 +883,7 @@ impl World {
                 let paint = match world.recipe.layout {
                     Layout::Blackfen => Paint::Aether,
                     Layout::Necropolis => Paint::Glow,
+                    Layout::Hospital => Paint::White,
                     _ => Paint::Spark,
                 };
                 world.lights.push(MapLight { at: lamp.pos + Vec3::Y * 2.8 * lamp.scale, paint, intensity: 85_000.0, range: 11.0 });
@@ -908,7 +916,7 @@ impl World {
             Layout::Mountainside => return self.mountain_height(x, z),
             Layout::OfficeTower | Layout::SpaceStation | Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => return self.square_land(x, z),
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => return self.shipyard_height(x, z),
-            Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis => return self.horde_height(x, z),
+            Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital => return self.horde_height(x, z),
             _ => {}
         }
         let mut best = SEABED + 0.25 * noise::fbm(seed ^ 0xbed, x * 0.03, z * 0.03, 2);
@@ -1127,6 +1135,7 @@ impl World {
             Layout::CinderWorks => return self.cinder_works(rng),
             Layout::Blackfen => return self.blackfen(rng),
             Layout::Necropolis => return self.necropolis(rng),
+            Layout::Hospital => return self.hospital(rng),
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => return self.shipyard(rng),
             Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => return self.train_station(rng),
             _ => return self.themed_town(rng),

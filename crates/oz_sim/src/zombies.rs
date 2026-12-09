@@ -2583,7 +2583,7 @@ fn drop_position(at: Vec3, from: Vec3, map: &GameMap, layout: &HordeLayout, stat
         let feet = ground_under(map, statics, x, z, at.y);
         let p = Vec3::new(x, feet, z);
         if !map.in_bounds(x, z)
-            || !layout.zones.iter().enumerate().any(|(i, zone)| open & (1 << i) != 0 && zone.contains(p.xz()))
+            || !layout.zones.iter().enumerate().any(|(i, zone)| open & (1 << i) != 0 && zone.holds(p))
             || !nav.nav.walkable(p)
             || statics.blocked(x, z, feet, 1.4, 0.32)
             || closed.iter().any(|door| door.touches(x, z, 0.32))

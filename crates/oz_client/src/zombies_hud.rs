@@ -1014,7 +1014,7 @@ fn update_hud(
     }
 
     // Which room you are in: a new one gets its name on screen.
-    let here = layout.zone_at(transform.translation.xz());
+    let here = layout.zone_of(transform.translation);
     if here.is_some() && here != place.0 {
         let first = place.0.is_none();
         *place = (here, if first { None } else { Some(std::time::Instant::now()) });

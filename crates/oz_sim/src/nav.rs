@@ -43,33 +43,39 @@ pub struct Nav {
     region: Vec<u32>,
 }
 
-/// The highest walkable floor reachable in each half-metre column (see [`Nav::reach_floors`]).
+/// Every walkable floor reachable in each half-metre column (see [`Nav::reach_floors`]): the
+/// ground, and on maps with storeys, each floor above it.
 #[derive(Clone, Debug, Default)]
 pub struct ReachGrid {
     half: f32,
     side: usize,
-    tops: Vec<f32>,
+    /// Floors of column `c` are `floors[start[c]..start[c + 1]]`, lowest first.
+    start: Vec<u32>,
+    floors: Vec<f32>,
 }
 
 impl ReachGrid {
-    /// The highest reachable floor within `radius` metres of `p` (`NEG_INFINITY` if none).
-    pub fn highest_near(&self, p: Vec2, radius: f32) -> f32 {
-        if self.side == 0 {
-            return f32::NEG_INFINITY;
-        }
-        let r = (radius / CELL).ceil() as i32;
+    fn columns_near(&self, p: Vec2, radius: f32) -> impl Iterator<Item = &[f32]> + '_ {
+        let r = if self.side == 0 { -1 } else { (radius / CELL).ceil() as i32 };
         let cx = ((p.x + self.half) / CELL).floor() as i32;
         let cz = ((p.y + self.half) / CELL).floor() as i32;
-        let mut best = f32::NEG_INFINITY;
-        for dz in -r..=r {
-            for dx in -r..=r {
-                let (x, z) = (cx + dx, cz + dz);
-                if x >= 0 && z >= 0 && (x as usize) < self.side && (z as usize) < self.side {
-                    best = best.max(self.tops[z as usize * self.side + x as usize]);
-                }
-            }
-        }
-        best
+        (-r..=r).flat_map(move |dz| (-r..=r).map(move |dx| (cx + dx, cz + dz))).filter_map(move |(x, z)| {
+            (x >= 0 && z >= 0 && (x as usize) < self.side && (z as usize) < self.side).then(|| {
+                let c = z as usize * self.side + x as usize;
+                &self.floors[self.start[c] as usize..self.start[c + 1] as usize]
+            })
+        })
+    }
+
+    /// The highest reachable floor within `radius` metres of `p` (`NEG_INFINITY` if none).
+    pub fn highest_near(&self, p: Vec2, radius: f32) -> f32 {
+        self.columns_near(p, radius).filter_map(|f| f.last().copied()).fold(f32::NEG_INFINITY, f32::max)
+    }
+
+    /// The highest reachable floor within `radius` metres of `p` that is no higher than `p`
+    /// itself (`NEG_INFINITY` if none): the storey someone standing at `p` is on.
+    pub fn highest_below(&self, p: Vec3, radius: f32) -> f32 {
+        self.columns_near(p.xz(), radius).flat_map(|f| f.iter().copied().filter(|y| *y <= p.y + 0.05)).fold(f32::NEG_INFINITY, f32::max)
     }
 }
 
@@ -213,22 +219,25 @@ impl Nav {
         false
     }
 
-    /// For every column, the highest floor anyone standing at `from` can walk to there (or
-    /// `NEG_INFINITY`): the floors a crowd on foot can reach. Horde uses it to keep players off
+    /// For every column, every floor anyone standing at `from` can walk to there: the floors a
+    /// crowd on foot can reach. Horde uses it to keep players off
     /// perches nothing could ever climb up to.
     pub fn reach_floors(&self, from: Vec3) -> ReachGrid {
-        let mut tops = vec![f32::NEG_INFINITY; self.side * self.side];
-        if let Some(start) = self.nearest(from) {
-            let home = self.region[start];
-            for node in 0..self.floor.len() {
-                if self.reachable(home, self.region[node]) {
-                    let c = self.column[node] as usize;
-                    tops[c] = tops[c].max(self.floor[node]);
-                }
+        let columns = self.side * self.side;
+        let mut start = vec![0u32; columns + 1];
+        let mut floors = Vec::new();
+        let home = self.nearest(from).map(|n| self.region[n]);
+        for c in 0..columns {
+            start[c] = floors.len() as u32;
+            if let Some(home) = home {
+                // Nodes of a column are lowest first already.
+                floors.extend(self.nodes(c).filter(|n| self.reachable(home, self.region[*n])).map(|n| self.floor[n]));
             }
         }
-        ReachGrid { half: self.half, side: self.side, tops }
+        start[columns] = floors.len() as u32;
+        ReachGrid { half: self.half, side: self.side, start, floors }
     }
+
 
     pub fn walkable_cells(&self) -> usize {
         self.floor.len()
