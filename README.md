@@ -376,8 +376,8 @@ The fixed maps:
   lab in fog), **Duskfall Pyramid** (a temple compound in the desert, with
   a stepped pyramid you can climb - stairs up two faces, a passage and burial
   chamber through its base, and the reforge on the summit), **Hollowmere
-  Hospital** (an abandoned asylum over three floors and a rooftop, with
-  wards, a morgue, an operating theatre and caged stairwells) and
+  Hospital** (an abandoned hospital over two floors and a rooftop, with
+  wards, a morgue, a boiler room, surgery, isolation cells and a chapel) and
   **Wraithwater Isle** (a squad-sized pirate island: a fishing village,
   smugglers' dock, tavern, gallows square, chapel and pirates' graveyard, a
   mangrove bog, the governor's manor, a fort with ramparts and a bastion, a
