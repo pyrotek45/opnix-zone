@@ -59,7 +59,7 @@ pub struct LightingPlugin;
 
 impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (light_lamps.in_set(ClientSet::Present), flashlight.in_set(ClientSet::Present), emitters, wet_surfaces.in_set(ClientSet::Present)));
+        app.add_systems(Update, (light_lamps.in_set(ClientSet::Present), flashlight.in_set(ClientSet::Present), emitters, wet_surfaces.in_set(ClientSet::Present), grade_picture.in_set(ClientSet::Present)));
     }
 }
 
@@ -180,5 +180,18 @@ fn wet_surfaces(
     if let Some(material) = materials.get_mut(&surfaces.material) {
         material.extension.strength.w = wet;
         *last = Some(wet);
+    }
+}
+
+/// The map's colour grade (and the grain's clock) for the world camera's final pass.
+fn grade_picture(time: Res<Time>, state: Res<MatchState>, rules: Res<Rules>, mut cameras: Query<&mut crate::retro::Retro, With<WorldCamera>>) {
+    let grade = lighting::grade(rules.recipe.layout, state.daylight, state.weather);
+    for mut retro in &mut cameras {
+        retro.shadows = Vec3::from(grade.shadows);
+        retro.highlights = Vec3::from(grade.highlights);
+        retro.saturation = grade.saturation;
+        retro.contrast = grade.contrast;
+        retro.grain = grade.grain;
+        retro.time = time.elapsed_secs() % 1000.0;
     }
 }

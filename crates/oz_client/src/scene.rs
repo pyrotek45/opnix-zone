@@ -346,6 +346,10 @@ fn day_night(
         // The horde murk is given in linear light, the open maps' haze in sRGB.
         fog.color = if oz_core::lighting::murk(layout).is_some() { Color::linear_rgb(r, g, b) } else { Color::srgb(r, g, b) };
         fog.falloff = FogFalloff::Linear { start: rig.fog_start, end: rig.fog_end };
+        // The haze brightens toward the sun (or the moon through the murk).
+        let [r, g, b] = rig.glare;
+        fog.directional_light_color = Color::linear_rgb(r, g, b);
+        fog.directional_light_exponent = 14.0;
     }
     if let Some(material) = materials.get_mut(&sky.water_material) {
         let water = mix(Vec3::new(0.02, 0.06, 0.10), sky.water);

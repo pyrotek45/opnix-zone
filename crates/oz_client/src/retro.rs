@@ -41,11 +41,20 @@ pub struct Retro {
     pub edge_g: f32,
     pub edge_b: f32,
     pub edge_a: f32,
+    /// The colour grade (see `oz_core::lighting::Grade`): shadow and highlight tints,
+    /// saturation, contrast, film grain, and the clock that moves the grain.
+    pub shadows: Vec3,
+    pub saturation: f32,
+    pub highlights: Vec3,
+    pub contrast: f32,
+    pub grain: f32,
+    pub time: f32,
+    pub _pad: Vec2,
 }
 
 impl Default for Retro {
     fn default() -> Self {
-        Self { enabled: 1.0, levels: 8.0, strength: 0.85, aberration: 0.0, edge_r: 0.0, edge_g: 0.0, edge_b: 0.0, edge_a: 0.0 }
+        Self { enabled: 1.0, levels: 8.0, strength: 0.85, aberration: 0.0, edge_r: 0.0, edge_g: 0.0, edge_b: 0.0, edge_a: 0.0, shadows: Vec3::ONE, saturation: 1.0, highlights: Vec3::ONE, contrast: 1.0, grain: 0.0, time: 0.0, _pad: Vec2::ZERO }
     }
 }
 

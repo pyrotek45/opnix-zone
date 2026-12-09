@@ -119,6 +119,8 @@ pub struct Rig {
     pub night_sky: bool,
     /// How wet the ground is (0 dry, 1 soaked): rain, fog damp, a swamp or a sea isle.
     pub wetness: f32,
+    /// The glow the fog takes on looking toward the sun or moon (colour times strength).
+    pub glare: [f32; 3],
 }
 
 /// The sky light of `layout` at `daylight` (0 night, 1 noon) in `weather`. `haze` is the
@@ -160,7 +162,11 @@ pub fn rig(layout: Layout, daylight: f32, weather: Weather, haze: [f32; 3]) -> R
         sky_brightness,
         night_sky,
         wetness: wetness(layout, weather),
+        glare: [0.0; 3],
     };
+    // Haze glows round a low sun, and mist round the moon.
+    let glow = if indoors { 0.0 } else { (0.18 + 0.5 * day) * (0.6 + 0.4 * (1.0 - fog_scale)) };
+    rig.glare = (Vec3::from(rig.sun) * glow).to_array();
     // The horde maps close in: their own murk, much nearer, and their own moon.
     if let Some(murk) = murk(layout) {
         fog = murk.fog * (1.0 + 1.5 * day);
@@ -172,8 +178,69 @@ pub fn rig(layout: Layout, daylight: f32, weather: Weather, haze: [f32; 3]) -> R
         let moon = Vec3::from(murk.moon);
         rig.sun = moon.lerp(Vec3::from(rig.sun), day).to_array();
         rig.ambient = Vec3::from(murk.fill).lerp(Vec3::from(rig.ambient), day).to_array();
+        rig.glare = (Vec3::from(murk.moon) * 0.22).to_array();
     }
     rig
+}
+
+/// A colour grade for the final picture: shadows and highlights tinted apart, saturation,
+/// contrast and a film grain. Neutral is ones, ones, 1, 1, 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grade {
+    pub shadows: [f32; 3],
+    pub highlights: [f32; 3],
+    pub saturation: f32,
+    pub contrast: f32,
+    pub grain: f32,
+}
+
+impl Grade {
+    pub const NEUTRAL: Grade = Grade { shadows: [1.0; 3], highlights: [1.0; 3], saturation: 1.0, contrast: 1.0, grain: 0.0 };
+
+    fn lerp(self, other: Grade, k: f32) -> Grade {
+        let mix3 = |a: [f32; 3], b: [f32; 3]| Vec3::from(a).lerp(Vec3::from(b), k).to_array();
+        Grade {
+            shadows: mix3(self.shadows, other.shadows),
+            highlights: mix3(self.highlights, other.highlights),
+            saturation: self.saturation + (other.saturation - self.saturation) * k,
+            contrast: self.contrast + (other.contrast - self.contrast) * k,
+            grain: self.grain + (other.grain - self.grain) * k,
+        }
+    }
+}
+
+/// Each map's grade at `daylight` in `weather`: a cool night and a warm low sun on the open
+/// maps, and a look of its own for every horde map.
+pub fn grade(layout: Layout, daylight: f32, weather: Weather) -> Grade {
+    let g = |shadows, highlights, saturation, contrast, grain| Grade { shadows, highlights, saturation, contrast, grain };
+    let horde = match layout {
+        // Cold smoke in the shadows, furnace-orange in the lights.
+        Layout::CinderWorks => Some(g([0.9, 0.95, 1.08], [1.08, 0.98, 0.88], 1.05, 1.08, 0.045)),
+        // Swamp green, washed out.
+        Layout::Blackfen => Some(g([0.9, 1.05, 0.98], [1.0, 1.04, 0.92], 0.85, 1.06, 0.05)),
+        // Dusty rose shadows, amber lights.
+        Layout::Necropolis => Some(g([1.0, 0.92, 0.96], [1.1, 0.98, 0.82], 1.05, 1.1, 0.04)),
+        // Sickly, drained, hard.
+        Layout::Hospital => Some(g([0.92, 1.02, 1.03], [0.98, 1.03, 1.0], 0.72, 1.12, 0.06)),
+        // Sea-teal shadows.
+        Layout::Isle => Some(g([0.88, 1.0, 1.08], [1.0, 1.02, 0.95], 0.9, 1.06, 0.05)),
+        _ => None,
+    };
+    if let Some(grade) = horde {
+        return grade;
+    }
+    let night = g([0.92, 0.96, 1.08], [0.98, 1.0, 1.04], 0.88, 1.04, 0.035);
+    let noon = g([0.98, 0.99, 1.02], [1.03, 1.0, 0.97], 1.06, 1.03, 0.015);
+    let mut grade = night.lerp(noon, daylight.clamp(0.0, 1.0));
+    match weather {
+        Weather::Rain | Weather::Overcast => grade.saturation *= 0.86,
+        Weather::Fog => {
+            grade.saturation *= 0.9;
+            grade.contrast *= 0.96;
+        }
+        Weather::Clear => {}
+    }
+    grade
 }
 
 /// How wet a map's surfaces are in `weather`.
@@ -370,6 +437,17 @@ mod tests {
         assert!(picked[0].0 > 0.99 && picked[0].1);
         assert_eq!(picked.iter().filter(|(_, s)| *s).count(), 2);
         assert_eq!(picked[39].0, 0.0);
+    }
+
+    #[test]
+    fn grades_stay_gentle() {
+        for layout in [Layout::Town, Layout::CinderWorks, Layout::Blackfen, Layout::Necropolis, Layout::Hospital, Layout::Isle, Layout::SpaceStation] {
+            for day in [0.0, 0.5, 1.0] {
+                let g = grade(layout, day, Weather::Rain);
+                assert!(g.shadows.iter().chain(&g.highlights).all(|c| (0.8..=1.15).contains(c)));
+                assert!((0.6..=1.2).contains(&g.saturation) && (0.9..=1.2).contains(&g.contrast) && g.grain < 0.1);
+            }
+        }
     }
 
     #[test]

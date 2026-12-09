@@ -469,7 +469,10 @@ camera (fading, never popping), lets the two nearest key lights cast shadows,
 and eases hand-held lamps down when a wall or body is right in front of them.
 With SHADOWS on the world also gets ambient occlusion; with GLOW on it renders
 in HDR with bloom, and lamps, screens and plasma burn past white so only real
-light sources glow.
+light sources glow. The final pass grades each map's picture (shadow and
+highlight tints, saturation, contrast and a fine film grain: a warm foundry, a
+drained hospital, a teal isle, a cool night and a warm low sun on the open
+maps), and haze and murk brighten toward the sun or moon.
 
 ## The armory and your career
 
