@@ -473,6 +473,8 @@ pub fn horde_rules(_seed: u64) -> Rules {
         horde: true,
         team_revives: false,
         lobby_all_modes: false,
+        extract: false,
+        run: Default::default(),
         time_limit: 0.0,
         no_bots: false,
         map: 0,

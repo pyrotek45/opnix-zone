@@ -64,6 +64,8 @@ pub enum Loot {
     Armor,
     /// A killstreak supply crate (`killstreak::SupplyCrate`): not taken like loot.
     Supply { team: u8, uses: u8 },
+    /// Extraction: something worth credits, taking up bag slots (see `extraction::valuable`).
+    Valuable { kind: u8, value: u16, slots: u8 },
 }
 
 /// Something lying on the ground to take.
@@ -246,11 +248,12 @@ pub fn strip(content: &oz_core::content::Catalog, player: &mut Player, arsenal: 
 pub fn run_loot(
     time: Res<Time>,
     content: Res<Content>,
-    state: Res<MatchState>,
+    mut state: ResMut<MatchState>,
     mut rng: ResMut<SimRng>,
     mut ids: ResMut<NetIds>,
     mut commands: Commands,
     mut spots: Query<&mut LootSpot>,
+    mut full_told: Local<Vec<(u8, f32)>>,
     mut pickups: Query<(Entity, &Transform, &mut Pickup)>,
     mut players: Query<(Entity, &mut Player, &Transform, &mut PlayerInput, &mut Arsenal, &mut Health, Has<Dropped>), Without<Pickup>>,
     mut orders: EventReader<CommandEvent>,
@@ -340,6 +343,15 @@ pub fn run_loot(
                     })
                 }),
                 Loot::Supply { .. } => None,
+                Loot::Valuable { kind, value, slots } => state.extract.stash(player.id, kind, value, slots).or_else(|| {
+                    let now = time.elapsed_secs();
+                    if !full_told.iter().any(|(id, at)| *id == player.id && now - at < 4.0) {
+                        full_told.retain(|(id, _)| *id != player.id);
+                        full_told.push((player.id, now));
+                        fx.write(FxEvent::tell(player.id, "BAG FULL"));
+                    }
+                    None
+                }),
                 Loot::Weapon { index, parts, ammo, reserve } => {
                     let i = index as usize;
                     let Some(def) = content.weapons.get(i) else { continue };
@@ -515,6 +527,7 @@ pub fn encode(loot: &Loot) -> (u8, u8, u32) {
         Loot::Gear(index) => (2, index, 0),
         Loot::Weapon { index, parts, .. } => (3, index, parts.iter().enumerate().fold(0u32, |bits, (i, p)| bits | ((*p as u32 & 7) << (i * 3)))),
         Loot::Supply { team, uses } => (4, team, uses as u32),
+        Loot::Valuable { kind, value, slots } => (5, kind, value as u32 | (slots as u32) << 16),
     }
 }
 
@@ -524,6 +537,7 @@ pub fn decode(sub: u8, aux: u8, packed: u32) -> Loot {
         1 => Loot::Armor,
         2 => Loot::Gear(aux),
         4 => Loot::Supply { team: aux, uses: (packed & 0xff) as u8 },
+        5 => Loot::Valuable { kind: aux, value: (packed & 0xffff) as u16, slots: (packed >> 16 & 0xff) as u8 },
         _ => Loot::Weapon { index: aux, parts: std::array::from_fn(|i| ((packed >> (i * 3)) & 7) as u8), ammo: 0, reserve: 0 },
     }
 }

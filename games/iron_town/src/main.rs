@@ -33,7 +33,7 @@ fn main() {
         app.add_systems(Startup, launch_from_args);
     }
     app.insert_resource(LobbyFirstMenu)
-        .add_plugins((ClientPlugin { title: "IRON TOWN".into() }, SimPlugin, IronTownPlugin, oz_client::zombies_hud::HordeHudPlugin))
+        .add_plugins((ClientPlugin { title: "IRON TOWN".into() }, SimPlugin, IronTownPlugin, oz_client::zombies_hud::HordeHudPlugin, oz_client::extraction_hud::ExtractionHudPlugin))
         .add_plugins(TheaterPlugin)
         .run();
 }

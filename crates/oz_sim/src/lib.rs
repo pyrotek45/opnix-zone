@@ -22,6 +22,7 @@
 //! * [`net`] - host/client replication on top of `oz_net`.
 //! * [`session`] - starting and tearing down a match.
 //! * [`zombies`] - the horde mode: rounds of husks, points, perks, doors, downs and revives.
+//! * [`extraction`] - loot a neon city and get out by helicopter, round after round.
 //!
 //! A game mode is "a catalog + rules + a director plugin" (see `games/ember_atoll`).
 
@@ -30,6 +31,7 @@ pub mod breakables;
 pub mod combat;
 pub mod comms;
 pub mod enemy;
+pub mod extraction;
 pub mod fire;
 pub mod killstreak;
 pub mod lagcomp;

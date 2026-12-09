@@ -99,6 +99,13 @@ pub struct Rules {
     /// Allow the shared lobby to switch between versus and Horde modes.
     #[serde(default)]
     pub lobby_all_modes: bool,
+    /// Extraction: a terrorist hunt in a neon city where the squad loots and gets out on a
+    /// helicopter, round after round (see `extraction`). Set together with `hunt`.
+    #[serde(default)]
+    pub extract: bool,
+    /// Extraction: the run so far, carried from round to round.
+    #[serde(default)]
+    pub run: crate::extraction::Run,
 }
 
 /// The replicated heart of a match. Small enough to send with every snapshot.
@@ -185,6 +192,9 @@ pub struct MatchState {
     /// Horde mode: rounds, points, perks, doors, barricades, the crate (see `zombies`).
     #[serde(default)]
     pub horde: crate::zombies::HordeState,
+    /// Extraction: the alert, the pickups, bags, abilities and the shop (see `extraction`).
+    #[serde(default)]
+    pub extract: crate::extraction::ExtractState,
     /// Player ids owed a kill this frame. Authority bookkeeping, never sent.
     #[serde(skip)]
     pub credits: Vec<u8>,

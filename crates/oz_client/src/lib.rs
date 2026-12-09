@@ -39,6 +39,7 @@ pub mod cover;
 pub mod debuglog;
 pub mod devshots;
 pub mod dizzy;
+pub mod extraction_hud;
 pub mod frametime;
 pub mod fx;
 pub mod gunsmith;

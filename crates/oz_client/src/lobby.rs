@@ -425,6 +425,7 @@ pub fn build_lobby(
             ui::label(top, mode_name(state.next_mode), 36.0, ui::TEXT);
             let limits = match (rules.score_limit, rules.time_limit > 0.0) {
                 _ if rules.horde => format!("CO-OP   |   SQUAD OF {n}"),
+                _ if rules.extract => format!("SQUAD OF {n}   |   ENDLESS ROUNDS   |   3 PICKUPS"),
                 _ if rules.hunt => format!("SQUAD OF {n}   |   {} HOSTILES   |   {} LIVES", oz_sim::versus::hunt_hostiles(rules, n), oz_sim::versus::HUNT_LIVES),
                 _ if rules.bomb => format!("{n} V {n}   |   FIRST TO {} ROUNDS", rules.score_limit),
                 _ if rules.domination => format!("{n} V {n}   |   FIRST TO {} POINTS", rules.score_limit),
@@ -455,6 +456,8 @@ pub fn build_lobby(
                 if host { "CO-OP: START TAKES EVERYONE IN. THE LOBBY WAITS FOR YOU.".to_string() } else { "CO-OP: WAITING FOR THE HOST TO START".to_string() }
             } else if page.0 == 1 {
                 if host { "MATCH SETTINGS".to_string() } else { "MATCH SETTINGS  (THE HOST CHANGES THESE)".to_string() }
+            } else if rules.extract && host {
+                "LOOT THE CITY, GET TO A PICKUP TOGETHER, SHOP, GO AGAIN. STAY QUIET: THE ALERT CLIMBS.".to_string()
             } else if rules.hunt && host {
                 "CLEAR THE TOWN. HOSTILES HOLD IT AND LISTEN FOR YOU: STAY QUIET, USE SUPPRESSORS.".to_string()
             } else if host {

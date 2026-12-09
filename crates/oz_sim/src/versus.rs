@@ -292,7 +292,7 @@ pub fn rules_for_mode(modes: &Modes, mode: u8, current: &Rules, humans: [usize; 
     let def = modes.0.get(mode as usize).filter(|m| m.playable)?;
     let mut rules = (def.rules)(current.recipe.seed);
     rules.mode = mode;
-    if current.pvp && rules.pvp {
+    if current.pvp && rules.pvp && !rules.extract && !current.extract {
         rules.recipe = current.recipe;
         rules.map = current.map;
     }
@@ -343,7 +343,8 @@ impl LobbyModeSettings {
 /// maps get fewer (the indoor ones stack their floors, so they keep the full count).
 pub fn hunt_hostiles(rules: &Rules, squad: u8) -> usize {
     let room = if rules.recipe.layout.is_indoor() { 1.0 } else { (rules.recipe.arena() / 112.0).clamp(0.5, 1.0) };
-    ((14.0 + 6.0 * squad as f32) * rules.difficulty * room).round().clamp(8.0, 50.0) as usize
+    let city = if rules.extract { crate::extraction::hostile_scale(rules) } else { 1.0 };
+    ((14.0 + 6.0 * squad as f32) * rules.difficulty * room * city).round().clamp(8.0, if rules.extract { 64.0 } else { 50.0 }) as usize
 }
 
 /// Terrorist hunt: the squad's base is a safe zone this wide (metres from its first
@@ -841,10 +842,14 @@ pub fn run_versus(
                         transform.translation = bot.post;
                     }
                 }
-                let message = if rules.horde { "SURVIVE THE HORDE" } else if rules.hunt { "CLEAR THE MAP" } else { "FIGHT" };
+                let message = if rules.horde { "SURVIVE THE HORDE" } else if rules.extract { "LOOT THE CITY - GET TO A PICKUP" } else if rules.hunt { "CLEAR THE MAP" } else { "FIGHT" };
                 fx.write(FxEvent::notice(message));
                 fx.write(FxEvent::Sound { sfx: Sfx::Horn, at: None });
             }
+        }
+        Phase::Live if rules.extract => {
+            // Extraction runs its own round (see `extraction`).
+            state.hostiles = players.iter().filter(|(p, h, ..)| p.team == 1 && h.alive()).count() as u16;
         }
         Phase::Live if rules.hunt => {
             let hostiles = players.iter().filter(|(p, h, ..)| p.team == 1 && h.alive()).count();
@@ -924,6 +929,7 @@ pub fn run_versus(
                 }
             }
         }
+        Phase::Won if rules.extract => {}
         Phase::Won => {
             state.timer -= dt;
             if state.timer <= 0.0 && relaunch.0.is_none() {

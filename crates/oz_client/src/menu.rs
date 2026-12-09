@@ -528,7 +528,7 @@ fn build_menu(
     phase: Res<State<MatchPhase>>,
     spectate: Res<crate::spectate::Spectate>,
     reconnect: Res<crate::reconnect::Reconnect>,
-    (rules, killcam, lobby_first): (Option<Res<Rules>>, Res<crate::killcam::KillCam>, Option<Res<LobbyFirstMenu>>),
+    (rules, killcam, lobby_first, content, local): (Option<Res<Rules>>, Res<crate::killcam::KillCam>, Option<Res<LobbyFirstMenu>>, Option<Res<oz_sim::session::Content>>, Query<&Player, With<LocalPlayer>>),
 ) {
     if !dirty.0 {
         return;
@@ -793,6 +793,14 @@ fn build_menu(
                     ui::label(panel, net, 13.0, ui::DIM);
                 });
             });
+        }
+        Screen::GameOver if rules.as_deref().is_some_and(|r| r.extract) && state.as_deref().is_some_and(|s| s.extract.started) => {
+            let state = state.as_deref().expect("extraction");
+            let host = !matches!(&*link, NetLink::Client(_));
+            let me = local.single().ok().map(|p| p.id);
+            if let Some(content) = content.as_deref() {
+                crate::extraction_hud::shop_screen(&mut commands, order, state, content, me, host);
+            }
         }
         Screen::GameOver => {
             let hunt = rules.as_deref().is_some_and(|r| r.hunt);

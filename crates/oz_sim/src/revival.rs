@@ -25,7 +25,7 @@ pub struct Downed {
 }
 
 pub fn supported(rules: &Rules) -> bool {
-    rules.pvp && !rules.bomb && !rules.ranked && !rules.hunt
+    rules.extract || rules.pvp && !rules.bomb && !rules.ranked && !rules.hunt
 }
 
 pub fn can_reach(map: &Map, statics: &Statics, solids: &Query<(&Transform, &Solid)>, feet: Vec3, patient: Vec3) -> bool {
