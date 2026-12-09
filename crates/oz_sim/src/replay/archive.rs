@@ -14,10 +14,9 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"OPNIXREC";
-const LEGACY_FORMAT_VERSION: u16 = 4;
-/// Format 5 without husk poses (still read).
-const POSELESS_FORMAT_VERSION: u16 = 5;
-pub const ARCHIVE_FORMAT_VERSION: u16 = 6;
+/// Format 7: horde state gained boss rounds, special rounds and map quests. Older
+/// recordings no longer decode.
+pub const ARCHIVE_FORMAT_VERSION: u16 = 7;
 const MAX_PACKET: usize = 4 * 1024 * 1024;
 const QUEUE: usize = 256;
 static FILE_NUMBER: AtomicU64 = AtomicU64::new(0);
@@ -214,7 +213,7 @@ impl ArchiveReader {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid OPNIX replay signature"));
         }
         let header: Header = read_packet(&mut file)?;
-        if !matches!(header.format, LEGACY_FORMAT_VERSION | POSELESS_FORMAT_VERSION | ARCHIVE_FORMAT_VERSION) || !header.started_at.is_finite() {
+        if header.format != ARCHIVE_FORMAT_VERSION || !header.started_at.is_finite() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported replay format"));
         }
         Ok(Self { header, file, ended: false })

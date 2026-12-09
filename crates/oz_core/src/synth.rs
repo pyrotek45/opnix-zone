@@ -142,6 +142,12 @@ pub enum Sfx {
     ScreenOff,
     /// Metal dragged along the floor: a crawler hauling itself, a limper's foot.
     Scrape,
+    /// A husk's idle voice: a wet, clicking mechanical burble.
+    HuskGrowl,
+    /// A husk's bark as it swings.
+    HuskScream,
+    /// A husk's dying cry: a voice box winding down.
+    HuskDeath,
 }
 
 /// Where a sound is heard, which changes how it sounds.
@@ -244,6 +250,9 @@ impl Sfx {
             Sfx::Dizzy,
             Sfx::ScreenOff,
             Sfx::Scrape,
+            Sfx::HuskGrowl,
+            Sfx::HuskScream,
+            Sfx::HuskDeath,
         ]);
         all
     }
@@ -257,14 +266,14 @@ impl Sfx {
             Sfx::Clink | Sfx::Hurt | Sfx::BurnSizzle => 3,
             Sfx::Moan | Sfx::Creak | Sfx::Clang => 3,
             Sfx::Spit | Sfx::Shriek | Sfx::Dizzy => 2,
-            Sfx::Scrape => 3,
+            Sfx::Scrape | Sfx::HuskGrowl | Sfx::HuskScream | Sfx::HuskDeath => 3,
             _ => 1,
         }
     }
 
     /// Does where it is heard change the sound (rooms, distance)?
     pub fn spatial_variants(self) -> bool {
-        matches!(self, Sfx::Shot(_) | Sfx::Explosion | Sfx::Rumble | Sfx::Crack | Sfx::Step | Sfx::StepHeavy | Sfx::StepWood | Sfx::EnemyShot | Sfx::Thunder | Sfx::DoorBreak | Sfx::Shatter | Sfx::Moan | Sfx::Creak | Sfx::Clang | Sfx::Shriek)
+        matches!(self, Sfx::Shot(_) | Sfx::Explosion | Sfx::Rumble | Sfx::Crack | Sfx::Step | Sfx::StepHeavy | Sfx::StepWood | Sfx::EnemyShot | Sfx::Thunder | Sfx::DoorBreak | Sfx::Shatter | Sfx::Moan | Sfx::Creak | Sfx::Clang | Sfx::Shriek | Sfx::HuskGrowl | Sfx::HuskScream | Sfx::HuskDeath)
     }
 }
 
@@ -848,6 +857,23 @@ fn render_voices(sfx: Sfx, take: u32) -> Vec<f32> {
         }
         Sfx::Scrape => {
             add(Voice { seconds: 0.3, freq: (520.0, 380.0), tone: 0.15, square: true, noise: 0.85, bright: 0.55, decay: 3.0, attack: 0.06, gain: 0.35 }, 0.0);
+        }
+        Sfx::HuskGrowl => {
+            // A throat full of gravel and a stuttering speaker cone.
+            add(Voice { seconds: 0.8, freq: (135.0, 92.0), tone: 0.5, square: true, noise: 0.4, bright: 0.18, decay: 2.4, attack: 0.1, gain: 0.45 }, 0.0);
+            for k in 0..4 {
+                add(Voice { seconds: 0.06, freq: (420.0, 300.0), tone: 0.4, square: true, noise: 0.3, bright: 0.4, decay: 9.0, gain: 0.22, ..B }, 0.12 + k as f32 * 0.13);
+            }
+        }
+        Sfx::HuskScream => {
+            add(Voice { seconds: 0.45, freq: (380.0, 610.0), tone: 0.55, square: true, noise: 0.35, bright: 0.55, decay: 3.2, attack: 0.03, gain: 0.42 }, 0.0);
+            add(Voice { seconds: 0.4, freq: (190.0, 280.0), tone: 0.5, square: true, decay: 3.5, attack: 0.03, gain: 0.3, ..B }, 0.01);
+        }
+        Sfx::HuskDeath => {
+            // The voice sagging as the power goes, then a last crackle.
+            add(Voice { seconds: 1.2, freq: (260.0, 55.0), tone: 0.6, square: true, noise: 0.25, bright: 0.2, decay: 1.8, attack: 0.04, gain: 0.45 }, 0.0);
+            add(Voice { seconds: 0.9, freq: (520.0, 110.0), tone: 0.3, decay: 2.2, attack: 0.04, gain: 0.2, ..B }, 0.02);
+            add(Voice { seconds: 0.12, freq: (3000.0, 2200.0), noise: 0.9, bright: 0.9, decay: 8.0, gain: 0.18, ..B }, 0.9);
         }
         Sfx::StepSoft => add(Voice { seconds: 0.06, freq: (150.0, 90.0), tone: 0.3, noise: 0.7, bright: 0.25, decay: 9.0, gain: 0.32, ..B }, 0.0),
         Sfx::StepHeavy => {

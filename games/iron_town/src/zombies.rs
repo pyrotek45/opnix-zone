@@ -433,6 +433,8 @@ pub fn catalog(rules: &Rules) -> Catalog {
             husk("SPITTER", 150.0, 1.9, 0.42, 30.0, 1.2, Paint::LeafLight),
             // Screams the others into a frenzy.
             husk("SHRIEKER", 150.0, 2.2, 0.42, 45.0, 1.0, Paint::Violet),
+            // The boss every tenth round (see `oz_sim::zombies::kind::JUGGERNAUT`).
+            husk("JUGGERNAUT", 150.0, 2.3, 0.6, 85.0, 1.6, Paint::Iron),
         ],
         perks: vec![
             PerkDef { name: "NONE", blurb: "", effect: PerkEffect::Speed(1.0) },

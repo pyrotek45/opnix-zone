@@ -50,7 +50,7 @@ impl Plugin for HordeHudPlugin {
             .add_systems(Update, (crate::weapon_upgrades::actions, crate::weapon_upgrades::mod_actions).in_set(ClientSet::Input)
                 .after(ui::UiInteract).before(send_use).before(crate::input::DrivePlayer).before(crate::menu::MenuActions)
                 .run_if(in_state(MatchPhase::Active)).run_if(zombies::horde))
-            .add_systems(Update, (rig::gallery, rig::attach_husks, rig::animate_husks, rig::raise_corpses, rig::animate_corpses, update_map, update_extras, machines::animate_machines, curios::update_curios, flourish::update_flourishes, update_drops, update_hud, mark_last_husk, float_popups).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde));
+            .add_systems(Update, (rig::gallery, rig::attach_husks, rig::animate_husks, rig::raise_corpses, rig::animate_corpses, update_map, update_extras, machines::animate_machines, curios::update_curios, flourish::update_flourishes, update_drops, update_hud, top_bar, mark_last_husk, float_popups).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde));
     }
 }
 
@@ -602,6 +602,13 @@ struct BarFill;
 struct PowerUps;
 #[derive(Component)]
 struct Popup(f32);
+/// The bar along the top: the juggernaut's health, or the ritual's progress.
+#[derive(Component)]
+struct TopBar;
+#[derive(Component)]
+struct TopBarFill;
+#[derive(Component)]
+struct TopBarName;
 #[derive(Component)]
 struct PopupAnchor;
 
@@ -627,6 +634,13 @@ fn spawn_hud(mut commands: Commands) {
             mid.spawn((Status, Text::new(""), TextFont { font_size: 22.0, ..default() }, TextColor(ui::WARN), TextLayout::new_with_justify(JustifyText::Center), TextShadow::default()));
             mid.spawn((BarBack, Node { width: Val::Px(260.0), height: Val::Px(10.0), ..default() }, BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)), Visibility::Hidden)).with_children(|bar| {
                 bar.spawn((BarFill, Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(ui::GOOD)));
+            });
+        });
+        // Top middle: the juggernaut's health, or the ritual's progress.
+        hud.spawn((TopBar, at(Node { width: Val::Percent(100.0), top: Val::Px(18.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() }), Visibility::Hidden)).with_children(|top| {
+            top.spawn((TopBarName, Text::new(""), TextFont { font_size: 18.0, ..default() }, TextColor(ui::WARN), TextShadow::default()));
+            top.spawn((Node { width: Val::Px(420.0), height: Val::Px(12.0), border: UiRect::all(Val::Px(2.0)), ..default() }, BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.65)), BorderColor(Color::srgba(0.0, 0.0, 0.0, 0.9)))).with_children(|bar| {
+                bar.spawn((TopBarFill, Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgb(0.85, 0.12, 0.08))));
             });
         });
         // Bottom middle: power-ups running.
@@ -700,6 +714,8 @@ fn update_hud(
             String::new()
         } else if let Some(cleared) = h.cleared {
             format!("{} HUSKS CLEARED  ·  {}:{:02}", cleared.husks, cleared.seconds / 60, cleared.seconds % 60)
+        } else if h.left > 0 && h.special != zombies::special::NONE {
+            format!("{}  ·  {} REMAINING", zombies::special::NAMES[h.special as usize], h.left)
         } else if h.left > 0 {
             format!("{} REMAINING", h.left)
         } else {
@@ -908,6 +924,7 @@ fn mark_last_husk(
             let overhead = match enemy.kind {
                 kind::CRAWLER => 1.1,
                 kind::BRUTE => 2.7,
+                kind::JUGGERNAUT => 3.9,
                 kind::SHRIEKER => 2.4,
                 _ => 2.1,
             };
@@ -942,15 +959,70 @@ fn float_popups(mut commands: Commands, time: Res<Time<Real>>, mut popups: Query
     }
 }
 
+/// The top bar: a juggernaut's health while one is up, else the ritual while it runs.
+fn top_bar(
+    state: Res<MatchState>,
+    time: Res<Time>,
+    mut bar: Query<&mut Visibility, With<TopBar>>,
+    mut fill: Query<(&mut Node, &mut BackgroundColor), With<TopBarFill>>,
+    mut name: Query<(&mut Text, &mut TextColor), With<TopBarName>>,
+) {
+    let h = &state.horde;
+    let shown = if state.over() {
+        None
+    } else if h.boss > 0.0 {
+        let pulse = 0.85 + 0.15 * (time.elapsed_secs() * 3.0).sin();
+        Some(("JUGGERNAUT".to_string(), h.boss, Color::srgb(0.85 * pulse, 0.12, 0.08), ui::WARN))
+    } else if h.quest == zombies::quest::RITUAL {
+        Some((format!("THE RITUAL - {:.0}%  STAY BY THE ALTAR", h.ritual * 100.0), h.ritual, Color::srgb(0.65, 0.35, 1.0), Color::srgb(0.8, 0.65, 1.0)))
+    } else {
+        None
+    };
+    if let Ok(mut visibility) = bar.single_mut() {
+        let wanted = if shown.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+        if *visibility != wanted {
+            *visibility = wanted;
+        }
+    }
+    let Some((label, fraction, colour, text_colour)) = shown else { return };
+    if let Ok((mut node, mut background)) = fill.single_mut() {
+        node.width = Val::Percent(fraction * 100.0);
+        background.0 = colour;
+    }
+    if let Ok((mut text, mut tint)) = name.single_mut() {
+        if text.0 != label {
+            text.0 = label;
+        }
+        tint.0 = text_colour;
+    }
+}
+
 /// The game-over summary for the horde: rounds survived, and everyone's kills and points.
 pub fn game_over(state: &MatchState) -> (String, String) {
     let h = &state.horde;
     let rounds = h.round.saturating_sub(1);
     let headline = format!("OVERRUN - {} ROUND{} SURVIVED", rounds, if rounds == 1 { "" } else { "S" });
-    let mut lines = vec![format!("{} HUSKS SCRAPPED", h.kills)];
+    let mut first = format!("{} HUSKS SCRAPPED", h.kills);
+    if h.bosses > 0 {
+        first += &format!("   {} JUGGERNAUT{} DOWN", h.bosses, if h.bosses == 1 { "" } else { "S" });
+    }
+    if h.quest == zombies::quest::DONE {
+        first += "   RITUAL COMPLETE";
+    }
+    let mut lines = vec![first];
+    let name_of = |id: u8| state.roster.iter().find(|r| r.id == id).map_or(format!("PLAYER {}", id + 1), |r| r.name.clone());
     for s in &h.survivors {
-        let name = state.roster.iter().find(|r| r.id == s.id).map_or(format!("PLAYER {}", s.id + 1), |r| r.name.clone());
-        lines.push(format!("{name}   {} KILLS   {} HEADSHOTS   {} POINTS   {} DOWNS   {} REVIVES", s.kills, s.headshots, s.points, s.downs, s.revives));
+        lines.push(format!("{}   {} KILLS   {} HEADSHOTS   {} LIMBS   {} POINTS   {} DOWNS   {} REVIVES", name_of(s.id), s.kills, s.headshots, s.limbs, s.points, s.downs, s.revives));
+    }
+    // A few honours, when there is more than one of you to compare.
+    if h.survivors.len() > 1 {
+        let best = |key: fn(&zombies::Survivor) -> u16, what: &str| {
+            h.survivors.iter().filter(|s| key(s) > 0).max_by_key(|s| key(s)).map(|s| format!("{what}: {} ({})", name_of(s.id), key(s)))
+        };
+        let honours: Vec<String> = [best(|s| s.kills, "MOST KILLS"), best(|s| s.headshots, "SHARPEST EYE"), best(|s| s.revives, "GUARDIAN ANGEL"), best(|s| s.limbs, "BUTCHER")].into_iter().flatten().collect();
+        if !honours.is_empty() {
+            lines.push(honours.join("   "));
+        }
     }
     (headline, lines.join("\n"))
 }

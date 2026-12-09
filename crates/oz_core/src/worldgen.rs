@@ -16,6 +16,7 @@
 //! `office`, `station` and `mountain` (the big fixed maps).
 
 mod audit;
+mod city;
 mod details;
 mod interiors;
 mod mountain;
@@ -192,6 +193,10 @@ pub enum Layout {
     /// Horde map: a big, fog-bound pirate island - a walled harbour town, a beached ghost
     /// galleon, a fort, a manor, a lighthouse and a cavern (see `zombie_maps::island`).
     Isle,
+    /// Extraction: a random neon city of skyscrapers on a street grid, with a few towers you
+    /// can climb, landing pads for the pickups and an insertion point (see `themes`).
+    /// Different every seed.
+    Metropolis,
 }
 
 /// How big a versus map is: the lobby's MAP SIZE setting picks from the maps of one size.
@@ -256,7 +261,7 @@ impl Layout {
         match self {
             Layout::SmallTown | Layout::Crossroads | Layout::Dockyard | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital | Layout::Isle | Layout::ShipyardSmall | Layout::TrainStationSmall => MapSize::Small,
             Layout::MediumTown | Layout::OfficeTower | Layout::SpaceStation | Layout::Shipyard | Layout::TrainStation => MapSize::Medium,
-            Layout::Town | Layout::Mountainside | Layout::Archipelago | Layout::ShipyardLarge | Layout::TrainStationLarge => MapSize::Large,
+            Layout::Town | Layout::Mountainside | Layout::Archipelago | Layout::ShipyardLarge | Layout::TrainStationLarge | Layout::Metropolis => MapSize::Large,
         }
     }
 
@@ -274,6 +279,7 @@ impl Layout {
             Layout::Necropolis => "DUSKFALL PYRAMID",
             Layout::Hospital => "HOLLOWMERE HOSPITAL",
             Layout::Isle => "WRAITHWATER ISLE",
+            Layout::Metropolis => "NEON CITY",
             Layout::SmallTown => "SMALL TOWN",
             Layout::MediumTown => "MEDIUM TOWN",
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => "SHIPYARD",
@@ -338,6 +344,11 @@ impl WorldRecipe {
     /// The random town: a big square of land about 230 m across, themed by its seed.
     pub fn town(seed: u64, biome: Biome) -> Self {
         Self { seed, biome, half_extent: 150.0, cell: 2.0, main_radius: 128.0, islets: 0, layout: Layout::Town, weather: Weather::from_seed(seed) }
+    }
+
+    /// Extraction's neon city: new streets and towers every seed.
+    pub fn metropolis(seed: u64, weather: Weather) -> Self {
+        Self { layout: Layout::Metropolis, weather, ..Self::town(seed, Biome::IronShoals) }
     }
 
     /// The random town with a chosen theme: the first seed from `seed` on that rolls it.
@@ -755,6 +766,9 @@ pub struct World {
     pub waypoints: Vec<Vec3>,
     /// The random town's theme (`None` on every other layout).
     pub theme: Option<Theme>,
+    /// Extraction: where the helicopters set down, in the order they come (the early pickup,
+    /// the main one, the last chance). Empty on every other layout.
+    pub landing_zones: Vec<Vec3>,
     /// Open ground with a purpose - squares, car parks, driveways, forecourts, stair landings,
     /// base pads: where a road may end, where cars may park (car parks and driveways), and
     /// what street furniture keeps off (landings, driveways).
@@ -855,7 +869,12 @@ impl World {
             flags: Vec::new(),
             clutter: Vec::new(),
             waypoints: Vec::new(),
-            theme: (recipe.layout == Layout::Town).then(|| Theme::from_seed(recipe.seed)),
+            theme: match recipe.layout {
+                Layout::Town => Some(Theme::from_seed(recipe.seed)),
+                Layout::Metropolis => Some(Theme::Metropolis),
+                _ => None,
+            },
+            landing_zones: Vec::new(),
             areas: Vec::new(),
             street_items: Vec::new(),
             arena: recipe.arena(),
@@ -897,6 +916,7 @@ impl World {
         world.settle_street_furniture();
         world.clear_doorways();
         world.check_access();
+        world.clear_pads();
         world.glaze_cars();
         if world.recipe.layout.is_horde() {
             for lamp in world.props.iter().filter(|prop| prop.kind == PropKind::Lamp) {
@@ -955,7 +975,7 @@ impl World {
         let seed = self.recipe.seed;
         let p = Vec2::new(x, z);
         match self.recipe.layout {
-            Layout::Town => return self.themed_height(x, z),
+            Layout::Town | Layout::Metropolis => return self.themed_height(x, z),
             Layout::Mountainside => return self.mountain_height(x, z),
             Layout::OfficeTower | Layout::SpaceStation | Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => return self.square_land(x, z),
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => return self.shipyard_height(x, z),
@@ -3073,5 +3093,30 @@ mod tests {
             total += found.len();
         }
         assert_eq!(total, 0, "{total} misplaced things");
+    }
+
+    /// The neon city: three clear landing pads far from the insertion point, real skyscrapers,
+    /// a tower or more to climb, and clear spawns, on every seed.
+    #[test]
+    fn metropolis_has_pads_towers_and_clear_spawns() {
+        for seed in 1..7 {
+            let w = World::generate(WorldRecipe::metropolis(seed, Weather::Clear));
+            let what = format!("metropolis {seed}");
+            assert_eq!(w.theme, Some(Theme::Metropolis), "{what}");
+            spawns_are_clear(&w, &what);
+            assert_eq!(w.landing_zones.len(), 3, "{what}");
+            let solids: Vec<Aabb> = w.solids().collect();
+            let insertion = w.team_spawns[0][0];
+            for (i, pad) in w.landing_zones.iter().enumerate() {
+                let blocked = solids.iter().filter(|b| b.touches(pad.x, pad.z, 6.0) && b.top() > pad.y + 0.4 && b.bottom() < pad.y + 6.0).count();
+                let first = solids.iter().find(|b| b.touches(pad.x, pad.z, 6.0) && b.top() > pad.y + 0.4 && b.bottom() < pad.y + 6.0);
+                assert_eq!(blocked, 0, "{what}: pad {i} at {pad:?} is blocked by {first:?}");
+                assert!(Vec2::new(pad.x, pad.z).distance(insertion) > 90.0, "{what}: pad {i} is too close to the insertion");
+            }
+            let towers = solids.iter().filter(|b| b.top() > 30.0 && b.top() - b.bottom() > 8.0).count();
+            assert!(towers >= 8, "{what}: only {towers} skyscrapers");
+            let floors = w.waypoints.iter().filter(|p| p.y > 9.0).count() + solids.iter().filter(|b| b.top() > 14.0 && b.top() < 26.0 && b.top() - b.bottom() < 0.6).count();
+            assert!(floors > 0, "{what}: no tower to climb");
+        }
     }
 }

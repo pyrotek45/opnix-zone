@@ -104,11 +104,65 @@ pub mod kind {
     pub const SPITTER: u16 = 5;
     /// Its scream whips every husk near it into a frenzy.
     pub const SHRIEKER: u16 = 6;
+    /// The boss every tenth round: a hulking armoured husk with a screen for a weak point,
+    /// that slams the floor when robots crowd it.
+    pub const JUGGERNAUT: u16 = 7;
     /// How many kinds the horde mode knows.
-    pub const COUNT: u16 = 7;
+    pub const COUNT: u16 = 8;
     /// Names for the HUD.
-    pub const NAMES: [&str; COUNT as usize] = ["HUSK", "SLAG BRUTE", "CRAWLER", "VOLT HUSK", "LEAPER", "SPITTER", "SHRIEKER"];
+    pub const NAMES: [&str; COUNT as usize] = ["HUSK", "SLAG BRUTE", "CRAWLER", "VOLT HUSK", "LEAPER", "SPITTER", "SHRIEKER", "JUGGERNAUT"];
+
+    /// The big, heavy kinds: no stagger, hard to shove, slow to swing.
+    pub fn heavy(kind: u16) -> bool {
+        kind == BRUTE || kind == JUGGERNAUT
+    }
 }
+
+/// Every this many rounds, the juggernaut comes.
+pub const BOSS_EVERY: u16 = 10;
+/// The juggernaut's slam: how far it reaches, what it does at the middle, and how often.
+pub const SLAM_RADIUS: f32 = 4.5;
+pub const SLAM_DAMAGE: f32 = 55.0;
+const SLAM_EVERY: (f32, f32) = (5.5, 7.5);
+/// What every survivor earns when a juggernaut falls.
+pub const BOSS_BONUS: u32 = 1500;
+
+/// Special rounds: now and then from round 8, a round with a twist (never two in a row,
+/// never on a brute or boss round).
+pub mod special {
+    pub const NONE: u8 = 0;
+    /// The lights fail: darker than ever.
+    pub const BLACKOUT: u8 = 1;
+    /// Half as many again, all leapers and crawlers, frailer.
+    pub const SWARM: u8 = 2;
+    /// Every husk is a volt husk.
+    pub const VOLTAGE: u8 = 3;
+    /// They come in already frenzied.
+    pub const FRENZY: u8 = 4;
+    pub const COUNT: u8 = 5;
+    pub const NAMES: [&str; COUNT as usize] = ["", "BLACKOUT", "SWARM", "VOLTAGE", "FRENZY"];
+    pub const BLURBS: [&str; COUNT as usize] = ["", "THE LIGHTS ARE OUT", "LEAPERS AND CRAWLERS, AND LOTS OF THEM", "EVERY HUSK IS OVERCHARGED", "THEY COME IN SCREAMING"];
+}
+/// The first round a special round can be.
+pub const SPECIAL_ROUND: u16 = 8;
+
+/// The map's quest, after its curios are woken: a ritual at the altar, held against the
+/// horde, that blesses the squad.
+pub mod quest {
+    /// Curios still sleeping.
+    pub const CURIOS: u8 = 0;
+    /// Curios woken: the altar waits for someone to start the ritual.
+    pub const ALTAR: u8 = 1;
+    /// The ritual is running: stand by the altar until it fills.
+    pub const RITUAL: u8 = 2;
+    /// Blessed.
+    pub const DONE: u8 = 3;
+}
+/// How long the ritual takes with someone at the altar, and how near they must stand.
+pub const RITUAL_SECONDS: f32 = 45.0;
+pub const RITUAL_RADIUS: f32 = 5.0;
+/// What the blessing pays each survivor.
+pub const BLESSING_POINTS: u32 = 5000;
 
 /// The round each special husk first turns up.
 pub const LEAPER_ROUND: u16 = 3;
@@ -237,6 +291,10 @@ pub struct Survivor {
     pub repaired: u32,
     /// Ready to finish preparing and start the next wave.
     pub ready: bool,
+    /// Limbs shot off husks, for the run's summary.
+    pub limbs: u16,
+    /// Blessed by the map's ritual: room for one more perk.
+    pub blessed: bool,
 }
 
 impl Survivor {
@@ -246,6 +304,11 @@ impl Survivor {
 
     pub fn has(&self, perk: u8) -> bool {
         self.perks & (1 << perk) != 0
+    }
+
+    /// How many perks this survivor has room for.
+    pub fn perk_room(&self) -> u32 {
+        perk::MAX + self.blessed as u32
     }
 }
 
@@ -306,6 +369,15 @@ pub struct HordeState {
     /// Bitmask of the map's hidden curios shot so far.
     pub curios: u8,
     pub cleared: Option<WaveSummary>,
+    /// This round's twist (see [`special`]).
+    pub special: u8,
+    /// Where the map's quest stands (see [`quest`]), and the ritual's progress (0..1).
+    pub quest: u8,
+    pub ritual: f32,
+    /// The juggernauts' health left, together (0..1), while any is up; 0 otherwise.
+    pub boss: f32,
+    /// Juggernauts scrapped this run.
+    pub bosses: u16,
 }
 
 impl HordeState {
@@ -472,8 +544,10 @@ pub struct Husk {
     shove: Vec2,
     /// Seconds reeling, blinded by a flash.
     pub daze: f32,
-    /// Seconds left of its special move's animation (a spit, a shriek).
+    /// Seconds left of its special move's animation (a spit, a shriek, a slam).
     cast: f32,
+    /// A juggernaut's slam on its way down: seconds until it lands.
+    slam: f32,
 }
 
 /// Highest thing a husk hauls itself up onto, above its feet (a little more than a robot
@@ -486,7 +560,7 @@ pub const HUSK_STEP: f32 = 0.65;
 
 impl Husk {
     fn new(phase: Phase2, speed: f32) -> Self {
-        Self { phase, speed, path: VecDeque::new(), repath: 0.0, target: None, retarget: 0.0, swipe: None, cooldown: 0.5, last: Vec3::ZERO, check: 4.0, stuck: 0, tear: 0.6, legs: 0.0, crawl: false, lane: 0.0, dodge: 0.0, dodge_side: 1.0, scale: None, pounce: None, ability: 2.0, frenzy: 0.0, wounds: [0.0; 4], stagger: 0.0, shove: Vec2::ZERO, daze: 0.0, cast: 0.0 }
+        Self { phase, speed, path: VecDeque::new(), repath: 0.0, target: None, retarget: 0.0, swipe: None, cooldown: 0.5, last: Vec3::ZERO, check: 4.0, stuck: 0, tear: 0.6, legs: 0.0, crawl: false, lane: 0.0, dodge: 0.0, dodge_side: 1.0, scale: None, pounce: None, ability: 2.0, frenzy: 0.0, wounds: [0.0; 4], stagger: 0.0, shove: Vec2::ZERO, daze: 0.0, cast: 0.0, slam: 0.0 }
     }
 }
 
@@ -601,6 +675,11 @@ pub struct Horde {
     /// Shrieks this frame: everything near them goes into a frenzy.
     shrieks: Vec<Vec3>,
     bots: bool,
+    /// Juggernauts still to send this round, and the slams going off this frame.
+    bosses: u32,
+    slams: Vec<Vec3>,
+    /// Juggernauts' health together when they came, for the HUD's bar.
+    boss_max: f32,
     /// The round whose start has been handled (respawns, grenades).
     started: u16,
     wave_size: u16,
@@ -633,7 +712,8 @@ impl Plugin for HordePlugin {
             .add_systems(Update, (rounds, survivors, husk_reactions, husk_brains).chain().in_set(SimSet::Logic).after(enemy::act).run_if(horde).run_if(playing))
             .add_systems(Update, perk_effects.in_set(SimSet::Logic).after(weapons::fire_weapons).run_if(horde))
             .add_systems(Update, score_hits.in_set(SimSet::Resolve).before(combat::resolve_hits).run_if(horde).run_if(authority))
-            .add_systems(Update, curios.in_set(SimSet::Logic).after(weapons::fire_weapons).run_if(horde).run_if(playing).run_if(authority));
+            .add_systems(Update, curios.in_set(SimSet::Logic).after(weapons::fire_weapons).run_if(horde).run_if(playing).run_if(authority))
+            .add_systems(Update, ritual.in_set(SimSet::Logic).run_if(horde).run_if(playing).run_if(authority));
     }
 }
 
@@ -754,6 +834,8 @@ fn standing_spheres(kind: u16, transform: &Transform) -> [(Vec3, f32); 3] {
     let forward = transform.rotation * Vec3::NEG_Z;
     match kind {
         kind::BRUTE => [(p + Vec3::Y * 0.6, 0.6), (p + Vec3::Y * 1.55 + forward * 0.1, 0.62), (p + Vec3::Y * 2.25 + forward * 0.25, 0.3)],
+        // A brute half as big again (the client draws it at 2.0 to the brute's 1.4).
+        kind::JUGGERNAUT => [(p + Vec3::Y * 0.86, 0.86), (p + Vec3::Y * 2.2 + forward * 0.14, 0.88), (p + Vec3::Y * 3.2 + forward * 0.36, 0.42)],
         kind::CRAWLER => [(p + Vec3::Y * 0.35, 0.4), (p + Vec3::Y * 0.4 + forward * 0.45, 0.32), (p + Vec3::Y * 0.5 + forward * 0.9, 0.24)],
         _ => [(p + Vec3::Y * 0.42, 0.42), (p + Vec3::Y * 1.12 + forward * 0.08, 0.36), (p + Vec3::Y * 1.58 + forward * 0.18, 0.23)],
     }
@@ -815,6 +897,8 @@ pub enum Interact {
     Part(usize),
     /// Put the wonder weapon together (or take another), at the altar.
     Wonder,
+    /// Start the map's ritual at the altar (once its curios are woken).
+    Ritual,
     /// Hold: board a window back up.
     Repair(usize),
     /// Hold: get a downed teammate up.
@@ -917,7 +1001,8 @@ pub fn interaction(layout: &HordeLayout, state: &HordeState, me: u8, feet: Vec3,
     if let Some(altar) = layout.altar.as_ref()
         && zone_open(altar.zone)
     {
-        consider(1, altar.pos, 1.7, Interact::Wonder);
+        // Once the curios are woken, the altar's first use is the ritual.
+        consider(if state.quest == quest::ALTAR { 0 } else { 1 }, altar.pos, 1.7, if state.quest == quest::ALTAR { Interact::Ritual } else { Interact::Wonder });
     }
     for (i, window) in layout.windows.iter().enumerate() {
         if state.planks.get(i).is_some_and(|p| *p < PLANKS) && zone_open(window.zone) {
@@ -956,8 +1041,8 @@ pub fn describe(layout: &HordeLayout, state: &HordeState, catalog: &Catalog, me:
                 (format!("{name} - YOURS"), None)
             } else if !state.power && p != perk::PATCH_UP {
                 (format!("{name} - NEEDS POWER"), None)
-            } else if survivor.is_some_and(|s| s.perks.count_ones() >= perk::MAX) {
-                (format!("{name} - {} PERKS MAX", perk::MAX), None)
+            } else if let Some(s) = survivor.filter(|s| s.perks.count_ones() >= s.perk_room()) {
+                (format!("{name} - {} PERKS MAX", s.perk_room()), None)
             } else {
                 (format!("{name} - {}", perk::BLURBS[p as usize]), Some(perk::PRICES[p as usize]))
             }
@@ -1009,6 +1094,7 @@ pub fn describe(layout: &HordeLayout, state: &HordeState, catalog: &Catalog, me:
             (format!("SWITCH ON RELAY - {on}/{} ONLINE", layout.relays.len()), None)
         }
         Interact::Part(i) => (format!("TAKE {} - PART {} OF {}", PART_NAMES[i.min(2)], i + 1, layout.parts.len()), None),
+        Interact::Ritual => ("BEGIN THE RITUAL - HOLD THE ALTAR AGAINST THE HORDE".to_string(), None),
         Interact::Wonder => {
             let found = state.parts.count_ones() as usize;
             let Some(wonder) = catalog.wonder else { return ("A STRANGE ALTAR".to_string(), None) };
@@ -1221,7 +1307,7 @@ fn horde_commands(
                     deny(&mut fx, "THE POWER IS OFF");
                     continue;
                 }
-                if s.perks.count_ones() >= perk::MAX {
+                if s.perks.count_ones() >= s.perk_room() {
                     deny(&mut fx, "NO ROOM FOR ANOTHER PERK");
                     continue;
                 }
@@ -1372,6 +1458,17 @@ fn horde_commands(
                     fx.write(FxEvent::Sound { sfx: Sfx::Streak, at: None });
                 }
             }
+            Interact::Ritual => {
+                if h.quest != quest::ALTAR {
+                    continue;
+                }
+                h.quest = quest::RITUAL;
+                h.ritual = 0.0;
+                // The horde smells it: more of them, now.
+                horde.queue += 8 + 2 * h.round as u32;
+                fx.write(FxEvent::notice("THE RITUAL BEGINS - STAY BY THE ALTAR UNTIL IT IS DONE".to_string()));
+                fx.write(FxEvent::Sound { sfx: Sfx::Horn, at: None });
+            }
             Interact::Wonder => {
                 let Some(wonder) = content.wonder else { continue };
                 if (h.parts.count_ones() as usize) < layout.parts.len() {
@@ -1480,7 +1577,60 @@ fn curios(
         }
         events.send(FxEvent::notice(format!("{last} - {CURIO_BONUS} POINTS EACH")));
         events.send(FxEvent::Sound { sfx: Sfx::Streak, at: None });
+        if layout.altar.is_some() && h.quest == quest::CURIOS {
+            h.quest = quest::ALTAR;
+            events.send(FxEvent::notice("THE ALTAR STIRS - BEGIN THE RITUAL THERE".to_string()));
+        }
     }
+}
+
+/// What each map says when its ritual is done.
+pub fn blessing_line(map: &str) -> &'static str {
+    match map {
+        "CINDER WORKS" => "THE FURNACE GODS FORGE YOU ANEW",
+        "BLACKFEN STATION" => "THE FEN'S OLD THING SLEEPS AGAIN",
+        "DUSKFALL PYRAMID" => "THE SUN KING RISES IN YOU",
+        "HOLLOWMERE HOSPITAL" => "THE LAST PATIENT IS DISCHARGED",
+        "WRAITHWATER ISLE" => "THE DROWNED CREW SAILS AT LAST",
+        _ => "THE RITUAL IS DONE",
+    }
+}
+
+/// Authority: the ritual fills while anyone of the squad stands by the altar (and slips back
+/// while nobody does); when it is full, the squad is blessed.
+fn ritual(time: Res<Time>, map: Res<Map>, mut state: ResMut<MatchState>, players: Query<(&Player, &Transform, &Health)>, mut fx: EventWriter<FxEvent>) {
+    if state.horde.quest != quest::RITUAL {
+        return;
+    }
+    let Some(layout) = map.horde.as_deref() else { return };
+    let Some(altar) = layout.altar else { return };
+    let dt = sim_dt(&time);
+    let h = &mut state.horde;
+    let held = players.iter().any(|(p, t, health)| health.alive() && !h.is_down(p.id) && t.translation.distance(altar.pos) < RITUAL_RADIUS);
+    let before = h.ritual;
+    h.ritual = if held { h.ritual + dt / RITUAL_SECONDS } else { (h.ritual - dt / RITUAL_SECONDS * 0.5).max(0.0) }.min(1.0);
+    // A chime each quarter of the way.
+    if (before * 4.0).floor() < (h.ritual * 4.0).floor() && h.ritual < 1.0 {
+        fx.write(FxEvent::Sound { sfx: Sfx::Medal, at: Some(altar.pos) });
+    }
+    if h.ritual < 1.0 {
+        return;
+    }
+    h.quest = quest::DONE;
+    let ids: Vec<u8> = h.survivors.iter().map(|s| s.id).collect();
+    for id in ids {
+        h.earn(id, BLESSING_POINTS);
+        if let Some(s) = h.survivor_mut(id) {
+            s.blessed = true;
+        }
+    }
+    for (k, kind) in [drop::AMMO, drop::NUKE].into_iter().enumerate() {
+        let side = if k == 0 { -0.9 } else { 0.9 };
+        h.drops.push(Drop { kind, at: altar.pos + Vec3::new(side, 0.9, 0.0), ttl: 60.0 });
+    }
+    fx.write(FxEvent::Explosion { at: altar.pos + Vec3::Y * 1.2, radius: 2.5 });
+    fx.write(FxEvent::notice(format!("{} - {BLESSING_POINTS} POINTS EACH AND ROOM FOR ANOTHER PERK", blessing_line(layout.name))));
+    fx.write(FxEvent::Sound { sfx: Sfx::Streak, at: None });
 }
 
 /// What building the wonder weapon costs (once every part is found).
@@ -1522,7 +1672,8 @@ fn rounds(
 ) {
     let Some(layout) = map.horde.as_deref() else { return };
     let dt = sim_dt(&time);
-    state.daylight += (NIGHT_LIGHT - state.daylight) * (dt * 0.5).min(1.0);
+    let dark = if state.horde.special == special::BLACKOUT && state.horde.rest <= 0.0 { NIGHT_LIGHT * 0.3 } else { NIGHT_LIGHT };
+    state.daylight += (dark - state.daylight) * (dt * 0.5).min(1.0);
     for t in horde.hold.values_mut() {
         *t -= dt;
     }
@@ -1745,6 +1896,32 @@ fn rounds(
                 horde.specials.swap(i, j);
             }
             horde.queue = size.saturating_sub(horde.brutes + horde.volts + horde.specials.len() as u32);
+            // Every tenth round the juggernaut comes (one for every two in the squad), with
+            // half the usual escort; otherwise, now and then, a round with a twist.
+            let previous = h.special;
+            h.special = special::NONE;
+            horde.bosses = 0;
+            horde.boss_max = 0.0;
+            h.boss = 0.0;
+            let full = content.enemies.len() >= kind::COUNT as usize;
+            if full && round.is_multiple_of(BOSS_EVERY) {
+                horde.bosses = 1 + (squad as u32 - 1) / 2;
+                horde.queue /= 2;
+                let half = horde.specials.len() / 2;
+                horde.specials.truncate(half);
+            } else if full && round >= SPECIAL_ROUND && !round.is_multiple_of(5) && previous == special::NONE && rng.0.chance(0.3) {
+                h.special = 1 + rng.0.below(special::COUNT as usize - 1) as u8;
+                match h.special {
+                    special::SWARM => horde.queue = horde.queue * 3 / 2,
+                    special::VOLTAGE => {
+                        horde.volts += horde.queue;
+                        horde.queue = 0;
+                    }
+                    _ => {}
+                }
+            }
+            let size = horde.queue + horde.brutes + horde.volts + horde.specials.len() as u32 + horde.bosses;
+            horde.wave_size = size as u16;
             horde.spawn_timer = 1.5;
             horde.drops = 0;
             h.left = size as u16;
@@ -1753,8 +1930,11 @@ fn rounds(
                 s.repaired = 0;
                 s.ready = false;
             }
+            let twist = h.special;
             state.day = round as u32;
             fx.write(FxEvent::notice(match round {
+                r if horde.bosses > 0 => format!("ROUND {r} - THE JUGGERNAUT: SHOOT THE SCREEN, KEEP YOUR DISTANCE"),
+                r if twist != special::NONE => format!("ROUND {r} - {}: {}", special::NAMES[twist as usize], special::BLURBS[twist as usize]),
                 r if r % 5 == 0 => format!("ROUND {r} - BRUTES ON THE PROWL"),
                 VOLT_ROUND => format!("ROUND {VOLT_ROUND} - VOLT HUSKS: SCRAP THEM AT A DISTANCE"),
                 LEAPER_ROUND => format!("ROUND {LEAPER_ROUND} - LEAPERS: THEY POUNCE, AND THEY CLIMB"),
@@ -1774,24 +1954,33 @@ fn rounds(
     horde.spawn_timer -= dt;
     let room = max_alive(squad) as u32;
     #[allow(clippy::never_loop)]
-    while horde.spawn_timer <= 0.0 && horde.queue + horde.brutes + horde.volts + horde.specials.len() as u32 > 0 && alive < room {
+    while horde.spawn_timer <= 0.0 && horde.queue + horde.brutes + horde.volts + horde.specials.len() as u32 + horde.bosses > 0 && alive < room {
         horde.spawn_timer += (2.0 * 0.92f32.powi(h.round as i32 - 1)).max(0.35);
         let specials = horde.specials.len() as u32;
-        let brute = horde.brutes > 0 && (horde.queue + horde.volts + specials == 0 || rng.0.chance(0.15));
+        // The juggernaut lumbers in a few seconds after the round starts.
+        let boss = horde.bosses > 0 && time.elapsed_secs() - horde.wave_started_at > 6.0;
+        let brute = !boss && horde.brutes > 0 && (horde.queue + horde.volts + specials == 0 || rng.0.chance(0.15));
         let volt = !brute && horde.volts > 0 && (horde.queue + specials == 0 || rng.0.chance(horde.volts as f32 / (horde.queue + horde.volts + specials) as f32));
         let special = !brute && !volt && specials > 0 && (horde.queue == 0 || rng.0.chance(specials as f32 / (horde.queue + specials) as f32));
-        let kind = if brute {
+        let swarm = state.horde.special == special::SWARM;
+        let kind = if boss {
+            kind::JUGGERNAUT
+        } else if brute {
             kind::BRUTE
         } else if volt {
             kind::VOLT
         } else if special {
             *horde.specials.last().unwrap_or(&kind::HUSK)
+        } else if swarm {
+            if rng.0.chance(0.5) { kind::LEAPER } else { kind::CRAWLER }
         } else {
             kind::HUSK
         };
         let targets: Vec<Vec3> = players.iter().filter(|(_, _, health, _)| health.alive()).map(|(_, t, ..)| t.translation).collect();
         let Some((phase, at)) = pick_spawn(layout, &state.horde, &targets, &mut rng) else { break };
-        if brute {
+        if boss {
+            horde.bosses -= 1;
+        } else if brute {
             horde.brutes -= 1;
         } else if volt {
             horde.volts -= 1;
@@ -1802,6 +1991,8 @@ fn rounds(
         }
         let round = state.horde.round;
         let (hp, speed) = match kind {
+            // A squad's worth of punishment: it grows with the squad and the rounds.
+            kind::JUGGERNAUT => (husk_health(round) * (24.0 + 8.0 * squad as f32), 2.3 + 0.02 * round as f32),
             kind::BRUTE => (husk_health(round) * 5.0, gait(round, true, &mut rng)),
             // Fragile, and in a hurry.
             kind::VOLT => (husk_health(round) * 0.6, rng.0.range(4.4, 5.2)),
@@ -1810,13 +2001,22 @@ fn rounds(
             kind::SHRIEKER => (husk_health(round) * 1.3, rng.0.range(2.0, 2.4)),
             _ => (husk_health(round), gait(round, false, &mut rng)),
         };
-        spawn_husk(&mut commands, &mut ids, &content, kind, at, phase, hp, speed, &mut rng);
+        // A swarm is many and frail.
+        let hp = if swarm && kind != kind::JUGGERNAUT { hp * 0.5 } else { hp };
+        if kind == kind::JUGGERNAUT {
+            horde.boss_max += hp;
+            fx.write(FxEvent::Sound { sfx: Sfx::Horn, at: Some(at) });
+        }
+        let husk = spawn_husk(&mut commands, &mut ids, &content, kind, at, phase, hp, speed, &mut rng);
+        if state.horde.special == special::FRENZY {
+            commands.entity(husk).entry::<Husk>().and_modify(|mut h| h.frenzy = 1.0e6);
+        }
         alive += 1;
         break;
     }
     let h = &mut state.horde;
-    h.left = (horde.queue + horde.brutes + horde.volts + horde.specials.len() as u32 + alive) as u16;
-    if horde.queue + horde.brutes + horde.volts + horde.specials.len() as u32 == 0 && alive == 0 {
+    h.left = (horde.queue + horde.brutes + horde.volts + horde.specials.len() as u32 + horde.bosses + alive) as u16;
+    if horde.queue + horde.brutes + horde.volts + horde.specials.len() as u32 + horde.bosses == 0 && alive == 0 {
         h.rest = REST;
         h.cleared = Some(WaveSummary {
             number: h.round,
@@ -2142,6 +2342,27 @@ fn husk_brains(
     let dt = sim_dt(&time);
     let solo = players.iter().count() <= 1;
 
+    // A juggernaut's fists hit the floor: everyone close gets thrown about and hurt, worse
+    // the nearer they stood.
+    for at in std::mem::take(&mut horde.slams) {
+        fx.write(FxEvent::Explosion { at: at + Vec3::Y * 0.3, radius: SLAM_RADIUS * 0.6 });
+        fx.write(FxEvent::Sound { sfx: Sfx::Rumble, at: Some(at) });
+        let damage = SLAM_DAMAGE + (state.horde.round as f32).min(40.0);
+        for (_, mut player, transform, mut health, mut arsenal) in &mut players {
+            let away = transform.translation.distance(at);
+            if !health.alive() || state.horde.is_down(player.id) || away > SLAM_RADIUS || (transform.translation.y - at.y).abs() > 1.5 {
+                continue;
+            }
+            player.calm = 0.0;
+            let player = player.clone();
+            let hurt = damage * (1.0 - 0.6 * away / SLAM_RADIUS);
+            health.hp -= hurt;
+            fx.write(FxEvent::hurt(player.id, hurt, health.max));
+            if health.hp <= 0.0 {
+                go_down(&mut state.horde, &content, &player, &mut health, &mut arsenal, solo, &mut fx);
+            }
+        }
+    }
     // Volt husks scrapped last frame go off: robots close by get hurt, husks close by get
     // torn apart (on the account of whoever set it off).
     for (at, by) in std::mem::take(&mut horde.bursts) {
@@ -2247,7 +2468,7 @@ fn husk_brains(
         };
         let lane = |w: &oz_core::worldgen::HordeWindow, lane: f32| w.outside + Vec3::new(-w.out.y, 0.0, w.out.x) * lane;
         let reach = def.radius + 0.75;
-        let swipe_time = if enemy.kind == kind::BRUTE { 1.0 } else { 0.72 };
+        let swipe_time = if enemy.kind == kind::JUGGERNAUT { 1.25 } else if kind::heavy(enemy.kind) { 1.0 } else { 0.72 };
         // The swing is traced at shoulder height: waist-high cover (a counter, sandbags, a
         // sill) between a husk and a robot does not stop it, only a real wall or door does.
         let claw_height = if enemy.kind == kind::CRAWLER { 0.43 } else { 1.35 };
@@ -2292,7 +2513,7 @@ fn husk_brains(
                 }
                 husk.tear -= dt;
                 if husk.tear <= 0.0 {
-                    husk.tear = if enemy.kind == kind::BRUTE { 0.6 } else { 1.0 } * rng.0.range(0.85, 1.2);
+                    husk.tear = if enemy.kind == kind::JUGGERNAUT { 0.15 } else if kind::heavy(enemy.kind) { 0.6 } else { 1.0 } * rng.0.range(0.85, 1.2);
                     state.horde.planks[window as usize] = planks - 1;
                     enemy.attacks = enemy.attacks.wrapping_add(1);
                     fx.write(FxEvent::Sound { sfx: Sfx::Debris, at: Some(w.center + Vec3::Y * 1.6) });
@@ -2421,7 +2642,24 @@ fn husk_brains(
         // Special moves: the leaper's pounce, the spitter's acid, the shrieker's scream.
         let mut hold = false;
         // Rocked back by a hit: no special move until it has its feet again.
+        // A slam on its way down: stand and let it land.
+        if husk.slam > 0.0 {
+            husk.slam -= dt;
+            face(&mut transform, to_goal.xz(), dt);
+            if husk.slam <= 0.0 {
+                horde.slams.push(here + (transform.rotation * Vec3::NEG_Z) * 1.2);
+            }
+            continue;
+        }
         match if husk.stagger > 0.0 { u16::MAX } else { enemy.kind } {
+            kind::JUGGERNAUT if husk.ability <= 0.0 && distance < SLAM_RADIUS - 1.0 && (goal.y - here.y).abs() < 1.2 && sees() => {
+                husk.slam = 0.75;
+                husk.cast = 1.1;
+                husk.ability = rng.0.range(SLAM_EVERY.0, SLAM_EVERY.1);
+                enemy.attacks = enemy.attacks.wrapping_add(1);
+                fx.write(FxEvent::Sound { sfx: Sfx::Shriek, at: Some(here + Vec3::Y * 3.0) });
+                continue;
+            }
             kind::LEAPER if husk.ability <= 0.0 && distance > POUNCE_RANGE.0 && distance < POUNCE_RANGE.1 && (goal.y - here.y).abs() < 0.8 && sees() && nav.nav.line_clear(here, goal) => {
                 let dir = to_goal.xz().normalize_or_zero();
                 let land = goal.xz() - dir * 0.9;
@@ -2576,7 +2814,8 @@ fn husk_brains(
         husk.check -= dt;
         if husk.check <= 0.0 {
             husk.check = 4.0;
-            if husk.last.distance(p) < 0.6 && distance > 3.0 {
+            // (A spitter keeping its distance to lob acid is standing still on purpose.)
+            if husk.last.distance(p) < 0.6 && distance > 3.0 && !hold {
                 husk.stuck += 1;
                 husk.path.clear();
                 husk.repath = 0.0;
@@ -2596,6 +2835,12 @@ fn husk_brains(
                 }
             }
         }
+    }
+    // The juggernauts' health together, for everyone's boss bar.
+    let boss_left: f32 = husks.iter().filter(|(_, _, e, _, h)| e.kind == kind::JUGGERNAUT && h.alive()).map(|(.., h)| h.hp.max(0.0)).sum();
+    let boss = if horde.boss_max > 0.0 { (boss_left / horde.boss_max).clamp(0.0, 1.0) } else { 0.0 };
+    if (state.horde.boss - boss).abs() > 0.004 || (boss == 0.0 && state.horde.boss != 0.0) {
+        state.horde.boss = boss;
     }
     // What each is doing, for every client's animation.
     for (_, _, mut enemy, husk, health) in &mut husks {
@@ -2731,7 +2976,7 @@ fn husk_reactions(mut events: EventReader<FxEvent>, statics: Res<Statics>, mut h
                         continue;
                     }
                     let strength = (1.0 - distance / (radius * 1.2)).clamp(0.3, 1.0);
-                    husk.daze = husk.daze.max(seconds * strength * if enemy.kind == kind::BRUTE { 0.5 } else { 0.9 });
+                    husk.daze = husk.daze.max(seconds * strength * if enemy.kind == kind::JUGGERNAUT { 0.25 } else if kind::heavy(enemy.kind) { 0.5 } else { 0.9 });
                 }
             }
             FxEvent::Explosion { at, radius } => {
@@ -2741,7 +2986,7 @@ fn husk_reactions(mut events: EventReader<FxEvent>, statics: Res<Statics>, mut h
                     if !health.alive() || distance > radius * 1.4 || husk.pounce.is_some() || husk.scale.is_some() {
                         continue;
                     }
-                    let force = (1.0 - distance / (radius * 1.4)) * if enemy.kind == kind::BRUTE { 2.0 } else { 6.0 };
+                    let force = (1.0 - distance / (radius * 1.4)) * if enemy.kind == kind::JUGGERNAUT { 0.0 } else if kind::heavy(enemy.kind) { 2.0 } else { 6.0 };
                     husk.shove += away.normalize_or(Vec2::X) * force;
                     husk.stagger = husk.stagger.max(0.35 + 0.4 * force / 6.0);
                 }
@@ -2765,6 +3010,7 @@ fn score_hits(
     mut pending: Local<HashMap<Entity, f32>>,
     mut paid: Local<Vec<(Entity, u8)>>,
     mut horde: ResMut<Horde>,
+    mut fx: EventWriter<FxEvent>,
 ) {
     let Some(layout) = map.horde.as_deref() else { return };
     pending.clear();
@@ -2791,7 +3037,10 @@ fn score_hits(
         } else {
             0.0
         };
-        if bonus > 0.0 {
+        // The juggernaut's plating soaks most of what does not hit its screen.
+        let armour = if enemy.kind == kind::JUGGERNAUT && !head && state.horde.insta <= 0.0 { hit.amount * 0.6 } else { 0.0 };
+        let bonus = bonus - armour;
+        if bonus != 0.0 {
             health.hp = (health.hp - bonus).max(0.01);
         }
         let left = hp - hit.amount - bonus;
@@ -2811,8 +3060,11 @@ fn score_hits(
             // Only a plain husk can lose both legs (it goes down on its hands); the others
             // keep one to hop on.
             let last_leg = part & limb::LEGS != 0 && enemy.limbs & limb::LEGS != 0 && enemy.kind != kind::HUSK;
-            if husk.wounds[index] > health.max * 0.25 && enemy.limbs & part == 0 && !last_leg && rng.0.chance(0.7) {
+            if husk.wounds[index] > health.max * 0.25 && enemy.limbs & part == 0 && !last_leg && enemy.kind != kind::JUGGERNAUT && rng.0.chance(0.7) {
                 enemy.limbs |= part;
+                if let Some(s) = hit.by.and_then(|id| state.horde.survivor_mut(id)) {
+                    s.limbs += 1;
+                }
                 if part & limb::LEGS != 0 {
                     husk.speed *= 0.72;
                     husk.stagger = husk.stagger.max(0.6);
@@ -2824,12 +3076,12 @@ fn score_hits(
         }
         // A heavy hit rocks it back on its heels, shoved along the shot.
         let weight = (hit.amount + bonus) / health.max.max(1.0);
-        if left > 0.0 && weight > 0.18 && !melee && enemy.kind != kind::BRUTE {
+        if left > 0.0 && weight > 0.18 && !melee && !kind::heavy(enemy.kind) {
             husk.stagger = husk.stagger.max((0.2 + weight * 0.6).min(0.55));
             husk.shove += shot_dir.xz().normalize_or_zero() * (weight * 5.0).min(2.5);
         } else if melee && left > 0.0 {
             husk.stagger = husk.stagger.max(0.3);
-            husk.shove += shot_dir.xz().normalize_or_zero() * if enemy.kind == kind::BRUTE { 0.6 } else { 2.2 };
+            husk.shove += shot_dir.xz().normalize_or_zero() * if enemy.kind == kind::JUGGERNAUT { 0.0 } else if kind::heavy(enemy.kind) { 0.6 } else { 2.2 };
         }
         // A volt husk scrapped by someone goes off (a meltdown just switches it off).
         if left <= 0.0 && enemy.kind == kind::VOLT && hit.by.is_some() {
@@ -2847,6 +3099,22 @@ fn score_hits(
             };
             state.horde.earn(id, if magnet { points * 3 / 2 } else { points });
             state.horde.kills += 1;
+            // A juggernaut down: everyone is paid, and it leaves a full load and a killswitch.
+            if enemy.kind == kind::JUGGERNAUT {
+                state.horde.bosses += 1;
+                let ids: Vec<u8> = state.horde.survivors.iter().map(|s| s.id).collect();
+                for survivor in ids {
+                    state.horde.earn(survivor, BOSS_BONUS);
+                }
+                let at = transform.translation;
+                for (k, kind) in [drop::AMMO, drop::INSTA].into_iter().enumerate() {
+                    let side = if k == 0 { -1.0 } else { 1.0 };
+                    let spot = drop_position(at + Vec3::X * side, at, &map, layout, &statics, &mut nav, &state.horde).unwrap_or(at + Vec3::Y * 0.9);
+                    state.horde.drops.push(Drop { kind, at: spot, ttl: 40.0 });
+                }
+                fx.write(FxEvent::notice(format!("THE JUGGERNAUT IS SCRAP - {BOSS_BONUS} POINTS EACH")));
+                fx.write(FxEvent::Sound { sfx: Sfx::Streak, at: None });
+            }
             if let Some(s) = state.horde.survivor_mut(id) {
                 s.kills += 1;
                 s.headshots += head as u16;
@@ -3237,7 +3505,7 @@ fn horde_bots(
             let survivor = state.horde.survivor(player.id);
             let perk_stop = map.horde.as_deref().filter(|_| calm && !threat && shop.is_none()).and_then(|layout| {
                 let s = survivor?;
-                if s.perks.count_ones() >= perk::MAX {
+                if s.perks.count_ones() >= s.perk_room() {
                     return None;
                 }
                 let open = layout.open_zones(state.horde.doors);

@@ -135,6 +135,8 @@ pub(super) struct HuskRig {
     /// The arm a one-handed swing leads with.
     hand: usize,
     counter: u8,
+    /// Seconds until it next growls.
+    voice: f32,
     swipe: f32,
     board: f32,
     /// How much its strides are lengthened to keep up with its speed (see `step_rate`).
@@ -226,6 +228,7 @@ const SIDES: [f32; 2] = [-1.0, 1.0];
 fn eye_paint(kind: u16) -> Paint {
     match kind {
         kind::BRUTE => Paint::Spark,
+        kind::JUGGERNAUT => Paint::Red,
         kind::VOLT => Paint::Aether,
         kind::LEAPER | kind::SPITTER => Paint::Green,
         kind::SHRIEKER => Paint::Violet,
@@ -349,7 +352,8 @@ fn joint(commands: &mut Commands, parent: Entity, at: Vec3) -> Entity {
 /// Each limb's pieces for a kind: hips, torso, head, one arm, one leg.
 fn limb_models(kind: u16) -> [Vec<oz_core::model::Part>; 5] {
     let mut limbs: [Vec<oz_core::model::Part>; 5] = Default::default();
-    let brute = kind == kind::BRUTE;
+    let brute = kind::heavy(kind);
+    let juggernaut = kind == kind::JUGGERNAUT;
     let crawler = kind == kind::CRAWLER;
     let volt = kind == kind::VOLT;
     let leaper = kind == kind::LEAPER;
@@ -408,6 +412,19 @@ fn limb_models(kind: u16) -> [Vec<oz_core::model::Part>; 5] {
         limbs[1].push(limb_part(Shape::Cube, Paint::Iron, Vec3::new(0.3, 0.52, 0.0), Vec3::new(0.24, 0.16, 0.34), Quat::from_rotation_z(-0.3)));
         limbs[1].push(limb_part(Shape::Cube, Paint::Iron, Vec3::new(-0.3, 0.52, 0.0), Vec3::new(0.24, 0.16, 0.34), Quat::from_rotation_z(0.3)));
     }
+    if juggernaut {
+        // Riveted plating over the chest and back, spiked pauldrons, a furnace glowing
+        // through a grille: everything but the screen shrugs bullets off.
+        limbs[1].push(limb_part(Shape::Cube, Paint::Dark, Vec3::new(0.0, 0.3, -0.17), Vec3::new(0.5, 0.44, 0.05), Quat::IDENTITY));
+        for x in [-0.12f32, 0.0, 0.12] {
+            limbs[1].push(limb_part(Shape::Cube, Paint::Spark, Vec3::new(x, 0.22, -0.2), Vec3::new(0.05, 0.16, 0.02), Quat::IDENTITY));
+        }
+        limbs[1].push(limb_part(Shape::Cube, Paint::Iron, Vec3::new(0.0, 0.34, 0.2), Vec3::new(0.52, 0.5, 0.06), Quat::IDENTITY));
+        for side in [-1.0f32, 1.0] {
+            limbs[1].push(limb_part(Shape::Cone, Paint::Steel, Vec3::new(0.34 * side, 0.68, 0.0), Vec3::new(0.08, 0.22, 0.08), Quat::from_rotation_z(-0.5 * side)));
+            limbs[1].push(limb_part(Shape::Cylinder, Paint::Dark, Vec3::new(0.18 * side, 0.6, 0.22), Vec3::new(0.07, 0.3, 0.07), Quat::IDENTITY));
+        }
+    }
     // A cracked television head; the face is drawn on its dead screen separately.
     limbs[2].push(limb_part(Shape::Cube, plate, Vec3::new(0.0, 0.15, 0.0), Vec3::new(0.34, 0.27, 0.25), Quat::from_rotation_z(SCREEN_TILT)));
     limbs[2].push(limb_part(Shape::Cube, Paint::Screen, Vec3::new(0.0, 0.15, -0.128), Vec3::new(0.27, 0.19, 0.01), Quat::from_rotation_z(SCREEN_TILT)));
@@ -448,6 +465,7 @@ fn limb_models(kind: u16) -> [Vec<oz_core::model::Part>; 5] {
 fn kind_scale(kind: u16) -> f32 {
     match kind {
         kind::BRUTE => 1.4,
+        kind::JUGGERNAUT => 2.0,
         kind::SHRIEKER => 1.15,
         _ => 1.0,
     }
@@ -510,7 +528,7 @@ pub(super) fn attach_husks(
         let seed = (n % 97) as f32 * 0.37;
         let pick = |salt: u32, count: u32| ((n.wrapping_mul(2654435761).wrapping_add(salt * 40503)) >> 7) % count;
         let gait = match enemy.kind {
-            kind::BRUTE => gait::LURCH,
+            kind::BRUTE | kind::JUGGERNAUT => gait::LURCH,
             kind::LEAPER => gait::HUNCH,
             kind::SPITTER => [gait::HUNCH, gait::SHAMBLE][pick(1, 2) as usize],
             kind::SHRIEKER => [gait::MARCH, gait::LURCH][pick(1, 2) as usize],
@@ -527,6 +545,7 @@ pub(super) fn attach_husks(
             yaw,
             turn: 0.0,
             seed,
+            voice: 1.0 + seed * 7.0,
             gait,
             swing: pick(2, 4) as u8,
             hand: pick(3, 2) as usize,
@@ -602,7 +621,7 @@ fn locomotion(rig: &HuskRig, kind: u16, t: f32) -> Pose {
     match style {
         gait::LURCH => {
             // Weight thrown from one leg to the other, arms swinging loose, head lolling.
-            let heavy = if kind == kind::BRUTE { 0.6 } else { 1.0 };
+            let heavy = if kind::heavy(kind) { 0.6 } else { 1.0 };
             let s = p.sin();
             pose.body = roll(s * 0.13 * walking * heavy);
             pose.torso = lean(0.22) * twist(s * 0.22 * walking) * roll(-s * 0.08 * walking);
@@ -790,7 +809,7 @@ fn swipe_pose(base: &Pose, rig: &HuskRig, kind: u16, s: f32) -> Pose {
         }
     }
     // A brute's blows are slower and heavier: it sinks into them.
-    if kind == kind::BRUTE {
+    if kind::heavy(kind) {
         pose.lift.y -= 0.06 * strike;
     }
     pose
@@ -859,6 +878,22 @@ fn spit_pose(c: f32) -> Pose {
         arms: [limb_at(0.4, 0.5, -1.0), limb_at(0.4, 0.5, 1.0)],
         legs: [limb_at(0.25, 0.05, -1.0), limb_at(-0.2, 0.05, 1.0)],
         lift: Vec3::new(0.0, -0.04 * snap, -0.08 * snap),
+        ..Pose::REST
+    }
+}
+
+fn slam_pose(c: f32) -> Pose {
+    // Both fists hauled up over its head, then brought down into the floor (it lands at 0.75 s,
+    // as the shockwave goes off), and a moment hunched over them.
+    let up = smooth(c / 0.5) * (1.0 - smooth((c - 0.62) / 0.13));
+    let down = smooth((c - 0.62) / 0.13);
+    let arm = 2.9 * up + 0.7 * down;
+    Pose {
+        torso: lean(-0.35 * up + 0.75 * down),
+        head: lean(-0.3 * up + 0.4 * down),
+        arms: [limb_at(arm, 0.25, -1.0), limb_at(arm, 0.25, 1.0)],
+        legs: [limb_at(0.35 * down, 0.2, -1.0), limb_at(-0.15 * down, 0.2, 1.0)],
+        lift: Vec3::new(0.0, 0.05 * up - 0.18 * down, -0.1 * down),
         ..Pose::REST
     }
 }
@@ -959,6 +994,19 @@ pub(super) fn animate_husks(
 
         // Swings: a new attack picks how it swings; zero progress with a new attack is a
         // plank torn off instead.
+        // Voices: an idle growl now and then when close, and a bark with each swing.
+        let pitch = voice_pitch(kind) * (0.92 + (rig.seed * 13.0).fract() * 0.16);
+        let near = ear.distance(transform.translation);
+        rig.voice -= dt;
+        if rig.voice <= 0.0 {
+            rig.voice = 4.0 + ((rig.seed + t * 0.37) * 17.0).fract() * 5.0;
+            if near < 18.0 && health.hp > 0.0 {
+                sounds.write(PlaySfx::new(Sfx::HuskGrowl, Some(transform.translation + Vec3::Y * 1.6)).quiet(0.45).pitched(pitch));
+            }
+        }
+        if enemy.attacks != rig.counter && enemy.melee_progress != 0 && near < 20.0 {
+            sounds.write(PlaySfx::new(Sfx::HuskScream, Some(transform.translation + Vec3::Y * 1.6)).quiet(0.5).pitched(pitch));
+        }
         if enemy.attacks != rig.counter {
             rig.counter = enemy.attacks;
             if enemy.melee_progress == 0 {
@@ -967,7 +1015,7 @@ pub(super) fn animate_husks(
             } else {
                 let n = (rig.seed * 100.0) as u32 + enemy.attacks as u32 * 7;
                 rig.swing = match kind {
-                    kind::BRUTE => [swing::OVERHEAD, swing::RAKE][(n % 2) as usize],
+                    kind::BRUTE | kind::JUGGERNAUT => [swing::OVERHEAD, swing::RAKE][(n % 2) as usize],
                     kind::LEAPER => [swing::LUNGE, swing::FLURRY, swing::RAKE][(n % 3) as usize],
                     _ => (n % 4) as u8,
                 };
@@ -984,7 +1032,7 @@ pub(super) fn animate_husks(
         // Hits rock it: the bigger the bite out of its health, the harder.
         if health.hp < rig.hp - 0.5 {
             let frac = ((rig.hp - health.hp) / health.max.max(1.0)).min(1.0);
-            let heavy = if kind == kind::BRUTE { 0.45 } else { 1.0 };
+            let heavy = if kind::heavy(kind) { 0.45 } else { 1.0 };
             let strength = (5.0 + 30.0 * frac).min(16.0) * heavy;
             // Which way the hit came: the nearest recent shot passing through it, in its own
             // frame (+z is back, +x its right). A shot from behind tips it forward, one from
@@ -1110,7 +1158,11 @@ pub(super) fn animate_husks(
             pose = pose.blend(&leap_pose(), rig.w.leap);
         }
         if rig.w.cast > 0.01 {
-            let special = if kind == kind::SHRIEKER { shriek_pose(rig.cast_t, t) } else { spit_pose(rig.cast_t) };
+            let special = match kind {
+                kind::SHRIEKER => shriek_pose(rig.cast_t, t),
+                kind::JUGGERNAUT => slam_pose(rig.cast_t),
+                _ => spit_pose(rig.cast_t),
+            };
             pose = pose.blend(&special, rig.w.cast);
         }
         if rig.w.daze > 0.01 {
@@ -1265,6 +1317,17 @@ pub(super) struct Corpse {
 /// Pairs each husk death the server announced with the body that just vanished there, and
 /// lays a corpse down in its place.
 #[allow(clippy::too_many_arguments)]
+/// How high each kind's voice sits: the big ones rumble, the quick ones shrill.
+fn voice_pitch(kind: u16) -> f32 {
+    match kind {
+        kind::JUGGERNAUT => 0.55,
+        kind::BRUTE => 0.7,
+        kind::LEAPER | kind::CRAWLER => 1.3,
+        kind::SPITTER => 1.15,
+        _ => 1.0,
+    }
+}
+
 pub(super) fn raise_corpses(
     mut commands: Commands,
     time: Res<Time>,
@@ -1274,12 +1337,17 @@ pub(super) fn raise_corpses(
     mut cache: ResMut<HuskMeshes>,
     mut fallen: ResMut<Fallen>,
     mut events: EventReader<FxEvent>,
+    mut sounds: EventWriter<PlaySfx>,
     mut corpses: Query<(Entity, &mut Corpse)>,
 ) {
     let now = time.elapsed_secs();
     for event in events.read() {
         match *event {
-            FxEvent::EnemyDied { at, kind } => fallen.deaths.push((at, kind, now)),
+            FxEvent::EnemyDied { at, kind } => {
+                fallen.deaths.push((at, kind, now));
+                let pitch = voice_pitch(kind) * (0.94 + (at.x * 7.3 + at.z * 3.1).sin().abs() * 0.12);
+                sounds.write(PlaySfx::new(Sfx::HuskDeath, Some(at + Vec3::Y * 1.2)).quiet(0.55).pitched(pitch));
+            }
             FxEvent::Explosion { at, radius } => fallen.blasts.push((at, radius, now)),
             _ => {}
         }
@@ -1327,7 +1395,7 @@ pub(super) fn raise_corpses(
             (death::TOPPLE, Vec3::X * side)
         } else if body.hurt > 0.2 && pick < 0.45 {
             (death::BACKWARD, Vec3::Z)
-        } else if body.kind == kind::BRUTE {
+        } else if kind::heavy(body.kind) {
             ([death::CRUMPLE, death::SLUMP, death::BACKWARD][(pick * 3.0) as usize % 3], Vec3::Z)
         } else if body.speed > 3.0 {
             // Running flat out: it pitches forward and skids.
@@ -1386,7 +1454,7 @@ pub(super) fn animate_corpses(
         // The thud as it hits the floor, and the screen going off.
         let crossed = |at: f32| was < at && t >= at;
         if crossed(landing(corpse.death)) {
-            sounds.write(PlaySfx::new(Sfx::BodyFall, Some(root.translation)).quiet(if corpse.kind == kind::BRUTE { 1.0 } else { 0.7 }));
+            sounds.write(PlaySfx::new(Sfx::BodyFall, Some(root.translation)).quiet(if kind::heavy(corpse.kind) { 1.0 } else { 0.7 }));
         }
         if crossed(1.6 + hash(corpse.seed) * 1.2) {
             sounds.write(PlaySfx::new(Sfx::ScreenOff, Some(root.translation + Vec3::Y * 0.4)).quiet(0.5));
@@ -1576,7 +1644,7 @@ fn death_pose(c: &Corpse, t: f32) -> Pose {
             let knees = smooth(t / 0.32);
             let over = drop((t - 0.28) / 0.45);
             let a = 1.45 * over + settle(0.73, 0.12);
-            let heavy = if c.kind == kind::BRUTE { 0.8 } else { 1.0 };
+            let heavy = if kind::heavy(c.kind) { 0.8 } else { 1.0 };
             pose.lift = Vec3::new(0.0, -0.35 * knees * (1.0 - over), -0.3 * over) + flat(a);
             pose.body = lean(a * heavy) * roll(side * 0.15 * over);
             pose.torso = lean(0.4 * knees * (1.0 - over));
@@ -1616,7 +1684,7 @@ pub(super) fn gallery(
     let now = time.elapsed_secs();
     let slots: &[(u16, u8)] = match mode.as_str() {
         // (kind, what it shows)
-        "moves" => &[(kind::HUSK, 0), (kind::HUSK, 1), (kind::HUSK, 2), (kind::HUSK, 3), (kind::LEAPER, 4), (kind::LEAPER, 5), (kind::SPITTER, 6), (kind::SHRIEKER, 7)],
+        "moves" => &[(kind::HUSK, 0), (kind::HUSK, 1), (kind::HUSK, 2), (kind::JUGGERNAUT, 3), (kind::LEAPER, 4), (kind::LEAPER, 5), (kind::SPITTER, 6), (kind::SHRIEKER, 7)],
         "hurt" => &[(kind::HUSK, 8), (kind::HUSK, 9), (kind::HUSK, 10), (kind::CRAWLER, 11), (kind::CRAWLER, 12), (kind::HUSK, 13), (kind::BRUTE, 14), (kind::VOLT, 15)],
         "deaths" => &[(kind::HUSK, 20), (kind::HUSK, 21), (kind::HUSK, 22), (kind::HUSK, 23), (kind::BRUTE, 24), (kind::CRAWLER, 25), (kind::HUSK, 26), (kind::HUSK, 27)],
         _ => &[(kind::HUSK, 30), (kind::HUSK, 31), (kind::HUSK, 32), (kind::HUSK, 33), (kind::HUSK, 34), (kind::BRUTE, 35), (kind::LEAPER, 36), (kind::SHRIEKER, 37)],

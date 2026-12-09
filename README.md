@@ -116,8 +116,8 @@ To save authoritative match recordings, launch the game or server with
 or open it with `--theater` to pause, change speed and choose a perspective.
 Click or drag the timeline to seek. **Home** and **End** jump to the start or finish.
 Horde recordings keep each husk's pose and lost limbs too, so a replay shows
-crawlers crawling, leapers coiling and dazed husks reeling (older files still
-open, without them).
+crawlers crawling, leapers coiling and dazed husks reeling. Recordings made
+before the boss and special rounds arrived (format 6 and older) no longer open.
 
 ```bash
 ./IronTown-x86_64.AppImage --record-directory ./replays
@@ -436,6 +436,29 @@ The fixed maps:
     specimen jars at Blackfen, golden scarabs in the pyramid, doll's heads
     in the hospital and candlelit skulls on the island. Shoot all three and
     the map pays the whole squad and drops a full load and double scrap.
+    Then the map's altar wakes: hold USE on it to **begin the ritual**, and
+    keep someone within 5 m of it for 45 seconds while a bigger horde comes
+    for you (the bar at the top of the screen fills, and drains while nobody
+    is there). Finish it and the squad is **blessed**: 5,000 points each, a
+    fifth perk slot, and a full load and a meltdown on the altar.
+  * **Boss rounds**: every tenth round a **Juggernaut** stomps in - twice a
+    husk's height, armour-plated (shots anywhere but the head do 40%), never
+    loses a limb, shrugs off blasts and flashes, and slams the ground for
+    heavy damage all round it. Its health shows at the top of the screen.
+    Scrapping it pays everyone 1,500 points and drops ammo and a killswitch.
+    A squad of three or four faces two.
+  * **Special rounds**: from round 8, now and then (never twice running) a
+    round comes with a twist: **BLACKOUT** (the lights all but go out),
+    **SWARM** (half again as many husks, all leapers and crawlers at half
+    health), **VOLTAGE** (every husk comes charged) or **FRENZY** (every
+    husk runs frenzied). The husk counter names it.
+  * **Voices**: husks growl as they close in and bark as they swing, and
+    each kind has its own pitch - the Juggernaut a deep rumble, leapers and
+    crawlers a shrill chatter. Each dies with a falling, crackling cry.
+  * **Run summary**: the game-over screen lists everyone's kills,
+    headshots, limbs shot off, points, downs and revives, the juggernauts
+    scrapped and whether the ritual was done, plus honours: most kills,
+    sharpest eye, guardian angel and butcher.
   * **Machines**: perk machines, the mod bench, the gun bench, the salvage
     crate and the reforge are detailed models with lit panels, pipes,
     gauges and moving parts, each in its own colours.

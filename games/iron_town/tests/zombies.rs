@@ -1293,3 +1293,65 @@ fn husks_reach_every_spot_a_robot_may_stand() {
         assert!(failures.is_empty(), "{layout:?}: husks never got to {} spots a robot may stand on", failures.len());
     }
 }
+
+#[test]
+fn every_tenth_round_a_juggernaut_comes_and_pays_when_scrapped() {
+    let mut app = start(Layout::CinderWorks, 1);
+    {
+        let mut st = app.world_mut().resource_mut::<MatchState>();
+        st.horde.round = zombies::BOSS_EVERY - 1;
+        st.horde.rest = 0.1;
+    }
+    let mut boss = None;
+    let mut seconds = 0.0;
+    while boss.is_none() {
+        invulnerable(&mut app);
+        app.update();
+        seconds += FRAME;
+        assert!(seconds < 60.0, "no juggernaut in round {}", zombies::BOSS_EVERY);
+        let world = app.world_mut();
+        boss = world.query::<(Entity, &oz_sim::enemy::Enemy)>().iter(world).find(|(_, e)| e.kind == zombies::kind::JUGGERNAUT).map(|(e, _)| e);
+    }
+    let boss = boss.unwrap();
+    assert_eq!(state(&app).horde.round, zombies::BOSS_EVERY);
+    app.update();
+    assert!((state(&app).horde.boss - 1.0).abs() < 0.05, "the top bar shows its health ({})", state(&app).horde.boss);
+    // A body shot only scratches the armour.
+    let full = app.world().get::<Health>(boss).unwrap().hp;
+    app.world_mut().send_event(Hit::plain(boss, 100.0, Some(0)));
+    app.update();
+    let after = app.world().get::<Health>(boss).unwrap().hp;
+    assert!(full - after < 100.0 * 0.5 && after < full, "armour soaks body shots ({full} -> {after})");
+    // Scrapping it pays the squad and counts.
+    let before = points(&app);
+    app.world_mut().send_event(Hit::plain(boss, 1.0e9, Some(0)));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(state(&app).horde.bosses, 1);
+    assert!(points(&app) >= before + zombies::BOSS_BONUS, "the bounty ({before} -> {})", points(&app));
+    assert_eq!(state(&app).horde.boss, 0.0, "the bar goes away");
+}
+
+#[test]
+fn the_ritual_at_the_altar_blesses_the_squad() {
+    let mut app = start(Layout::Necropolis, 1);
+    let altar = app.world().resource::<Map>().horde.clone().unwrap().altar.expect("an altar");
+    {
+        let mut st = app.world_mut().resource_mut::<MatchState>();
+        st.horde.quest = zombies::quest::ALTAR;
+        st.horde.doors = u64::MAX;
+    }
+    at_machine(&mut app, &altar);
+    use_it(&mut app);
+    assert_eq!(state(&app).horde.quest, zombies::quest::RITUAL, "using the altar begins the ritual");
+    let at = altar.pos;
+    run(&mut app, zombies::RITUAL_SECONDS + 3.0, |app| {
+        invulnerable(app);
+        let world = app.world_mut();
+        world.query_filtered::<&mut Transform, With<LocalPlayer>>().single_mut(world).unwrap().translation = at;
+    });
+    assert_eq!(state(&app).horde.quest, zombies::quest::DONE, "the ritual completes ({:.2})", state(&app).horde.ritual);
+    let me = state(&app).horde.survivor(0).unwrap();
+    assert!(me.blessed && me.perk_room() == zombies::perk::MAX + 1, "blessed with a fifth perk slot");
+}

@@ -79,9 +79,9 @@ fn soak(layout: Layout, seconds: f32) -> Report {
             if let Ok(mut input) = world.query_filtered::<&mut PlayerInput, With<LocalPlayer>>().single_mut(world) {
                 *input = PlayerInput { weapon: input.weapon, ..wish };
             }
-            // The squad never falls, so the rounds keep coming.
+            // The squad never falls (no hit can take this much), so the rounds keep coming.
             for mut health in world.query_filtered::<&mut Health, With<Player>>().iter_mut(world) {
-                health.hp = health.max;
+                health.hp = 1.0e6;
             }
         }
         app.update();
@@ -179,7 +179,9 @@ fn soak(layout: Layout, seconds: f32) -> Report {
                 report.flag("HUSK TELEPORT", format!("husk {entity} (kind {}) jumped {:.2} m in one tick, {before:.2} -> {at:.2}", enemy.kind, before.distance(at)));
             }
             husk_last.insert(entity, at);
-            let near_someone = living.iter().any(|r| r.distance(at) < 3.0);
+            // Spitters hang back on purpose, lobbing acid from up to 17 m.
+            let keeps_off = if enemy.kind == oz_sim::zombies::kind::SPITTER { 18.0 } else { 3.0 };
+            let near_someone = living.iter().any(|r| r.distance(at) < keeps_off);
             let entry = husk_headway.entry(entity).or_insert((at, 0.0));
             if near_someone || busy || entry.0.distance(at) > 1.0 {
                 *entry = (at, 0.0);

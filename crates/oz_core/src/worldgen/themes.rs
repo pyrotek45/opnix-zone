@@ -32,6 +32,9 @@ pub enum Theme {
     Farmland,
     Industrial,
     WoodsPark,
+    /// Extraction's neon city (see `city`). Never rolled for a random town: only
+    /// [`super::Layout::Metropolis`] builds it.
+    Metropolis,
 }
 
 impl Theme {
@@ -49,6 +52,7 @@ impl Theme {
             Theme::Farmland => "FARMLAND",
             Theme::Industrial => "INDUSTRIAL TOWN",
             Theme::WoodsPark => "WOODS PARK",
+            Theme::Metropolis => "NEON CITY",
         }
     }
 
@@ -59,6 +63,7 @@ impl Theme {
             Theme::Farmland => "Barns, silos and fields between stone walls.",
             Theme::Industrial => "Warehouses, tank farms, container yards and a rail yard.",
             Theme::WoodsPark => "Dense woods, a lake and creek, cabins and a lodge.",
+            Theme::Metropolis => "Skyscrapers, neon, towers to climb and landing pads.",
         }
     }
 
@@ -69,6 +74,7 @@ impl Theme {
             Theme::Farmland => Style { walls: vec![Paint::Bone, Paint::Rust, Paint::Wood, Paint::Sand], roofs: vec![Paint::Dark, Paint::Rust, Paint::Steel], gable: 0.7, hip: 0.15 },
             Theme::Industrial => Style { walls: vec![Paint::Concrete, Paint::Rust, Paint::Bone, Paint::Teal, Paint::Steel, Paint::Sand, Paint::Iron], roofs: vec![Paint::Rust, Paint::Dark, Paint::Steel], gable: 0.12, hip: 0.0 },
             Theme::WoodsPark => Style { walls: vec![Paint::Wood, Paint::Shell, Paint::Bone], roofs: vec![Paint::Rust, Paint::Dark, Paint::Shell], gable: 0.75, hip: 0.1 },
+            Theme::Metropolis => Style { walls: vec![Paint::Concrete, Paint::Steel, Paint::Slate, Paint::Cream, Paint::Navy, Paint::Brick], roofs: vec![Paint::Dark, Paint::Steel, Paint::Iron], gable: 0.0, hip: 0.0 },
         }
     }
 
@@ -80,6 +86,7 @@ impl Theme {
             Theme::Farmland => [[0.60, 0.52, 0.36], [0.47, 0.60, 0.31], [0.48, 0.44, 0.36]],
             Theme::Industrial => [[0.56, 0.53, 0.48], [0.46, 0.49, 0.42], [0.42, 0.43, 0.45]],
             Theme::WoodsPark => [[0.50, 0.44, 0.32], [0.26, 0.46, 0.27], [0.40, 0.42, 0.38]],
+            Theme::Metropolis => [[0.40, 0.41, 0.44], [0.34, 0.40, 0.36], [0.36, 0.37, 0.40]],
         }
     }
 }
@@ -223,11 +230,12 @@ impl World {
             Theme::Farmland => self.farmland(rng),
             Theme::Industrial => self.industrial(rng),
             Theme::WoodsPark => self.woods(rng),
+            Theme::Metropolis => self.metropolis(rng),
         }
         self.finish_themed(rng, theme);
     }
 
-    fn base_clear(&self, p: Vec2, margin: f32) -> bool {
+    pub(super) fn base_clear(&self, p: Vec2, margin: f32) -> bool {
         !(p.x.abs() > self.town_base_x() - 12.0 - margin && p.y.abs() < 20.0 + margin)
     }
 
@@ -1016,7 +1024,7 @@ impl World {
         }
         // Street barriers in the town themes.
         let barriers = match theme {
-            Theme::Industrial => 30,
+            Theme::Industrial | Theme::Metropolis => 30,
             Theme::Suburbs => 8,
             Theme::DesertOutpost => 10,
             _ => 0,
@@ -1048,6 +1056,7 @@ impl World {
             Theme::Farmland => &[(ClutterKind::Car, 5), (ClutterKind::Barrel, 12), (ClutterKind::Crates, 12), (ClutterKind::Mailbox, 4)],
             Theme::Industrial => &[(ClutterKind::Car, 18), (ClutterKind::Bin, 22), (ClutterKind::Barrel, 22), (ClutterKind::Crates, 18), (ClutterKind::Bench, 8), (ClutterKind::Mailbox, 8)],
             Theme::WoodsPark => &[(ClutterKind::Bench, 10), (ClutterKind::Bin, 10), (ClutterKind::Barrel, 3)],
+            Theme::Metropolis => &[(ClutterKind::Car, 26), (ClutterKind::Bin, 20), (ClutterKind::Bench, 10), (ClutterKind::Crates, 8)],
         };
         for &(kind, count) in kinds {
             let mut placed = 0;
@@ -1080,6 +1089,7 @@ impl World {
             Theme::Farmland => &[(PropKind::Crate, 10), (PropKind::Rock, 22), (PropKind::Ruin, 4)],
             Theme::Industrial => &[(PropKind::Crate, 40), (PropKind::Ruin, 16), (PropKind::Pylon, 14), (PropKind::Rock, 10)],
             Theme::WoodsPark => &[(PropKind::Rock, 40), (PropKind::Ruin, 6)],
+            Theme::Metropolis => &[(PropKind::Crate, 24), (PropKind::Pylon, 10)],
         };
         for &(kind, count) in loose {
             let mut placed = 0;
@@ -1109,8 +1119,9 @@ impl World {
             Theme::Farmland => (40, 0, 50, 4800),
             Theme::Industrial => (36, 4, 40, 1800),
             Theme::WoodsPark => (0, 0, 230, 5600),
+            Theme::Metropolis => (30, 0, 12, 300),
         };
-        let lining = theme == Theme::Suburbs || theme == Theme::Industrial;
+        let lining = matches!(theme, Theme::Suburbs | Theme::Industrial | Theme::Metropolis);
         let mut placed = 0;
         for _ in 0..trees * 12 {
             if placed >= trees {
