@@ -182,6 +182,10 @@ pub enum Layout {
     ShipyardLarge,
     TrainStationSmall,
     TrainStationLarge,
+    /// Horde map: a stepped pyramid in the desert at dusk - a sunken courtyard of sphinxes,
+    /// colonnades and tomb halls round it, terraces climbing its faces and the burial chamber
+    /// inside (see `zombie_maps`).
+    Necropolis,
 }
 
 /// How big a versus map is: the lobby's MAP SIZE setting picks from the maps of one size.
@@ -210,14 +214,14 @@ impl MapSize {
 impl Layout {
     /// Built as a town (flat ground, streets, team bases).
     pub fn is_town(self) -> bool {
-        !matches!(self, Layout::Archipelago | Layout::CinderWorks | Layout::Blackfen)
+        !matches!(self, Layout::Archipelago | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis)
     }
 
     /// Horde (round survival) maps.
-    pub const HORDE: [Layout; 2] = [Layout::CinderWorks, Layout::Blackfen];
+    pub const HORDE: [Layout; 3] = [Layout::CinderWorks, Layout::Blackfen, Layout::Necropolis];
 
     pub fn is_horde(self) -> bool {
-        matches!(self, Layout::CinderWorks | Layout::Blackfen)
+        matches!(self, Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis)
     }
 
     /// Versus map choices: the random town, then the fixed maps, then the smaller random towns.
@@ -244,7 +248,7 @@ impl Layout {
     /// Which size class the map belongs to.
     pub fn size(self) -> MapSize {
         match self {
-            Layout::SmallTown | Layout::Crossroads | Layout::Dockyard | Layout::CinderWorks | Layout::Blackfen | Layout::ShipyardSmall | Layout::TrainStationSmall => MapSize::Small,
+            Layout::SmallTown | Layout::Crossroads | Layout::Dockyard | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::ShipyardSmall | Layout::TrainStationSmall => MapSize::Small,
             Layout::MediumTown | Layout::OfficeTower | Layout::SpaceStation | Layout::Shipyard | Layout::TrainStation => MapSize::Medium,
             Layout::Town | Layout::Mountainside | Layout::Archipelago | Layout::ShipyardLarge | Layout::TrainStationLarge => MapSize::Large,
         }
@@ -261,6 +265,7 @@ impl Layout {
             Layout::Mountainside => "MOUNTAINSIDE",
             Layout::CinderWorks => "CINDER WORKS",
             Layout::Blackfen => "BLACKFEN STATION",
+            Layout::Necropolis => "DUSKFALL PYRAMID",
             Layout::SmallTown => "SMALL TOWN",
             Layout::MediumTown => "MEDIUM TOWN",
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => "SHIPYARD",
@@ -350,7 +355,7 @@ impl WorldRecipe {
             Layout::SpaceStation => 86.0,
             Layout::Shipyard | Layout::TrainStation => 74.0,
             Layout::ShipyardSmall | Layout::TrainStationSmall => 60.0,
-            Layout::CinderWorks | Layout::Blackfen => 70.0,
+            Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis => 70.0,
             _ => 112.0,
         }
     }
@@ -359,6 +364,7 @@ impl WorldRecipe {
     pub fn horde(layout: Layout) -> Self {
         match layout {
             Layout::Blackfen => Self::preset(layout, Biome::SunkenReach, Weather::Fog),
+            Layout::Necropolis => Self::preset(layout, Biome::EmberAtoll, Weather::Clear),
             _ => Self::preset(Layout::CinderWorks, Biome::BlackwaterCaldera, Weather::Overcast),
         }
     }
@@ -373,6 +379,7 @@ impl WorldRecipe {
             Layout::Mountainside => 0x3077_7A15,
             Layout::CinderWorks => 0xC1D3_0005,
             Layout::Blackfen => 0xB1AC_F3E0,
+            Layout::Necropolis => 0xD05C_FA11,
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => 0x5A17_7A2D,
             Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => 0x7AA1_610C,
             _ => 7,
@@ -389,6 +396,7 @@ impl WorldRecipe {
             // The horde maps' compounds sit off centre; room round them for the husks' lanes.
             Layout::CinderWorks => (96.0, 80.0),
             Layout::Blackfen => (80.0, 70.0),
+            Layout::Necropolis => (92.0, 80.0),
             _ => (150.0, 128.0),
         };
         Self { layout, weather, half_extent, main_radius, ..Self::town(seed, biome) }
@@ -709,6 +717,8 @@ pub struct World {
     pub grass: Vec<Vec3>,
     /// The top of the fountain's spout, if the map has one.
     pub fountain: Option<Vec3>,
+    /// Open flames (braziers, torches): the client keeps fire particles licking up off them.
+    pub flames: Vec<Vec3>,
     /// Flag pole tops (flags wave in the wind).
     pub flags: Vec<Vec3>,
     /// Breakable street furniture.
@@ -814,6 +824,7 @@ impl World {
             horde: None,
             grass: Vec::new(),
             fountain: None,
+            flames: Vec::new(),
             flags: Vec::new(),
             clutter: Vec::new(),
             waypoints: Vec::new(),
@@ -862,7 +873,11 @@ impl World {
         world.glaze_cars();
         if world.recipe.layout.is_horde() {
             for lamp in world.props.iter().filter(|prop| prop.kind == PropKind::Lamp) {
-                let paint = if world.recipe.layout == Layout::Blackfen { Paint::Aether } else { Paint::Spark };
+                let paint = match world.recipe.layout {
+                    Layout::Blackfen => Paint::Aether,
+                    Layout::Necropolis => Paint::Glow,
+                    _ => Paint::Spark,
+                };
                 world.lights.push(MapLight { at: lamp.pos + Vec3::Y * 2.8 * lamp.scale, paint, intensity: 85_000.0, range: 11.0 });
             }
         }
@@ -893,7 +908,7 @@ impl World {
             Layout::Mountainside => return self.mountain_height(x, z),
             Layout::OfficeTower | Layout::SpaceStation | Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => return self.square_land(x, z),
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => return self.shipyard_height(x, z),
-            Layout::CinderWorks | Layout::Blackfen => return self.horde_height(x, z),
+            Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis => return self.horde_height(x, z),
             _ => {}
         }
         let mut best = SEABED + 0.25 * noise::fbm(seed ^ 0xbed, x * 0.03, z * 0.03, 2);
@@ -1111,6 +1126,7 @@ impl World {
             Layout::Mountainside => return self.mountainside(rng),
             Layout::CinderWorks => return self.cinder_works(rng),
             Layout::Blackfen => return self.blackfen(rng),
+            Layout::Necropolis => return self.necropolis(rng),
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => return self.shipyard(rng),
             Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => return self.train_station(rng),
             _ => return self.themed_town(rng),

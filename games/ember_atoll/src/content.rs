@@ -36,6 +36,7 @@ pub fn catalog(rules: &Rules) -> Catalog {
         perks: Vec::new(),
         gear: Vec::new(),
         objective_model: beacon(),
+        wonder: None,
     };
     if !rules.mining {
         // No ore in this mode: fold every ore price into credits.

@@ -635,6 +635,41 @@ fn the_generator_arc_grates_and_relay_beacons() {
     }
 }
 
+/// The wonder weapon: the altar will not build it until all three parts are found; then it
+/// does, for points, once per robot; and the salvage crate never hands it out.
+#[test]
+fn wonder_weapons_are_built_from_their_parts() {
+    for layout in Layout::HORDE {
+        let what = format!("{layout:?}");
+        let mut app = start(layout, 1);
+        let lay = app.world().resource::<Map>().horde.clone().unwrap();
+        let wonder = app.world().resource::<Content>().wonder.expect("every horde map has a wonder weapon");
+        {
+            let mut st = app.world_mut().resource_mut::<MatchState>();
+            st.horde.doors = u64::MAX;
+            st.horde.survivor_mut(0).unwrap().points = 50_000;
+        }
+        let altar = lay.altar.unwrap();
+        at_machine(&mut app, &altar);
+        let before = points(&app);
+        use_it(&mut app);
+        assert!(!local_arsenal(&mut app).owns(wonder), "{what}: no building it without the parts");
+        assert_eq!(points(&app), before);
+        for (i, part) in lay.parts.iter().enumerate() {
+            at_machine(&mut app, part);
+            use_it(&mut app);
+            assert!(state(&app).horde.parts & (1 << i) != 0, "{what}: part {i} picked up");
+        }
+        at_machine(&mut app, &altar);
+        use_it(&mut app);
+        assert!(local_arsenal(&mut app).owns(wonder), "{what}: built once every part is in");
+        assert_eq!(points(&app), before - zombies::WONDER_PRICE);
+        let before = points(&app);
+        use_it(&mut app);
+        assert_eq!(points(&app), before, "{what}: one each");
+    }
+}
+
 #[test]
 fn both_maps_run_rounds() {
     for layout in Layout::HORDE {

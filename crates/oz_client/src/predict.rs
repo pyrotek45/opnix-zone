@@ -166,7 +166,7 @@ fn predict(
             gravity,
             damage: 0.0,
             splash: stats.splash,
-            look: oz_core::content::ShotLook::Rocket,
+            look: oz_sim::weapons::shot_look(def),
             owner: Some(player.id),
             team: player.team,
             life: 6.0,
@@ -176,7 +176,7 @@ fn predict(
     }
     let reach = match def.mode {
         FireMode::Projectile { .. } => 1.5,
-        FireMode::Beam => 7.5,
+        FireMode::Beam => oz_sim::weapons::beam_range(def),
         FireMode::Hitscan => oz_sim::weapons::MAX_RANGE,
     };
     let end = if def.mode == FireMode::Hitscan {

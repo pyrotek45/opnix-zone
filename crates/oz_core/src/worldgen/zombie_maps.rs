@@ -1,4 +1,4 @@
-//! The two fixed maps of the horde mode (round-based survival against scrap husks).
+//! The fixed maps of the horde mode (round-based survival against scrap husks).
 //!
 //! * **Cinder Works** - an abandoned foundry compound at night. You start in a walled
 //!   courtyard; doors and rubble open onto a racked warehouse, a block of offices with the
@@ -10,8 +10,10 @@
 //!   pad; round it sit a reed-choked boardwalk, a greenhouse lab, a specimen lab of glowing
 //!   tanks, a pump house and a cold store; beyond them a pipe tunnel, a long glass gallery,
 //!   a hangar, the reed yard and the observatory, whose upper deck holds the reforge.
+//! * **Duskfall Pyramid** - a temple compound in the desert at dusk, round a stepped pyramid
+//!   with a passage through its base and the reforge on its summit.
 //!
-//! Both are rings of zones, so there is always a way round: a squad can lead husks in a loop
+//! All are rings of zones, so there is always a way round: a squad can lead husks in a loop
 //! instead of backing into a dead end.
 //!
 //! Besides the geometry, each map fills in a [`HordeLayout`]: the zones and the doors
@@ -21,7 +23,7 @@
 
 use super::{Layout, Prop, PropKind, World};
 use crate::{collide::Aabb, kit::gun, model::Paint, noise, rng::Rng};
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::f32::consts::TAU;
 
 /// Wall thickness.
@@ -35,6 +37,7 @@ pub const DOORWAY: f32 = 2.9;
 /// Ground height of each map's play area.
 const FOUNDRY_GROUND: f32 = 0.5;
 const FEN_GROUND: f32 = 1.0;
+const NECRO_GROUND: f32 = 0.5;
 
 /// A room (or yard) that opens as a whole. Zone 0 is where the squad starts.
 #[derive(Clone, Debug)]
@@ -172,6 +175,11 @@ pub struct HordeLayout {
     pub traps: Vec<HordeTrap>,
     /// Relay beacons: switch every one on (a side job) for points and a power-up.
     pub relays: Vec<HordeMachine>,
+    /// The three parts of the map's wonder weapon, lying about in far-flung rooms
+    /// (`kind` is the part's number).
+    pub parts: Vec<HordeMachine>,
+    /// Where the wonder weapon is put together once every part is found.
+    pub altar: Option<HordeMachine>,
     /// Ground height of the play area.
     pub ground: f32,
 }
@@ -185,7 +193,7 @@ impl HordeLayout {
     /// Every machine on the map: perks, crate spots, the reforge, the generator, trap panels
     /// and relays.
     pub fn machines(&self) -> impl Iterator<Item = &HordeMachine> {
-        self.perks.iter().chain(&self.crates).chain(self.forge.iter()).chain(self.bench.iter()).chain(self.mod_bench.iter()).chain(self.power.iter()).chain(self.traps.iter().map(|t| &t.panel)).chain(&self.relays)
+        self.perks.iter().chain(&self.crates).chain(self.forge.iter()).chain(self.bench.iter()).chain(self.mod_bench.iter()).chain(self.power.iter()).chain(self.traps.iter().map(|t| &t.panel)).chain(&self.relays).chain(&self.parts).chain(self.altar.iter())
     }
 
     /// Zones that are open with doors `open` (a bitmask of door indices) open.
@@ -234,6 +242,13 @@ impl World {
                 let pools = noise::fbm(seed ^ 0xfe7, x * 0.06, z * 0.06, 3);
                 let sink = (out / 8.0).clamp(0.0, 1.0);
                 FEN_GROUND - sink * (1.0 + 1.6 * (pools + 0.3).max(0.0)) + 0.25 * sink * noise::value(seed ^ 0x51, x * 0.2, z * 0.2)
+            }
+            Layout::Necropolis => {
+                // The temple compound sits on a levelled pad; past it the dunes roll up.
+                let out = (x.abs() - 50.0).max(z.abs() - 50.0).max(0.0);
+                let rise = (out / 22.0).clamp(0.0, 1.0);
+                let dunes = (noise::fbm(seed ^ 0xd00e, x * 0.03, z * 0.045, 3) * 0.5 + 0.5).clamp(0.0, 1.0);
+                NECRO_GROUND + rise * rise * (0.8 + 5.0 * dunes) + 0.12 * rise * noise::value(seed ^ 0x5a, x * 0.25, z * 0.25)
             }
             _ => {
                 let out = ((x - 17.0).abs() - 46.0).max((z - 12.0).abs() - 63.0).max(0.0);
@@ -358,18 +373,24 @@ impl World {
     /// A straight flight of stairs up to a deck at `top`, starting at the deck's edge `edge`
     /// (a Z coordinate) and running down along `dir` (+1 or -1 in Z), `x0..x1` wide.
     fn stairs_z(&mut self, x0: f32, x1: f32, edge: f32, dir: f32, base: f32, top: f32) {
+        self.steps_z(x0, x1, edge, dir, base, top, (Paint::Iron, Paint::Steel), Paint::Dark);
+    }
+
+    /// As [`Self::stairs_z`], in the given paints (alternate treads, and the stringers).
+    #[allow(clippy::too_many_arguments)]
+    fn steps_z(&mut self, x0: f32, x1: f32, edge: f32, dir: f32, base: f32, top: f32, treads: (Paint, Paint), stringer: Paint) {
         const RUN: f32 = 0.45;
         let steps = ((top - base) / 0.32).round().max(2.0) as usize;
         let rise = (top - base) / steps as f32;
         for i in 1..steps {
             let (a, b) = (edge + dir * (i - 1) as f32 * RUN, edge + dir * i as f32 * RUN);
             let h = top - i as f32 * rise;
-            self.solid(Aabb::span(Vec3::new(x0, base, a.min(b)), Vec3::new(x1, h, a.max(b))), if i % 2 == 0 { Paint::Steel } else { Paint::Iron });
+            self.solid(Aabb::span(Vec3::new(x0, base, a.min(b)), Vec3::new(x1, h, a.max(b))), if i % 2 == 0 { treads.1 } else { treads.0 });
         }
         // Stringers either side.
         let far = edge + dir * (steps - 1) as f32 * RUN;
         for x in [x0 - 0.06, x1] {
-            self.decor(Aabb::span(Vec3::new(x, base, edge.min(far)), Vec3::new(x + 0.06, top - rise * 0.5, edge.max(far))), Paint::Dark);
+            self.decor(Aabb::span(Vec3::new(x, base, edge.min(far)), Vec3::new(x + 0.06, top - rise * 0.5, edge.max(far))), stringer);
         }
     }
 
@@ -418,7 +439,7 @@ impl World {
             HordeZone { name: "RAIL SIDING", rect: (-26.0, 60.0, -48.0, -32.0) },
             HordeZone { name: "CASTING FLOOR", rect: (14.0, 60.0, 44.0, 72.0) },
         ];
-        let brick = Paint::Rust;
+        let brick = Paint::Brick;
         let sheet = Paint::Steel;
         let fence = Paint::Iron;
         // Floors: cracked concrete outside, boards and plate indoors.
@@ -528,6 +549,8 @@ impl World {
 
         self.spawn = Vec2::new(0.0, -2.0);
         self.waypoints_over(g, (-11.0, 11.0, -11.0, 9.0), 5.0);
+        // The Cinder Heart: its parts in the warehouse, the scrap yard and the rail siding; its forge in the courtyard.
+        self.wonder_parts(&mut lay, [(Vec2::new(-4.0, 22.0), 1), (Vec2::new(52.0, 0.0), 6), (Vec2::new(18.0, -40.0), 8)], (Vec2::new(-6.0, 4.0), 0, None));
         self.finish_horde(lay);
     }
 
@@ -974,6 +997,8 @@ impl World {
 
         self.spawn = Vec2::new(0.0, 0.0);
         self.waypoints_over(g, (-9.0, 9.0, -9.0, 9.0), 5.0);
+        // The Mire Tempest: parts in the cold store, the hangar and the reed yard; assembled on the pad.
+        self.wonder_parts(&mut lay, [(Vec2::new(-25.0, 18.0), 5), (Vec2::new(44.0, -12.0), 10), (Vec2::new(8.0, -40.0), 9)], (Vec2::new(-4.0, 6.0), 0, None));
         self.finish_horde(lay);
     }
 
@@ -1260,6 +1285,54 @@ impl World {
         }
     }
 
+    /// A clear floor spot near `want` inside `zone`: away from walls and clutter (`margin`),
+    /// windows, doorways, trap floors and other machines.
+    fn free_spot(&self, lay: &HordeLayout, want: Vec2, zone: u8, margin: f32) -> Vec2 {
+        let (x0, x1, z0, z1) = lay.zones[zone as usize].rect;
+        let ok = |p: Vec2| {
+            p.x > x0 + 1.2 && p.x < x1 - 1.2 && p.y > z0 + 1.2 && p.y < z1 - 1.2
+                && !self.occupied(p, margin)
+                && lay.windows.iter().all(|w| w.inside.xz().distance(p) > 2.0)
+                && lay.doors.iter().all(|d| Vec2::new(d.aabb.center.x, d.aabb.center.z).distance(p) > 2.5)
+                && lay.traps.iter().all(|t| !t.covers(p) && t.panel.pos.xz().distance(p) > 1.5)
+                && lay.machines().all(|m| m.pos.xz().distance(p) > 2.0)
+        };
+        for ring in 0..60 {
+            let r = ring as f32 * 0.5;
+            let n = (ring * 6).max(1);
+            for k in 0..n {
+                let p = want + Vec2::from_angle(k as f32 / n as f32 * TAU) * r;
+                if ok(p) {
+                    return p;
+                }
+            }
+        }
+        want
+    }
+
+    /// The wonder weapon's three parts (near the `spots` asked for, one per zone) and the altar
+    /// (free-standing near `altar`, or against the wall at `altar.0` facing `altar.2` if given).
+    fn wonder_parts(&mut self, lay: &mut HordeLayout, spots: [(Vec2, u8); 3], altar: (Vec2, u8, Option<Vec2>)) {
+        let g = lay.ground;
+        for (i, (want, zone)) in spots.into_iter().enumerate() {
+            let p = self.free_spot(lay, want, zone, 0.9);
+            lay.parts.push(HordeMachine { pos: Vec3::new(p.x, g, p.y), facing: Vec2::Y, zone, kind: i as u8 });
+        }
+        let (want, zone, facing) = altar;
+        let m = match facing {
+            Some(facing) => self.machine(lay, want, facing, zone, 0, 0.0),
+            None => {
+                // Free-standing: face it towards the middle of its room.
+                let (x0, x1, z0, z1) = lay.zones[zone as usize].rect;
+                let middle = Vec2::new((x0 + x1) * 0.5, (z0 + z1) * 0.5);
+                let p = self.free_spot(lay, want, zone, 1.9);
+                let facing = (middle - p).try_normalize().map_or(Vec2::Y, |d| if d.x.abs() > d.y.abs() { Vec2::new(d.x.signum(), 0.0) } else { Vec2::new(0.0, d.y.signum()) });
+                self.machine(lay, p - facing * 1.4, facing, zone, 0, 1.0)
+            }
+        };
+        lay.altar = Some(m);
+    }
+
     /// Done: no swinging doors or glass on these maps (the horde mode has its own), and the
     /// layout recorded.
     fn finish_horde(&mut self, mut lay: HordeLayout) {
@@ -1333,12 +1406,589 @@ impl World {
     }
 }
 
+/// Duskfall Pyramid: a temple compound in the desert at dusk. You start in the dig camp on
+/// the south side; round it sit the embalming hall, the scribe house, two colonnades, the
+/// serpent well, the sun shrine, the tomb of kings, the obelisk garden and the processional
+/// avenue. In the middle, behind its own walls, stands the great stepped pyramid: a passage
+/// runs through its base past the burial chamber, and the reforge waits on its summit.
+impl World {
+    pub(super) fn necropolis(&mut self, rng: &mut Rng) {
+        let g = NECRO_GROUND;
+        let mut lay = HordeLayout { name: "DUSKFALL PYRAMID", ground: g, ..Default::default() };
+        use Cut::{Door, Window};
+        let v = Vec2::new;
+        lay.zones = vec![
+            HordeZone { name: "DIG CAMP", rect: (-18.0, 18.0, -46.0, -18.0) },
+            HordeZone { name: "EMBALMING HALL", rect: (-46.0, -18.0, -46.0, -18.0) },
+            HordeZone { name: "SCRIBE HOUSE", rect: (18.0, 46.0, -46.0, -18.0) },
+            HordeZone { name: "WEST COLONNADE", rect: (-46.0, -18.0, -18.0, 0.0) },
+            HordeZone { name: "EAST COLONNADE", rect: (18.0, 46.0, -18.0, 0.0) },
+            HordeZone { name: "SERPENT WELL", rect: (-46.0, -18.0, 0.0, 18.0) },
+            HordeZone { name: "SUN SHRINE", rect: (18.0, 46.0, 0.0, 18.0) },
+            HordeZone { name: "TOMB OF KINGS", rect: (-46.0, -18.0, 18.0, 46.0) },
+            HordeZone { name: "OBELISK GARDEN", rect: (18.0, 46.0, 18.0, 46.0) },
+            HordeZone { name: "PROCESSIONAL", rect: (-18.0, 18.0, 18.0, 46.0) },
+            HordeZone { name: "GREAT PYRAMID", rect: (-18.0, 18.0, -18.0, 18.0) },
+        ];
+        let stone = Paint::Sandstone;
+        let carved = Paint::Glyph;
+        let floors = [Paint::Sand, Paint::Slate, Paint::Planks, Paint::Sandstone, Paint::Sandstone, Paint::Slate, Paint::Glyph, Paint::Slate, Paint::Sand, Paint::Sandstone, Paint::Sand];
+        for (zone, paint) in lay.zones.clone().iter().zip(floors) {
+            let (x0, x1, z0, z1) = zone.rect;
+            self.flat(x0, x1, z0, z1, g + 0.002, paint);
+        }
+
+        // The outer wall, with its windows all round.
+        let outer = 5.0;
+        self.zline(&mut lay, v(-46.0, -46.0), v(46.0, -46.0), outer, &[Window(-38.0, 1, -1.0), Window(-26.0, 1, -1.0), Window(-12.0, 0, -1.0), Window(-5.0, 0, -1.0), Window(2.0, 0, -1.0), Window(9.0, 0, -1.0), Window(26.0, 2, -1.0), Window(38.0, 2, -1.0)], stone);
+        self.zline(&mut lay, v(-46.0, 46.0), v(46.0, 46.0), outer, &[Window(-38.0, 7, 1.0), Window(-26.0, 7, 1.0), Window(-10.0, 9, 1.0), Window(0.0, 9, 1.0), Window(10.0, 9, 1.0), Window(26.0, 8, 1.0), Window(38.0, 8, 1.0)], stone);
+        self.zline(&mut lay, v(-46.0, -46.0), v(-46.0, 46.0), outer, &[Window(-38.0, 1, -1.0), Window(-30.0, 1, -1.0), Window(-12.0, 3, -1.0), Window(-5.0, 3, -1.0), Window(5.0, 5, -1.0), Window(12.0, 5, -1.0), Window(28.0, 7, -1.0), Window(38.0, 7, -1.0)], stone);
+        self.zline(&mut lay, v(46.0, -46.0), v(46.0, 46.0), outer, &[Window(-30.0, 2, 1.0), Window(-12.0, 4, 1.0), Window(-5.0, 4, 1.0), Window(5.0, 6, 1.0), Window(12.0, 6, 1.0), Window(28.0, 8, 1.0), Window(38.0, 8, 1.0)], stone);
+        // The rooms between, and the pyramid court's own tall, carved walls.
+        let inner = 4.5;
+        let court = 6.5;
+        self.zline(&mut lay, v(-18.0, -46.0), v(-18.0, -18.0), inner, &[Door(-32.0, 2.4)], stone);
+        self.zline(&mut lay, v(18.0, -46.0), v(18.0, -18.0), inner, &[Door(-32.0, 2.4)], stone);
+        self.zline(&mut lay, v(-18.0, 18.0), v(-18.0, 46.0), inner, &[Door(32.0, 2.4)], stone);
+        self.zline(&mut lay, v(18.0, 18.0), v(18.0, 46.0), inner, &[Door(32.0, 2.4)], stone);
+        self.zline(&mut lay, v(-46.0, -18.0), v(-18.0, -18.0), inner, &[Door(-32.0, 2.4)], stone);
+        self.zline(&mut lay, v(18.0, -18.0), v(46.0, -18.0), inner, &[Door(32.0, 2.4)], stone);
+        self.zline(&mut lay, v(-46.0, 18.0), v(-18.0, 18.0), inner, &[Door(-32.0, 2.4)], stone);
+        self.zline(&mut lay, v(18.0, 18.0), v(46.0, 18.0), inner, &[Door(32.0, 2.4)], stone);
+        self.zline(&mut lay, v(-46.0, 0.0), v(-18.0, 0.0), inner, &[Door(-32.0, 2.4)], stone);
+        self.zline(&mut lay, v(18.0, 0.0), v(46.0, 0.0), inner, &[Door(32.0, 2.4)], stone);
+        self.zline(&mut lay, v(-18.0, -18.0), v(18.0, -18.0), court, &[Door(0.0, 2.4)], carved);
+        self.zline(&mut lay, v(-18.0, 18.0), v(18.0, 18.0), court, &[Door(0.0, 2.4)], carved);
+        self.zline(&mut lay, v(-18.0, -18.0), v(-18.0, 0.0), court, &[Door(-9.0, 2.4)], carved);
+        self.zline(&mut lay, v(-18.0, 0.0), v(-18.0, 18.0), court, &[], carved);
+        self.zline(&mut lay, v(18.0, -18.0), v(18.0, 0.0), court, &[Door(-9.0, 2.4)], carved);
+        self.zline(&mut lay, v(18.0, 0.0), v(18.0, 18.0), court, &[Door(9.0, 2.4)], carved);
+
+        let doors = [
+            (v(-18.0, -32.0), false, (0, 1), 750, false),
+            (v(18.0, -32.0), false, (0, 2), 750, true),
+            (v(0.0, -18.0), true, (0, 10), 2000, false),
+            (v(-32.0, -18.0), true, (1, 3), 1000, true),
+            (v(32.0, -18.0), true, (2, 4), 1000, false),
+            (v(-32.0, 0.0), true, (3, 5), 1000, false),
+            (v(32.0, 0.0), true, (4, 6), 1000, true),
+            (v(-18.0, -9.0), false, (3, 10), 2000, false),
+            (v(18.0, -9.0), false, (4, 10), 2000, false),
+            (v(18.0, 9.0), false, (6, 10), 2000, true),
+            (v(-32.0, 18.0), true, (5, 7), 1250, true),
+            (v(32.0, 18.0), true, (6, 8), 1250, false),
+            (v(-18.0, 32.0), false, (7, 9), 1250, false),
+            (v(18.0, 32.0), false, (8, 9), 1250, true),
+            (v(0.0, 18.0), true, (9, 10), 2000, false),
+        ];
+        for (at, along_x, zones, price, debris) in doors {
+            self.buy_door(&mut lay, at, along_x, 2.4, zones, price, debris);
+        }
+
+        // Carved bands along both faces of the court walls, and lintels over the gates.
+        for (a, b) in [(v(-18.0, -18.0), v(18.0, -18.0)), (v(-18.0, 18.0), v(18.0, 18.0)), (v(-18.0, -18.0), v(-18.0, 18.0)), (v(18.0, -18.0), v(18.0, 18.0))] {
+            self.glyph_band(a, b, g + 3.3, g + 4.3);
+        }
+        for (x, z, along_x) in [(0.0, -18.0, true), (0.0, 18.0, true), (-18.0, -9.0, false), (18.0, -9.0, false), (18.0, 9.0, false)] {
+            let half = if along_x { Vec3::new(1.9, 0.25, 0.42) } else { Vec3::new(0.42, 0.25, 1.9) };
+            self.decor(Aabb::new(Vec3::new(x, g + DOORWAY + 0.25, z), half), Paint::Gold);
+        }
+
+        // Roofs over the halls (the colonnades and the yards are open to the sky).
+        self.decor(Aabb::span(Vec3::new(-46.2, g + inner, -46.2), Vec3::new(-17.8, g + inner + 0.3, -17.8)), stone);
+        self.decor(Aabb::span(Vec3::new(17.8, g + inner, -46.2), Vec3::new(46.2, g + inner + 0.3, -17.8)), stone);
+        self.decor(Aabb::span(Vec3::new(-46.2, g + inner, 17.8), Vec3::new(-17.8, g + inner + 0.3, 46.2)), stone);
+
+        self.necro_camp(&mut lay, rng);
+        self.necro_embalming(&mut lay, rng);
+        self.necro_scribes(&mut lay);
+        self.necro_colonnades(&mut lay);
+        self.necro_well(&mut lay);
+        self.necro_shrine(&mut lay);
+        self.necro_tomb(&mut lay);
+        self.necro_garden(&mut lay, rng);
+        self.necro_processional(&mut lay);
+        self.necro_pyramid(&mut lay);
+        self.necro_outside(rng);
+
+        self.spawn = Vec2::new(0.0, -32.0);
+        self.waypoints_over(g, (-16.0, 16.0, -44.0, -20.0), 5.0);
+        // The Duskfall Sunstaff: parts in the embalming hall, the tomb and the obelisk garden; it is
+        // put together on the sun altar.
+        self.wonder_parts(&mut lay, [(Vec2::new(-36.0, -40.0), 1), (Vec2::new(-26.0, 42.0), 7), (Vec2::new(40.0, 40.0), 8)], (Vec2::new(36.0, 9.0), 6, Some(Vec2::NEG_X)));
+        self.finish_horde(lay);
+    }
+
+    /// A strip of carved stone on both faces of a wall line, between `y0` and `y1`.
+    fn glyph_band(&mut self, a: Vec2, b: Vec2, y0: f32, y1: f32) {
+        let along_x = (b.x - a.x).abs() > (b.y - a.y).abs();
+        if along_x {
+            let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
+            self.decor(Aabb::span(Vec3::new(x0, y0, a.y - T * 0.5 - 0.03), Vec3::new(x1, y1, a.y + T * 0.5 + 0.03)), Paint::Glyph);
+        } else {
+            let (z0, z1) = (a.y.min(b.y), a.y.max(b.y));
+            self.decor(Aabb::span(Vec3::new(a.x - T * 0.5 - 0.03, y0, z0), Vec3::new(a.x + T * 0.5 + 0.03, y1, z1)), Paint::Glyph);
+        }
+    }
+
+    /// A fire bowl on a stand, with a real light over it.
+    fn brazier(&mut self, p: Vec2, floor: f32) {
+        self.solid(Aabb::span(Vec3::new(p.x - 0.18, floor, p.y - 0.18), Vec3::new(p.x + 0.18, floor + 0.95, p.y + 0.18)), Paint::Dark);
+        self.decor(Aabb::span(Vec3::new(p.x - 0.42, floor + 0.95, p.y - 0.42), Vec3::new(p.x + 0.42, floor + 1.2, p.y + 0.42)), Paint::Copper);
+        self.decor(Aabb::span(Vec3::new(p.x - 0.3, floor + 1.2, p.y - 0.3), Vec3::new(p.x + 0.3, floor + 1.42, p.y + 0.3)), Paint::Glow);
+        self.decor(Aabb::span(Vec3::new(p.x - 0.14, floor + 1.42, p.y - 0.14), Vec3::new(p.x + 0.14, floor + 1.7, p.y + 0.14)), Paint::Spark);
+        self.lights.push(super::MapLight { at: Vec3::new(p.x, floor + 2.0, p.y), paint: Paint::Glow, intensity: 60_000.0, range: 10.0 });
+        self.flames.push(Vec3::new(p.x, floor + 1.4, p.y));
+    }
+
+    /// A squared stone column with a base and a capital, `top` above the floor.
+    fn pillar(&mut self, p: Vec2, top: f32, paint: Paint) {
+        let g = NECRO_GROUND;
+        self.solid(Aabb::span(Vec3::new(p.x - 0.55, g, p.y - 0.55), Vec3::new(p.x + 0.55, g + 0.35, p.y + 0.55)), Paint::Sandstone);
+        self.solid(Aabb::span(Vec3::new(p.x - 0.4, g + 0.35, p.y - 0.4), Vec3::new(p.x + 0.4, g + top - 0.4, p.y + 0.4)), paint);
+        self.decor(Aabb::span(Vec3::new(p.x - 0.62, g + top - 0.4, p.y - 0.62), Vec3::new(p.x + 0.62, g + top, p.y + 0.62)), Paint::Sandstone);
+        self.decor(Aabb::span(Vec3::new(p.x - 0.42, g + top - 0.9, p.y - 0.42), Vec3::new(p.x + 0.42, g + top - 0.6, p.y + 0.42)), Paint::Teal);
+    }
+
+    /// A stone coffin with a gilded lid.
+    fn sarcophagus(&mut self, c: Vec2, along_x: bool, floor: f32) {
+        let half = if along_x { Vec2::new(1.1, 0.5) } else { Vec2::new(0.5, 1.1) };
+        self.solid(Aabb::span(Vec3::new(c.x - half.x, floor, c.y - half.y), Vec3::new(c.x + half.x, floor + 0.85, c.y + half.y)), Paint::Sandstone);
+        self.decor(Aabb::span(Vec3::new(c.x - half.x + 0.08, floor + 0.85, c.y - half.y + 0.08), Vec3::new(c.x + half.x - 0.08, floor + 0.97, c.y + half.y - 0.08)), Paint::Gold);
+        let head = if along_x { Vec3::new(c.x + half.x - 0.35, floor + 1.02, c.y) } else { Vec3::new(c.x, floor + 1.02, c.y + half.y - 0.35) };
+        self.decor(Aabb::new(head, Vec3::new(0.18, 0.06, 0.18)), Paint::Teal);
+    }
+
+    /// An obelisk: a tall tapering needle of carved stone with a gilt tip.
+    fn obelisk(&mut self, p: Vec2, height: f32, base: f32) {
+        self.solid(Aabb::span(Vec3::new(p.x - 1.0, base, p.y - 1.0), Vec3::new(p.x + 1.0, base + 0.6, p.y + 1.0)), Paint::Sandstone);
+        let mut y = base + 0.6;
+        let steps = 5;
+        for k in 0..steps {
+            let r = 0.62 - k as f32 * 0.07;
+            let h = (height - 1.2) / steps as f32;
+            self.solid(Aabb::span(Vec3::new(p.x - r, y, p.y - r), Vec3::new(p.x + r, y + h, p.y + r)), Paint::Glyph);
+            y += h;
+        }
+        self.decor(Aabb::span(Vec3::new(p.x - 0.3, y, p.y - 0.3), Vec3::new(p.x + 0.3, y + 0.35, p.y + 0.3)), Paint::Gold);
+        self.decor(Aabb::span(Vec3::new(p.x - 0.12, y + 0.35, p.y - 0.12), Vec3::new(p.x + 0.12, y + 0.6, p.y + 0.12)), Paint::Gold);
+    }
+
+    /// A crouching guardian beast on a plinth (blocky, faces along `face`).
+    fn guardian(&mut self, p: Vec2, face: f32) {
+        let g = NECRO_GROUND;
+        self.solid(Aabb::span(Vec3::new(p.x - 0.8, g, p.y - 1.4), Vec3::new(p.x + 0.8, g + 0.9, p.y + 1.4)), Paint::Sandstone);
+        self.decor(Aabb::span(Vec3::new(p.x - 0.6, g + 0.9, p.y - 1.1), Vec3::new(p.x + 0.6, g + 1.6, p.y + 1.1)), Paint::Sandstone);
+        let head = Vec3::new(p.x, g + 2.0, p.y + face * 0.9);
+        self.decor(Aabb::new(head, Vec3::new(0.45, 0.45, 0.4)), Paint::Sandstone);
+        self.decor(Aabb::new(head + Vec3::new(0.0, 0.1, face * 0.41), Vec3::new(0.3, 0.08, 0.02)), Paint::Aether);
+        for s in [-1.0, 1.0] {
+            self.decor(Aabb::new(head + Vec3::new(s * 0.52, -0.15, 0.0), Vec3::new(0.08, 0.5, 0.3)), Paint::Teal);
+        }
+    }
+
+    /// A canvas tent: poles, a canopy and a cot under it.
+    fn tent(&mut self, c: Vec2, paint: Paint) {
+        let g = NECRO_GROUND;
+        for (dx, dz) in [(-1.6, -1.3), (1.6, -1.3), (-1.6, 1.3), (1.6, 1.3)] {
+            self.decor(Aabb::span(Vec3::new(c.x + dx - 0.04, g, c.y + dz - 0.04), Vec3::new(c.x + dx + 0.04, g + 2.3, c.y + dz + 0.04)), Paint::Wood);
+        }
+        self.decor(Aabb::span(Vec3::new(c.x - 1.8, g + 2.3, c.y - 1.5), Vec3::new(c.x + 1.8, g + 2.38, c.y + 1.5)), paint);
+        self.decor(Aabb::span(Vec3::new(c.x - 1.8, g + 2.38, c.y - 0.5), Vec3::new(c.x + 1.8, g + 2.6, c.y + 0.5)), paint);
+        self.decor(Aabb::span(Vec3::new(c.x - 1.8, g + 1.5, c.y - 1.52), Vec3::new(c.x + 1.8, g + 2.3, c.y - 1.48)), paint);
+        self.solid(Aabb::span(Vec3::new(c.x - 1.0, g, c.y + 0.2), Vec3::new(c.x + 1.0, g + 0.45, c.y + 1.0)), Paint::Navy);
+    }
+
+    fn necro_camp(&mut self, lay: &mut HordeLayout, rng: &mut Rng) {
+        let g = lay.ground;
+        // The dig: a roped-off trench of dark earth, a sieve frame and spoil heaps.
+        self.flat(-9.0, 9.0, -26.0, -22.0, g + 0.008, Paint::Dark);
+        for x in [-9.0, -3.0, 3.0, 9.0] {
+            for z in [-26.0, -22.0] {
+                self.decor(Aabb::span(Vec3::new(x - 0.05, g, z - 0.05), Vec3::new(x + 0.05, g + 0.9, z + 0.05)), Paint::Wood);
+            }
+        }
+        for z in [-26.0, -22.0] {
+            self.decor(Aabb::span(Vec3::new(-9.0, g + 0.82, z - 0.015), Vec3::new(9.0, g + 0.85, z + 0.015)), Paint::Red);
+        }
+        for (x, z, r) in [(-14.0, -22.0, 1.4), (13.0, -21.5, 1.1)] {
+            self.solid(Aabb::span(Vec3::new(x - r, g, z - r), Vec3::new(x + r, g + 0.5, z + r)), Paint::Sand);
+            self.decor(Aabb::span(Vec3::new(x - r * 0.6, g + 0.5, z - r * 0.6), Vec3::new(x + r * 0.6, g + 0.85, z + r * 0.6)), Paint::Sand);
+        }
+        self.tent(Vec2::new(-11.0, -40.0), Paint::Mustard);
+        self.tent(Vec2::new(-4.0, -40.5), Paint::Cream);
+        self.solid(Aabb::span(Vec3::new(5.0, g, -41.5), Vec3::new(8.0, g + 0.9, -40.0)), Paint::Wood);
+        self.decor(Aabb::span(Vec3::new(5.4, g + 0.9, -41.2), Vec3::new(6.2, g + 1.2, -40.6)), Paint::Screen);
+        self.decor(Aabb::span(Vec3::new(6.6, g + 0.9, -41.3), Vec3::new(7.6, g + 0.95, -40.3)), Paint::Cream);
+        self.crates(Vec2::new(11.5, -43.5), true);
+        self.crates(Vec2::new(-15.5, -43.0), false);
+        self.crates(Vec2::new(14.5, -28.0), false);
+        // String lights across the camp.
+        let mut x = -15.0;
+        while x <= 15.0 {
+            self.decor(Aabb::new(Vec3::new(x, g + 3.3 - 0.25 * (x / 15.0).powi(2), -34.0), Vec3::new(0.07, 0.07, 0.07)), if (x as i32).rem_euclid(2) == 0 { Paint::Glow } else { Paint::Gold });
+            x += 1.5;
+        }
+        for z in [-34.0] {
+            for x in [-17.6, 17.6] {
+                self.decor(Aabb::span(Vec3::new(x - 0.05, g, z - 0.05), Vec3::new(x + 0.05, g + 3.4, z + 0.05)), Paint::Wood);
+            }
+        }
+        self.brazier(Vec2::new(-6.0, -30.0), g);
+        self.brazier(Vec2::new(6.0, -30.0), g);
+        self.lamp(Vec2::new(-16.5, -20.0));
+        self.lamp(Vec2::new(16.5, -44.0));
+        Self::wall_buy(lay, Vec2::new(-9.0, -18.2), Vec2::NEG_Y, gun::DMR, 500, 0);
+        Self::wall_buy(lay, Vec2::new(-17.8, -24.0), Vec2::X, gun::MACHINE_PISTOL, 600, 0);
+        let m = self.machine(lay, Vec2::new(17.8, -24.0), Vec2::NEG_X, 0, perk_id::PATCH_UP, 2.2);
+        lay.perks.push(m);
+        lay.bench = Some(self.machine(lay, Vec2::new(17.8, -37.0), Vec2::NEG_X, 0, 0, 1.0));
+        lay.mod_bench = Some(self.machine(lay, Vec2::new(17.8, -41.5), Vec2::NEG_X, 0, 0, 1.0));
+        let _ = rng;
+    }
+
+    fn necro_embalming(&mut self, lay: &mut HordeLayout, rng: &mut Rng) {
+        let g = lay.ground;
+        // Stone tables with shrouded shapes, jars along the walls, linen hung to dry.
+        for (x, z) in [(-38.0, -34.0), (-30.0, -34.0), (-38.0, -26.0), (-30.0, -26.0)] {
+            self.solid(Aabb::span(Vec3::new(x - 1.2, g, z - 0.55), Vec3::new(x + 1.2, g + 0.9, z + 0.55)), Paint::Sandstone);
+            self.decor(Aabb::span(Vec3::new(x - 0.95, g + 0.9, z - 0.3), Vec3::new(x + 0.95, g + 1.15, z + 0.3)), Paint::Cream);
+            self.decor(Aabb::new(Vec3::new(x + 0.75, g + 1.2, z), Vec3::new(0.18, 0.12, 0.2)), Paint::Bone);
+        }
+        for k in 0..8 {
+            let x = -44.6 + k as f32 * 1.1;
+            if (x + 38.0).abs() < 1.2 || (x + 26.0).abs() < 1.2 {
+                continue;
+            }
+            let h = rng.range(0.5, 0.8);
+            self.decor(Aabb::span(Vec3::new(x - 0.22, g, -20.0), Vec3::new(x + 0.22, g + h, -19.4)), if k % 3 == 0 { Paint::Teal } else { Paint::Sand });
+            self.decor(Aabb::span(Vec3::new(x - 0.14, g + h, -19.9), Vec3::new(x + 0.14, g + h + 0.16, -19.5)), Paint::Gold);
+        }
+        for z in [-40.0, -22.0] {
+            self.decor(Aabb::span(Vec3::new(-44.0, g + 3.4, z - 0.01), Vec3::new(-20.0, g + 3.42, z + 0.01)), Paint::Dark);
+            let mut x = -43.0;
+            while x < -21.0 {
+                self.decor(Aabb::span(Vec3::new(x - 0.5, g + 2.3, z - 0.02), Vec3::new(x + 0.5, g + 3.4, z + 0.02)), Paint::Cream);
+                x += 3.3;
+            }
+        }
+        for (x, z) in [(-34.0, -30.0), (-24.0, -40.0)] {
+            self.hanging_light(Vec2::new(x, z), g + 4.5, Paint::Glow);
+        }
+        self.brazier(Vec2::new(-21.0, -44.0), g);
+        Self::wall_buy(lay, Vec2::new(-24.0, -18.2), Vec2::NEG_Y, gun::SMG, 1000, 1);
+        Self::wall_buy(lay, Vec2::new(-18.2, -42.0), Vec2::NEG_X, gun::BREACHER, 1500, 1);
+        let m = self.machine(lay, Vec2::new(-45.8, -22.0), Vec2::X, 1, perk_id::QUICKFIX, 2.2);
+        lay.perks.push(m);
+        let c = self.machine(lay, Vec2::new(-32.0, -45.8), Vec2::Y, 1, 0, 0.0);
+        lay.crates.push(c);
+        self.relay(lay, Vec2::new(-45.8, -43.0), Vec2::X, 1, g);
+    }
+
+    fn necro_scribes(&mut self, lay: &mut HordeLayout) {
+        let g = lay.ground;
+        // Shelves of scroll pigeonholes, writing desks, a big star map on the floor.
+        for z in [-42.0, -36.0] {
+            self.solid(Aabb::span(Vec3::new(28.0, g, z - 0.4), Vec3::new(40.0, g + 2.2, z + 0.4)), Paint::Wood);
+            for k in 0..12 {
+                for row in 0..3 {
+                    let x = 28.5 + k as f32;
+                    let y = g + 0.4 + row as f32 * 0.65;
+                    for s in [-1.0, 1.0] {
+                        self.decor(Aabb::new(Vec3::new(x, y, z + s * 0.41), Vec3::new(0.3, 0.18, 0.01)), if (k + row) % 4 == 0 { Paint::Bone } else { Paint::Cream });
+                    }
+                }
+            }
+        }
+        for (x, z) in [(24.0, -28.0), (31.0, -28.0), (38.0, -28.0)] {
+            self.solid(Aabb::span(Vec3::new(x - 1.2, g, z - 0.6), Vec3::new(x + 1.2, g + 0.8, z + 0.6)), Paint::Wood);
+            self.decor(Aabb::span(Vec3::new(x - 0.8, g + 0.8, z - 0.4), Vec3::new(x + 0.4, g + 0.82, z + 0.3)), Paint::Cream);
+            self.decor(Aabb::new(Vec3::new(x + 0.8, g + 0.9, z), Vec3::new(0.08, 0.1, 0.08)), Paint::Dark);
+        }
+        self.flat(24.0, 40.0, -33.0, -31.0, g + 0.006, Paint::Navy);
+        for k in 0..9 {
+            let x = 25.0 + k as f32 * 1.8;
+            self.flat(x - 0.12, x + 0.12, -32.2, -31.8 + if k % 2 == 0 { 0.3 } else { -0.3 }, g + 0.01, Paint::Gold);
+        }
+        for (x, z) in [(32.0, -39.0), (24.0, -24.0)] {
+            self.hanging_light(Vec2::new(x, z), g + 4.5, Paint::Glow);
+        }
+        Self::wall_buy(lay, Vec2::new(18.2, -24.0), Vec2::X, gun::PDW, 1100, 2);
+        Self::wall_buy(lay, Vec2::new(24.0, -18.2), Vec2::NEG_Y, gun::BULLPUP, 1400, 2);
+        let m = self.machine(lay, Vec2::new(45.8, -22.0), Vec2::NEG_X, 2, perk_id::HAIR_TRIGGER, 2.2);
+        lay.perks.push(m);
+        let c = self.machine(lay, Vec2::new(32.0, -45.8), Vec2::Y, 2, 0, 0.0);
+        lay.crates.insert(0, c);
+    }
+
+    fn necro_colonnades(&mut self, lay: &mut HordeLayout) {
+        let g = lay.ground;
+        for side in [-1.0f32, 1.0] {
+            for x in [24.0, 30.0, 36.0, 42.0] {
+                for z in [-14.5, -3.5] {
+                    self.pillar(Vec2::new(side * x, z), 4.4, if (x as i32 / 6) % 2 == 0 { Paint::Glyph } else { Paint::Sandstone });
+                }
+            }
+            // Fallen drums from a broken column.
+            self.solid(Aabb::span(Vec3::new(side * 27.0 - 0.6, g, -9.6), Vec3::new(side * 27.0 + 0.6, g + 0.7, -8.4)), Paint::Sandstone);
+            self.decor(Aabb::span(Vec3::new(side * 28.6 - 0.45, g, -10.2), Vec3::new(side * 28.6 + 0.45, g + 0.55, -9.3)), Paint::Sandstone);
+            // Lintels across the column tops.
+            for z in [-14.5, -3.5] {
+                let (x0, x1) = if side < 0.0 { (-42.6, -23.4) } else { (23.4, 42.6) };
+                self.decor(Aabb::span(Vec3::new(x0, g + 4.0, z - 0.5), Vec3::new(x1, g + 4.4, z + 0.5)), Paint::Sandstone);
+            }
+        }
+        // West: an arc grate between the columns.
+        self.horde_trap(lay, (-38.0, -30.0, -11.0, -6.0), Vec2::new(-40.0, -0.2), Vec2::NEG_Y, 3);
+        Self::wall_buy(lay, Vec2::new(-24.0, -0.2), Vec2::NEG_Y, gun::BATTLE_RIFLE, 1600, 3);
+        self.brazier(Vec2::new(-20.0, -16.0), g);
+        // East.
+        Self::wall_buy(lay, Vec2::new(24.0, -0.2), Vec2::NEG_Y, gun::CARBINE, 1400, 4);
+        self.relay(lay, Vec2::new(45.8, -15.5), Vec2::NEG_X, 4, g);
+        let c = self.machine(lay, Vec2::new(40.0, -0.2), Vec2::NEG_Y, 4, 0, 0.0);
+        lay.crates.push(c);
+        self.brazier(Vec2::new(20.0, -16.0), g);
+    }
+
+    fn necro_well(&mut self, lay: &mut HordeLayout) {
+        let g = lay.ground;
+        // The serpent well: a stone curb round a black shaft, a winch over it, snakes carved on the curb.
+        let (c, r) = (Vec2::new(-38.0, 10.0), 1.9);
+        for (x0, x1, z0, z1) in [(-r, r, -r, -r + 0.4), (-r, r, r - 0.4, r), (-r, -r + 0.4, -r, r), (r - 0.4, r, -r, r)] {
+            self.solid(Aabb::span(Vec3::new(c.x + x0, g, c.y + z0), Vec3::new(c.x + x1, g + 0.9, c.y + z1)), Paint::Sandstone);
+        }
+        self.flat(c.x - r + 0.4, c.x + r - 0.4, c.y - r + 0.4, c.y + r - 0.4, g + 0.02, Paint::Dark);
+        self.decor(Aabb::span(Vec3::new(c.x - r - 0.02, g + 0.4, c.y - r - 0.02), Vec3::new(c.x + r + 0.02, g + 0.6, c.y + r + 0.02)), Paint::Teal);
+        for s in [-1.0, 1.0] {
+            self.decor(Aabb::span(Vec3::new(c.x + s * (r - 0.2) - 0.08, g + 0.9, c.y - 0.08), Vec3::new(c.x + s * (r - 0.2) + 0.08, g + 2.6, c.y + 0.08)), Paint::Wood);
+        }
+        self.decor(Aabb::span(Vec3::new(c.x - r, g + 2.5, c.y - 0.1), Vec3::new(c.x + r, g + 2.7, c.y + 0.1)), Paint::Wood);
+        self.decor(Aabb::span(Vec3::new(c.x - 0.02, g + 0.6, c.y - 0.02), Vec3::new(c.x + 0.02, g + 2.5, c.y + 0.02)), Paint::Cream);
+        // Reed baskets and a water trough.
+        self.solid(Aabb::span(Vec3::new(-44.0, g, 1.0), Vec3::new(-41.0, g + 0.7, 2.6)), Paint::Sandstone);
+        self.flat(-43.8, -41.2, 1.2, 2.4, g + 0.66, Paint::Teal);
+        self.brazier(Vec2::new(-22.0, 2.0), g);
+        self.brazier(Vec2::new(-42.0, 16.0), g);
+        Self::wall_buy(lay, Vec2::new(-18.2, 6.0), Vec2::NEG_X, gun::SHOTGUN, 1200, 5);
+        let m = self.machine(lay, Vec2::new(-24.0, 17.8), Vec2::NEG_Y, 5, perk_id::FLEETFOOT, 2.2);
+        lay.perks.push(m);
+        let p = self.machine(lay, Vec2::new(-39.0, 17.8), Vec2::NEG_Y, 5, 0, 0.0);
+        lay.power = Some(p);
+    }
+
+    fn necro_shrine(&mut self, lay: &mut HordeLayout) {
+        let g = lay.ground;
+        // The sun altar: a stepped dais, a gilt disc on a frame, offering bowls.
+        self.solid(Aabb::span(Vec3::new(36.0, g, 6.0), Vec3::new(42.0, g + 0.4, 12.0)), Paint::Sandstone);
+        self.solid(Aabb::span(Vec3::new(37.0, g + 0.4, 7.0), Vec3::new(41.0, g + 0.8, 11.0)), Paint::Glyph);
+        self.solid(Aabb::span(Vec3::new(38.4, g + 0.8, 8.4), Vec3::new(39.6, g + 1.8, 9.6)), Paint::Sandstone);
+        self.decor(Aabb::new(Vec3::new(39.0, g + 3.2, 9.0), Vec3::new(0.08, 1.2, 1.2)), Paint::Gold);
+        self.decor(Aabb::new(Vec3::new(39.0, g + 3.2, 9.0), Vec3::new(0.1, 0.5, 0.5)), Paint::Glow);
+        self.lights.push(super::MapLight { at: Vec3::new(37.5, g + 3.0, 9.0), paint: Paint::Gold, intensity: 70_000.0, range: 12.0 });
+        for (x, z) in [(22.0, 2.0), (22.0, 16.0)] {
+            self.pillar(Vec2::new(x, z), 4.4, Paint::Glyph);
+        }
+        self.brazier(Vec2::new(34.0, 5.0), g);
+        self.brazier(Vec2::new(34.0, 13.0), g);
+        Self::wall_buy(lay, Vec2::new(18.2, 3.5), Vec2::X, gun::LEVER, 1000, 6);
+        Self::wall_buy(lay, Vec2::new(25.0, 17.8), Vec2::NEG_Y, gun::DRUM_SMG, 1300, 6);
+        let m = self.machine(lay, Vec2::new(40.0, 17.8), Vec2::NEG_Y, 6, perk_id::IRON_HIDE, 2.2);
+        lay.perks.push(m);
+    }
+
+    /// The tomb of kings: rows of coffins and a raised mastaba with a relay on top.
+    fn necro_tomb(&mut self, lay: &mut HordeLayout) {
+        let g = lay.ground;
+        let top = g + 2.2;
+        self.solid(Aabb::span(Vec3::new(-42.0, g, 26.0), Vec3::new(-33.0, top, 38.0)), Paint::Sandstone);
+        self.decor(Aabb::span(Vec3::new(-42.05, top - 0.5, 25.95), Vec3::new(-32.95, top - 0.2, 38.05)), Paint::Glyph);
+        self.steps_z(-38.5, -36.5, 26.0, -1.0, g, top, (Paint::Sandstone, Paint::Sandstone), Paint::Glyph);
+        self.steps_z(-38.5, -36.5, 38.0, 1.0, g, top, (Paint::Sandstone, Paint::Sandstone), Paint::Glyph);
+        self.sarcophagus(Vec2::new(-40.5, 32.0), false, top);
+        self.sarcophagus(Vec2::new(-34.5, 32.0), false, top);
+        self.relay(lay, Vec2::new(-37.5, 33.5), Vec2::NEG_Y, 7, top);
+        for (x, z) in [(-42.5, 22.0), (-22.0, 22.0), (-22.0, 42.0)] {
+            self.sarcophagus(Vec2::new(x, z), true, g);
+        }
+        for (x, z) in [(-30.0, 24.0), (-30.0, 40.0)] {
+            self.hanging_light(Vec2::new(x, z), g + 4.5, Paint::Aether);
+        }
+        self.lights.push(super::MapLight { at: Vec3::new(-37.5, g + 4.0, 32.0), paint: Paint::Aether, intensity: 50_000.0, range: 12.0 });
+        Self::wall_buy(lay, Vec2::new(-18.2, 24.0), Vec2::NEG_X, gun::CQB, 1200, 7);
+        let m = self.machine(lay, Vec2::new(-18.2, 41.0), Vec2::NEG_X, 7, perk_id::SCRAP_MAGNET, 2.2);
+        lay.perks.push(m);
+        let c = self.machine(lay, Vec2::new(-45.8, 33.0), Vec2::X, 7, 0, 0.0);
+        lay.crates.push(c);
+    }
+
+    /// The obelisk garden: needles of stone among dry palms, and a scaffold deck along the
+    /// south wall with a relay on it.
+    fn necro_garden(&mut self, lay: &mut HordeLayout, rng: &mut Rng) {
+        let g = lay.ground;
+        let top = g + 3.4;
+        self.deck(20.0, 44.0, 18.2, 23.0, g, top, 23.0, (22.2, 41.8), &[27.0, 37.0]);
+        self.stairs_z(20.0, 22.0, 23.0, 1.0, g, top);
+        self.stairs_z(42.0, 44.0, 23.0, 1.0, g, top);
+        self.relay(lay, Vec2::new(32.0, 18.2), Vec2::Y, 8, top);
+        self.obelisk(Vec2::new(38.5, 33.0), 9.0, g);
+        self.obelisk(Vec2::new(27.0, 39.5), 7.0, g);
+        for _ in 0..5 {
+            let p = Vec2::new(rng.range(35.0, 44.0), rng.range(38.0, 44.0));
+            self.props.push(Prop { kind: PropKind::Palm, pos: Vec3::new(p.x, g, p.y), yaw: rng.range(0.0, TAU), scale: rng.range(0.8, 1.1) });
+        }
+        self.flat(24.0, 34.0, 41.0, 44.5, g + 0.01, Paint::Teal);
+        self.horde_trap(lay, (23.0, 33.0, 28.0, 32.0), Vec2::new(18.2, 29.0), Vec2::X, 8);
+        self.brazier(Vec2::new(44.0, 26.0), g);
+        Self::wall_buy(lay, Vec2::new(18.2, 40.0), Vec2::X, gun::MINIGUN, 2500, 8);
+        let c = self.machine(lay, Vec2::new(32.0, 45.8), Vec2::NEG_Y, 8, 0, 0.0);
+        lay.crates.push(c);
+    }
+
+    fn necro_processional(&mut self, lay: &mut HordeLayout) {
+        let g = lay.ground;
+        // An avenue of guardians facing in, flagstones down the middle.
+        self.flat(-3.0, 3.0, 18.0, 46.0, g + 0.006, Paint::Glyph);
+        for z in [25.0, 32.0, 39.0] {
+            self.guardian(Vec2::new(-8.0, z), -1.0);
+            self.guardian(Vec2::new(8.0, z), -1.0);
+        }
+        self.brazier(Vec2::new(-4.5, 21.0), g);
+        self.brazier(Vec2::new(4.5, 21.0), g);
+        self.lamp(Vec2::new(-15.0, 44.0));
+        self.lamp(Vec2::new(15.0, 44.0));
+        Self::wall_buy(lay, Vec2::new(-17.8, 40.0), Vec2::X, gun::SNIPER, 1750, 9);
+        Self::wall_buy(lay, Vec2::new(17.8, 24.0), Vec2::NEG_X, gun::BURST, 1200, 9);
+        let c = self.machine(lay, Vec2::new(-9.0, 18.2), Vec2::Y, 9, 0, 0.0);
+        lay.crates.push(c);
+    }
+
+    /// The great pyramid: three tiers with stairs up the north and south faces, a passage
+    /// through its base past the burial chamber, and a shrine on the summit.
+    fn necro_pyramid(&mut self, lay: &mut HordeLayout) {
+        let g = lay.ground;
+        // Tier heights in whole 0.32 m steps, so no stride up the stairs is too tall for a husk.
+        let (a, b, c) = (g + 3.2, g + 5.12, g + 7.04);
+        let s = Paint::Sandstone;
+        // Tier one, hollow: the passage runs east-west (|z| < 1.6) and opens into the chamber
+        // (|x|, |z| < 4) in the middle.
+        self.solid(Aabb::span(Vec3::new(-12.0, g, -12.0), Vec3::new(12.0, a, -4.0)), s);
+        self.solid(Aabb::span(Vec3::new(-12.0, g, 4.0), Vec3::new(12.0, a, 12.0)), s);
+        for (x0, x1) in [(-12.0, -4.0), (4.0, 12.0)] {
+            self.solid(Aabb::span(Vec3::new(x0, g, -4.0), Vec3::new(x1, a, -1.6)), s);
+            self.solid(Aabb::span(Vec3::new(x0, g, 1.6), Vec3::new(x1, a, 4.0)), s);
+        }
+        self.solid(Aabb::span(Vec3::new(-12.0, g + 2.6, -4.0), Vec3::new(12.0, a, 4.0)), s);
+        self.solid(Aabb::span(Vec3::new(-9.0, a, -9.0), Vec3::new(9.0, b, 9.0)), s);
+        self.solid(Aabb::span(Vec3::new(-6.0, b, -6.0), Vec3::new(6.0, c, 6.0)), s);
+        // Carved courses round each tier.
+        for (h, y) in [(12.0, a), (9.0, b), (6.0, c)] {
+            self.decor(Aabb::span(Vec3::new(-h - 0.03, y - 0.9, -h - 0.03), Vec3::new(h + 0.03, y - 0.3, h + 0.03)), Paint::Glyph);
+        }
+        // The passage mouths: gilt frames.
+        for x in [-12.0, 12.0] {
+            self.decor(Aabb::span(Vec3::new(x - 0.1, g + 2.6, -2.0), Vec3::new(x + 0.1, g + 2.9, 2.0)), Paint::Gold);
+            for z in [-1.8, 1.8] {
+                self.decor(Aabb::span(Vec3::new(x - 0.1, g, z - 0.2), Vec3::new(x + 0.1, g + 2.6, z + 0.2)), Paint::Gold);
+            }
+        }
+        // Stairs up the south and north faces, one flight per tier.
+        for (dir, edges) in [(-1.0, [-12.0, -9.0, -6.0]), (1.0, [12.0, 9.0, 6.0])] {
+            let flights = [(edges[0], g, a), (edges[1], a, b), (edges[2], b, c)];
+            for (edge, base, top) in flights {
+                self.steps_z(-2.0, 2.0, edge, dir, base, top, (Paint::Sandstone, Paint::Glyph), Paint::Gold);
+            }
+        }
+        // The summit shrine and its gilt cap.
+        self.solid(Aabb::span(Vec3::new(-3.0, c, -3.0), Vec3::new(3.0, c + 2.6, 3.0)), Paint::Glyph);
+        self.decor(Aabb::span(Vec3::new(-2.2, c + 2.6, -2.2), Vec3::new(2.2, c + 3.4, 2.2)), Paint::Sandstone);
+        self.decor(Aabb::span(Vec3::new(-1.3, c + 3.4, -1.3), Vec3::new(1.3, c + 4.1, 1.3)), Paint::Gold);
+        self.decor(Aabb::span(Vec3::new(-0.5, c + 4.1, -0.5), Vec3::new(0.5, c + 4.6, 0.5)), Paint::Gold);
+        self.decor(Aabb::new(Vec3::new(0.0, c + 1.6, -3.02), Vec3::new(0.5, 0.5, 0.02)), Paint::Aether);
+        self.lights.push(super::MapLight { at: Vec3::new(0.0, c + 5.2, 0.0), paint: Paint::Aether, intensity: 120_000.0, range: 18.0 });
+        // The burial chamber: a coffin under a faint light, the perk and the crate spot.
+        self.sarcophagus(Vec2::new(0.0, -2.9), true, g);
+        self.lights.push(super::MapLight { at: Vec3::new(0.0, g + 2.2, 0.0), paint: Paint::Aether, intensity: 30_000.0, range: 8.0 });
+        for x in [-3.9, 3.9] {
+            self.decor(Aabb::span(Vec3::new(x - 0.1, g + 1.6, -3.9), Vec3::new(x + 0.1, g + 1.9, -3.4)), Paint::Glow);
+        }
+        let m = self.machine(lay, Vec2::new(-2.5, 4.0), Vec2::NEG_Y, 10, perk_id::SPARE_SOCKET, 2.2);
+        lay.perks.push(m);
+        let crate_spot = self.machine(lay, Vec2::new(2.5, 4.0), Vec2::NEG_Y, 10, 0, 0.0);
+        lay.crates.push(crate_spot);
+        // An arc grate in the west passage, its switch at the chamber end.
+        self.horde_trap(lay, (-11.0, -6.0, -1.4, 1.4), Vec2::new(-5.0, -1.6), Vec2::Y, 10);
+        // The reforge on the summit, a relay on the middle tier.
+        let f = self.machine_on(lay, Vec2::new(0.0, -3.0), Vec2::NEG_Y, 10, 0, 1.6, c);
+        lay.forge = Some(f);
+        self.relay(lay, Vec2::new(6.0, 3.0), Vec2::X, 10, b);
+        // Braziers at the court corners, a wall gun on the west wall.
+        for (x, z) in [(-15.5, -15.5), (15.5, -15.5), (-15.5, 15.5), (15.5, 15.5)] {
+            self.brazier(Vec2::new(x, z), g);
+        }
+        Self::wall_buy(lay, Vec2::new(-17.8, 12.0), Vec2::X, gun::HAND_CANNON, 1500, 10);
+    }
+
+    /// The desert round the compound: dunes, half-buried ruins, distant pyramids, a broken
+    /// colossus.
+    fn necro_outside(&mut self, rng: &mut Rng) {
+        let clear = |p: Vec2| p.x.abs() < 62.0 && p.y.abs() < 62.0;
+        for _ in 0..70 {
+            let p = Vec2::new(rng.range(-86.0, 86.0), rng.range(-86.0, 86.0));
+            if clear(p) {
+                continue;
+            }
+            let h = self.height(p.x, p.y);
+            let kind = match rng.below(5) {
+                0 => PropKind::Palm,
+                1 | 2 => PropKind::Rock,
+                _ => PropKind::Ruin,
+            };
+            let scale = match kind {
+                PropKind::Palm => rng.range(0.8, 1.2),
+                PropKind::Rock => rng.range(1.0, 2.6),
+                _ => rng.range(0.8, 1.6),
+            };
+            self.props.push(Prop { kind, pos: Vec3::new(p.x, h - 0.2, p.y), yaw: rng.range(0.0, TAU), scale });
+        }
+        // Two lesser pyramids on the skyline.
+        for (c, half, tiers) in [(Vec2::new(-78.0, 74.0), 14.0, 6), (Vec2::new(80.0, 64.0), 10.0, 5)] {
+            let base = self.height(c.x, c.y) - 1.0;
+            for k in 0..tiers {
+                let h = half * (1.0 - k as f32 / tiers as f32);
+                let y = base + k as f32 * 2.2;
+                self.decor(Aabb::span(Vec3::new(c.x - h, y, c.y - h), Vec3::new(c.x + h, y + 2.2, c.y + h)), Paint::Sandstone);
+            }
+        }
+        // A toppled colossus: legs on a plinth, the head in the sand.
+        let c = Vec2::new(-74.0, -66.0);
+        let base = self.height(c.x, c.y);
+        self.solid(Aabb::span(Vec3::new(c.x - 4.0, base - 0.5, c.y - 3.0), Vec3::new(c.x + 4.0, base + 1.5, c.y + 3.0)), Paint::Sandstone);
+        for s in [-1.5, 1.5] {
+            self.solid(Aabb::span(Vec3::new(c.x + s - 1.0, base + 1.5, c.y - 1.0), Vec3::new(c.x + s + 1.0, base + 7.0, c.y + 1.0)), Paint::Glyph);
+        }
+        let head = Vec2::new(-64.0, -74.0);
+        let hb = self.height(head.x, head.y);
+        self.solid(Aabb::span(Vec3::new(head.x - 2.5, hb - 0.8, head.y - 2.0), Vec3::new(head.x + 2.5, hb + 3.2, head.y + 2.0)), Paint::Sandstone);
+        self.decor(Aabb::span(Vec3::new(head.x - 1.6, hb + 1.8, head.y + 2.0), Vec3::new(head.x - 0.6, hb + 2.2, head.y + 2.05)), Paint::Aether);
+        // Lanterns on poles along the road in.
+        for z in [-56.0, -66.0, -76.0] {
+            for x in [-5.0, 5.0] {
+                self.lamp(Vec2::new(x, z));
+            }
+        }
+        // Broken columns standing in the dunes.
+        for (x, z, h) in [(62.0, -20.0, 5.0), (66.0, -12.0, 2.5), (-64.0, 10.0, 4.0), (-66.0, 24.0, 6.5), (20.0, 64.0, 3.5), (-30.0, -64.0, 5.5)] {
+            let y = self.height(x, z);
+            self.solid(Aabb::span(Vec3::new(x - 0.5, y - 0.3, z - 0.5), Vec3::new(x + 0.5, y + h, z + 0.5)), Paint::Sandstone);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{Biome, Weather, WorldRecipe};
     use super::*;
     use crate::collide::StaticWorld;
-    use glam::Vec3Swizzles;
 
     fn statics(w: &World) -> StaticWorld {
         let mut s = StaticWorld::new(w.recipe.half_extent);
@@ -1365,6 +2015,9 @@ mod tests {
             assert!(lay.buys.len() >= 15 && lay.perks.len() == 7 && lay.crates.len() >= 6, "{what}");
             assert!(lay.forge.is_some() && lay.power.is_some(), "{what}");
             assert!(lay.traps.len() >= 2 && lay.relays.len() >= 4 && lay.relays.len() <= 8, "{what}");
+            // The wonder weapon: three parts in three different rooms, and an altar.
+            assert!(lay.parts.len() == 3 && lay.altar.is_some(), "{what}");
+            assert_eq!(lay.parts.iter().map(|p| p.zone).collect::<std::collections::HashSet<_>>().len(), 3, "{what}: parts share a room");
             // Zones never overlap, and each one has a door or two (so there is always a way round).
             for (i, a) in lay.zones.iter().enumerate() {
                 for b in &lay.zones[i + 1..] {

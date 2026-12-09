@@ -59,11 +59,142 @@ fn husk(name: &'static str, hp: f32, speed: f32, radius: f32, damage: f32, inter
     }
 }
 
-pub fn catalog(_: &Rules) -> Catalog {
+/// Guns that only turn up in the horde mode's salvage crate.
+fn horde_only(weapons: &[WeaponDef]) -> Vec<WeaponDef> {
+    let lance = &weapons[gun::LANCE];
+    let launcher = &weapons[gun::LAUNCHER];
+    let frame = lance.frame.unwrap_or(GunFrame::RIFLE);
+    vec![
+        // A continuous cutting laser: hold the trigger and sweep.
+        WeaponDef {
+            name: "SOLAR LANCE",
+            blurb: "A continuous cutting laser. Hold the trigger and sweep it across them.",
+            class: GunClass::Rifle,
+            action: Action::Auto,
+            mode: FireMode::Beam,
+            mag: 90,
+            reserve: 360,
+            damage: 13.0,
+            interval: 0.05,
+            reload: 2.2,
+            spread: 0.0,
+            ads_spread: 1.0,
+            range: 32.0,
+            recoil: 0.04,
+            sound: 4,
+            frame: Some(GunFrame { body: Paint::White, accent: Paint::Red, furniture: Paint::Dark, barrel: 0.5, bore: 0.06, barrel_shape: BarrelShape::Shroud, ..frame }),
+            ..lance.clone()
+        },
+        // Every bolt bursts into a crackling ball that fries whatever stands next to the target.
+        WeaponDef {
+            name: "ARC CASTER",
+            blurb: "Bolts of lightning that burst over everything near what they hit.",
+            class: GunClass::Rifle,
+            action: Action::Semi,
+            mag: 12,
+            reserve: 96,
+            damage: 140.0,
+            splash: 2.6,
+            interval: 0.32,
+            reload: 2.0,
+            range: 60.0,
+            recoil: 0.9,
+            frame: Some(GunFrame { body: Paint::Steel, accent: Paint::Blue, furniture: Paint::Teal, barrel: 0.3, bore: 0.07, barrel_shape: BarrelShape::Rails, ..frame }),
+            ..lance.clone()
+        },
+        // A slow orb of violet plasma that caves in a whole crowd.
+        WeaponDef {
+            name: "GRAVITON",
+            blurb: "Lobs a slow orb of plasma that implodes, crushing everything around it.",
+            caliber: Caliber::Energy,
+            mag: 4,
+            reserve: 24,
+            damage: 320.0,
+            splash: 5.0,
+            interval: 0.7,
+            reload: 2.6,
+            mode: FireMode::Projectile { speed: 24.0, gravity: 1.5 },
+            frame: Some(GunFrame { body: Paint::Dark, accent: Paint::Violet, furniture: Paint::Purple, ..launcher.frame.unwrap_or(GunFrame::RIFLE) }),
+            ..launcher.clone()
+        },
+    ]
+}
+
+/// Each horde map's wonder weapon: built from three parts found about the map.
+fn wonder(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> WeaponDef {
+    use oz_core::worldgen::Layout;
+    let lance = &weapons[gun::LANCE];
+    let launcher = &weapons[gun::LAUNCHER];
+    let frame = lance.frame.unwrap_or(GunFrame::RIFLE);
+    match layout {
+        // Lightning straight out of the swamp: a beam that arcs through a crowd.
+        Layout::Blackfen => WeaponDef {
+            name: "MIRE TEMPEST",
+            blurb: "A storm in a bottle. A beam of lightning that arcs through the crowd round whatever it touches.",
+            class: GunClass::Rifle,
+            action: Action::Auto,
+            mode: FireMode::Beam,
+            mag: 120,
+            reserve: 480,
+            damage: 30.0,
+            splash: 2.4,
+            interval: 0.05,
+            reload: 2.4,
+            spread: 0.0,
+            ads_spread: 1.0,
+            range: 36.0,
+            recoil: 0.05,
+            frame: Some(GunFrame { body: Paint::Teal, accent: Paint::Aether, furniture: Paint::Dark, barrel: 0.55, bore: 0.08, barrel_shape: BarrelShape::Rails, ..frame }),
+            ..lance.clone()
+        },
+        // The sun, held in a staff: a searing beam that sets everything it crosses alight.
+        Layout::Necropolis => WeaponDef {
+            name: "DUSKFALL SUNSTAFF",
+            blurb: "The sun on a stick. A searing golden beam that burns all it touches and scorches the crowd behind.",
+            class: GunClass::Rifle,
+            action: Action::Auto,
+            mode: FireMode::Beam,
+            mag: 100,
+            reserve: 400,
+            damage: 36.0,
+            splash: 2.0,
+            interval: 0.05,
+            reload: 2.2,
+            spread: 0.0,
+            ads_spread: 1.0,
+            range: 42.0,
+            recoil: 0.05,
+            frame: Some(GunFrame { body: Paint::Gold, accent: Paint::Glow, furniture: Paint::Sandstone, barrel: 0.7, bore: 0.07, barrel_shape: BarrelShape::Shroud, ..frame }),
+            ..lance.clone()
+        },
+        // The foundry's heart: lobs molten slag that bursts in a sea of fire.
+        _ => WeaponDef {
+            name: "CINDER HEART",
+            blurb: "The foundry's molten heart. Lobs globs of white-hot slag that burst over a whole room.",
+            caliber: Caliber::Energy,
+            mag: 6,
+            reserve: 48,
+            damage: 900.0,
+            splash: 6.5,
+            interval: 0.55,
+            reload: 2.4,
+            mode: FireMode::Projectile { speed: 30.0, gravity: 6.0 },
+            frame: Some(GunFrame { body: Paint::Iron, accent: Paint::Spark, furniture: Paint::Rust, ..launcher.frame.unwrap_or(GunFrame::RIFLE) }),
+            ..launcher.clone()
+        },
+    }
+}
+
+pub fn catalog(rules: &Rules) -> Catalog {
     let mut weapons = crate::weapons();
+    let specials = horde_only(&weapons);
+    weapons.extend(specials);
+    // The map's wonder weapon is always the last of the stock guns.
+    let wonder_weapon = wonder(rules.recipe.layout, &weapons);
+    weapons.push(wonder_weapon);
     for (i, weapon) in weapons.iter_mut().enumerate() {
         weapon.price = Cost::FREE;
-        weapon.reserve = (weapon.mag * 5).clamp(24, 360);
+        weapon.reserve = weapon.reserve.max((weapon.mag * 5).clamp(24, 360));
         if i == gun::PISTOL {
             weapon.infinite_reserve = false;
             weapon.reserve = 80;
@@ -105,12 +236,19 @@ pub fn catalog(_: &Rules) -> Catalog {
             husk("CRAWLER", 150.0, 1.0, 0.4, 35.0, 1.1, Paint::Rust),
             // Overcharged: sprints in, and bursts when scrapped (see `oz_sim::zombies::kind::VOLT`).
             husk("VOLT HUSK", 150.0, 4.8, 0.4, 40.0, 0.9, Paint::Teal),
+            // Pounces from a few metres out and climbs after you (see `oz_sim::zombies::kind`).
+            husk("LEAPER", 150.0, 4.2, 0.38, 38.0, 0.8, Paint::Green),
+            // Hangs back and lobs acid.
+            husk("SPITTER", 150.0, 1.9, 0.42, 30.0, 1.2, Paint::LeafLight),
+            // Screams the others into a frenzy.
+            husk("SHRIEKER", 150.0, 2.2, 0.42, 45.0, 1.0, Paint::Violet),
         ],
         perks: vec![
             PerkDef { name: "NONE", blurb: "", effect: PerkEffect::Speed(1.0) },
             PerkDef { name: "FLEETFOOT", blurb: "Run and walk faster", effect: PerkEffect::Speed(1.15) },
         ],
         gear: vec![GearDef { name: "FRAG GRENADE", blurb: "Two a round", kind: GearKind::Frag { damage: 400.0, radius: 6.5 }, count: 2, weight: 0.4 }],
+        wonder: Some(base - 1),
         ..Default::default()
     }
 }

@@ -158,6 +158,7 @@ fn build_scene(
     rules: Res<Rules>,
     content: Res<Content>,
     art: Res<Art>,
+    surfaces: Res<crate::surfaces::Surfaces>,
     settings: Res<Settings>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -173,11 +174,13 @@ fn build_scene(
             if chunk.positions.is_empty() {
                 continue;
             }
+            let uvs = vec![crate::surfaces::ground_uv(); chunk.positions.len()];
             let mesh = Mesh::new(PrimitiveTopology::TriangleList, crate::art::KEEP_FOR_BOUNDS)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, chunk.positions)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, chunk.normals)
-                .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, chunk.colors);
-            commands.spawn((MatchEntity, Mesh3d(meshes.add(mesh)), MeshMaterial3d(art.lit.clone()), Transform::IDENTITY));
+                .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, chunk.colors)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+            commands.spawn((MatchEntity, Mesh3d(meshes.add(mesh)), MeshMaterial3d(surfaces.material.clone()), Transform::IDENTITY));
         }
     }
 
@@ -265,7 +268,7 @@ fn build_scene(
     regions.entry((i32::MAX, 0)).or_default().1 = foam;
     for (_, (lit, unlit)) in regions {
         if !lit.is_empty() {
-            commands.spawn((MatchEntity, Mesh3d(meshes.add(lit.build())), MeshMaterial3d(art.lit.clone()), Transform::IDENTITY));
+            commands.spawn((MatchEntity, Mesh3d(meshes.add(lit.build())), MeshMaterial3d(surfaces.material.clone()), Transform::IDENTITY));
         }
         if !unlit.is_empty() {
             commands.spawn((MatchEntity, Mesh3d(meshes.add(unlit.build())), MeshMaterial3d(art.unlit.clone()), Transform::IDENTITY, NotShadowCaster));
@@ -368,6 +371,13 @@ fn day_night(
         let fog_color = mix(Vec3::new(0.02, 0.035, 0.07), haze * (0.6 + 0.4 * sun_scale));
         fog.color = Color::srgb(fog_color.x, fog_color.y, fog_color.z);
         fog.falloff = FogFalloff::Linear { start: (35.0 + 25.0 * day) * fog_scale, end: (120.0 + 110.0 * day) * fog_scale.max(0.4) };
+        // The horde maps close in: their own murk, much nearer.
+        if rules.recipe.layout.is_horde() {
+            let (color, start, end) = crate::dread::fog(rules.recipe.layout);
+            let color = color * (1.0 + 1.5 * day);
+            fog.color = Color::linear_rgb(color.x, color.y, color.z);
+            fog.falloff = FogFalloff::Linear { start, end };
+        }
     }
     if let Some(material) = materials.get_mut(&sky.water_material) {
         let water = mix(Vec3::new(0.02, 0.06, 0.10), sky.water);

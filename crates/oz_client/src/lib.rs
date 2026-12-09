@@ -52,6 +52,7 @@ pub mod lobby;
 pub mod menu;
 pub mod naming;
 pub mod objectives;
+pub mod particles;
 pub mod predict;
 pub mod qol;
 pub mod props;
@@ -62,7 +63,9 @@ pub mod scene;
 pub mod settings;
 pub mod showroom;
 pub mod spectate;
+pub mod dread;
 pub mod stations;
+pub mod surfaces;
 pub mod theater;
 pub mod tactical;
 pub mod tags;
@@ -115,7 +118,7 @@ impl Plugin for ClientPlugin {
             bindings::BindingsPlugin,
             reconnect::ReconnectPlugin,
             cover::CoverPlugin,
-            art::ArtPlugin,
+            (art::ArtPlugin, surfaces::SurfacesPlugin, dread::DreadPlugin, particles::ParticlesPlugin),
             view::ViewPlugin,
             scene::ScenePlugin,
             actors::ActorsPlugin,

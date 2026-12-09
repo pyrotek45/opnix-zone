@@ -44,16 +44,20 @@ pub enum Paint {
     Navy,
     /// Mustard yellow (cushions, signs, playground paint).
     Mustard,
+    /// Pale weathered sandstone (tombs and pyramids).
+    Sandstone,
+    /// Sandstone carved with glyphs.
+    Glyph,
 }
 
 impl Paint {
-    pub const ALL: [Paint; 36] = [
+    pub const ALL: [Paint; 38] = [
         Paint::Dark, Paint::Metal, Paint::Gold, Paint::Wood, Paint::Teal, Paint::Coral, Paint::Purple,
         Paint::Shell, Paint::Bone, Paint::Steel, Paint::Rock, Paint::Leaf, Paint::LeafLight,
         Paint::Concrete, Paint::Rust, Paint::Sand, Paint::Iron, Paint::Copper,
         Paint::Glow, Paint::Spark, Paint::Red, Paint::Green, Paint::Blue, Paint::Violet, Paint::Aether, Paint::White,
         Paint::Screen, Paint::Planks, Paint::Tile, Paint::Carpet, Paint::Lino, Paint::Brick, Paint::Slate, Paint::Cream, Paint::Navy,
-        Paint::Mustard,
+        Paint::Mustard, Paint::Sandstone, Paint::Glyph,
     ];
 
     /// sRGB colour as `0xRRGGBB`.
@@ -70,7 +74,7 @@ impl Paint {
             Paint::Aether => 0x9df7e4, Paint::White => 0xffffff, Paint::Screen => 0x0c2430,
             Paint::Planks => 0xb27a45, Paint::Tile => 0xb4cbd0, Paint::Carpet => 0x7a3149, Paint::Lino => 0x4f8a7c,
             Paint::Brick => 0x9a4636, Paint::Slate => 0x4a5562, Paint::Cream => 0xeee0c2, Paint::Navy => 0x2c3a63,
-            Paint::Mustard => 0xd9a43a,
+            Paint::Mustard => 0xd9a43a, Paint::Sandstone => 0xc9a46c, Paint::Glyph => 0xb8935e,
         }
     }
 
@@ -83,6 +87,32 @@ impl Paint {
     pub fn contrast(self, other: Paint) -> f32 {
         let (a, b) = (self.rgb(), other.rgb());
         ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt() * 255.0
+    }
+
+    /// The finish drawn on this paint (see [`crate::texture`]). Glowing paints have none.
+    pub fn surface(self) -> crate::texture::Surface {
+        use crate::texture::Surface as S;
+        match self {
+            Paint::Brick => S::Brick,
+            Paint::Concrete => S::Concrete,
+            Paint::Rust => S::Corroded,
+            Paint::Steel => S::Sheet,
+            Paint::Iron => S::Tread,
+            Paint::Metal | Paint::Copper => S::Panel,
+            Paint::Dark => S::Grime,
+            Paint::Wood | Paint::Planks => S::Planks,
+            Paint::Sand => S::Ground,
+            Paint::Bone | Paint::Cream => S::Plaster,
+            Paint::Teal | Paint::Coral | Paint::Purple | Paint::Shell | Paint::Gold | Paint::Mustard | Paint::Navy => S::Chipped,
+            Paint::Tile => S::Tiles,
+            Paint::Lino => S::Concrete,
+            Paint::Carpet => S::Fabric,
+            Paint::Leaf | Paint::LeafLight => S::Foliage,
+            Paint::Rock | Paint::Slate => S::Stone,
+            Paint::Sandstone => S::Sandstone,
+            Paint::Glyph => S::Glyphs,
+            _ => S::Plain,
+        }
     }
 
     /// Unlit paints ignore lighting and read as glowing, even at night.

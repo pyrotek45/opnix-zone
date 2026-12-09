@@ -43,6 +43,36 @@ pub struct Nav {
     region: Vec<u32>,
 }
 
+/// The highest walkable floor reachable in each half-metre column (see [`Nav::reach_floors`]).
+#[derive(Clone, Debug, Default)]
+pub struct ReachGrid {
+    half: f32,
+    side: usize,
+    tops: Vec<f32>,
+}
+
+impl ReachGrid {
+    /// The highest reachable floor within `radius` metres of `p` (`NEG_INFINITY` if none).
+    pub fn highest_near(&self, p: Vec2, radius: f32) -> f32 {
+        if self.side == 0 {
+            return f32::NEG_INFINITY;
+        }
+        let r = (radius / CELL).ceil() as i32;
+        let cx = ((p.x + self.half) / CELL).floor() as i32;
+        let cz = ((p.y + self.half) / CELL).floor() as i32;
+        let mut best = f32::NEG_INFINITY;
+        for dz in -r..=r {
+            for dx in -r..=r {
+                let (x, z) = (cx + dx, cz + dz);
+                if x >= 0 && z >= 0 && (x as usize) < self.side && (z as usize) < self.side {
+                    best = best.max(self.tops[z as usize * self.side + x as usize]);
+                }
+            }
+        }
+        best
+    }
+}
+
 /// Reusable A* buffers.
 #[derive(Resource, Default)]
 pub struct NavScratch {
@@ -181,6 +211,23 @@ impl Nav {
             i += 1;
         }
         false
+    }
+
+    /// For every column, the highest floor anyone standing at `from` can walk to there (or
+    /// `NEG_INFINITY`): the floors a crowd on foot can reach. Horde uses it to keep players off
+    /// perches nothing could ever climb up to.
+    pub fn reach_floors(&self, from: Vec3) -> ReachGrid {
+        let mut tops = vec![f32::NEG_INFINITY; self.side * self.side];
+        if let Some(start) = self.nearest(from) {
+            let home = self.region[start];
+            for node in 0..self.floor.len() {
+                if self.reachable(home, self.region[node]) {
+                    let c = self.column[node] as usize;
+                    tops[c] = tops[c].max(self.floor[node]);
+                }
+            }
+        }
+        ReachGrid { half: self.half, side: self.side, tops }
     }
 
     pub fn walkable_cells(&self) -> usize {

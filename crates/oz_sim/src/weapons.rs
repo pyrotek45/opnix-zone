@@ -20,6 +20,16 @@ use oz_core::{
 };
 
 const SWAP_TIME: f32 = 0.3;
+
+/// How far a beam weapon reaches: a mining tool's short beam, or a combat laser's range.
+pub fn beam_range(def: &WeaponDef) -> f32 {
+    if def.mining > 0.0 { BEAM_RANGE } else { def.range.clamp(BEAM_RANGE, 60.0) }
+}
+
+/// What a fired projectile looks like: energy weapons throw glowing orbs, the rest rockets.
+pub fn shot_look(def: &WeaponDef) -> ShotLook {
+    if def.caliber == oz_core::arsenal::Caliber::Energy { ShotLook::Bolt } else { ShotLook::Rocket }
+}
 const BEAM_RANGE: f32 = 7.5;
 const BURN_SECONDS: f32 = 3.0;
 /// Rounds fly until they hit something or leave the map: past a gun's effective range they
@@ -582,7 +592,7 @@ pub fn fire_weapons(
                     gravity,
                     damage: stats.damage,
                     splash: stats.splash,
-                    look: ShotLook::Rocket,
+                    look: shot_look(def),
                     owner: Some(player.id),
                     team: player.team,
                     life: 6.0,
@@ -597,7 +607,7 @@ pub fn fire_weapons(
             }
             FireMode::Beam => {
                 let dir = look * Vec3::NEG_Z;
-                let reach = obstruction(&map, &statics, &solids, eye, dir, BEAM_RANGE);
+                let reach = obstruction(&map, &statics, &solids, eye, dir, beam_range(def));
                 let enemy = enemy_ray(eye, dir, reach);
                 let ore = ores
                     .iter_mut()
@@ -609,6 +619,10 @@ pub fn fire_weapons(
                     (Some((d, item)), ore) if ore.as_ref().is_none_or(|(od, ..)| d < *od) => {
                         end = eye + dir * d;
                         hits.write(hit_from(&stats, item.entity, stats.damage, player.id));
+                        // Lightning and sun beams scorch the crowd round what they touch.
+                        if stats.splash > 0.0 {
+                            splash(&grid, &mut hits, end, stats.splash, stats.damage * 0.5, Some(player.id), Some(item.entity));
+                        }
                     }
                     (_, Some((d, at, mut node))) if def.mining > 0.0 => {
                         end = eye + dir * d;

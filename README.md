@@ -371,6 +371,59 @@ The fixed maps:
   look, call out what they see to each other, and fire back at gunshots
   they hear. They never respawn; the squad shares five lives. Clear the town
   to win.
+* **Horde** - round-based co-op survival against scrap husks on three fixed
+  maps: **Cinder Works** (a foundry at night), **Blackfen Station** (a swamp
+  lab in fog) and **Duskfall Pyramid** (a temple compound in the desert, with
+  a stepped pyramid you can climb - stairs up two faces, a passage and burial
+  chamber through its base, and the reforge on the summit). Buy doors open,
+  board up windows, buy guns off the walls, drink perks, roll the salvage
+  crate, crank the generator, switch on the relay network, run the arc
+  grates, and fit weapon mods at the mod bench (heavy, capacitor, arc,
+  frost, venom, split, blaze, drum and quickdraw).
+  * **Husks**: shamblers, brutes and volt husks, and from round 3 on the
+    specials - **leapers** coil and pounce from range, **spitters** hang back
+    and lob acid that splashes, **shriekers** scream and send every husk near
+    them into a frenzy. Husks climb anything up to 1.5 m and claw up at
+    whoever stands just above them.
+  * **No safe perches**: you can only vault or climb onto places husks can
+    walk to. Get onto anything they can't reach and you slide back off it.
+  * **Atmosphere**: each map has its own close fog, drifting ground mist,
+    embers, spores or dust in the air, and far-off moans, creaks and clangs
+    in the dark.
+  * **Crate-only weapons**: the salvage crate can roll guns found nowhere
+    else - the **Solar Lance** (a burning beam), the **Arc Caster** (chain
+    lightning) and the **Graviton** (a slow, crushing energy orb).
+  * **Wonder weapons**: each map hides three parts (the core, the focus and
+    the grip) in three different rooms. Carry all three to the map's altar
+    and buy the weapon there: the **Cinder Heart** on Cinder Works, the
+    **Mire Tempest** on Blackfen and the **Duskfall Sunstaff** on the
+    pyramid. The HUD tracks the parts found.
+  * **Quality of life**: ready up to skip the break, point popups, the last
+    three husks marked through walls with their type and distance, each
+    room's name shown as you walk in, and a low-ammo hint.
+
+## Textures
+
+The engine draws every static surface through a triplanar textured material
+(`oz_client::surfaces`). The textures themselves are generated in code
+(`oz_core::texture`): 19 tileable 128 x 128 surfaces - brick, concrete,
+corroded and sheet metal, tread plate, panels, grime, planks, sand, plaster,
+chipped paint, tiles, fabric, foliage, stone, sandstone, carved glyphs and
+asphalt - each a detail map multiplied into the vertex paint plus a normal
+map. Every `Paint` picks its surface (`Paint::surface`), so new geometry is
+textured with no extra work; meshes carry the layer and tile size in UV0.
+`OPNIX_TEXTURE_SHEET=sheet.ppm cargo test -p oz_core texture_sheet -- --ignored`
+writes all of them to one image.
+
+## Particles
+
+`oz_core::particles` is a small pooled particle simulation: emitters with
+count, speed, cone, life, size, colour ramp, gravity, drag, bounce, fade-in
+and a glow or plain blend, plus presets (sparks, impacts, fireballs, embers,
+flames, zaps, beams, plasma, acid, smoke, scrap, dust and mist). The client
+(`oz_client::particles`) draws the whole pool as two camera-facing batches,
+and drives it from the game's events: explosions, deaths, impacts, beams,
+arcs, spit, landings, projectile trails, map fires and the ground mist.
 
 ## The armory and your career
 
