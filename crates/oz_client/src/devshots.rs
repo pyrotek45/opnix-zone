@@ -9,7 +9,8 @@
 //!   the first kill cam.
 //! * `OPNIX_ADS=weapon[:o,m,b,u,g,s,a]` holds the local player down the sights of that catalog
 //!   weapon, fitted with those parts (slot variants), looking level (`OPNIX_ADS_PITCH` radians),
-//!   to photograph the sight picture with `OPNIX_SHOTS` (`OPNIX_ADS_HIP=1`: held at rest).
+//!   to photograph the sight picture with `OPNIX_SHOTS` (`OPNIX_ADS_HIP=1`: held at rest;
+//!   `OPNIX_ADS_FIRE=1`: trigger held).
 //! * `OPNIX_SHATTER_CARS=secs`: (offline host) every car's windows shatter that many seconds
 //!   into the live match, for photographing the glass going.
 
@@ -368,7 +369,7 @@ fn pose_cam(
 }
 
 /// `OPNIX_ADS=weapon[:parts]`: aim down the sights of the given gun, kitted as asked.
-fn hold_sights(mut controls: ResMut<crate::input::Controls>, mut players: Query<(&mut PlayerInput, &mut Arsenal), With<LocalPlayer>>) {
+fn hold_sights(mut controls: ResMut<crate::input::Controls>, mut players: Query<(&mut PlayerInput, &mut Arsenal), With<LocalPlayer>>, mut pulse: Local<u32>) {
     let Ok(spec) = std::env::var("OPNIX_ADS") else { return };
     let Ok((mut input, mut arsenal)) = players.single_mut() else { return };
     let mut halves = spec.splitn(2, ':');
@@ -395,7 +396,21 @@ fn hold_sights(mut controls: ResMut<crate::input::Controls>, mut players: Query<
     arsenal.current = weapon as u8;
     input.weapon = weapon as u8;
     input.pitch = std::env::var("OPNIX_ADS_PITCH").ok().and_then(|p| p.parse().ok()).unwrap_or(0.0);
-    input.buttons &= !buttons::FIRE;
+    // `OPNIX_ADS_FIRE=1`: holding the trigger, to photograph bolts and beams in flight.
+    if std::env::var("OPNIX_ADS_FIRE").is_ok() {
+        let state = &mut arsenal.weapons[weapon];
+        state.ammo = state.ammo.max(60);
+        state.reserve = state.reserve.max(300);
+        // Pulsed, so semi-automatics fire too.
+        *pulse += 1;
+        if *pulse % 6 < 3 {
+            input.buttons |= buttons::FIRE;
+        } else {
+            input.buttons &= !buttons::FIRE;
+        }
+    } else {
+        input.buttons &= !buttons::FIRE;
+    }
     // `OPNIX_ADS_HIP=1`: the same gun, held at rest instead of down the sights.
     let aim = std::env::var("OPNIX_ADS_HIP").is_err();
     if aim {

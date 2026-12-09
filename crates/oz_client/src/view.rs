@@ -29,6 +29,12 @@ const SHOULDER_POS: Vec3 = Vec3::new(0.31, -0.13, -0.34);
 /// The viewmodel is drawn smaller than life so it frames the view instead of filling it.
 pub(crate) const GUN_SCALE: f32 = 0.62;
 
+/// The colour an energy gun glows in, when it has one (its accent): its muzzle flash, bolts and
+/// beams burn in it.
+pub(crate) fn energy_glow(def: &oz_core::arsenal::WeaponDef) -> Option<Paint> {
+    def.frame.map(|frame| frame.accent).filter(|paint| def.caliber == oz_core::arsenal::Caliber::Energy && paint.unlit())
+}
+
 pub(crate) fn muzzle_flash_pose(gun: &Transform, length: f32, flash: f32, strength: f32, shot: u32) -> Transform {
     let size = 0.8 + flash * 18.0 * (1.0 + 0.3 * (shot as f32 * 1.7).sin());
     Transform {
@@ -79,6 +85,8 @@ pub struct ViewState {
     pub recoil: f32,
     pub flash: f32,
     flash_strength: f32,
+    /// An energy gun's own colour for its muzzle flash (`None`: a plain powder flash).
+    pub(crate) flash_paint: Option<Paint>,
     pub bob: f32,
     pub hurt: f32,
     pub(crate) hurt_sound: f32,
@@ -424,6 +432,7 @@ fn follow_player(
             let recoil = oz_core::arsenal::shot_kick(def.class, stats.recoil, stance::recoil(input.stance), input.held(buttons::AIM));
             view.recoil = (view.recoil + recoil).min(oz_core::arsenal::MAX_KICK);
             view.flash_strength = f32::from(stats.muzzle_flash) * 0.01;
+            view.flash_paint = energy_glow(def);
             view.flash = if view.flash_strength > 0.0 { 0.05 } else { 0.0 };
             view.shake += recoil * 0.1;
             view.kick = (view.kick + recoil * 0.9).min(3.5);
@@ -873,7 +882,7 @@ fn viewmodel(
     (players, subject): (Query<(&Arsenal, &Health, &Mover, &PlayerInput, Has<LocalPlayer>)>, Res<ViewSubject>),
     mut gun: Query<(Entity, &mut Transform, &mut Visibility), (With<GunRoot>, Without<MuzzleFlash>, Without<GunGroup>)>,
     mut groups: Query<(&GunGroup, &mut Transform, &mut Visibility), (Without<GunRoot>, Without<MuzzleFlash>)>,
-    mut flash: Query<(&mut Transform, &mut Visibility), (With<MuzzleFlash>, Without<GunRoot>, Without<GunGroup>)>,
+    mut flash: Query<(&mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>), (With<MuzzleFlash>, Without<GunRoot>, Without<GunGroup>)>,
     spectate: Res<crate::spectate::Spectate>,
     mut sounds: EventWriter<crate::fx::PlaySfx>,
     (hands, mut arm, mut nade): (
@@ -1040,7 +1049,11 @@ fn viewmodel(
         }
     }
 
-    if let Ok((mut flash_transform, mut flash_visibility)) = flash.single_mut() {
+    if let Ok((mut flash_transform, mut flash_visibility, mut flash_material)) = flash.single_mut() {
+        let paint = art.paint(view.flash_paint.unwrap_or(Paint::Spark));
+        if flash_material.0 != paint {
+            flash_material.0 = paint;
+        }
         let lit = view.flash > 0.0 && health.alive() && view.scoped < 0.5 && (!spectate.enabled || replay.is_some());
         *flash_visibility = if lit { Visibility::Inherited } else { Visibility::Hidden };
         *flash_transform = muzzle_flash_pose(&transform, stats.length, view.flash, view.flash_strength, view.shot_count);

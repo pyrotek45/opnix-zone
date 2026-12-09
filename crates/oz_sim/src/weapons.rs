@@ -571,8 +571,23 @@ pub fn fire_weapons(
         let supported = stats.with_support(input.brace_support(speed, grounded));
         let spread = (shot_cone(def.class, &supported, aiming, hipfire, input.stance, speed, grounded) * blind).max(if blind > 1.0 { BLIND_MIN_SPREAD } else { 0.0 });
         noises.0.push(crate::bots::Noise { at: eye, radius: if stats.quiet { 9.0 } else { 80.0 }, team: player.team, shout: false });
+        // Energy guns glow in their own colour: on a standard cell their tracers and beams take
+        // the gun's accent (special ammo keeps its own). A golden beam burns orange; golden
+        // hitscan guns keep the plain blue streak.
+        let tracer = {
+            use oz_core::{arsenal::Caliber, model::Paint};
+            let standard = oz_core::arsenal::ammo_for(def.caliber).first().map(|a| a.tracer);
+            match def.frame {
+                Some(frame) if def.caliber == Caliber::Energy && Some(stats.tracer) == standard && frame.accent.unlit() => match (frame.accent, def.mode) {
+                    (Paint::Glow, FireMode::Beam) => Paint::Spark,
+                    (Paint::Glow, _) => stats.tracer,
+                    (accent, _) => accent,
+                },
+                _ => stats.tracer,
+            }
+        };
         let shot = |to: Vec3, beam: bool| FxEvent::Shot {
-            by: player.id, sound: def.sound, from, to, beam, tracer: stats.tracer,
+            by: player.id, sound: def.sound, from, to, beam, tracer,
             quiet: stats.quiet, muzzle_flash: stats.muzzle_flash, local: false,
         };
         // Nearest enemy-team player along a ray, within `reach`.

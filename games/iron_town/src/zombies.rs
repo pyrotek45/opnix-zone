@@ -60,11 +60,59 @@ fn husk(name: &'static str, hp: f32, speed: f32, radius: f32, damage: f32, inter
 }
 
 /// Guns that only turn up in the horde mode's salvage crate.
-fn horde_only(weapons: &[WeaponDef]) -> Vec<WeaponDef> {
+fn horde_only(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> Vec<WeaponDef> {
     let lance = &weapons[gun::LANCE];
     let launcher = &weapons[gun::LAUNCHER];
+    let pistol = &weapons[gun::PISTOL];
+    let shotgun = &weapons[gun::SHOTGUN];
     let frame = lance.frame.unwrap_or(GunFrame::RIFLE);
-    vec![
+    let mut guns = vec![
+        // A ray pistol: a fast run of glowing plasma darts that pop on whatever they strike.
+        WeaponDef {
+            name: "PHOTON REPEATER",
+            blurb: "A ray pistol out of a pulp magazine. Snaps off darts of cyan plasma that pop on whatever they strike.",
+            caliber: Caliber::Energy,
+            action: Action::Semi,
+            mode: FireMode::Projectile { speed: 72.0, gravity: 0.0 },
+            mag: 18,
+            reserve: 144,
+            infinite_reserve: false,
+            damage: 240.0,
+            splash: 1.3,
+            interval: 0.18,
+            reload: 1.5,
+            range: 40.0,
+            recoil: 0.6,
+            sound: 4,
+            frame: Some(GunFrame {
+                body: Paint::White,
+                accent: Paint::Aether,
+                furniture: Paint::Red,
+                shape: ReceiverShape::Round,
+                barrel_shape: BarrelShape::Rails,
+                bore: 0.06,
+                ..pistol.frame.unwrap_or(GunFrame::RIFLE)
+            }),
+            ..pistol.clone()
+        },
+        // An energy scattergun: a fan of violet sparks that shreds anything close.
+        WeaponDef {
+            name: "NOVA SCATTER",
+            blurb: "Splits a star into a fistful of violet sparks. Shreds whatever is close; useless past a few rooms.",
+            caliber: Caliber::Energy,
+            mag: shotgun.mag.max(8),
+            damage: shotgun.damage * 1.9,
+            reload: shotgun.reload * 0.8,
+            sound: 4,
+            frame: Some(GunFrame {
+                body: Paint::Dark,
+                accent: Paint::Violet,
+                furniture: Paint::Steel,
+                barrel_shape: BarrelShape::Shroud,
+                ..shotgun.frame.unwrap_or(GunFrame::RIFLE)
+            }),
+            ..shotgun.clone()
+        },
         // A continuous cutting laser: hold the trigger and sweep.
         WeaponDef {
             name: "SOLAR LANCE",
@@ -117,7 +165,116 @@ fn horde_only(weapons: &[WeaponDef]) -> Vec<WeaponDef> {
             frame: Some(GunFrame { body: Paint::Dark, accent: Paint::Violet, furniture: Paint::Purple, ..launcher.frame.unwrap_or(GunFrame::RIFLE) }),
             ..launcher.clone()
         },
-    ]
+    ];
+    guns.push(map_special(layout, weapons));
+    guns
+}
+
+/// Each horde map's own crate gun, found nowhere else.
+fn map_special(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> WeaponDef {
+    use oz_core::worldgen::Layout;
+    let lance = &weapons[gun::LANCE];
+    let frame = lance.frame.unwrap_or(GunFrame::RIFLE);
+    // A short, fat beam: hold it on them.
+    let beam = |name, blurb, damage: f32, splash: f32, range: f32, body, accent, furniture, barrel_shape| WeaponDef {
+        name,
+        blurb,
+        class: GunClass::Rifle,
+        action: Action::Auto,
+        mode: FireMode::Beam,
+        mag: 70,
+        reserve: 280,
+        damage,
+        splash,
+        interval: 0.05,
+        reload: 2.0,
+        spread: 0.0,
+        ads_spread: 1.0,
+        range,
+        recoil: 0.04,
+        sound: 4,
+        frame: Some(GunFrame { body, accent, furniture, barrel: 0.4, bore: 0.08, barrel_shape, ..frame }),
+        ..lance.clone()
+    };
+    match layout {
+        // The surgeon's last tool: a red cutting laser that takes them apart up close.
+        Layout::Hospital => beam(
+            "BONESAW LASER",
+            "Theatre Three's surgical laser, wired straight to the mains. Short, red, and it cuts through anything.",
+            44.0,
+            0.0,
+            12.0,
+            Paint::White,
+            Paint::Red,
+            Paint::Steel,
+            BarrelShape::Fluted,
+        ),
+        // A blast furnace's tuyere, pulled out still roaring: a short gout of fire that spreads.
+        Layout::CinderWorks => beam(
+            "FURNACE BELLOWS",
+            "A blast furnace's throat, torn out still roaring. A short gout of fire that splashes over the crowd.",
+            26.0,
+            1.8,
+            14.0,
+            Paint::Rust,
+            Paint::Spark,
+            Paint::Iron,
+            BarrelShape::Brake,
+        ),
+        // A marsh light in a lantern: slow drifting wisps that burst in a cold green flare.
+        Layout::Blackfen => WeaponDef {
+            name: "WISP LANTERN",
+            blurb: "A marsh light caught in a lamp. Lets out slow green wisps that drift into the crowd and burst.",
+            caliber: Caliber::Energy,
+            action: Action::Semi,
+            mag: 6,
+            reserve: 48,
+            damage: 520.0,
+            splash: 3.8,
+            interval: 0.55,
+            reload: 2.2,
+            mode: FireMode::Projectile { speed: 15.0, gravity: 0.0 },
+            sound: 4,
+            frame: Some(GunFrame { body: Paint::Teal, accent: Paint::Green, furniture: Paint::Wood, ..weapons[gun::LAUNCHER].frame.unwrap_or(GunFrame::RIFLE) }),
+            ..weapons[gun::LAUNCHER].clone()
+        },
+        // A pharaoh's guard rifle: a hail of golden sun-darts.
+        Layout::Necropolis => {
+            let carbine = &weapons[gun::CARBINE];
+            WeaponDef {
+                name: "SCARAB REPEATER",
+                blurb: "The tomb guard's rifle. Spits a hail of golden sun-darts that sting like a swarm.",
+                caliber: Caliber::Energy,
+                action: Action::Auto,
+                mag: 36,
+                reserve: 288,
+                damage: 120.0,
+                splash: 0.9,
+                interval: 0.11,
+                reload: 2.0,
+                range: 45.0,
+                mode: FireMode::Projectile { speed: 65.0, gravity: 0.0 },
+                sound: 4,
+                frame: Some(GunFrame { body: Paint::Gold, accent: Paint::Glow, furniture: Paint::Sandstone, barrel_shape: BarrelShape::Shroud, ..carbine.frame.unwrap_or(GunFrame::RIFLE) }),
+                ..carbine.clone()
+            }
+        }
+        // A drowned captain's blunderbuss: a roar of green ghost-shot.
+        _ => {
+            let double = &weapons[gun::DOUBLE];
+            WeaponDef {
+                name: "SPECTRAL BLUNDERBUSS",
+                blurb: "A drowned captain's blunderbuss, still loaded. Roars out a cone of green ghost-shot.",
+                caliber: Caliber::Energy,
+                mag: double.mag.max(3),
+                damage: double.damage * 2.2,
+                reload: double.reload * 0.85,
+                sound: 4,
+                frame: Some(GunFrame { body: Paint::Iron, accent: Paint::Green, furniture: Paint::Wood, barrel_shape: BarrelShape::Brake, ..double.frame.unwrap_or(GunFrame::RIFLE) }),
+                ..double.clone()
+            }
+        }
+    }
 }
 
 /// Each horde map's wonder weapon: built from three parts found about the map.
@@ -218,7 +375,7 @@ fn wonder(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> WeaponDef
 
 pub fn catalog(rules: &Rules) -> Catalog {
     let mut weapons = crate::weapons();
-    let specials = horde_only(&weapons);
+    let specials = horde_only(rules.recipe.layout, &weapons);
     weapons.extend(specials);
     // The map's wonder weapon is always the last of the stock guns.
     let wonder_weapon = wonder(rules.recipe.layout, &weapons);
@@ -246,7 +403,10 @@ pub fn catalog(rules: &Rules) -> Catalog {
         w.defaults[slot::AMMO] = hot_load(w.caliber);
         if let Some(frame) = w.frame.as_mut() {
             frame.body = Paint::Dark;
-            frame.accent = Paint::Violet;
+            // Energy guns keep burning in their own colour once reforged.
+            if w.caliber != Caliber::Energy || !frame.accent.unlit() {
+                frame.accent = Paint::Violet;
+            }
             frame.furniture = Paint::Purple;
         }
         for part in &mut w.model.parts {

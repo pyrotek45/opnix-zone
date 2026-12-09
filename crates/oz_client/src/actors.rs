@@ -42,8 +42,9 @@ struct SpinningKnife;
 impl Plugin for ActorsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Models>()
+            .init_resource::<RecentBolts>()
             .add_systems(OnEnter(MatchPhase::Active), bake_models)
-            .add_systems(Update, (attach, track_motion, animate_legs, animate_parts, spin_knives, size_ore).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
+            .add_systems(Update, (attach, remember_bolts, track_motion, animate_legs, animate_parts, spin_knives, size_ore).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
     }
 }
 
@@ -162,6 +163,7 @@ fn attach(
     mines: Query<Entity, Added<oz_sim::combat::Mine>>,
     mut equipment: ResMut<PickupModels>,
     (aircraft, mut meshes, mut air): (Query<(Entity, &oz_sim::killstreak::Aircraft), (Added<oz_sim::killstreak::Aircraft>, Without<Projectile>)>, ResMut<Assets<Mesh>>, Local<bevy::platform::collections::HashMap<(u8, u8), crate::art::Baked>>),
+    shooters: Query<(&Player, &Arsenal)>,
 ) {
     // Aircraft and bombs get real models (the host's aircraft are not projectiles; clients' are).
     let mut air_model_for = |commands: &mut Commands, entity: Entity, look: ShotLook, team: u8, meshes: &mut Assets<Mesh>| {
@@ -195,7 +197,7 @@ fn attach(
     for (entity, node) in &ores {
         art.spawn(&mut commands, entity, &models.ore[node.ore as usize]);
     }
-    for (entity, look, team) in shots.iter().map(|(e, s)| (e, s.look, s.team)) {
+    for (entity, look, team, owner) in shots.iter().map(|(e, s)| (e, s.look, s.team, s.owner)) {
         if look.is_air() {
             air_model_for(&mut commands, entity, look, team, &mut meshes);
             continue;
@@ -222,14 +224,82 @@ fn attach(
             art.spawn(&mut commands, model, equipment.get(gear, &art, &mut meshes));
             continue;
         }
+        // A plasma bolt burns in the colour of the gun that fired it: a glowing shell round a
+        // white-hot core that pokes out fore and aft, with a faint crossed halo.
+        let tint = (look == ShotLook::Bolt)
+            .then(|| owner.and_then(|id| shooters.iter().find(|(p, _)| p.id == id)))
+            .flatten()
+            .and_then(|(_, arsenal)| content.weapons.get(arsenal.current as usize))
+            .and_then(crate::view::energy_glow);
+        let scale = Vec3::from_array(look.scale());
         commands.entity(entity).insert(Visibility::Inherited).with_children(|parent| {
             parent.spawn((
                 Mesh3d(art.primitive(Shape::Shard)),
-                MeshMaterial3d(art.paint(look.paint())),
-                Transform::from_scale(Vec3::from_array(look.scale())),
+                MeshMaterial3d(art.paint(tint.unwrap_or(look.paint()))),
+                Transform::from_scale(scale),
                 NotShadowCaster,
             ));
+            if let Some(tint) = tint {
+                parent.spawn((
+                    Mesh3d(art.primitive(Shape::Shard)),
+                    MeshMaterial3d(art.paint(Paint::White)),
+                    Transform::from_scale(scale * Vec3::new(0.5, 0.5, 1.35)),
+                    NotShadowCaster,
+                ));
+                for turn in [0.0, std::f32::consts::FRAC_PI_2] {
+                    parent.spawn((
+                        Mesh3d(art.primitive(Shape::Cube)),
+                        MeshMaterial3d(art.paint(tint)),
+                        Transform::from_rotation(Quat::from_rotation_z(turn + std::f32::consts::FRAC_PI_4)).with_scale(scale * Vec3::new(1.9, 0.12, 0.3)),
+                        NotShadowCaster,
+                    ));
+                }
+            }
         });
+        if let Some(tint) = tint {
+            commands.entity(entity).insert(BoltTint(tint));
+        }
+    }
+}
+
+/// The colour a plasma bolt burns in (its gun's accent), for its trail.
+#[derive(Component, Clone, Copy)]
+pub(crate) struct BoltTint(pub Paint);
+
+/// Where tinted bolts were over the last two frames, so the blast where one lands can burn in
+/// its colour (the sim's explosion carries no colour).
+#[derive(Resource, Default)]
+pub(crate) struct RecentBolts {
+    now: Vec<(Vec3, f32, Paint)>,
+    before: Vec<(Vec3, f32, Paint)>,
+}
+
+impl RecentBolts {
+    /// The colour of the bolt that most likely just burst at `at`.
+    pub(crate) fn tint_at(&self, at: Vec3) -> Option<Paint> {
+        self.now
+            .iter()
+            .chain(&self.before)
+            .filter(|(pos, speed, _)| pos.distance(at) < speed * 0.1 + 1.5)
+            .min_by(|a, b| a.0.distance(at).total_cmp(&b.0.distance(at)))
+            .map(|(_, _, paint)| *paint)
+    }
+}
+
+fn remember_bolts(
+    mut recent: ResMut<RecentBolts>,
+    mut bolts: Query<(&Transform, &Projectile, &BoltTint, &mut Visibility)>,
+    camera: Query<&GlobalTransform, With<crate::view::WorldCamera>>,
+) {
+    let eye = camera.single().map_or(Vec3::splat(f32::MAX), |c| c.translation());
+    let recent = &mut *recent;
+    std::mem::swap(&mut recent.now, &mut recent.before);
+    recent.now.clear();
+    for (transform, shot, tint, mut visibility) in &mut bolts {
+        recent.now.push((transform.translation, shot.velocity.length(), tint.0));
+        // A bolt leaves from the eye: hidden until it is clear of the camera, or it fills the view.
+        let shown = if transform.translation.distance(eye) < 1.5 { Visibility::Hidden } else { Visibility::Inherited };
+        visibility.set_if_neq(shown);
     }
 }
 

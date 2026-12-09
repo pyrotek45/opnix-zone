@@ -378,7 +378,7 @@ fn react(
     mut commands: Commands,
     art: Res<Art>,
     mats: Option<Res<Mats>>,
-    (settings, map, role): (Res<Settings>, Res<Map>, Res<NetRole>),
+    (settings, map, role, recent): (Res<Settings>, Res<Map>, Res<NetRole>, Res<crate::actors::RecentBolts>),
     (mut punch, mut popups): (ResMut<Punch>, ResMut<Popups>),
     mut view: ResMut<ViewState>,
     mut sounds: EventWriter<PlaySfx>,
@@ -461,7 +461,9 @@ fn react(
                 // Soft dust off whatever the round hit (robots spark in `fx` instead).
                 let robot = body_near(&people, *to, 0.9).is_some();
                 let ground = to.y - map.height(to.x, to.z) < 0.2;
-                if !robot && full && camera.translation.distance(*to) < 45.0 {
+                // (A launcher's flash is a shot that stops just past the muzzle: no dust there.)
+                let launch = launch_flash(*from, *to);
+                if !robot && !launch && full && camera.translation.distance(*to) < 45.0 {
                     let out = -dir * 0.9 + Vec3::Y * 0.3;
                     for _ in 0..2 {
                         let drift = out * kit.rng.range(0.5, 1.2) + Vec3::new(kit.rng.range(-0.3, 0.3), kit.rng.range(0.1, 0.4), kit.rng.range(-0.3, 0.3));
@@ -613,7 +615,11 @@ fn react(
             }
             FxEvent::Explosion { at, radius } => {
                 let distance = camera.translation.distance(*at);
-                explode(&mut kit, *at, *radius, &map, distance, flare_count);
+                let tint = recent.tint_at(*at);
+                match tint {
+                    Some(tint) => plasma_burst(&mut kit, *at, *radius, &map, tint, flare_count),
+                    None => explode(&mut kit, *at, *radius, &map, distance, flare_count),
+                }
                 flare_count += 1;
                 // Up close the whole screen takes it: shake, fringing, an orange wash.
                 let close = (1.0 - distance / (radius * 6.0 + 10.0)).clamp(0.0, 1.0);
@@ -621,7 +627,7 @@ fn react(
                 if full {
                     punch.aberration = punch.aberration.max(close * 0.9);
                 }
-                punch.edge = Vec3::new(1.0, 0.55, 0.2);
+                punch.edge = tint.map_or(Vec3::new(1.0, 0.55, 0.2), |t| tint_rgb(t).to_srgba().to_vec3());
                 punch.edge_a = punch.edge_a.max(close * 0.35 * calm);
                 // Sound travels: far blasts are seen before they are heard.
                 let delay = (distance / 340.0).min(0.5);
@@ -632,6 +638,47 @@ fn react(
             }
             _ => {}
         }
+    }
+}
+
+/// A shot event that is only a launcher's flash: it stops a couple of metres past the muzzle.
+fn launch_flash(from: Vec3, to: Vec3) -> bool {
+    from.distance(to) < 2.6
+}
+
+/// The light a plasma colour throws.
+fn tint_rgb(paint: Paint) -> Color {
+    match paint {
+        Paint::Red | Paint::Coral => Color::srgb(1.0, 0.18, 0.12),
+        Paint::Green | Paint::LeafLight => Color::srgb(0.3, 1.0, 0.35),
+        Paint::Blue | Paint::Teal | Paint::Aether => Color::srgb(0.25, 0.8, 1.0),
+        Paint::Violet | Paint::Purple => Color::srgb(0.7, 0.3, 1.0),
+        Paint::White => Color::srgb(0.9, 0.95, 1.0),
+        _ => Color::srgb(1.0, 0.75, 0.3),
+    }
+}
+
+/// A plasma bolt bursting: a coloured flash of light, a small hot core, a sphere of glowing
+/// shards in the gun's colour flung out and fading, crackling sparks and a bright ring on
+/// the ground. No smoke and no debris: energy, not fire.
+fn plasma_burst(kit: &mut Kit, at: Vec3, radius: f32, map: &Map, tint: Paint, flares: usize) {
+    let r = radius.clamp(1.0, 8.0);
+    kit.light(at + Vec3::Y * 0.5, tint_rgb(tint), 1_500_000.0 * (r / 4.0).max(0.5), r * 4.0 + 3.0, 0.3, flares);
+    kit.spawn(Shape::Shard, Paint::White, at, Bit::new(Vec3::ZERO, 0.1, Vec3::splat(r * 0.14)).grow(0.6, 1.6));
+    kit.spawn(Shape::Shard, tint, at, Bit::new(Vec3::ZERO, 0.22, Vec3::splat(r * 0.22)).grow(0.5, 1.5));
+    // The shell of the burst: glowing shards flung evenly outward, slowing as they fade.
+    for _ in 0..kit.count(16) {
+        let out = kit.dir((-0.6, 1.0));
+        let velocity = out * r * kit.rng.range(2.2, 3.4);
+        let size = Vec3::splat(r * kit.rng.range(0.05, 0.1));
+        let paint = if kit.rng.chance(0.25) { Paint::White } else { tint };
+        let life = kit.rng.range(0.3, 0.55);
+        kit.spawn(Shape::Shard, paint, at + out * r * 0.1, Bit::new(velocity, life, size).drag(5.0).grow(1.0, 0.2));
+    }
+    kit.sparks(at, 18, &[tint, Paint::White, tint], r * 4.5, (-0.4, 1.2), Vec3::ZERO);
+    let floor = map.height(at.x, at.z);
+    if at.y - floor < r * 0.6 {
+        kit.ring(Vec3::new(at.x, floor + 0.08, at.z), r * 1.8, Ramp::Fire, 0.2);
     }
 }
 

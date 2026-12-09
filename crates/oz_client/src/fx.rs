@@ -146,14 +146,17 @@ fn spawn_effects(
     mut view: ResMut<ViewState>,
     mut notices: ResMut<Notices>,
     mut sounds: EventWriter<PlaySfx>,
-    local: Query<&Player, With<LocalPlayer>>,
+    local: Query<(&Player, Option<&Arsenal>), With<LocalPlayer>>,
     particles: Query<(), With<Particle>>,
     cameras: Query<&Transform, With<WorldCamera>>,
     (role, mut death, statics, bodies, map): (Res<NetRole>, ResMut<DeathInfo>, Res<Statics>, Query<(&Player, &Transform)>, Res<Map>),
     (rigs, joints, holes): (Query<(&crate::avatar::Rig, &Player)>, Query<&GlobalTransform>, Query<Entity, With<BulletHole>>),
     mut rng: Local<Option<Rng>>,
+    recent: Res<crate::actors::RecentBolts>,
 ) {
-    let me = local.single().map_or(255, |player| player.id);
+    let me = local.single().map_or(255, |(player, _)| player.id);
+    // The colour our own gun glows in, if it is an energy gun.
+    let my_glow = local.single().ok().and_then(|(_, arsenal)| arsenal).and_then(|a| content.weapons.get(a.current as usize)).and_then(crate::view::energy_glow);
     let camera = cameras.single().ok().copied().unwrap_or_default();
     // Shake falls off with distance from the blast.
     let rumble = |at: Vec3, power: f32| (power / (1.0 + camera.translation.distance(at) * 0.12)).min(1.6);
@@ -219,8 +222,11 @@ fn spawn_effects(
                     );
                 }
                 if *beam {
-                    fx.streak(*from, *to, 0.035, Paint::Aether, 0.11);
-                    fx.burst(*to, 1, &[Paint::Aether, Paint::Spark], 2.0, 0.06, 0.25);
+                    // A beam burns in its gun's colour (plain tools and old guns stay cyan).
+                    let colour = if *tracer == Paint::Glow { Paint::Aether } else { *tracer };
+                    fx.streak(*from, *to, 0.035, colour, 0.11);
+                    fx.streak(*from, *to, 0.012, Paint::White, 0.08);
+                    fx.burst(*to, 2, &[colour, Paint::White], 2.5, 0.06, 0.25);
                 } else {
                     // Our own tracers start a little ahead so they do not fill the screen (in first person).
                     let start = if *by == me && view.third < 0.4 { *from + (*to - *from).normalize_or_zero() * 0.6 } else { *from };
@@ -294,11 +300,20 @@ fn spawn_effects(
                         );
                     }
                     if *by == me {
-                        // Spent casing tumbling out of the ejection port.
-                        let size = Vec3::new(0.02, 0.02, 0.05);
                         let port = camera.translation + camera.rotation * Vec3::new(0.24, -0.14, -0.45);
-                        let velocity = camera.rotation * Vec3::new(fx.rng.range(1.2, 2.4), fx.rng.range(1.0, 2.0), fx.rng.range(-0.4, 0.4));
-                        fx.particle(Shape::Cube, Paint::Gold, Transform::from_translation(port).with_scale(size), Particle { velocity, gravity: 9.8, life: 0.6, initial: 0.6, size, grow: 0.0 });
+                        if let Some(glow) = my_glow {
+                            // An energy gun vents a few motes of its colour instead of brass.
+                            for _ in 0..3 {
+                                let size = Vec3::splat(0.012);
+                                let velocity = camera.rotation * Vec3::new(fx.rng.range(0.4, 1.2), fx.rng.range(0.3, 0.9), fx.rng.range(-0.3, 0.3));
+                                fx.particle(Shape::Cube, glow, Transform::from_translation(port).with_scale(size), Particle { velocity, gravity: -0.5, life: 0.3, initial: 0.3, size, grow: 0.0 });
+                            }
+                        } else {
+                            // Spent casing tumbling out of the ejection port.
+                            let size = Vec3::new(0.02, 0.02, 0.05);
+                            let velocity = camera.rotation * Vec3::new(fx.rng.range(1.2, 2.4), fx.rng.range(1.0, 2.0), fx.rng.range(-0.4, 0.4));
+                            fx.particle(Shape::Cube, Paint::Gold, Transform::from_translation(port).with_scale(size), Particle { velocity, gravity: 9.8, life: 0.6, initial: 0.6, size, grow: 0.0 });
+                        }
                     }
                 }
                 sounds.write(PlaySfx { shooter: Some(*by), volume: if *quiet { 0.3 } else { 1.0 }, ..PlaySfx::new(Sfx::Shot(*sound), (*by != me).then_some(*from)) });
@@ -340,44 +355,52 @@ fn spawn_effects(
             }
             FxEvent::Explosion { at, radius } => {
                 // A blinding core, a big rolling fireball, a column of black smoke and a ring of debris.
-                let core = Vec3::splat(radius * 0.14);
-                fx.particle(
-                    Shape::Shard,
-                    Paint::Spark,
-                    Transform::from_translation(*at).with_scale(core),
-                    Particle { velocity: Vec3::ZERO, gravity: 0.0, life: 0.14, initial: 0.14, size: core, grow: 3.0 },
-                );
-                let ball = Vec3::splat(radius * 0.2);
-                fx.particle(
-                    Shape::Shard,
-                    Paint::Glow,
-                    Transform::from_translation(*at + Vec3::Y * 0.4).with_scale(ball),
-                    Particle { velocity: Vec3::Y * 2.0, gravity: 0.0, life: 0.45, initial: 0.45, size: ball, grow: 2.4 },
-                );
-                for _ in 0..6 {
-                    // Lobes of flame rolling out from the centre.
-                    let out = Vec3::new(fx.rng.range(-1.0, 1.0), fx.rng.range(0.2, 1.0), fx.rng.range(-1.0, 1.0)).normalize_or_zero();
-                    let lobe = Vec3::splat(radius * fx.rng.range(0.08, 0.13));
-                    let paint = if fx.rng.chance(0.5) { Paint::Glow } else { Paint::Spark };
+                // A plasma bolt's burst is drawn by `punch` alone: a shell of shards in its gun's
+                // colour, and no fire or smoke.
+                let tint = recent.tint_at(*at);
+                if tint.is_none() {
+                    let core = Vec3::splat(radius * 0.14);
                     fx.particle(
                         Shape::Shard,
-                        paint,
-                        Transform::from_translation(*at + out * radius * 0.15).with_scale(lobe),
-                        Particle { velocity: out * radius * 1.1, gravity: -1.0, life: 0.4, initial: 0.4, size: lobe, grow: 2.0 },
+                        Paint::Spark,
+                        Transform::from_translation(*at).with_scale(core),
+                        Particle { velocity: Vec3::ZERO, gravity: 0.0, life: 0.14, initial: 0.14, size: core, grow: 3.0 },
                     );
-                }
-                for i in 0..12 {
-                    let drift = Vec3::new(fx.rng.range(-1.2, 1.2), fx.rng.range(1.8, 3.6), fx.rng.range(-1.2, 1.2));
-                    let puff = Vec3::splat(radius * fx.rng.range(0.07, 0.13));
-                    let at = *at + drift * 0.35 + Vec3::Y * 0.25 * i as f32;
+                    let ball = Vec3::splat(radius * 0.2);
                     fx.particle(
                         Shape::Shard,
-                        Paint::Dark,
-                        Transform::from_translation(at).with_scale(puff),
-                        Particle { velocity: drift, gravity: 0.0, life: 2.4, initial: 2.4, size: puff, grow: 1.8 },
+                        Paint::Glow,
+                        Transform::from_translation(*at + Vec3::Y * 0.4).with_scale(ball),
+                        Particle { velocity: Vec3::Y * 2.0, gravity: 0.0, life: 0.45, initial: 0.45, size: ball, grow: 2.4 },
                     );
+                    for _ in 0..6 {
+                        // Lobes of flame rolling out from the centre.
+                        let out = Vec3::new(fx.rng.range(-1.0, 1.0), fx.rng.range(0.2, 1.0), fx.rng.range(-1.0, 1.0)).normalize_or_zero();
+                        let lobe = Vec3::splat(radius * fx.rng.range(0.08, 0.13));
+                        let paint = if fx.rng.chance(0.5) { Paint::Glow } else { Paint::Spark };
+                        fx.particle(
+                            Shape::Shard,
+                            paint,
+                            Transform::from_translation(*at + out * radius * 0.15).with_scale(lobe),
+                            Particle { velocity: out * radius * 1.1, gravity: -1.0, life: 0.4, initial: 0.4, size: lobe, grow: 2.0 },
+                        );
+                    }
+                    for i in 0..12 {
+                        let drift = Vec3::new(fx.rng.range(-1.2, 1.2), fx.rng.range(1.8, 3.6), fx.rng.range(-1.2, 1.2));
+                        let puff = Vec3::splat(radius * fx.rng.range(0.07, 0.13));
+                        let at = *at + drift * 0.35 + Vec3::Y * 0.25 * i as f32;
+                        fx.particle(
+                            Shape::Shard,
+                            Paint::Dark,
+                            Transform::from_translation(at).with_scale(puff),
+                            Particle { velocity: drift, gravity: 0.0, life: 2.4, initial: 2.4, size: puff, grow: 1.8 },
+                        );
+                    }
                 }
-                fx.burst(*at, 30, &[Paint::Glow, Paint::Spark, Paint::Dark, Paint::Rust], radius * 1.6, 0.26, 1.3);
+                match tint {
+                    Some(tint) => fx.burst(*at, 30, &[tint, Paint::White, tint, Paint::Dark], radius * 1.6, 0.2, 0.9),
+                    None => fx.burst(*at, 30, &[Paint::Glow, Paint::Spark, Paint::Dark, Paint::Rust], radius * 1.6, 0.26, 1.3),
+                }
                 // A scorch mark that stays: a dark blast circle on the ground, singed walls nearby.
                 let ground = map.height(at.x, at.z).max(statics.support(at.x, at.z, at.y + 0.5));
                 if at.y - ground < radius * 0.6 {
