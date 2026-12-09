@@ -541,7 +541,12 @@ The engine is built for weak hardware:
   test runs 1,500 enemies in about 2 ms per frame (dev profile).
 * Network snapshots are 17 bytes per entity at 20 Hz (10 Hz in huge battles).
 * Static collision (every wall, stair and prop) lives in a bucketed grid, and
-  bots share a small per-frame pathfinding budget.
+  bots share a small per-frame pathfinding budget. Raycasts test each cell and
+  box once, and searches know in advance which floors ladders join.
+* Only the 40 map lights that matter to the camera are lit; GLOW (bloom) and
+  SHADOWS (which also turns on ambient occlusion) can be switched off.
+* Horde husks are baked per limb and kind into shared meshes; bullet holes and
+  scorch marks are capped by age.
 * While a menu shows the 3D showroom, the world camera is switched off.
 
 ## Tests
