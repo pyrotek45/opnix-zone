@@ -157,7 +157,7 @@ pub mod drop {
         "flashbangs for everyone this round",
     ];
     /// How often each turns up (relative).
-    pub const WEIGHTS: [u32; COUNT as usize] = [4, 3, 2, 2, 2, 2, 1, 2];
+    pub const WEIGHTS: [u32; COUNT as usize] = [4, 3, 2, 2, 2, 2, 1, 3];
 }
 
 pub const START_POINTS: u32 = 500;
@@ -3189,6 +3189,8 @@ fn horde_bots(
             let avoid = brain.unreachable.filter(|(_, until)| *until > now).map(|(at, _)| at);
             let available = |at: Vec3| avoid.is_none_or(|blocked| at.distance_squared(blocked) > 2.25);
             // Boards down on a window close to the squad, and nothing to shoot: fix them.
+            let resting = state.horde.rest > 0.0;
+            let reach = if resting { 22.0 } else { 9.0 };
             let repair = map.horde.as_deref().filter(|_| target.is_none() && !threat).and_then(|layout| {
                 let open = layout.open_zones(state.horde.doors);
                 layout
@@ -3197,7 +3199,8 @@ fn horde_bots(
                     .enumerate()
                     .filter(|(i, w)| open & (1 << w.zone) != 0 && state.horde.planks.get(*i).is_some_and(|p| *p < PLANKS))
                     .map(|(_, w)| w.inside)
-                    .filter(|at| available(*at) && at.distance(me) < 9.0 && leader.is_none_or(|l| l.distance(*at) < 12.0))
+                    // Between rounds there is time to go further for it.
+                    .filter(|at| available(*at) && at.distance(me) < reach && leader.is_none_or(|l| l.distance(*at) < reach + 3.0))
                     .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)))
             });
             // Points to spend and nothing in its face: a better gun off the wall, or ammo for
@@ -3229,6 +3232,25 @@ fn horde_bots(
                     })
                     .max_by(|a, b| a.3.total_cmp(&b.3))
             });
+            // Points to spare once the guns are seen to: a perk, at a machine in an open room
+            // (most need the power on). Keeps enough back for ammo.
+            let survivor = state.horde.survivor(player.id);
+            let perk_stop = map.horde.as_deref().filter(|_| calm && !threat && shop.is_none()).and_then(|layout| {
+                let s = survivor?;
+                if s.perks.count_ones() >= perk::MAX {
+                    return None;
+                }
+                let open = layout.open_zones(state.horde.doors);
+                layout
+                    .perks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| open & (1 << m.zone) != 0 && !s.has(m.kind) && (state.horde.power || m.kind == perk::PATCH_UP))
+                    .filter(|(_, m)| s.points >= perk::PRICES[m.kind as usize] + 1000)
+                    .filter(|(_, m)| available(m.pos) && m.pos.distance(me) < 40.0 && leader.is_none_or(|l| l.distance(m.pos) < 30.0))
+                    .min_by(|a, b| a.1.pos.distance(me).total_cmp(&b.1.pos.distance(me)))
+                    .map(|(i, m)| (i, m.pos, m.facing))
+            });
             let goal = match (patient, leader) {
                 (Some(at), _) if available(at) => {
                     if at.distance(me) < 1.6 && !threat {
@@ -3253,6 +3275,27 @@ fn horde_bots(
                         None
                     } else {
                         Some((anchor, 0.3))
+                    }
+                }
+                _ if perk_stop.is_some() => {
+                    let (i, at, facing) = perk_stop.unwrap_or((0, me, Vec2::Y));
+                    if at.xz().distance(me.xz()) < 0.8 {
+                        // Face the machine (it faces us) and buy.
+                        input.yaw = f32::atan2(facing.x, facing.y);
+                        input.pitch = 0.0;
+                        let look = Vec3::new(-input.yaw.sin(), 0.0, -input.yaw.cos());
+                        let at_it = map.horde.as_deref().and_then(|layout| interaction(layout, &state.horde, player.id, me, look, &downed));
+                        if at_it == Some(Interact::Perk(i)) && brain.use_wait <= 0.0 {
+                            brain.use_wait = 1.0;
+                            orders.write(CommandEvent { player: player.id, command: PlayerCommand::Mode(act::USE) });
+                        } else if brain.use_wait <= -3.0 {
+                            // Could not get at it from here: leave it a while.
+                            brain.unreachable = Some((at, now + 20.0));
+                            brain.use_wait = 0.0;
+                        }
+                        None
+                    } else {
+                        Some((at, 0.3))
                     }
                 }
                 _ if repair.is_some() => {
@@ -3300,7 +3343,10 @@ fn horde_bots(
                 }
             }
             // Back away while firing. Change sides when a wall or another husk cuts off the retreat.
-            if let Some((p, _)) = enemies.iter().filter(|(p, _)| p.distance(me) < 4.5).min_by(|a, b| a.0.distance(me).total_cmp(&b.0.distance(me))) {
+            // Several closing in: start giving ground sooner.
+            let pack = enemies.iter().filter(|(p, _)| p.distance(me) < 8.0).count();
+            let keep = if pack >= 3 { 6.5 } else { 4.5 };
+            if let Some((p, _)) = enemies.iter().filter(|(p, _)| p.distance(me) < keep).min_by(|a, b| a.0.distance(me).total_cmp(&b.0.distance(me))) {
                 let away = (me - *p).xz().normalize_or(Vec2::X);
                 let urgency = if p.distance(me) < 2.2 { 1.5 } else { 0.8 };
                 let side = if player.id % 2 == 0 { 0.4 } else { -0.4 };

@@ -219,6 +219,17 @@ pub fn vault_target(map: &GameMap, statics: &StaticWorld, feet: Vec3, dir: Vec3)
     if statics.blocked(probe.x, probe.z, top + 0.05, 0.85, 0.22) {
         return None;
     }
+    // The body goes from the feet to the landing in a straight line over the top: that
+    // whole line has to be clear at the top's height, not just the way it faces (a sharp
+    // diagonal through a window would otherwise carry it through the jamb beside it).
+    let path_clear = |to: Vec3| {
+        let span = (to - feet).xz();
+        let steps = (span.length() / 0.12).ceil().max(1.0) as usize;
+        (1..=steps).all(|i| {
+            let p = feet.xz() + span * (i as f32 / steps as f32);
+            !statics.blocked(p.x, p.y, top + 0.05, 0.85, 0.22)
+        })
+    };
     // Land on the far side as soon as there is somewhere to stand; failing that, on top.
     let mut onto: Option<Vec3> = None;
     let mut k = d + 0.25;
@@ -230,9 +241,10 @@ pub fn vault_target(map: &GameMap, statics: &StaticWorld, feet: Vec3, dir: Vec3)
         let ground = ground_under(map, statics, q.x, q.z, top + 0.1);
         let clear = map.in_bounds(q.x, q.z) && !statics.blocked(q.x, q.z, ground, stance::height(stance::CROUCH), BODY_RADIUS);
         if clear && ground < top - 0.3 && ground > feet.y - 3.0 {
-            return Some((Vec3::new(q.x, ground, q.z), top));
+            let at = Vec3::new(q.x, ground, q.z);
+            return path_clear(at).then_some((at, top));
         }
-        if clear && (ground - top).abs() < 0.08 && k > d + 0.4 && onto.is_none() {
+        if clear && (ground - top).abs() < 0.08 && k > d + 0.4 && onto.is_none() && path_clear(Vec3::new(q.x, ground, q.z)) {
             onto = Some(Vec3::new(q.x, ground, q.z));
         }
         k += 0.15;

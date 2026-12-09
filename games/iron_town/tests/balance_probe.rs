@@ -28,6 +28,7 @@ fn bot_squads_alone_on_every_horde_map() {
         let mut limbs: HashMap<Entity, u8> = HashMap::new();
         let mut dazed: HashMap<Entity, ()> = HashMap::new();
         let mut seconds = 0.0;
+        let mut perks = 0;
         while seconds < 600.0 {
             app.update();
             seconds += FRAME;
@@ -48,14 +49,16 @@ fn bot_squads_alone_on_every_horde_map() {
                     dazed.insert(entity, ());
                 }
             }
-            if world.resource::<MatchState>().over() {
+            let st = world.resource::<MatchState>();
+            perks = perks.max(st.horde.survivors.iter().map(|s| s.perks.count_ones()).sum::<u32>());
+            if st.over() {
                 break;
             }
         }
         let st = app.world().resource::<MatchState>();
         let torn: u32 = limbs.values().map(|l| l.count_ones()).sum();
         println!(
-            "{layout:?}: round {} after {seconds:.0} s (over: {}), {} kills, {blasts} blasts, {downs} downs, {torn} limbs off ({} husks), {} dazed",
+            "{layout:?}: round {} after {seconds:.0} s (over: {}), {} kills, {blasts} blasts, {downs} downs, {torn} limbs off ({} husks), {} dazed, {perks} perks held at most",
             st.horde.round,
             st.over(),
             st.horde.kills,

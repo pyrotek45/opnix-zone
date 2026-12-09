@@ -407,7 +407,9 @@ The fixed maps:
     of frags until the round ends; husks that see one go off reel about
     dazed and are easy to pick off; your own flashes only dazzle you for a
     moment). Bots throw grenades into tight packs of
-    husks and go for leapers, frenzied husks and dazed ones first.
+    husks, go for leapers, frenzied husks and dazed ones first, buy perks
+    with points to spare, board windows up between rounds and give ground
+    early when a pack closes in.
   * **No safe perches**: you can only vault or climb onto places husks can
     walk to. Get onto anything they can't reach and you slide back off it.
   * **Atmosphere**: each map has its own close fog, drifting ground mist,
@@ -629,6 +631,14 @@ downs, limbs torn off and husks dazed, for checking balance changes:
 
 ```bash
 cargo test -p iron_town --test balance_probe -- --ignored --nocapture
+```
+
+`games/iron_town/tests/horde_soak.rs` does the same checks as the soak test on every
+horde map, round after round with the squad kept alive, for robots and husks alike (no
+husk inside a wall, under the floor, out of the map, teleporting or stuck):
+
+```bash
+SOAK_SECONDS=900 cargo test --release -p iron_town --test horde_soak -- --nocapture
 ```
 
 ## Documentation
