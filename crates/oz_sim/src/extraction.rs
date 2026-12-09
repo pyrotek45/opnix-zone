@@ -1094,10 +1094,14 @@ fn director(
             }
         }
     }
-    // The round ends once nobody of the squad is still in the city.
+    // The round ends once nobody of the squad is still in the city, and the run ends at once
+    // when every human player is lost (bots don't carry on a run alone).
     let in_city = players.iter().any(|(p, h, ..)| p.team == 0 && (h.alive() || state.is_downed(p.id)) && !state.extract.is_out(p.id));
-    if !in_city && state.extract.insertion <= 0.0 {
-        finish_round(&content, &mut state, &mut rng, &players, &mut fx);
+    let humans: Vec<u8> = players.iter().filter(|(p, .., bot)| p.team == 0 && bot.is_none()).map(|(p, ..)| p.id).collect();
+    let humans_lost = !humans.is_empty()
+        && players.iter().filter(|(p, ..)| humans.contains(&p.id)).all(|(p, h, ..)| !h.alive() && !state.is_downed(p.id) && !state.extract.is_out(p.id));
+    if (!in_city || humans_lost) && state.extract.insertion <= 0.0 {
+        finish_round(&content, &mut state, &mut rng, &players, &mut fx, humans_lost);
     }
 }
 
@@ -1131,10 +1135,10 @@ fn kit_out(content: &Catalog, kit: &Kit, player: &mut Player, health: &mut Healt
 }
 
 /// The round is over: bank what got out, then shop - or, if nobody got out, the run is over.
-fn finish_round(content: &Catalog, state: &mut MatchState, rng: &mut SimRng, players: &Query<(&mut Player, &mut Health, &mut Transform, &mut Arsenal, &mut PlayerInput, &mut Mover, Option<&mut Bot>)>, fx: &mut EventWriter<FxEvent>) {
+fn finish_round(content: &Catalog, state: &mut MatchState, rng: &mut SimRng, players: &Query<(&mut Player, &mut Health, &mut Transform, &mut Arsenal, &mut PlayerInput, &mut Mover, Option<&mut Bot>)>, fx: &mut EventWriter<FxEvent>, humans_lost: bool) {
     let x = &mut state.extract;
     state.phase = Phase::Won;
-    if x.out.is_empty() {
+    if x.out.is_empty() || humans_lost {
         x.run_over = true;
         state.winner = 1;
         state.timer = RUN_OVER;
@@ -1183,7 +1187,7 @@ fn shop_phase(dt: f32, _content: &Catalog, rules: &Rules, state: &mut MatchState
     }
     let seed = rng.0.next_u64();
     if state.extract.run_over {
-        // A fresh run on a fresh city.
+        // Everyone back to the lobby (friends stay together); the next run starts from there.
         relaunch.0 = Some(next_rules(rules, Run::default(), seed));
         return;
     }

@@ -166,7 +166,7 @@ fn loot_a_city_get_out_shop_and_go_again_harder() {
 }
 
 #[test]
-fn nobody_out_ends_the_run_and_a_fresh_one_starts() {
+fn nobody_out_ends_the_run_and_everyone_goes_back_to_the_lobby() {
     let mut app = app();
     start(&mut app, extraction_rules(11));
     run(&mut app, 1.0, |_| {});
@@ -189,6 +189,43 @@ fn nobody_out_ends_the_run_and_a_fresh_one_starts() {
     }
     assert!(state(&app).extract.run_over, "nobody out: the run is over");
     assert_eq!(state(&app).winner, 1);
+    back_in_the_lobby(&mut app);
+}
+
+/// After the run's summary everyone lands in the lobby, and the next run starts from scratch.
+fn back_in_the_lobby(app: &mut App) {
+    let mut seconds = 0.0;
+    while state(app).phase != Phase::Lobby {
+        app.update();
+        seconds += FRAME;
+        assert!(seconds < extraction::RUN_OVER + 10.0, "never went back to the lobby");
+    }
+    run(app, 6.0, |_| {});
+    assert_eq!(state(app).phase, Phase::Lobby, "the lobby waits for the host to start");
+    let rules = app.world().resource::<Rules>();
+    assert!(rules.extract && rules.run.round == 0, "a fresh run: {:?}", rules.run);
+}
+
+#[test]
+fn when_every_player_is_lost_the_run_ends_though_bots_live_on() {
+    let mut app = app();
+    start(&mut app, extraction_rules(13));
+    run(&mut app, 1.0, |_| {});
+    let me = local(&mut app);
+    let my_id = app.world().get::<Player>(me).unwrap().id;
+    let mut seconds = 0.0;
+    while state(&app).phase == Phase::Live {
+        app.world_mut().get_mut::<Health>(me).unwrap().hp = 0.0;
+        app.world_mut().resource_mut::<MatchState>().downed.retain(|d| d.player != my_id);
+        app.update();
+        seconds += FRAME;
+        assert!(seconds < 30.0, "the run went on without any player");
+    }
+    let world = app.world_mut();
+    let bots_alive = world.query::<(&Player, &Health)>().iter(world).any(|(p, h)| p.team == 0 && p.id != my_id && h.alive());
+    assert!(bots_alive, "the bots were still up");
+    assert!(state(&app).extract.run_over);
+    back_in_the_lobby(&mut app);
 }
 
 #[test]

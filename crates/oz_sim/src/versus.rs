@@ -597,7 +597,7 @@ pub fn run_versus(
                 }
             }
             LobbyAction::ReturnToLobby if host && (matches!(state.phase, Phase::Live | Phase::Won) || (rules.horde && matches!(state.phase, Phase::Night | Phase::Lost))) => {
-                relaunch.0 = Some(rules.clone());
+                relaunch.0 = Some(lobby_rules(&rules));
             }
             LobbyAction::TeamRevives if host && state.phase == Phase::Lobby && crate::revival::supported(&selected) => {
                 selected.team_revives = !selected.team_revives;
@@ -721,7 +721,7 @@ pub fn run_versus(
             }
             // The host calls it: everyone back to the same lobby (as after the results, but now).
             LobbyAction::EndMatch if host && matches!(state.phase, Phase::Live | Phase::Won) && relaunch.0.is_none() => {
-                relaunch.0 = Some(rules.clone());
+                relaunch.0 = Some(lobby_rules(&rules));
             }
             _ => {}
         }
@@ -935,11 +935,19 @@ pub fn run_versus(
             if state.timer <= 0.0 && relaunch.0.is_none() {
                 // Back to the lobby: the same rules on a freshly built copy of the map, so
                 // nothing of the last match (scores, streaks, wreckage, loot, bots) carries over.
-                relaunch.0 = Some(rules.clone());
+                relaunch.0 = Some(lobby_rules(&rules));
             }
         }
         _ => {}
     }
+}
+
+/// The rules to go back to the lobby with: the same mode, but an extraction run starts over
+/// (its progress would otherwise carry the next round straight in).
+pub fn lobby_rules(rules: &Rules) -> Rules {
+    let mut lobby = rules.clone();
+    lobby.run = Default::default();
+    lobby
 }
 
 /// Authority, co-op matches: the host takes everyone back to the lobby they left (or a fresh

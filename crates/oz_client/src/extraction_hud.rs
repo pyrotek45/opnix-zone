@@ -517,13 +517,20 @@ pub(crate) fn shop_screen(commands: &mut Commands, order: &mut Order, state: &Ma
     let name_of = |o: u8| state.roster.iter().find(|r| r.id == o).map_or_else(|| format!("#{o}"), |r| r.name.clone());
     if x.run_over {
         let subtitle = format!("THE RUN ENDS ON ROUND {}   |   ${} BANKED OVER THE RUN", run.round(), run.banked);
-        shop_ui::window(commands, 760.0, "NOBODY GOT OUT", &subtitle, "", |body| {
+        shop_ui::window(commands, 760.0, "RUN OVER", &subtitle, "", |body| {
             shop_ui::section(body, "THE CREW");
             for k in &run.crew {
-                let line = Item::new(name_of(k.id), Price::Tag(format!("${}", k.value), shop_ui::GOLD), Act::Leave).detail(format!("{} KILLS   |   {} EXTRACTIONS", k.kills, k.extracted));
-                shop_ui::row(body, order, line);
+                let detail = format!("{} KILLS   |   {} EXTRACTIONS   |   ${} CARRIED OUT", k.kills, k.extracted, k.value);
+                shop_ui::choice_row(body, order, &name_of(k.id), &detail, None, Vec::new());
             }
-            shop_ui::note(body, format!("A NEW RUN STARTS IN {seconds}"), ui::DIM);
+            shop_ui::note(body, format!("EVERYONE GOES BACK TO THE LOBBY IN {seconds}"), ui::DIM);
+            body.spawn(Node { margin: UiRect::top(Val::Px(10.0)), ..default() }).with_children(|foot| {
+                if host {
+                    ui::sized_button(foot, order, "BACK TO THE LOBBY NOW", Act::Lobby(LobbyAction::EndMatch), None, Val::Px(300.0));
+                } else {
+                    ui::label(foot, "THE HOST CAN TAKE EVERYONE BACK SOONER", 14.0, ui::DIM);
+                }
+            });
         });
         return;
     }
