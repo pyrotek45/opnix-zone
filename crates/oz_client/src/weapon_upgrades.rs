@@ -21,7 +21,13 @@ pub(crate) fn actions(
     // The gun bench upgrades any gun in hand; the reforge press only reforged ones, with power.
     let at_bench = prompt.0 == Some(Interact::Bench) && arsenal.owns(arsenal.current as usize);
     let at_press = prompt.0 == Some(Interact::Forge) && state.horde.power && zombies::is_upgraded(&content, arsenal.current as usize);
-    let available = health.alive() && state.phase == Phase::Night && !state.horde.is_down(player.id) && (at_bench || at_press);
+    // Developer photo switch: `OPNIX_FORCE_MENU=reforge` keeps this menu open anywhere.
+    let forced = std::env::var("OPNIX_FORCE_MENU").is_ok_and(|m| m == "reforge") && state.phase == Phase::Night;
+    let available = forced || health.alive() && state.phase == Phase::Night && !state.horde.is_down(player.id) && (at_bench || at_press);
+    if forced && *screen == Screen::None {
+        *screen = Screen::Reforge;
+        dirty.0 = true;
+    }
     if *screen != Screen::Reforge {
         *last = None;
         events.clear();
@@ -79,31 +85,32 @@ pub(crate) fn build(
     let upgrade = value.progression.unwrap_or_default();
     let mut order = Order::default();
     let before = resolve(weapon, value, &content.attachments);
-    ui::root(&mut commands, 0.86).with_children(|root| {
-        ui::label(root, format!("ENHANCE {}", weapon.name), 32.0, ui::TEXT);
-        root.spawn(ui::panel(865.0)).with_children(|panel| {
-            ui::label(panel, format!("LEVEL {}    {points} POINTS", upgrade.total()), 17.0, ui::ACCENT);
-            for (i, track) in UpgradeTrack::ALL.into_iter().enumerate() {
-                panel.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(8.0), ..default() }).with_children(|row| {
-                    let stat_label = format!("{}  {}\n{}", track.name(), upgrade.level(track), stat(track, before));
-                    row.spawn((Text::new(stat_label), TextFont { font_size: 14.0, ..default() }, TextColor(ui::TEXT), Node { width: Val::Px(165.0), ..default() }));
-                    for (col, count) in [1, 5].into_iter().enumerate() {
-                        let quote = upgrade.quote(track, count);
-                        let caption = quote.map_or_else(|| "PRICE LIMIT".to_string(), |quote| {
+    let subtitle = format!("LEVEL {}   |   EVERY UPGRADE STAYS WITH THIS GUN", upgrade.total());
+    crate::shop_ui::window(&mut commands, 820.0, &format!("ENHANCE {}", weapon.name), &subtitle, &format!("{points} PTS"), |body| {
+        crate::shop_ui::section(body, "WHAT EACH UPGRADE DOES, AND WHAT IT COSTS");
+        for track in UpgradeTrack::ALL {
+            let level = upgrade.level(track);
+            let now = stat(track, before);
+            let mut choices = Vec::new();
+            let mut detail = format!("NOW {now}");
+            for count in [1, 5] {
+                let act = Act::Order(PlayerCommand::EnhanceWeapon { weapon: arsenal.current, track, count });
+                match upgrade.quote(track, count) {
+                    Some(quote) => {
+                        if count == 1 {
                             let after = oz_core::arsenal::WeaponState { progression: Some(quote.after), ..*value };
-                            let value = stat(track, resolve(weapon, &after, &content.attachments));
-                            format!("+{count}   {value}    {} PTS", quote.cost)
-                        });
-                        let width = Val::Px(310.0);
-                        // Always selectable (a controller always has somewhere to be); the
-                        // bench turns down what you cannot afford, with a sound.
-                        let caption = if quote.is_some_and(|quote| quote.cost > points) { format!("{caption}   (SHORT)") } else { caption };
-                        ui::grid_button(row, &mut order, caption, Act::Order(PlayerCommand::EnhanceWeapon { weapon: arsenal.current, track, count }), None, width, col as i32, i as i32);
+                            detail = format!("NOW {now}   ->   {}", stat(track, resolve(weapon, &after, &content.attachments)));
+                        }
+                        choices.push((format!("+{count}"), crate::shop_ui::Price::cost(quote.cost, "PTS", points), act));
                     }
-                });
+                    // Always selectable (a controller always has somewhere to be); the bench
+                    // turns down what cannot be bought, with a sound.
+                    None => choices.push((format!("+{count}"), crate::shop_ui::Price::Tag("MAXED".into(), ui::DIM), act)),
+                }
             }
-        });
-        ui::back_button(root, &mut order);
+            crate::shop_ui::choice_row(body, &mut order, &format!("{}   LEVEL {level}", track.name()), &detail, None, choices);
+        }
+        crate::shop_ui::note(body, "ESC / B TO CLOSE", ui::DIM);
     });
 }
 
@@ -121,8 +128,13 @@ pub(crate) fn mod_actions(
     mut last: Local<Option<(u32, u8, [Option<(oz_core::arsenal::ModKind, u8)>; oz_core::arsenal::MOD_SLOTS])>>,
 ) {
     let Ok((player, arsenal, health)) = players.single() else { return };
-    let available = health.alive() && state.phase == Phase::Night && !state.horde.is_down(player.id)
+    let forced = std::env::var("OPNIX_FORCE_MENU").is_ok_and(|m| m == "mods") && state.phase == Phase::Night;
+    let available = forced || health.alive() && state.phase == Phase::Night && !state.horde.is_down(player.id)
         && prompt.0 == Some(Interact::ModBench) && arsenal.owns(arsenal.current as usize);
+    if forced && *screen == Screen::None {
+        *screen = Screen::ModBench;
+        dirty.0 = true;
+    }
     if *screen != Screen::ModBench {
         *last = None;
         if available && controls.interact && controls.use_target == crate::use_action::UseTarget::ModBench && *screen == Screen::None {
@@ -168,27 +180,24 @@ pub(crate) fn build_mods(
     let points = state.horde.survivor(player.id).map_or(0, |seat| seat.points);
     let fitted = value.mods.iter().flatten().count();
     let mut order = Order::default();
-    ui::root(&mut commands, 0.86).with_children(|root| {
-        ui::label(root, format!("MODS FOR {}", weapon.name), 32.0, ui::TEXT);
-        root.spawn(ui::panel(760.0)).with_children(|panel| {
-            ui::label(panel, format!("{fitted} OF {MOD_SLOTS} SLOTS FITTED    {points} POINTS"), 17.0, ui::ACCENT);
-            for (i, kind) in zombies::HORDE_MODS.into_iter().enumerate() {
-                let level = value.mod_level(kind);
-                let price = zombies::mod_price(level);
-                let label = format!("{:<10} {}   {}", kind.name(), "*".repeat(level as usize) + &"-".repeat((MOD_MAX_LEVEL - level) as usize), kind.blurb());
-                let caption = if level >= MOD_MAX_LEVEL {
-                    format!("{label}   MAXED")
-                } else if level == 0 && fitted >= MOD_SLOTS {
-                    format!("{label}   SLOTS FULL")
-                } else {
-                    let short = if price > points { "   (SHORT)" } else { "" };
-                    format!("{label}   {} {price} PTS{short}", if level == 0 { "FIT" } else { "LEVEL UP" })
-                };
-                // Every row is selectable, so a controller always has a cursor; the bench
-                // turns down what cannot be bought, with a sound.
-                ui::grid_button(panel, &mut order, caption, Act::Order(PlayerCommand::FitMod { weapon: arsenal.current, kind }), None, Val::Px(720.0), 0, i as i32);
-            }
-        });
-        ui::back_button(root, &mut order);
+    let subtitle = format!("{fitted} OF {MOD_SLOTS} SLOTS USED   |   FIT A MOD, THEN LEVEL IT UP");
+    crate::shop_ui::window(&mut commands, 820.0, &format!("MODS FOR {}", weapon.name), &subtitle, &format!("{points} PTS"), |body| {
+        use crate::shop_ui::{Item, Price};
+        for kind in zombies::HORDE_MODS {
+            let level = value.mod_level(kind);
+            let price = zombies::mod_price(level);
+            let (tag, cost) = if level >= MOD_MAX_LEVEL {
+                ("", Price::Tag("MAXED".into(), ui::GOOD))
+            } else if level == 0 && fitted >= MOD_SLOTS {
+                ("", Price::Tag("SLOTS FULL".into(), ui::DIM))
+            } else {
+                (if level == 0 { "FIT" } else { "LEVEL UP" }, Price::cost(price, "PTS", points))
+            };
+            // Every row is selectable, so a controller always has a cursor; the bench
+            // turns down what cannot be bought, with a sound.
+            let item = Item::new(kind.name(), cost, Act::Order(PlayerCommand::FitMod { weapon: arsenal.current, kind })).tag(tag).detail(kind.blurb()).level(level, MOD_MAX_LEVEL);
+            crate::shop_ui::row(body, &mut order, item);
+        }
+        crate::shop_ui::note(body, "ESC / B TO CLOSE", ui::DIM);
     });
 }

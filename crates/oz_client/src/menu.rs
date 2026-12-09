@@ -528,7 +528,7 @@ fn build_menu(
     phase: Res<State<MatchPhase>>,
     spectate: Res<crate::spectate::Spectate>,
     reconnect: Res<crate::reconnect::Reconnect>,
-    (rules, killcam, lobby_first, content, local): (Option<Res<Rules>>, Res<crate::killcam::KillCam>, Option<Res<LobbyFirstMenu>>, Option<Res<oz_sim::session::Content>>, Query<&Player, With<LocalPlayer>>),
+    (rules, killcam, lobby_first, content, local, shop_tab): (Option<Res<Rules>>, Res<crate::killcam::KillCam>, Option<Res<LobbyFirstMenu>>, Option<Res<oz_sim::session::Content>>, Query<&Player, With<LocalPlayer>>, Option<Res<crate::extraction_hud::ShopTab>>),
 ) {
     if !dirty.0 {
         return;
@@ -799,7 +799,7 @@ fn build_menu(
             let host = !matches!(&*link, NetLink::Client(_));
             let me = local.single().ok().map(|p| p.id);
             if let Some(content) = content.as_deref() {
-                crate::extraction_hud::shop_screen(&mut commands, order, state, content, me, host);
+                crate::extraction_hud::shop_screen(&mut commands, order, state, content, me, host, shop_tab.map_or(0, |t| t.0));
             }
         }
         Screen::GameOver => {

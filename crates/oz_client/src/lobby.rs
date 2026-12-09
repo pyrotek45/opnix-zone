@@ -297,6 +297,9 @@ fn roster_panel(parent: &mut ChildSpawnerCommands, team: u8, title: &str, state:
 /// Where the match is played, as the lobby names it.
 fn place(rules: &Rules) -> String {
     use oz_core::worldgen::{Layout, Theme};
+    if rules.extract {
+        return "NEON CITY".to_string();
+    }
     match rules.recipe.layout {
         Layout::Town => format!("{} {}", rules.recipe.biome.look().title, Theme::from_seed(rules.recipe.seed).title()),
         Layout::SmallTown | Layout::MediumTown => format!("{} {}", rules.recipe.biome.look().title, rules.recipe.layout.title()),
@@ -501,6 +504,11 @@ pub fn build_lobby(
                     rows.value(list, "MAP", next_map_name.to_string(), LobbyAction::Map);
                     rows.value(list, "SQUAD", format!("{n}"), LobbyAction::TeamSize);
                     rows.value(list, "THREAT", skill.to_string(), LobbyAction::BotSkill);
+                } else if rules.extract {
+                    // Every round is a fresh Neon City.
+                    fixed(list, "MAP", "NEON CITY  (NEW EVERY ROUND)".to_string());
+                    rows.value(list, "SQUAD", format!("{n}"), LobbyAction::TeamSize);
+                    rows.item(list, if host { "MATCH SETTINGS".to_string() } else { "VIEW MATCH SETTINGS".to_string() }, Act::LobbyPage(1));
                 } else {
                     let random = is_random_map(state.next_map);
                     rows.value(list, "MAP TYPE", if random { "RANDOM TOWN".to_string() } else { "SET MAP".to_string() }, |_| LobbyAction::MapKind);
@@ -623,7 +631,7 @@ fn scoreboard(
     existing: Query<Entity, With<Scoreboard>>,
     mut shown: Local<Option<(Vec<RosterEntry>, [u32; 2])>>,
 ) {
-    let visible = rules.pvp && ((controls.scoreboard && *screen == Screen::None) || (*screen == Screen::GameOver && state.phase == Phase::Won));
+    let visible = rules.pvp && ((controls.scoreboard && *screen == Screen::None) || (*screen == Screen::GameOver && state.phase == Phase::Won && !rules.extract));
     if !visible {
         if shown.take().is_some() {
             for entity in &existing {

@@ -465,6 +465,39 @@ pub fn chip(parent: &mut ChildSpawnerCommands, order: &mut Order, text: impl Int
     parent.spawn((button_node(width), Clickable { act, left: None, order: order.0 })).with_children(|button| label(button, text, 15.0, color));
 }
 
+/// A row of a shop list: no box of its own, just a hairline under it, and the focus
+/// highlight across its whole width. `build` lays out what it shows.
+#[derive(Component)]
+pub struct FlatRow;
+const ROW: Color = Color::srgba(0.0, 0.0, 0.0, 0.0);
+const ROW_EDGE: Color = Color::srgba(0.30, 0.40, 0.42, 0.25);
+
+pub fn list_row(parent: &mut ChildSpawnerCommands, order: &mut Order, act: Act, build: impl FnOnce(&mut ChildSpawnerCommands)) {
+    flat_button(parent, order, act, Val::Percent(100.0), build);
+}
+
+/// A button drawn like a list row (no box until focused), `width` wide.
+pub fn flat_button(parent: &mut ChildSpawnerCommands, order: &mut Order, act: Act, width: Val, build: impl FnOnce(&mut ChildSpawnerCommands)) {
+    order.0 += 1;
+    parent
+        .spawn((
+            Button,
+            Node {
+                width,
+                padding: UiRect::axes(Val::Px(12.0), Val::Px(7.0)),
+                border: UiRect::bottom(Val::Px(1.0)),
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(14.0),
+                ..default()
+            },
+            BackgroundColor(ROW),
+            BorderColor(ROW_EDGE),
+            Clickable { act, left: None, order: order.0 },
+            FlatRow,
+        ))
+        .with_children(build);
+}
+
 /// A button at a place on the screen's grid (`col`, `row`): the d-pad moves along rows and
 /// between them. `left` makes it a value button (A to edit, then left / right).
 #[allow(clippy::too_many_arguments)]
@@ -528,7 +561,7 @@ fn interact(
     screen: Option<Res<Screen>>,
     controls: Res<Controls>,
     mut focus: ResMut<Focus>,
-    mut buttons: Query<(&Interaction, &Clickable, &mut BackgroundColor, &mut BorderColor, &GlobalTransform, Option<&GridPos>)>,
+    mut buttons: Query<(&Interaction, &Clickable, &mut BackgroundColor, &mut BorderColor, &GlobalTransform, Option<&GridPos>, Has<FlatRow>)>,
     changed: Query<(Entity, &Interaction, &Clickable), Changed<Interaction>>,
     changed_arrows: Query<(&Interaction, &StepArrow, &ChildOf), Changed<Interaction>>,
     mut arrows: Query<(&Interaction, &StepArrow, &ChildOf, &mut BackgroundColor), Without<Clickable>>,
@@ -648,7 +681,7 @@ fn interact(
     } else {
         // Moving: along a row / between rows of a grid when the buttons are laid out on one,
         // otherwise toward the nearest button on screen in that direction.
-        let cells: Vec<(usize, IVec2)> = buttons.iter().filter_map(|(_, clickable, _, _, _, cell)| cell.map(|c| (rank(clickable.order), c.0))).collect();
+        let cells: Vec<(usize, IVec2)> = buttons.iter().filter_map(|(_, clickable, _, _, _, cell, _)| cell.map(|c| (rank(clickable.order), c.0))).collect();
         let here_cell = cells.iter().find(|(r, _)| *r == now).map(|(_, c)| *c);
         let step = |dir: IVec2| -> Option<usize> {
             let here = here_cell?;
@@ -663,7 +696,7 @@ fn interact(
                 })
                 .map(|(r, _)| *r)
         };
-        let centres: Vec<(usize, Vec2)> = buttons.iter().map(|(_, clickable, _, _, at, _)| (rank(clickable.order), at.translation().truncate())).collect();
+        let centres: Vec<(usize, Vec2)> = buttons.iter().map(|(_, clickable, _, _, at, _, _)| (rank(clickable.order), at.translation().truncate())).collect();
         let here = centres.iter().find(|(r, _)| *r == now).map_or(Vec2::ZERO, |(_, at)| *at);
         let others = || centres.iter().copied().filter(|(r, _)| *r != now);
         if nav.down {
@@ -705,12 +738,14 @@ fn interact(
         focused.0 = current;
     }
 
-    for (_, clickable, mut background, mut border, _, _) in &mut buttons {
+    for (_, clickable, mut background, mut border, _, _, flat) in &mut buttons {
         let focused = clickable.order == orders[now];
         let (fill, edge) = if editing.0 == Some(clickable.order) {
             (BUTTON_EDIT, GOOD)
         } else if focused {
             (BUTTON_FOCUS, BORDER_FOCUS)
+        } else if flat {
+            (ROW, ROW_EDGE)
         } else {
             (BUTTON, BORDER)
         };

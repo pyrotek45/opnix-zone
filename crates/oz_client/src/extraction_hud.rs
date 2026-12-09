@@ -26,7 +26,9 @@ pub struct ExtractionHudPlugin;
 
 impl Plugin for ExtractionHudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(MatchPhase::Active), (spawn_hud, spawn_helis).run_if(extraction::extraction))
+        app.init_resource::<ShopTab>()
+            .add_systems(OnEnter(MatchPhase::Active), (spawn_hud, spawn_helis).run_if(extraction::extraction))
+            .add_systems(Update, shop_actions.in_set(ClientSet::Input).after(ui::UiInteract).before(crate::menu::MenuActions).run_if(in_state(MatchPhase::Active)).run_if(extraction::extraction))
             .add_systems(Update, demo.in_set(ClientSet::Input).after(crate::input::DrivePlayer).run_if(in_state(MatchPhase::Active)).run_if(extraction::extraction))
             .add_systems(Update, send_ability.in_set(ClientSet::Input).after(crate::input::ReadDevices).run_if(in_state(MatchPhase::Active)).run_if(extraction::extraction))
             .add_systems(Update, (update_hud, mark_pads, fly_helis, open_shop).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)).run_if(extraction::extraction));
@@ -46,21 +48,39 @@ fn send_ability(controls: Res<Controls>, screen: Res<Screen>, state: Res<MatchSt
     }
 }
 
-/// Developer fast-forward: `OPNIX_EXTRACT_DEMO=seconds[,pad]` jumps the round's clock to
+/// Developer fast-forward: `OPNIX_EXTRACT_DEMO=seconds[,pad|shop[,tab]]` jumps the round's clock to
 /// `seconds` once the insertion is over and, with `pad`, puts the local player on the pad of
-/// the pickup coming in next. Handy for screenshots of the helicopters and the shop.
-fn demo(mut state: ResMut<MatchState>, mut me: Query<&mut Transform, With<LocalPlayer>>, mut done: Local<bool>) {
-    if *done || state.extract.insertion > 0.0 || !state.extract.started {
+/// the pickup coming in next; `shop` skips straight to the shop. Handy for screenshots of the helicopters and the shop.
+fn demo(mut state: ResMut<MatchState>, mut me: Query<&mut Transform, With<LocalPlayer>>, mut done: Local<bool>, mut tab: ResMut<ShopTab>) {
+    let Some(spec) = std::env::var("OPNIX_EXTRACT_DEMO").ok().filter(|_| !*done && state.extract.started && state.phase == Phase::Live) else { return };
+    if state.extract.insertion > 0.0 && !spec.contains("shop") {
         return;
     }
     *done = true;
-    let Ok(spec) = std::env::var("OPNIX_EXTRACT_DEMO") else { return };
     let mut parts = spec.split(',');
     let seconds = parts.next().and_then(|s| s.trim().parse::<f32>().ok()).unwrap_or(0.0);
     state.extract.clock = seconds;
     // The pickup coming in next.
     let next = state.extract.zones.iter().rev().find(|z| z.opens <= seconds + 30.0).or(state.extract.zones.first()).copied();
-    if parts.next().is_some_and(|p| p.trim() == "pad")
+    let what = parts.next().map(|p| p.trim().to_string()).unwrap_or_default();
+    if what == "shop" {
+        // Straight to the shop, with credits to spend.
+        let ids: Vec<u8> = state.roster.iter().filter(|r| r.team == 0).map(|r| r.id).collect();
+        for id in ids {
+            state.extract.run.kit_mut(id).cash = 6000;
+        }
+        state.extract.haul = 2400;
+        state.extract.shopping = true;
+        if state.extract.offers.is_empty() {
+            state.extract.offers = vec![extraction::Offer { mods: 0, district: 1 }, extraction::Offer { mods: contract::NIGHT | contract::HVT, district: 4 }, extraction::Offer { mods: contract::VAULT, district: 6 }];
+        }
+        state.phase = Phase::Won;
+        state.winner = 0;
+        state.timer = extraction::SHOP_SECONDS;
+        tab.0 = parts.next().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+        return;
+    }
+    if what == "pad"
         && let (Some(z), Ok(mut transform)) = (next, me.single_mut())
     {
         transform.translation = z.at + Vec3::new(3.0, 0.5, 3.0);
@@ -91,7 +111,7 @@ struct HvtMarker;
 fn spawn_hud(mut commands: Commands) {
     let at = |node: Node| Node { position_type: PositionType::Absolute, ..node };
     let shadow = TextShadow::default();
-    commands.spawn((MatchEntity, ExtractOverlay, at(Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }), GlobalZIndex(-38))).with_children(|hud| {
+    commands.spawn((MatchEntity, ExtractOverlay, at(Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }), GlobalZIndex(-38), Visibility::Hidden)).with_children(|hud| {
         // Top left: round, district, contract.
         hud.spawn(at(Node { left: Val::Px(22.0), top: Val::Px(12.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() })).with_children(|corner| {
             corner.spawn((RoundInfo, Text::new(""), TextFont { font_size: 18.0, ..default() }, TextColor(NEON), shadow));
@@ -110,7 +130,7 @@ fn spawn_hud(mut commands: Commands) {
             col.spawn((AbilityText, Text::new(""), TextFont { font_size: 15.0, ..default() }, TextColor(NEON), TextLayout::new_with_justify(JustifyText::Right), shadow));
         });
         // Lower middle: insertion, aboard, holding the pad.
-        hud.spawn(at(Node { width: Val::Percent(100.0), top: Val::Percent(70.0), justify_content: JustifyContent::Center, ..default() })).with_children(|mid| {
+        hud.spawn(at(Node { width: Val::Percent(100.0), top: Val::Percent(31.0), justify_content: JustifyContent::Center, ..default() })).with_children(|mid| {
             mid.spawn((CentreText, Text::new(""), TextFont { font_size: 22.0, ..default() }, TextColor(ui::ACCENT), TextLayout::new_with_justify(JustifyText::Center), shadow));
         });
         for i in 0..3 {
@@ -140,6 +160,7 @@ fn pickup_line(z: &extraction::Zone, clock_now: f32) -> (String, Color) {
 
 #[allow(clippy::type_complexity)]
 fn update_hud(
+    mut overlay: Query<&mut Visibility, With<ExtractOverlay>>,
     state: Res<MatchState>,
     rules: Res<Rules>,
     time: Res<Time<Real>>,
@@ -154,6 +175,16 @@ fn update_hud(
     )>,
     mut fill: Query<(&mut Node, &mut BackgroundColor), With<AlertFill>>,
 ) {
+    let playing = matches!(state.phase, Phase::Live) && state.extract.started;
+    for mut visibility in &mut overlay {
+        let want = if playing { Visibility::Inherited } else { Visibility::Hidden };
+        if *visibility != want {
+            *visibility = want;
+        }
+    }
+    if !playing {
+        return;
+    }
     let x = &state.extract;
     let run = &rules.run;
     let set = |text: &mut Text, value: String| {
@@ -211,7 +242,7 @@ fn update_hud(
     } else if let Some((_, z)) = aboard {
         (format!("ABOARD THE {} - ${} SECURED\nWAITING ON THE SQUAD", zone::NAMES.get(*z as usize).copied().unwrap_or("PICKUP"), bag.value), ui::GOOD)
     } else if state.downed.iter().any(|d| d.player == me.id) {
-        ("DOWN - HOLD ON, A TEAMMATE CAN REVIVE YOU".to_string(), ui::WARN)
+        (String::new(), ui::WARN)
     } else if !health.alive() {
         ("LOST - YOUR BAG IS ON THE GROUND\nTHE SQUAD CAN STILL CARRY IT OUT".to_string(), ui::WARN)
     } else if let Some(i) = pad {
@@ -338,10 +369,10 @@ fn fly_helis(
 ) {
     let x = &state.extract;
     // The insertion helicopter hangs over where the squad dropped, then climbs away.
-    if x.insertion > extraction::INSERTION - 0.5 || drop.is_none() {
-        if let Ok(me) = me.single() {
-            *drop = Some(me.translation);
-        }
+    if (x.insertion > extraction::INSERTION - 0.5 || drop.is_none())
+        && let Ok(me) = me.single()
+    {
+        *drop = Some(me.translation);
     }
     for (heli, mut transform, mut visibility) in &mut helis {
         let spot = if heli.0 < 3 {
@@ -382,10 +413,12 @@ fn fly_helis(
 
 /// The shop opens itself between rounds (and the summary when the run is over), and redraws
 /// when a purchase, a ready or a contract pick changes it.
-fn open_shop(state: Res<MatchState>, mut screen: ResMut<Screen>, mut dirty: ResMut<UiDirty>, me: Query<&Player, With<LocalPlayer>>, mut seen: Local<(bool, u64)>) {
+fn open_shop(state: Res<MatchState>, mut screen: ResMut<Screen>, mut dirty: ResMut<UiDirty>, me: Query<&Player, With<LocalPlayer>>, mut seen: Local<(bool, u64)>, mut tab: ResMut<ShopTab>) {
     let shopping = state.over() && state.extract.started;
-    if shopping && !seen.0 && *screen == Screen::None {
+    // The shop is the screen between rounds: closing it (Esc / back) just brings it back.
+    if shopping && matches!(*screen, Screen::None | Screen::Lobby) {
         *screen = Screen::GameOver;
+        dirty.0 = true;
     }
     let x = &state.extract;
     let mine = me.single().ok().and_then(|p| x.run.kit(p.id).cloned());
@@ -407,12 +440,73 @@ fn open_shop(state: Res<MatchState>, mut screen: ResMut<Screen>, mut dirty: ResM
     if shopping && *screen == Screen::GameOver && signature != seen.1 {
         dirty.0 = true;
     }
+    // Each shop opens on its first page.
+    if !shopping && tab.0 != 0 {
+        tab.0 = 0;
+    }
     *seen = (shopping, signature);
 }
 
-/// The between-rounds screen: the round's result, then the shop (or, when nobody got out, the
-/// run's summary). Built by the menu in place of the usual results.
-pub(crate) fn shop_screen(commands: &mut Commands, order: &mut Order, state: &MatchState, content: &Content, me: Option<u8>, host: bool) {
+/// Which page of the shop is open.
+#[derive(Resource, Default, Clone, Copy)]
+pub struct ShopTab(pub usize);
+
+const TABS: [&str; 5] = ["WEAPONS", "UPGRADES", "KIT & GEAR", "ABILITY", "NEXT JOB"];
+
+/// The shop's buttons: purchases go to the host as `Mode` orders, tabs switch pages.
+fn shop_actions(state: Res<MatchState>, screen: Res<Screen>, mut tab: ResMut<ShopTab>, mut dirty: ResMut<UiDirty>, me: Query<&Player, With<LocalPlayer>>, mut events: EventReader<ui::ActEvent>, mut orders: EventWriter<CommandEvent>) {
+    if *screen != Screen::GameOver || !state.extract.started {
+        events.clear();
+        return;
+    }
+    let Ok(me) = me.single() else { return };
+    for ui::ActEvent(action) in events.read() {
+        match action {
+            Act::Order(command @ PlayerCommand::Mode(_)) => {
+                orders.write(CommandEvent { player: me.id, command: command.clone() });
+            }
+            Act::Page(i) => {
+                tab.0 = *i;
+                dirty.0 = true;
+            }
+            Act::Tab(step) => {
+                tab.0 = (tab.0 as i32 + step).rem_euclid(TABS.len() as i32) as usize;
+                dirty.0 = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn track_blurb(track: UpgradeTrack) -> &'static str {
+    match track {
+        UpgradeTrack::Firepower => "MORE DAMAGE A SHOT",
+        UpgradeTrack::Capacity => "A BIGGER MAGAZINE",
+        UpgradeTrack::Reload => "RELOADS FASTER",
+        UpgradeTrack::Handling => "AIMS AND SWAPS FASTER",
+        UpgradeTrack::Cadence => "FIRES FASTER",
+        UpgradeTrack::Accuracy => "TIGHTER SPREAD",
+    }
+}
+
+fn class_name(class: GunClass) -> &'static str {
+    match class {
+        GunClass::Pistol => "PISTOL",
+        GunClass::Smg => "SMG",
+        GunClass::Shotgun => "SHOTGUN",
+        GunClass::Rifle => "RIFLE",
+        GunClass::Sniper => "SNIPER",
+        GunClass::Lmg => "LMG",
+        GunClass::Launcher => "LAUNCHER",
+        GunClass::Tool => "TOOL",
+    }
+}
+
+/// The between-rounds screen: one window with the round's result in its header, the shop's
+/// pages as tabs, and ready at the bottom (or, when nobody got out, the run's summary).
+/// Built by the menu in place of the usual results.
+pub(crate) fn shop_screen(commands: &mut Commands, order: &mut Order, state: &MatchState, content: &Content, me: Option<u8>, host: bool, tab: usize) {
+    use crate::shop_ui::{self, Item, Price};
     let x = &state.extract;
     let run = &x.run;
     let id = me.unwrap_or(0);
@@ -420,110 +514,121 @@ pub(crate) fn shop_screen(commands: &mut Commands, order: &mut Order, state: &Ma
     let seconds = state.timer.max(0.0).ceil();
     let catalog = &content.0;
     let buy = |item: u8| Act::Order(PlayerCommand::Mode(item));
-    ui::root(commands, 0.8).with_children(|root| {
-        if x.run_over {
-            ui::label(root, "NOBODY GOT OUT", 44.0, ui::WARN);
-            ui::label(root, format!("THE RUN ENDS ON ROUND {}", run.round()), 20.0, ui::TEXT);
-            root.spawn(ui::panel(520.0)).with_children(|panel| {
-                ui::label(panel, format!("BANKED OVER THE RUN   ${}", run.banked), 18.0, Color::srgb(1.0, 0.82, 0.25));
-                for k in &run.crew {
-                    let name = state.roster.iter().find(|r| r.id == k.id).map_or_else(|| format!("#{}", k.id), |r| r.name.clone());
-                    ui::label(panel, format!("{name:<16}  {} KILLS   {} EXTRACTIONS   ${} CARRIED OUT", k.kills, k.extracted, k.value), 15.0, ui::TEXT);
-                }
-                ui::label(panel, format!("A NEW RUN STARTS IN {seconds}"), 15.0, ui::DIM);
-                ui::button(panel, order, "DISCONNECT", Act::Leave);
-            });
-            return;
-        }
-        ui::label(root, format!("ROUND {} - EXTRACTED", run.round()), 34.0, ui::GOOD);
-        let out: Vec<String> = x.out.iter().map(|(o, _)| state.roster.iter().find(|r| r.id == *o).map_or_else(|| format!("#{o}"), |r| r.name.clone())).collect();
-        ui::label(root, format!("HAUL ${}   |   OUT: {}   |   LOST: {}", x.haul, out.join(", "), x.lost.len()), 16.0, ui::TEXT);
-        ui::label(root, format!("YOUR CREDITS ${}   |   NEXT ROUND IN {seconds}", kit.cash), 20.0, Color::srgb(1.0, 0.82, 0.25));
-        root.spawn(ui::row(14.0)).with_children(|cols| {
-            // Guns.
-            cols.spawn(ui::panel(330.0)).with_children(|panel| {
-                ui::label(panel, "WEAPONS", 18.0, ui::ACCENT);
-                for (i, def) in catalog.weapons.iter().enumerate().take(shop::UPGRADE as usize) {
-                    let Some(cost) = extraction::price(catalog, run, &kit, i as u8) else { continue };
-                    let text = if kit.primary == i as u8 {
-                        format!("{}  - CARRYING", def.name)
-                    } else if cost == 0 {
-                        format!("{}  - OWNED, EQUIP", def.name)
-                    } else {
-                        format!("{}  {:?}  ${cost}", def.name, def.class)
-                    };
-                    if kit.primary == i as u8 || (cost > kit.cash) {
-                        ui::disabled(panel, text, Val::Percent(100.0));
-                    } else {
-                        ui::button(panel, order, text, buy(i as u8));
-                    }
-                }
-            });
-            // Upgrades and kit.
-            cols.spawn(ui::panel(330.0)).with_children(|panel| {
-                let gun = catalog.weapons.get(kit.primary as usize).map_or("?", |d| d.name);
-                ui::label(panel, format!("UPGRADE {gun}"), 18.0, ui::ACCENT);
-                for (t, track) in UpgradeTrack::ALL.iter().enumerate() {
-                    let item = shop::UPGRADE + t as u8;
-                    match extraction::price(catalog, run, &kit, item) {
-                        Some(cost) if cost <= kit.cash => ui::button(panel, order, format!("{} +1  ${cost}", track.name()), buy(item)),
-                        Some(cost) => ui::disabled(panel, format!("{} +1  ${cost}", track.name()), Val::Percent(100.0)),
-                        None => ui::disabled(panel, format!("{}  MAXED", track.name()), Val::Percent(100.0)),
-                    }
-                }
-                ui::label(panel, "KIT", 18.0, ui::ACCENT);
-                let mut item = |label: String, code: u8| match extraction::price(catalog, run, &kit, code) {
-                    Some(cost) if cost <= kit.cash => ui::button(panel, order, format!("{label}  ${cost}"), buy(code)),
-                    Some(cost) => ui::disabled(panel, format!("{label}  ${cost}"), Val::Percent(100.0)),
-                    None => ui::disabled(panel, format!("{label}  MAXED"), Val::Percent(100.0)),
-                };
-                item(format!("ARMOUR {} -> {}", kit.armour, kit.armour + 1), shop::ARMOUR);
-                item(format!("BAG {} SLOTS -> MORE", kit.slots()), shop::BAG);
-                item(format!("AMMO LEVEL {}", kit.ammo + 1), shop::AMMO);
-                item("EXTRA GEAR".to_string(), shop::GEAR_EXTRA);
-                ui::label(panel, "GEAR (FREE SWAP)", 15.0, ui::DIM);
-                panel.spawn(ui::row(6.0)).with_children(|row| {
-                    for (g, def) in catalog.gear.iter().enumerate().take(10) {
-                        let text = if kit.gear == g as u8 { format!("[{}]", def.name) } else { def.name.to_string() };
-                        ui::sized_button(row, order, text, buy(shop::GEAR + g as u8), None, Val::Auto);
+    let name_of = |o: u8| state.roster.iter().find(|r| r.id == o).map_or_else(|| format!("#{o}"), |r| r.name.clone());
+    if x.run_over {
+        let subtitle = format!("THE RUN ENDS ON ROUND {}   |   ${} BANKED OVER THE RUN", run.round(), run.banked);
+        shop_ui::window(commands, 760.0, "NOBODY GOT OUT", &subtitle, "", |body| {
+            shop_ui::section(body, "THE CREW");
+            for k in &run.crew {
+                let line = Item::new(name_of(k.id), Price::Tag(format!("${}", k.value), shop_ui::GOLD), Act::Leave).detail(format!("{} KILLS   |   {} EXTRACTIONS", k.kills, k.extracted));
+                shop_ui::row(body, order, line);
+            }
+            shop_ui::note(body, format!("A NEW RUN STARTS IN {seconds}"), ui::DIM);
+        });
+        return;
+    }
+    let out: Vec<String> = x.out.iter().map(|(o, _)| name_of(*o)).collect();
+    let subtitle = format!(
+        "HAUL ${} SPLIT ACROSS THE SQUAD   |   OUT: {}   |   LOST: {}   |   NEXT ROUND IN {seconds}",
+        x.haul,
+        if out.is_empty() { "-".to_string() } else { out.join(", ") },
+        x.lost.len()
+    );
+    let tab = tab.min(TABS.len() - 1);
+    let cost = |item: u8| extraction::price(catalog, run, &kit, item);
+    let priced = |item: u8| cost(item).map_or(Price::Tag("MAXED".into(), ui::DIM), |c| Price::cost(c, "$", kit.cash));
+    shop_ui::window(commands, 900.0, &format!("ROUND {} COMPLETE", run.round()), &subtitle, &format!("${}", kit.cash), |body| {
+        shop_ui::tabs(body, order, &TABS, tab, Act::Page);
+        match tab {
+            0 => {
+                // What you own (carry it), then the next few of each class.
+                let mut per_class: Vec<(GunClass, u8)> = Vec::new();
+                body.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(12.0), width: Val::Percent(100.0), ..default() }).with_children(|grid| {
+                    for (i, def) in catalog.weapons.iter().enumerate().take(shop::UPGRADE as usize) {
+                        let Some(price) = cost(i as u8) else { continue };
+                        if price > 0 {
+                            let seen = per_class.iter().find(|(c, _)| *c == def.class).map_or(0, |(_, n)| *n);
+                            if seen >= 3 {
+                                continue;
+                            }
+                            per_class.retain(|(c, _)| *c != def.class);
+                            per_class.push((def.class, seen + 1));
+                        }
+                        let tag = if kit.primary == i as u8 {
+                            Price::Tag("CARRYING".into(), ui::GOOD)
+                        } else if price == 0 {
+                            Price::Tag("EQUIP".into(), ui::ACCENT)
+                        } else {
+                            Price::cost(price, "$", kit.cash)
+                        };
+                        grid.spawn(Node { width: Val::Px(428.0), ..default() }).with_children(|cell| {
+                            shop_ui::row(cell, order, Item::new(def.name, tag, buy(i as u8)).tag(class_name(def.class)));
+                        });
                     }
                 });
-            });
-            // Abilities and the next contract.
-            cols.spawn(ui::panel(330.0)).with_children(|panel| {
-                ui::label(panel, "ABILITY", 18.0, ui::ACCENT);
+                shop_ui::note(body, "A NEW GUN REPLACES THE ONE YOU CARRY; GUNS YOU OWN STAY YOURS TO SWAP BACK FOR FREE.", ui::DIM);
+            }
+            1 => {
+                let gun = catalog.weapons.get(kit.primary as usize).map_or("?", |d| d.name);
+                shop_ui::section(body, format!("UPGRADES FOR YOUR {gun}  (THEY STAY WITH THE GUN)"));
+                let progression = kit.progression(kit.primary);
+                for (t, track) in UpgradeTrack::ALL.iter().enumerate() {
+                    let item = shop::UPGRADE + t as u8;
+                    let level = progression.level(*track);
+                    shop_ui::row(body, order, Item::new(track.name(), priced(item), buy(item)).tag(format!("LEVEL {level}")).detail(track_blurb(*track)));
+                }
+            }
+            2 => {
+                shop_ui::section(body, "KIT  (CARRIES OVER EVERY ROUND)");
+                let next_slots = BAG_SLOTS.get(kit.bag as usize + 1).copied();
+                let next_armour = extraction::ARMOUR_HP.get(kit.armour as usize + 1).copied();
+                shop_ui::row(body, order, Item::new("ARMOUR", priced(shop::ARMOUR), buy(shop::ARMOUR)).level(kit.armour, 3).detail(next_armour.map_or("FULLY ARMOURED".to_string(), |hp| format!("{hp:.0} ARMOUR A LIFE"))));
+                shop_ui::row(body, order, Item::new("BIGGER BAG", priced(shop::BAG), buy(shop::BAG)).level(kit.bag, 3).detail(next_slots.map_or(format!("{} SLOTS - THE BIGGEST", kit.slots()), |n| format!("{} SLOTS NOW, {n} AFTER", kit.slots()))));
+                shop_ui::row(body, order, Item::new("AMMO", priced(shop::AMMO), buy(shop::AMMO)).level(kit.ammo, 3).detail("MORE SPARE MAGAZINES FOR EVERY GUN"));
+                shop_ui::row(body, order, Item::new("EXTRA GEAR", priced(shop::GEAR_EXTRA), buy(shop::GEAR_EXTRA)).level(kit.gear_extra, 2).detail("ONE MORE OF YOUR GEAR EACH ROUND"));
+                shop_ui::section(body, "GEAR  (FREE TO SWAP)");
+                body.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(12.0), width: Val::Percent(100.0), ..default() }).with_children(|grid| {
+                    for (g, def) in catalog.gear.iter().enumerate().take(10) {
+                        let tag = if kit.gear == g as u8 { Price::Tag("EQUIPPED".into(), ui::GOOD) } else { Price::Tag("TAKE".into(), ui::ACCENT) };
+                        grid.spawn(Node { width: Val::Px(428.0), ..default() }).with_children(|cell| {
+                            shop_ui::row(cell, order, Item::new(def.name, tag, buy(shop::GEAR + g as u8)));
+                        });
+                    }
+                });
+            }
+            3 => {
+                shop_ui::section(body, "ONE ABILITY AT A TIME  -  USE IT WITH X / D-PAD RIGHT");
                 for a in 1..ability::COUNT {
                     let item = shop::ABILITY + a;
                     let name = ability::NAMES[a as usize];
-                    match extraction::price(catalog, run, &kit, item) {
-                        _ if kit.ability == a => ui::disabled(panel, format!("{name} - LEVEL {}", kit.ability_level + 1), Val::Percent(100.0)),
-                        Some(cost) if cost <= kit.cash => ui::button(panel, order, format!("{name}  ${cost}"), buy(item)),
-                        Some(cost) => ui::disabled(panel, format!("{name}  ${cost}"), Val::Percent(100.0)),
-                        None => {}
-                    }
-                    ui::label(panel, ability::BLURBS[a as usize], 12.0, ui::DIM);
+                    let price = if kit.ability == a { Price::Tag("EQUIPPED".into(), ui::GOOD) } else { priced(item) };
+                    let cooldown = ability::COOLDOWN[a as usize];
+                    shop_ui::row(body, order, Item::new(name, price, buy(item)).tag(format!("{cooldown:.0} S COOLDOWN")).detail(ability::BLURBS[a as usize]));
                 }
-                if let Some(cost) = extraction::price(catalog, run, &kit, shop::ABILITY_LEVEL) {
-                    let text = format!("LEVEL UP {}  ${cost}", ability::NAMES[kit.ability as usize]);
-                    if cost <= kit.cash { ui::button(panel, order, text, buy(shop::ABILITY_LEVEL)) } else { ui::disabled(panel, text, Val::Percent(100.0)) }
+                if kit.ability != ability::NONE {
+                    shop_ui::section(body, "LEVEL UP");
+                    let name = ability::NAMES[kit.ability as usize];
+                    shop_ui::row(body, order, Item::new(name, priced(shop::ABILITY_LEVEL), buy(shop::ABILITY_LEVEL)).level(kit.ability_level, 2).detail(format!("COOLDOWN {:.0} S  -  EACH LEVEL TAKES 20% OFF", kit.cooldown())));
                 }
-                ui::label(panel, if host { "NEXT CONTRACT (YOU PICK)" } else { "NEXT CONTRACT (HOST PICKS)" }, 18.0, ui::ACCENT);
+            }
+            _ => {
+                shop_ui::section(body, if host { "PICK THE NEXT JOB" } else { "THE NEXT JOB  (THE HOST PICKS)" });
                 for (i, offer) in x.offers.iter().enumerate() {
                     let district = contract::DISTRICTS.get(offer.district as usize).copied().unwrap_or("?");
-                    let mods = if offer.mods == 0 { "STANDARD".to_string() } else { contract::describe(offer.mods) };
-                    let pay = contract::bonus(offer.mods);
-                    let mark = if x.pick as usize == i { "> " } else { "" };
-                    let text = format!("{mark}{district}  {mods}  x{pay:.2} PAY");
-                    if host {
-                        ui::button(panel, order, text, Act::Order(PlayerCommand::Mode(act::CONTRACT + i as u8)));
-                    } else {
-                        ui::label(panel, text, 14.0, if x.pick as usize == i { ui::GOOD } else { ui::DIM });
-                    }
+                    let mods = if offer.mods == 0 { "A STANDARD JOB".to_string() } else { contract::describe(offer.mods) };
+                    let picked = x.pick as usize == i;
+                    let price = if picked { Price::Tag("PICKED".into(), ui::GOOD) } else if host { Price::Tag("PICK".into(), ui::ACCENT) } else { Price::Tag(String::new(), ui::DIM) };
+                    shop_ui::row(body, order, Item::new(district, price, Act::Order(PlayerCommand::Mode(act::CONTRACT + i as u8))).tag(format!("PAY X{:.2}", contract::bonus(offer.mods))).detail(mods));
                 }
-                let ready = x.ready.contains(&id);
-                ui::button(panel, order, if ready { "READY - WAITING ON THE SQUAD" } else { "READY" }, Act::Order(PlayerCommand::Mode(act::READY)));
-                ui::button(panel, order, "DISCONNECT", Act::Leave);
-            });
+            }
+        }
+        // Ready, always at the bottom.
+        let ready = x.ready.contains(&id);
+        let waiting = state.roster.iter().filter(|r| r.team == 0 && !r.bot && !x.ready.contains(&r.id)).count();
+        body.spawn(Node { margin: UiRect::top(Val::Px(10.0)), column_gap: Val::Px(14.0), align_items: AlignItems::Center, ..default() }).with_children(|foot| {
+            ui::sized_button(foot, order, if ready { "READY" } else { "READY UP" }, Act::Order(PlayerCommand::Mode(act::READY)), None, Val::Px(200.0));
+            let hint = if ready { format!("WAITING ON {waiting} MORE") } else { "PAGEUP / PAGEDOWN OR BUMPERS SWITCH TABS".to_string() };
+            ui::label(foot, hint, 14.0, ui::DIM);
         });
     });
 }

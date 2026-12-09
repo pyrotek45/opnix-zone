@@ -64,6 +64,7 @@ pub mod reconnect;
 pub mod retro;
 pub mod scene;
 pub mod settings;
+pub mod shop_ui;
 pub mod showroom;
 pub mod spectate;
 pub mod dread;
