@@ -1148,8 +1148,8 @@ impl World {
         self.decor(Aabb::span(Vec3::new(x0 + 0.5, top + 2.8, z0 + 0.5), Vec3::new(x1 - 0.5, top + 3.4, z1 - 0.5)), Paint::Dark);
         self.decor(Aabb::span(Vec3::new(x0 + 2.5, top + 3.4, z0 + 2.5), Vec3::new(x1 - 2.5, top + 4.4, z1 - 2.5)), Paint::Dark);
         let c = Vec3::new((x0 + x1) * 0.5, top + 1.5, (z0 + z1) * 0.5);
-        self.decor(Aabb::span(c + Vec3::new(-0.6, -0.6, 0.0), c + Vec3::new(0.6, 0.6, 40.0)), Paint::Glow);
-        self.decor(Aabb::span(c + Vec3::new(-0.3, -0.3, -30.0), c + Vec3::new(0.3, 0.3, 0.0)), Paint::Spark);
+        // The beam itself is the client's: it sweeps round (see `zombies_flourish`).
+        lay.beacon = Some(c);
         self.lights.push(MapLight { at: c, paint: Paint::Glow, intensity: 200_000.0, range: 40.0 });
         // The keeper's platform and its stair.
         let deck = g + 3.5;

@@ -92,6 +92,7 @@ pub enum Setting {
     PixelSize,
     Dither,
     Shadows,
+    Glow,
     Fullscreen,
     Vsync,
     Volume,

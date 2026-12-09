@@ -197,6 +197,8 @@ pub struct HordeLayout {
     /// The map's secret: three little curios tucked on shelves and crates in far-apart rooms.
     /// Shoot all three and the map gives something back (see `oz_sim::zombies`).
     pub curios: Vec<Vec3>,
+    /// A lighthouse lamp, whose beam the client sweeps round.
+    pub beacon: Option<Vec3>,
     /// Ground height of the play area.
     pub ground: f32,
 }

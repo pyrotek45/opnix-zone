@@ -80,6 +80,8 @@ struct RetroPipeline {
     layout: BindGroupLayout,
     sampler: Sampler,
     id: CachedRenderPipelineId,
+    /// The same pass for an HDR camera (bloom on), whose target is a float texture.
+    hdr: CachedRenderPipelineId,
 }
 
 impl FromWorld for RetroPipeline {
@@ -93,7 +95,7 @@ impl FromWorld for RetroPipeline {
             ),
         );
         let sampler = device.create_sampler(&SamplerDescriptor::default());
-        let id = world.resource_mut::<PipelineCache>().queue_render_pipeline(RenderPipelineDescriptor {
+        let queue = |world: &mut World, format: TextureFormat| world.resource_mut::<PipelineCache>().queue_render_pipeline(RenderPipelineDescriptor {
             label: Some("retro".into()),
             layout: vec![layout.clone()],
             vertex: fullscreen_shader_vertex_state(),
@@ -101,7 +103,7 @@ impl FromWorld for RetroPipeline {
                 shader: RETRO_SHADER,
                 shader_defs: vec![],
                 entry_point: "fragment".into(),
-                targets: vec![Some(ColorTargetState { format: TextureFormat::bevy_default(), blend: None, write_mask: ColorWrites::ALL })],
+                targets: vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })],
             }),
             primitive: PrimitiveState::default(),
             depth_stencil: None,
@@ -109,7 +111,9 @@ impl FromWorld for RetroPipeline {
             push_constant_ranges: vec![],
             zero_initialize_workgroup_memory: false,
         });
-        Self { layout, sampler, id }
+        let id = queue(world, TextureFormat::bevy_default());
+        let hdr = queue(world, ViewTarget::TEXTURE_FORMAT_HDR);
+        Self { layout, sampler, id, hdr }
     }
 }
 
@@ -118,7 +122,8 @@ impl ViewNode for RetroNode {
 
     fn run(&self, _: &mut RenderGraphContext, ctx: &mut RenderContext, (target, index): QueryItem<Self::ViewQuery>, world: &World) -> Result<(), NodeRunError> {
         let data = world.resource::<RetroPipeline>();
-        let Some(pipeline) = world.resource::<PipelineCache>().get_render_pipeline(data.id) else { return Ok(()) };
+        let id = if target.is_hdr() { data.hdr } else { data.id };
+        let Some(pipeline) = world.resource::<PipelineCache>().get_render_pipeline(id) else { return Ok(()) };
         let Some(uniform) = world.resource::<ComponentUniforms<Retro>>().uniforms().binding() else { return Ok(()) };
         let buffers = target.post_process_write();
         let bindings = ctx.render_device().create_bind_group("retro-bindings", &data.layout, &BindGroupEntries::sequential((buffers.source, &data.sampler, uniform.clone())));

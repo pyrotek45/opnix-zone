@@ -296,6 +296,7 @@ fn build_scene(
         let [r, g, b] = fixture.paint.rgb();
         commands.spawn((
             MatchEntity,
+            MapLamp { base: fixture.intensity },
             PointLight {
                 color: Color::srgb(r, g, b),
                 intensity: fixture.intensity,
@@ -314,6 +315,12 @@ fn build_scene(
         CascadeShadowConfigBuilder { num_cascades: 2, maximum_distance: 70.0, first_cascade_far_bound: 18.0, ..default() }.build(),
         Transform::from_xyz(-0.54, 0.6, -0.81).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+}
+
+/// One of the map's own light fixtures, at its full strength (some maps flicker them).
+#[derive(Component)]
+pub(crate) struct MapLamp {
+    pub base: f32,
 }
 
 /// Blends lighting, fog, sky and sea between day and night from `MatchState::daylight`.

@@ -33,19 +33,21 @@ mod machines;
 use machines::Kit;
 #[path = "zombies_curios.rs"]
 mod curios;
+#[path = "zombies_flourish.rs"]
+mod flourish;
 
 pub struct HordeHudPlugin;
 
 impl Plugin for HordeHudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Prompt>()
-            .add_systems(OnEnter(MatchPhase::Active), (dress_map, curios::dress_curios, spawn_hud).run_if(zombies::horde))
+            .add_systems(OnEnter(MatchPhase::Active), (dress_map, curios::dress_curios, flourish::dress_flourishes, spawn_hud).run_if(zombies::horde))
             .add_systems(Update, demo.in_set(ClientSet::Input).after(crate::input::DrivePlayer).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde))
             .add_systems(Update, send_use.in_set(ClientSet::Input).after(crate::input::ReadDevices).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde))
             .add_systems(Update, (crate::weapon_upgrades::actions, crate::weapon_upgrades::mod_actions).in_set(ClientSet::Input)
                 .after(ui::UiInteract).before(send_use).before(crate::input::DrivePlayer).before(crate::menu::MenuActions)
                 .run_if(in_state(MatchPhase::Active)).run_if(zombies::horde))
-            .add_systems(Update, (attach_husks, animate_husks, update_map, update_extras, machines::animate_machines, curios::update_curios, update_drops, update_hud, mark_last_husk, float_popups).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde));
+            .add_systems(Update, (attach_husks, animate_husks, update_map, update_extras, machines::animate_machines, curios::update_curios, flourish::update_flourishes, update_drops, update_hud, mark_last_husk, float_popups).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde));
     }
 }
 

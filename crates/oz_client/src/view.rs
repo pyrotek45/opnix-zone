@@ -35,6 +35,20 @@ pub(crate) fn energy_glow(def: &oz_core::arsenal::WeaponDef) -> Option<Paint> {
     def.frame.map(|frame| frame.accent).filter(|paint| def.caliber == oz_core::arsenal::Caliber::Energy && paint.unlit())
 }
 
+/// Bloom for the world camera: only what is really bright (lamps, beams, screens, plasma,
+/// muzzle flashes) glows, softly, into the dark and the fog around it.
+pub(crate) fn glow() -> bevy::core_pipeline::bloom::Bloom {
+    use bevy::core_pipeline::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
+    Bloom {
+        intensity: 0.22,
+        low_frequency_boost: 0.5,
+        high_pass_frequency: 0.8,
+        prefilter: BloomPrefilter { threshold: 0.75, threshold_softness: 0.35 },
+        composite_mode: BloomCompositeMode::Additive,
+        ..Bloom::NATURAL
+    }
+}
+
 pub(crate) fn muzzle_flash_pose(gun: &Transform, length: f32, flash: f32, strength: f32, shot: u32) -> Transform {
     let size = 0.8 + flash * 18.0 * (1.0 + 0.3 * (shot as f32 * 1.7).sin());
     Transform {
@@ -300,7 +314,7 @@ pub fn spawn_camera(mut commands: Commands, target: Res<WorldTarget>, sky: Res<S
             MatchEntity,
             WorldCamera,
             Camera3d::default(),
-            Camera { target: RenderTarget::Image(target.0.clone().into()), order: 0, ..default() },
+            Camera { target: RenderTarget::Image(target.0.clone().into()), order: 0, hdr: settings.glow, ..default() },
             Projection::Perspective(PerspectiveProjection { fov: BASE_FOV.to_radians(), near: 0.1, far: 600.0, ..default() }),
             Msaa::Off,
             Tonemapping::Reinhard,

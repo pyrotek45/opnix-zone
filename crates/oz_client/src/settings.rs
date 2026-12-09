@@ -18,6 +18,8 @@ pub struct Settings {
     pub pixel_size: u32,
     pub dither: bool,
     pub shadows: bool,
+    /// Bloom: lamps, beams, screens and plasma glow into the air around them.
+    pub glow: bool,
     pub camera_shake: f32,
     pub head_bob: f32,
     pub dark_flashbangs: bool,
@@ -73,6 +75,7 @@ impl Default for Settings {
             pixel_size: 3,
             dither: true,
             shadows: true,
+            glow: true,
             camera_shake: 1.0,
             head_bob: 1.0,
             dark_flashbangs: false,
@@ -147,6 +150,7 @@ impl Settings {
                 "pixel_size" => s.pixel_size = number.unwrap_or(3.0).clamp(1.0, 6.0) as u32,
                 "dither" => s.dither = flag,
                 "shadows" => s.shadows = flag,
+                "glow" => s.glow = flag,
                 "camera_shake" => s.camera_shake = number.unwrap_or(1.0).clamp(0.0, 1.0),
                 "head_bob" => s.head_bob = number.unwrap_or(1.0).clamp(0.0, 1.0),
                 "dark_flashbangs" => s.dark_flashbangs = flag,
@@ -226,7 +230,7 @@ impl Settings {
             self.callsign,
             self.last_address
         );
-        let text = text + &format!("effects={}\n", if self.full_effects { "full" } else { "reduced" });
+        let text = text + &format!("effects={}\nglow={}\n", if self.full_effects { "full" } else { "reduced" }, self.glow);
         let text = text + &format!(
             "effects_volume={}\nambience_volume={}\nannouncer_volume={}\nquiet_mix={}\nsound_captions={}\n",
             self.effects_volume, self.ambience_volume, self.announcer_volume, self.quiet_mix, self.sound_captions,
