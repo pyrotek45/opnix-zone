@@ -194,6 +194,9 @@ pub struct HordeLayout {
     pub parts: Vec<HordeMachine>,
     /// Where the wonder weapon is put together once every part is found.
     pub altar: Option<HordeMachine>,
+    /// The map's secret: three little curios tucked on shelves and crates in far-apart rooms.
+    /// Shoot all three and the map gives something back (see `oz_sim::zombies`).
+    pub curios: Vec<Vec3>,
     /// Ground height of the play area.
     pub ground: f32,
 }
@@ -1404,7 +1407,61 @@ impl World {
         self.windows.clear();
         self.team_spawns = [Vec::new(), Vec::new()];
         self.place_window_spawns(&mut lay);
+        self.place_curios(&mut lay);
         self.horde = Some(Box::new(lay));
+    }
+
+    /// Hides the map's three curios: each on top of a prop (a crate, shelf, cabinet or table
+    /// at chest height, with room above it) in a different room, well apart, out of the
+    /// starting room and clear of anything to buy or use.
+    fn place_curios(&self, lay: &mut HordeLayout) {
+        let mut statics = crate::collide::StaticWorld::new(self.recipe.half_extent);
+        for b in self.solids() {
+            statics.add(b);
+        }
+        let mut busy: Vec<Vec3> = lay.perks.iter().chain(&lay.crates).chain(&lay.relays).chain(&lay.parts).map(|m| m.pos).collect();
+        busy.extend([lay.forge, lay.bench, lay.mod_bench, lay.power, lay.altar].into_iter().flatten().map(|m| m.pos));
+        busy.extend(lay.buys.iter().map(|b| b.pos));
+        busy.extend(lay.traps.iter().map(|t| t.panel.pos));
+        busy.extend(lay.doors.iter().map(|d| d.aabb.center));
+        // Not on a window's sill either, where the boards go up.
+        busy.extend(lay.windows.iter().map(|w| w.center));
+        let salt = lay.name.bytes().fold(0x9e37_79b9u32, |h, b| h.rotate_left(5) ^ u32::from(b)).wrapping_mul(0x85eb_ca6b);
+        let mut candidates: Vec<(u32, Vec3, u8)> = self
+            .blocks
+            .iter()
+            .filter(|b| b.solid && !b.hidden)
+            .filter_map(|b| {
+                let (c, h) = (b.aabb.center, b.aabb.half);
+                if h.x < 0.12 || h.z < 0.12 || h.x > 1.6 || h.z > 1.6 {
+                    return None;
+                }
+                let top = c.y + h.y;
+                let base = self.height(c.x, c.z).max(lay.ground).max(statics.support(c.x, c.z, c.y - h.y + 0.05));
+                let raised = top - base;
+                let spot = Vec3::new(c.x, top, c.z);
+                let zone = lay.zone_of(spot + Vec3::Y * 0.3)?;
+                let fits = (0.75..=2.3).contains(&raised)
+                    && zone != 0
+                    && !statics.blocked(c.x, c.z, top, 0.8, 0.22)
+                    && busy.iter().all(|m| m.distance(spot) > 2.5);
+                let key = ((c.x * 7.3 + c.z * 13.1 + top * 3.7) as i32 as u32 ^ salt).wrapping_mul(0x2c1b_3c6d);
+                fits.then_some((key, spot + Vec3::Y * 0.2, zone))
+            })
+            .collect();
+        candidates.sort_by_key(|c| c.0);
+        for apart in [26.0, 16.0, 8.0, 0.0] {
+            let mut picked: Vec<(Vec3, u8)> = Vec::new();
+            for &(_, at, zone) in &candidates {
+                if picked.len() < 3 && picked.iter().all(|(p, z)| *z != zone && p.distance(at) >= apart) {
+                    picked.push((at, zone));
+                }
+            }
+            if picked.len() == 3 {
+                lay.curios = picked.into_iter().map(|(at, _)| at).collect();
+                return;
+            }
+        }
     }
 
     /// Where the husks for each window turn up: straight out from it, as far as the ground
@@ -2070,6 +2127,12 @@ mod tests {
             let lay = w.horde.as_ref().expect("a horde map has a layout");
             let area: f32 = lay.zones.iter().map(|z| (z.rect.1 - z.rect.0) * (z.rect.3 - z.rect.2)).sum();
             println!("{what}: {} blocks ({} solid), {} zones, {area:.0} m2, {} windows, {} doors, {} buys", w.blocks.len(), w.blocks.iter().filter(|b| b.solid).count(), lay.zones.len(), lay.windows.len(), lay.doors.len(), lay.buys.len());
+            // Three curios, each in its own room, none in the starting room.
+            assert_eq!(lay.curios.len(), 3, "{what}: curios");
+            let rooms: Vec<_> = lay.curios.iter().map(|c| lay.zone_of(*c + Vec3::Y * 0.1)).collect();
+            println!("{what}: curios {:?} in {:?}", lay.curios, rooms.iter().map(|z| z.map(|z| lay.zones[z as usize].name)).collect::<Vec<_>>());
+            assert!(rooms.iter().all(|z| z.is_some_and(|z| z != 0)), "{what}: a curio outside the rooms or in the first");
+            assert!(rooms[0] != rooms[1] && rooms[1] != rooms[2] && rooms[0] != rooms[2], "{what}: curios share a room");
             // Budgets: a few thousand blocks at most.
             // The island is the squad-sized one: about twice the others.
             let squad = layout == Layout::Isle;

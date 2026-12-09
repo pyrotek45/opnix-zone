@@ -300,6 +300,8 @@ pub struct HordeState {
     pub relays: u8,
     /// Bitmask of the wonder weapon's parts picked up.
     pub parts: u8,
+    /// Bitmask of the map's hidden curios shot so far.
+    pub curios: u8,
     pub cleared: Option<WaveSummary>,
 }
 
@@ -612,7 +614,8 @@ impl Plugin for HordePlugin {
             .add_systems(Update, horde_bots.in_set(SimSet::Logic).after(bots::drive_bots).before(bots::hazards::evade).run_if(horde).run_if(playing))
             .add_systems(Update, (rounds, survivors, husk_brains).chain().in_set(SimSet::Logic).after(enemy::act).run_if(horde).run_if(playing))
             .add_systems(Update, perk_effects.in_set(SimSet::Logic).after(weapons::fire_weapons).run_if(horde))
-            .add_systems(Update, score_hits.in_set(SimSet::Resolve).before(combat::resolve_hits).run_if(horde).run_if(authority));
+            .add_systems(Update, score_hits.in_set(SimSet::Resolve).before(combat::resolve_hits).run_if(horde).run_if(authority))
+            .add_systems(Update, curios.in_set(SimSet::Logic).after(weapons::fire_weapons).run_if(horde).run_if(playing).run_if(authority));
     }
 }
 
@@ -1327,6 +1330,87 @@ fn horde_commands(
             // Held: the generator, boards and revives are worked in `survivors`.
             Interact::Power | Interact::Repair(_) | Interact::Revive(_) => {}
         }
+    }
+}
+
+/// What every survivor earns for waking a map's curios.
+pub const CURIO_BONUS: u32 = 2000;
+
+/// What each map whispers as its curios are shot, and what it says when the last one goes.
+pub fn curio_lines(map: &str) -> (&'static str, &'static str) {
+    match map {
+        "CINDER WORKS" => ("A SLAG IDOL CRACKS AND HISSES", "THE FURNACE GODS ARE PLEASED"),
+        "BLACKFEN STATION" => ("SOMETHING CROAKS IN A JAR", "THE FEN GIVES UP ITS TREASURE"),
+        "DUSKFALL PYRAMID" => ("A GOLDEN SCARAB SKITTERS AWAY", "THE PHARAOH'S BLESSING IS UPON YOU"),
+        "HOLLOWMERE HOSPITAL" => ("A CHILD GIGGLES SOMEWHERE", "THE DOLLS ARE SLEEPING NOW"),
+        "WRAITHWATER ISLE" => ("A BELL TOLLS UNDER THE WAVES", "THE DROWNED CREW SALUTES YOU"),
+        _ => ("SOMETHING STIRS", "THE MAP REMEMBERS"),
+    }
+}
+
+/// How close a shot must pass to a curio to set it off.
+const CURIO_RADIUS: f32 = 0.3;
+
+/// Authority: a shot (or a blast) that strikes one of the map's hidden curios sets it off; the
+/// last one wakes the map, which pays everyone and leaves a full load and double scrap at the
+/// feet of whoever shot it.
+fn curios(
+    map: Res<Map>,
+    mut state: ResMut<MatchState>,
+    mut events: ResMut<Events<FxEvent>>,
+    mut cursor: Local<bevy::ecs::event::EventCursor<FxEvent>>,
+    players: Query<(&Player, &Transform)>,
+) {
+    let Some(layout) = map.horde.as_deref() else { return };
+    if layout.curios.is_empty() {
+        return;
+    }
+    let near_segment = |p: Vec3, a: Vec3, b: Vec3| {
+        let ab = b - a;
+        let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+        p.distance(a + ab * t)
+    };
+    let mut struck: Vec<(usize, u8)> = Vec::new();
+    for event in cursor.read(&events) {
+        for (i, curio) in layout.curios.iter().enumerate() {
+            let hit = match event {
+                FxEvent::Shot { by, from, to, .. } if near_segment(*curio, *from, *to) < CURIO_RADIUS => Some(*by),
+                FxEvent::Explosion { at, radius } if at.distance(*curio) < 0.6 + radius * 0.25 => Some(255),
+                _ => None,
+            };
+            if let Some(by) = hit {
+                struck.push((i, by));
+            }
+        }
+    }
+    let total = layout.curios.len();
+    let (line, last) = curio_lines(layout.name);
+    for (i, by) in struck {
+        let h = &mut state.horde;
+        if h.curios & (1 << i) != 0 || h.curios.count_ones() as usize >= total {
+            continue;
+        }
+        h.curios |= 1 << i;
+        let found = h.curios.count_ones() as usize;
+        let at = layout.curios[i];
+        // (The client bursts it in its own colours when it sees the bit set.)
+        events.send(FxEvent::Sound { sfx: Sfx::Medal, at: Some(at) });
+        if found < total {
+            events.send(FxEvent::notice(format!("{line} - {found} OF {total}")));
+            continue;
+        }
+        let ids: Vec<u8> = h.survivors.iter().map(|s| s.id).collect();
+        for id in ids {
+            h.earn(id, CURIO_BONUS);
+        }
+        // The reward lands at the shooter's feet (or by the last curio when a stray blast did it).
+        let feet = players.iter().find(|(p, _)| p.id == by).map_or(Vec3::new(at.x, layout.ground, at.z), |(_, t)| t.translation);
+        for (k, kind) in [drop::AMMO, drop::DOUBLE].into_iter().enumerate() {
+            let side = if k == 0 { -0.8 } else { 0.8 };
+            h.drops.push(Drop { kind, at: feet + Vec3::new(side, 0.9, 0.0), ttl: 40.0 });
+        }
+        events.send(FxEvent::notice(format!("{last} - {CURIO_BONUS} POINTS EACH")));
+        events.send(FxEvent::Sound { sfx: Sfx::Streak, at: None });
     }
 }
 

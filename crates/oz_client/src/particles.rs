@@ -131,7 +131,7 @@ fn draw(time: Res<Time>, mut sparks: ResMut<Sparks>, camera: Query<&Transform, W
 }
 
 /// The emitter that suits a tracer colour (for impacts and beams).
-fn tinted(base: Emitter, paint: Paint) -> Emitter {
+pub(crate) fn tinted(base: Emitter, paint: Paint) -> Emitter {
     let tint = match paint {
         Paint::Red | Paint::Coral => [6.0, 0.9, 0.5],
         Paint::Green | Paint::LeafLight => [1.0, 5.0, 0.8],

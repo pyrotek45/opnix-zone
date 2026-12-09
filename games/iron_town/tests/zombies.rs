@@ -677,6 +677,40 @@ fn wonder_weapons_are_built_from_their_parts() {
 }
 
 #[test]
+fn shooting_every_curio_wakes_the_map() {
+    for layout in Layout::HORDE {
+        let what = format!("{layout:?}");
+        let mut app = start(layout, 1);
+        let lay = app.world().resource::<Map>().horde.clone().unwrap();
+        assert_eq!(lay.curios.len(), 3, "{what}");
+        let before = points(&app);
+        let shoot = |app: &mut App, from: Vec3, to: Vec3| {
+            app.world_mut().send_event(FxEvent::Shot { by: 0, sound: 0, from, to, beam: false, tracer: Paint::Glow, quiet: false, muzzle_flash: 0, local: false });
+            app.update();
+            app.update();
+        };
+        // A near miss does nothing.
+        let first = lay.curios[0];
+        shoot(&mut app, first + Vec3::new(3.0, 0.6, 0.0), first + Vec3::new(-3.0, 0.6, 0.0));
+        assert_eq!(state(&app).horde.curios, 0, "{what}: a miss");
+        for (i, curio) in lay.curios.iter().enumerate() {
+            shoot(&mut app, *curio + Vec3::new(4.0, 1.0, 0.5), *curio - Vec3::new(4.0, 1.0, 0.5));
+            assert!(state(&app).horde.curios & (1 << i) != 0, "{what}: curio {i} shot");
+            if i + 1 < lay.curios.len() {
+                assert_eq!(points(&app), before, "{what}: nothing until the last");
+            }
+        }
+        assert_eq!(points(&app), before + zombies::CURIO_BONUS, "{what}: the reward");
+        // The power-ups land at the shooter's feet: picked up at once.
+        let h = &state(&app).horde;
+        assert!(h.double > 0.0 || h.drops.iter().any(|d| d.kind == zombies::drop::DOUBLE), "{what}: double scrap");
+        // Shooting them again pays nothing more.
+        shoot(&mut app, lay.curios[0] + Vec3::X * 4.0, lay.curios[0] - Vec3::X * 4.0);
+        assert_eq!(points(&app), before + zombies::CURIO_BONUS, "{what}: once only");
+    }
+}
+
+#[test]
 fn both_maps_run_rounds() {
     for layout in Layout::HORDE {
         let mut app = start(layout, 1);

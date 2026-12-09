@@ -413,6 +413,11 @@ The fixed maps:
     **Mire Tempest** on Blackfen, the **Duskfall Sunstaff** on the
     pyramid, the **Lazarus Engine** in the hospital and the **Wraithfire
     Culverin** on the island. The HUD tracks the parts found.
+  * **Secrets**: every map hides three little curios on top of crates,
+    shelves and cabinets in far-apart rooms - slag idols in the foundry,
+    specimen jars at Blackfen, golden scarabs in the pyramid, doll's heads
+    in the hospital and candlelit skulls on the island. Shoot all three and
+    the map pays the whole squad and drops a full load and double scrap.
   * **Machines**: perk machines, the mod bench, the gun bench, the salvage
     crate and the reforge are detailed models with lit panels, pipes,
     gauges and moving parts, each in its own colours.
