@@ -43,6 +43,8 @@ pub struct MeshBuilder {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
+    /// Each vertex's surface texture (see `surfaces::surface_uv`).
+    uvs: Vec<[f32; 2]>,
 }
 
 impl MeshBuilder {
@@ -55,6 +57,7 @@ impl MeshBuilder {
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
     }
 }
 
@@ -132,11 +135,13 @@ impl Art {
         let matrix = local.compute_matrix();
         let rotation = local.rotation;
         let color = linear(part.paint);
+        let uv = crate::surfaces::surface_uv(part.paint);
         for (position, normal) in template.positions.iter().zip(&template.normals) {
             builder.positions.push(matrix.transform_point3(*position).to_array());
             // Inverse-transpose for non-uniform scale keeps facets lit correctly.
             builder.normals.push((rotation * (*normal / part.size.max(Vec3::splat(1e-4)))).normalize_or_zero().to_array());
             builder.colors.push(color);
+            builder.uvs.push(uv);
         }
     }
 
@@ -144,10 +149,12 @@ impl Art {
     pub fn add_triangle(&self, builder: &mut MeshBuilder, [a, b, c]: [Vec3; 3], paint: Paint) {
         let normal = (b - a).cross(c - a).normalize_or_zero().to_array();
         let color = linear(paint);
+        let uv = crate::surfaces::surface_uv(paint);
         for p in [a, b, c] {
             builder.positions.push(p.to_array());
             builder.normals.push(normal);
             builder.colors.push(color);
+            builder.uvs.push(uv);
         }
     }
 
@@ -155,6 +162,7 @@ impl Art {
     pub fn add_hull(&self, builder: &mut MeshBuilder, hull: &Hull, offset: Transform) {
         let matrix = offset.compute_matrix();
         let color = linear(hull.paint);
+        let uv = crate::surfaces::surface_uv(hull.paint);
         for triangle in convex_hull(&hull.points) {
             let [a, b, c] = triangle.map(|p| matrix.transform_point3(p));
             let normal = (b - a).cross(c - a).normalize_or_zero().to_array();
@@ -162,6 +170,7 @@ impl Art {
                 builder.positions.push(p.to_array());
                 builder.normals.push(normal);
                 builder.colors.push(color);
+                builder.uvs.push(uv);
             }
         }
     }
@@ -271,7 +280,7 @@ mod tests {
     /// robots would be culled while in plain view (the "flickering robot" bug).
     #[test]
     fn meshes_keep_what_culling_needs() {
-        let builder = MeshBuilder { positions: vec![[0.0, 0.0, 0.0], [1.0, 2.0, 0.0], [0.0, 2.0, 1.0]], normals: vec![[0.0, 1.0, 0.0]; 3], colors: vec![[1.0; 4]; 3] };
+        let builder = MeshBuilder { positions: vec![[0.0, 0.0, 0.0], [1.0, 2.0, 0.0], [0.0, 2.0, 1.0]], normals: vec![[0.0, 1.0, 0.0]; 3], colors: vec![[1.0; 4]; 3], uvs: vec![[0.0; 2]; 3] };
         let mesh = builder.build();
         assert!(mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD));
         use bevy::render::mesh::MeshAabb;

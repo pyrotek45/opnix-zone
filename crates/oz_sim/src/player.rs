@@ -134,6 +134,55 @@ pub fn shot_origin(statics: &StaticWorld, feet: Vec3, input: &PlayerInput) -> Ve
     eye + side * reach - Vec3::Y * 0.12
 }
 
+/// Horde: the highest a robot may stand above the floors the husks can walk to. Anything a
+/// husk can claw up at or climb onto is fine; a perch above that (a truck cab, a stack of
+/// crates, a wall top) would leave the squad out of reach for good, so you slide off it.
+pub const PERCH: f32 = 1.3;
+
+/// Horde: where the husks can get to, for [`PERCH`].
+#[derive(Resource, Clone)]
+pub struct Perches {
+    pub reach: crate::nav::ReachGrid,
+    /// The map's ground: anything up to [`PERCH`] above it is always fine.
+    pub ground: f32,
+}
+
+impl Perches {
+    /// The highest a robot may stand at `p`.
+    pub fn limit(&self, p: Vec3) -> f32 {
+        self.reach.highest_near(p.xz(), 0.75).max(self.ground) + PERCH
+    }
+
+    pub fn allows(&self, p: Vec3) -> bool {
+        p.y <= self.limit(p) + 0.02
+    }
+
+    /// The shortest way off a perch that is too high: a direction that walks off the edge
+    /// (with nothing in the way at this height) down to somewhere allowed.
+    pub fn way_down(&self, map: &GameMap, statics: &StaticWorld, feet: Vec3) -> Option<Vec2> {
+        let mut best: Option<(f32, Vec2)> = None;
+        for k in 0..16 {
+            let dir = Vec2::from_angle(k as f32 * std::f32::consts::TAU / 16.0);
+            let mut d = 0.25;
+            while d <= 6.0 {
+                let q = feet.xz() + dir * d;
+                if !map.in_bounds(q.x, q.y) || statics.blocked(q.x, q.y, feet.y + 0.05, 1.0, BODY_RADIUS * 0.8) {
+                    break;
+                }
+                let below = ground_under(map, statics, q.x, q.y, feet.y + 0.1);
+                if below < feet.y - 0.3 && self.allows(Vec3::new(q.x, below, q.y)) {
+                    if best.is_none_or(|(b, _)| d < b) {
+                        best = Some((d, dir));
+                    }
+                    break;
+                }
+                d += 0.25;
+            }
+        }
+        best.map(|(_, dir)| dir)
+    }
+}
+
 /// Highest obstacle a body can vault (or climb onto), above the feet.
 pub const VAULT_HIGH: f32 = 1.4;
 const VAULT_LOW: f32 = 0.45;
@@ -978,12 +1027,14 @@ pub fn move_players(
     mut players: Query<(&mut Transform, &mut PlayerInput, &mut Mover, &Health, &Player, &Arsenal), Or<(With<LocalPlayer>, With<Bot>)>>,
     solids: Query<(&Transform, &Solid), Without<Player>>,
     state: Res<MatchState>,
+    perches: Option<Res<Perches>>,
 ) {
     let dt = sim_dt(&time);
+    let perches = perches.as_deref().filter(|_| map.horde.is_some());
     // Horde: a vault may only land in an area that is open (no hopping the fence out of the
     // map, or past a door nobody has paid for).
     let open = map.horde.as_ref().map(|layout| (layout, layout.open_zones(state.horde.doors)));
-    let allowed = |to: Vec3| open.is_none_or(|(layout, open)| layout.zone_at(to.xz()).is_some_and(|z| open & (1 << z) != 0));
+    let allowed = |to: Vec3| open.is_none_or(|(layout, open)| layout.zone_at(to.xz()).is_some_and(|z| open & (1 << z) != 0)) && perches.is_none_or(|p| p.allows(to));
     for (mut transform, mut input, mut mover, health, player, arsenal) in &mut players {
         // Legless robots crawl; one leg short, they cannot stand.
         if player.lost & limb::LEGS == limb::LEGS {
@@ -1139,6 +1190,19 @@ pub fn move_players(
             if statics.blocked(pos.x, pos.z, pos.y, height, BODY_RADIUS * 0.9) && !statics.blocked(before.x, before.z, pos.y, height, BODY_RADIUS * 0.9) {
                 pos.x = before.x;
                 pos.z = before.z;
+            }
+        }
+        // Horde: up somewhere the husks could never reach (jumped from crate to crate onto a
+        // truck, say)? You slide off the shortest way down.
+        if let Some(perches) = perches
+            && mover.grounded
+            && !perches.allows(pos)
+            && let Some(dir) = perches.way_down(&map, &statics, pos)
+        {
+            let shove = dir * 4.5 * dt;
+            if can_stand(&map, &statics, &solids, pos.x + shove.x, pos.z + shove.y, pos.y, height) {
+                pos.x += shove.x;
+                pos.z += shove.y;
             }
         }
         mover.speed = (pos - before).xz().length() / dt.max(1e-4);

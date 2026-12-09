@@ -105,6 +105,12 @@ pub fn catalog(_: &Rules) -> Catalog {
             husk("CRAWLER", 150.0, 1.0, 0.4, 35.0, 1.1, Paint::Rust),
             // Overcharged: sprints in, and bursts when scrapped (see `oz_sim::zombies::kind::VOLT`).
             husk("VOLT HUSK", 150.0, 4.8, 0.4, 40.0, 0.9, Paint::Teal),
+            // Pounces from a few metres out and climbs after you (see `oz_sim::zombies::kind`).
+            husk("LEAPER", 150.0, 4.2, 0.38, 38.0, 0.8, Paint::Green),
+            // Hangs back and lobs acid.
+            husk("SPITTER", 150.0, 1.9, 0.42, 30.0, 1.2, Paint::LeafLight),
+            // Screams the others into a frenzy.
+            husk("SHRIEKER", 150.0, 2.2, 0.42, 45.0, 1.0, Paint::Violet),
         ],
         perks: vec![
             PerkDef { name: "NONE", blurb: "", effect: PerkEffect::Speed(1.0) },

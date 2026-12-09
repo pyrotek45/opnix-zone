@@ -595,18 +595,28 @@ pub enum ModKind {
     Heavy,
     Split,
     Capacitor,
+    /// Rounds set husks alight.
+    Blaze,
+    /// A bigger magazine.
+    Drum,
+    /// Faster reloads.
+    Quickdraw,
 }
 
 pub const MOD_SLOTS: usize = 3;
 pub const MOD_MAX_LEVEL: u8 = 3;
 
 impl ModKind {
-    pub const ALL: [ModKind; 8] = [ModKind::Arc, ModKind::Frost, ModKind::Venom, ModKind::Scavenger, ModKind::Repair, ModKind::Heavy, ModKind::Split, ModKind::Capacitor];
+    pub const ALL: [ModKind; 11] = [
+        ModKind::Arc, ModKind::Frost, ModKind::Venom, ModKind::Scavenger, ModKind::Repair, ModKind::Heavy, ModKind::Split, ModKind::Capacitor,
+        ModKind::Blaze, ModKind::Drum, ModKind::Quickdraw,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             ModKind::Arc => "ARC", ModKind::Frost => "FROST", ModKind::Venom => "VENOM", ModKind::Scavenger => "SCAVENGER",
             ModKind::Repair => "REPAIR", ModKind::Heavy => "HEAVY", ModKind::Split => "SPLIT", ModKind::Capacitor => "CAPACITOR",
+            ModKind::Blaze => "BLAZE", ModKind::Drum => "DRUM", ModKind::Quickdraw => "QUICKDRAW",
         }
     }
 
@@ -616,6 +626,8 @@ impl ModKind {
             ModKind::Venom => "Hits deal damage over time", ModKind::Scavenger => "Hits pay bonus credits",
             ModKind::Repair => "Hits repair the objective", ModKind::Heavy => "More damage per shot",
             ModKind::Split => "Impacts splash nearby targets", ModKind::Capacitor => "Faster rate of fire",
+            ModKind::Blaze => "Hits set the target burning", ModKind::Drum => "Bigger magazine",
+            ModKind::Quickdraw => "Faster reloads",
         }
     }
 
@@ -623,6 +635,7 @@ impl ModKind {
         match self {
             ModKind::Arc => Paint::Blue, ModKind::Frost => Paint::White, ModKind::Venom => Paint::Green, ModKind::Scavenger => Paint::Glow,
             ModKind::Repair => Paint::Aether, ModKind::Heavy => Paint::Red, ModKind::Split => Paint::Spark, ModKind::Capacitor => Paint::Violet,
+            ModKind::Blaze => Paint::Coral, ModKind::Drum => Paint::Gold, ModKind::Quickdraw => Paint::Teal,
         }
     }
 
@@ -793,9 +806,9 @@ pub fn resolve(def: &WeaponDef, state: &WeaponState, table: &AttachmentTable) ->
     Resolved {
         damage: def.damage * m.damage * ammo.damage * (1.0 + 0.2 * level(ModKind::Heavy)) * upgraded(UpgradeTrack::Firepower),
         pellets: ammo.pellets.unwrap_or(def.pellets).max(1),
-        mag: ((def.mag as f32 * m.capacity * upgraded(UpgradeTrack::Capacity)).ceil() as u16).max(if def.mag == 0 { 0 } else { 1 }),
+        mag: ((def.mag as f32 * m.capacity * upgraded(UpgradeTrack::Capacity) * (1.0 + 0.3 * level(ModKind::Drum))).ceil() as u16).max(if def.mag == 0 { 0 } else { 1 }),
         interval: def.interval / (1.0 + 0.15 * level(ModKind::Capacitor)) * upgraded(UpgradeTrack::Cadence),
-        reload: def.reload * m.reload * upgraded(UpgradeTrack::Reload),
+        reload: def.reload * m.reload * upgraded(UpgradeTrack::Reload) / (1.0 + 0.25 * level(ModKind::Quickdraw)),
         recoil: def.recoil * m.recoil,
         spread: def.spread * m.spread * m.hipfire * ammo.spread * upgraded(UpgradeTrack::Accuracy),
         ads_spread: def.ads_spread / m.hipfire.max(0.1),
@@ -812,7 +825,7 @@ pub fn resolve(def: &WeaponDef, state: &WeaponState, table: &AttachmentTable) ->
         scope: m.scope,
         zoom_steps: m.zoom_steps,
         pierce: ammo.pierce,
-        burn: ammo.burn,
+        burn: ammo.burn + 4.0 * level(ModKind::Blaze),
         tracer: ammo.tracer,
         arc: 0.3 * level(ModKind::Arc),
         frost: 0.9 * level(ModKind::Frost),
@@ -1909,6 +1922,27 @@ pub fn mod_dressing(model: BlockModel, def: &WeaponDef, equipped: &[u8; SLOT_COU
                     let out = [a.cos() * bore * 2.2, bore_y + a.sin() * bore * 2.2, tip - 0.07];
                     m = m.segment(Paint::Spark, [0.0, bore_y, tip + 0.01], out, 0.012);
                 }
+            }
+            ModKind::Blaze => {
+                // A ribbed heat shroud with glowing vents along the barrel.
+                for i in 0..n + 1 {
+                    let z = along(0.2 + 0.16 * i as f32);
+                    m = m.cylinder(Paint::Dark, [0.0, bore_y, z], [bore * 2.6, 0.02, bore * 2.6]).rotated([90.0, 0.0, 0.0]);
+                    m = m.cube(glow, [0.0, bore_y + bore * 1.4, z], [bore * 1.6, 0.006, 0.012]);
+                }
+            }
+            ModKind::Drum => {
+                // A round drum hung under the receiver, a gold band per level.
+                let y = -h * 0.55;
+                m = m.cylinder(Paint::Iron, [0.0, y, BACK - r * 0.35], [0.07, w * 1.1, 0.07]).rotated([0.0, 0.0, 90.0]);
+                for i in 0..n {
+                    m = m.cylinder(glow, [w * (0.3 - 0.2 * i as f32), y, BACK - r * 0.35], [0.074, 0.008, 0.074]).rotated([0.0, 0.0, 90.0]);
+                }
+            }
+            ModKind::Quickdraw => {
+                // A flared magazine well and a pull tab.
+                m = m.cube(glow, [0.0, -h * 0.42, BACK - r * 0.4], [w * (0.9 + 0.1 * n as f32), 0.02, 0.07]);
+                m = m.cube(Paint::Dark, [0.0, -h * (0.5 + 0.06 * n as f32), BACK - r * 0.4], [0.02, 0.04, 0.02]);
             }
             ModKind::Capacitor => {
                 // Charge cells along the left of the receiver.

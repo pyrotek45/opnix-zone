@@ -123,6 +123,19 @@ pub enum Sfx {
     BurnSizzle,
     /// A cartridge seats under the loading gate.
     ShellInsert,
+    // Horde.
+    /// A spitter hawking up acid, and the glob bursting.
+    Spit,
+    /// A shrieker's scream: a torn, warbling siren.
+    Shriek,
+    /// A leaper coiling to pounce: a hiss of hydraulics.
+    Pounce,
+    /// Far off in the dark: a husk's long, broken moan.
+    Moan,
+    /// Old metal creaking in the wind.
+    Creak,
+    /// Something heavy dropped somewhere out of sight.
+    Clang,
 }
 
 /// Where a sound is heard, which changes how it sounds.
@@ -216,6 +229,12 @@ impl Sfx {
             Sfx::Clink,
             Sfx::PowerDown,
             Sfx::BodyFall,
+            Sfx::Spit,
+            Sfx::Shriek,
+            Sfx::Pounce,
+            Sfx::Moan,
+            Sfx::Creak,
+            Sfx::Clang,
         ]);
         all
     }
@@ -227,13 +246,15 @@ impl Sfx {
             Sfx::Shot(_) | Sfx::Crawl | Sfx::ImpactDirt | Sfx::ImpactConcrete | Sfx::ImpactMetal | Sfx::Whizz | Sfx::Shell => 3,
             Sfx::Explosion | Sfx::Ricochet | Sfx::Debris | Sfx::Thunder | Sfx::HitTick | Sfx::Rumble | Sfx::Crack | Sfx::BodyFall => 2,
             Sfx::Clink | Sfx::Hurt | Sfx::BurnSizzle => 3,
+            Sfx::Moan | Sfx::Creak | Sfx::Clang => 3,
+            Sfx::Spit | Sfx::Shriek => 2,
             _ => 1,
         }
     }
 
     /// Does where it is heard change the sound (rooms, distance)?
     pub fn spatial_variants(self) -> bool {
-        matches!(self, Sfx::Shot(_) | Sfx::Explosion | Sfx::Rumble | Sfx::Crack | Sfx::Step | Sfx::StepHeavy | Sfx::StepWood | Sfx::EnemyShot | Sfx::Thunder | Sfx::DoorBreak | Sfx::Shatter)
+        matches!(self, Sfx::Shot(_) | Sfx::Explosion | Sfx::Rumble | Sfx::Crack | Sfx::Step | Sfx::StepHeavy | Sfx::StepWood | Sfx::EnemyShot | Sfx::Thunder | Sfx::DoorBreak | Sfx::Shatter | Sfx::Moan | Sfx::Creak | Sfx::Clang | Sfx::Shriek)
     }
 }
 
@@ -771,6 +792,37 @@ fn render_voices(sfx: Sfx, take: u32) -> Vec<f32> {
         Sfx::Growl => {
             add(Voice { seconds: 0.9, freq: (150.0, 62.0), tone: 0.6, square: true, noise: 0.35, bright: 0.12, decay: 2.2, attack: 0.12, gain: 0.5 }, 0.0);
             add(Voice { seconds: 0.6, freq: (305.0, 118.0), tone: 0.3, square: true, decay: 3.0, attack: 0.2, gain: 0.3, ..B }, 0.1);
+        }
+        Sfx::Spit => {
+            // A wet hack, then a sizzle.
+            add(Voice { seconds: 0.12, freq: (260.0, 120.0), tone: 0.3, noise: 0.9, bright: 0.3, decay: 6.0, gain: 0.55, ..B }, 0.0);
+            add(Voice { seconds: 0.45, freq: (3000.0, 2000.0), tone: 0.0, noise: 0.6, bright: 0.95, decay: 3.0, attack: 0.03, gain: 0.3, ..B }, 0.08);
+        }
+        Sfx::Shriek => {
+            // Two detuned sirens tearing upward, with grit.
+            for (i, (a, b)) in [(520.0, 1350.0), (540.0, 1290.0), (1040.0, 2500.0)].into_iter().enumerate() {
+                add(Voice { seconds: 1.1, freq: (a, b), tone: if i == 2 { 0.25 } else { 0.55 }, square: i == 1, noise: 0.25, bright: 0.6, decay: 1.4, attack: 0.08, gain: 0.32, ..B }, i as f32 * 0.02);
+            }
+        }
+        Sfx::Pounce => {
+            add(Voice { seconds: 0.35, freq: (1800.0, 900.0), tone: 0.0, noise: 1.0, bright: 0.85, decay: 3.0, attack: 0.05, gain: 0.45, ..B }, 0.0);
+            add(Voice { seconds: 0.3, freq: (110.0, 220.0), tone: 0.7, square: true, decay: 3.0, attack: 0.05, gain: 0.3, ..B }, 0.05);
+        }
+        Sfx::Moan => {
+            // Low, slow, falling apart: a voice coil fed from a dying battery.
+            add(Voice { seconds: 2.4, freq: (118.0, 82.0), tone: 0.55, square: true, noise: 0.18, bright: 0.1, decay: 1.2, attack: 0.5, gain: 0.42, ..B }, 0.0);
+            add(Voice { seconds: 2.1, freq: (176.0, 121.0), tone: 0.35, decay: 1.4, attack: 0.6, gain: 0.3, ..B }, 0.15);
+            add(Voice { seconds: 1.2, freq: (240.0, 140.0), tone: 0.2, square: true, decay: 2.0, attack: 0.3, gain: 0.16, ..B }, 1.0);
+        }
+        Sfx::Creak => {
+            // Metal under strain: a slow, scraping glide.
+            add(Voice { seconds: 1.3, freq: (190.0, 260.0), tone: 0.45, square: true, noise: 0.3, bright: 0.5, decay: 1.5, attack: 0.25, gain: 0.3, ..B }, 0.0);
+            add(Voice { seconds: 0.9, freq: (380.0, 520.0), tone: 0.2, square: true, decay: 2.0, attack: 0.2, gain: 0.14, ..B }, 0.3);
+        }
+        Sfx::Clang => {
+            add(Voice { seconds: 1.6, freq: (430.0, 410.0), tone: 0.5, noise: 0.15, bright: 0.7, decay: 3.5, gain: 0.4, ..B }, 0.0);
+            add(Voice { seconds: 1.4, freq: (1083.0, 1060.0), tone: 0.3, decay: 4.0, gain: 0.25, ..B }, 0.0);
+            add(Voice { seconds: 0.08, freq: (200.0, 80.0), noise: 1.0, bright: 0.4, decay: 9.0, gain: 0.4, ..B }, 0.0);
         }
         Sfx::StepSoft => add(Voice { seconds: 0.06, freq: (150.0, 90.0), tone: 0.3, noise: 0.7, bright: 0.25, decay: 9.0, gain: 0.32, ..B }, 0.0),
         Sfx::StepHeavy => {

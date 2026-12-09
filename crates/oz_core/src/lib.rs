@@ -27,6 +27,7 @@ pub mod model;
 pub mod noise;
 pub mod rng;
 pub mod synth;
+pub mod texture;
 pub mod weapon_progression;
 
 pub mod worldgen;

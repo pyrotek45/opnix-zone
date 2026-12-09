@@ -84,7 +84,7 @@ pub mod act {
 }
 
 /// The mods the mod bench sells (repair and scavenger belong to the other game).
-pub const HORDE_MODS: [ModKind; 6] = [ModKind::Heavy, ModKind::Capacitor, ModKind::Arc, ModKind::Frost, ModKind::Venom, ModKind::Split];
+pub const HORDE_MODS: [ModKind; 9] = [ModKind::Heavy, ModKind::Capacitor, ModKind::Arc, ModKind::Frost, ModKind::Venom, ModKind::Split, ModKind::Blaze, ModKind::Drum, ModKind::Quickdraw];
 
 /// Points for the next level of a mod already at `level` (0: fitting it).
 pub fn mod_price(level: u8) -> u32 {
@@ -98,7 +98,31 @@ pub mod kind {
     pub const CRAWLER: u16 = 2;
     /// Overcharged: sprints, and bursts when scrapped (hurting robots and husks close by).
     pub const VOLT: u16 = 3;
+    /// Lanky and quick: climbs anything, and pounces from a few metres out.
+    pub const LEAPER: u16 = 4;
+    /// Hangs back and lobs globs of burning acid.
+    pub const SPITTER: u16 = 5;
+    /// Its scream whips every husk near it into a frenzy.
+    pub const SHRIEKER: u16 = 6;
+    /// How many kinds the horde mode knows.
+    pub const COUNT: u16 = 7;
+    /// Names for the HUD.
+    pub const NAMES: [&str; COUNT as usize] = ["HUSK", "SLAG BRUTE", "CRAWLER", "VOLT HUSK", "LEAPER", "SPITTER", "SHRIEKER"];
 }
+
+/// The round each special husk first turns up.
+pub const LEAPER_ROUND: u16 = 3;
+pub const SPITTER_ROUND: u16 = 4;
+pub const SHRIEKER_ROUND: u16 = 7;
+/// A spitter's glob: how far its splash reaches, and what it does.
+pub const ACID_RADIUS: f32 = 1.8;
+pub const ACID_DAMAGE: f32 = 26.0;
+const ACID_GRAVITY: f32 = 9.0;
+/// A shriek: how far it carries, and how long the frenzy lasts.
+pub const SHRIEK_RADIUS: f32 = 14.0;
+pub const FRENZY_SECONDS: f32 = 6.0;
+/// A leaper's pounce: from how far, and its claws on landing.
+pub const POUNCE_RANGE: (f32, f32) = (3.0, 8.5);
 
 /// A volt husk's burst: reach, and what it does to robots and to other husks.
 pub const VOLT_RADIUS: f32 = 3.2;
@@ -424,11 +448,24 @@ pub struct Husk {
     /// Stuck on a corner: seconds of stepping sideways left, and which way.
     dodge: f32,
     dodge_side: f32,
+    /// Hauling itself up onto something its robot stands on: from, to, the top it goes
+    /// over, and how far along (0..1).
+    scale: Option<(Vec3, Vec3, f32, f32)>,
+    /// A leaper's pounce: from, to, its target, and how far along (below 0: coiling).
+    pounce: Option<(Vec3, Vec3, Entity, f32)>,
+    /// Seconds until its special move (pounce, spit, shriek) is ready again.
+    ability: f32,
+    /// Seconds of frenzy left (a shrieker's scream): faster, and swinging sooner.
+    pub frenzy: f32,
 }
+
+/// Highest thing a husk hauls itself up onto, above its feet (a little more than a robot
+/// can vault, so wherever a robot can climb, a husk can follow).
+pub const HUSK_CLIMB: f32 = 1.5;
 
 impl Husk {
     fn new(phase: Phase2, speed: f32) -> Self {
-        Self { phase, speed, path: VecDeque::new(), repath: 0.0, target: None, retarget: 0.0, swipe: None, cooldown: 0.5, last: Vec3::ZERO, check: 4.0, stuck: 0, tear: 0.6, legs: 0.0, crawl: false, lane: 0.0, dodge: 0.0, dodge_side: 1.0 }
+        Self { phase, speed, path: VecDeque::new(), repath: 0.0, target: None, retarget: 0.0, swipe: None, cooldown: 0.5, last: Vec3::ZERO, check: 4.0, stuck: 0, tear: 0.6, legs: 0.0, crawl: false, lane: 0.0, dodge: 0.0, dodge_side: 1.0, scale: None, pounce: None, ability: 2.0, frenzy: 0.0 }
     }
 }
 
@@ -481,6 +518,28 @@ impl HordeNav {
     }
 }
 
+/// A spitter's glob of acid in flight.
+#[derive(Clone, Copy, Debug)]
+struct Glob {
+    at: Vec3,
+    velocity: Vec3,
+    life: f32,
+}
+
+/// The special husks a round sends, by kind: none before each one's first round, then a
+/// growing share of the round.
+pub fn special_counts(round: u16, size: u32) -> [(u16, u32); 3] {
+    let share = |first: u16, start: f32, step: f32, most: f32| -> u32 {
+        if round < first {
+            0
+        } else {
+            ((size as f32 * (start + step * (round - first) as f32).min(most)).round() as u32).max(1)
+        }
+    };
+    let shriekers = if round < SHRIEKER_ROUND { 0 } else { 1 + (round - SHRIEKER_ROUND) as u32 / 5 };
+    [(kind::LEAPER, share(LEAPER_ROUND, 0.05, 0.012, 0.14)), (kind::SPITTER, share(SPITTER_ROUND, 0.04, 0.01, 0.1)), (kind::SHRIEKER, shriekers)]
+}
+
 /// Authority bookkeeping that never leaves the host.
 #[derive(Resource, Default)]
 pub struct Horde {
@@ -503,6 +562,12 @@ pub struct Horde {
     volts: u32,
     /// Bursts to set off (where, and whose kill set it off).
     bursts: Vec<(Vec3, Option<u8>)>,
+    /// Special husks (leapers, spitters, shriekers) still to send this round.
+    specials: Vec<u16>,
+    /// Acid globs in flight (the replicated projectile is only their look).
+    globs: Vec<Glob>,
+    /// Shrieks this frame: everything near them goes into a frenzy.
+    shrieks: Vec<Vec3>,
     bots: bool,
     /// The round whose start has been handled (respawns, grenades).
     started: u16,
@@ -543,6 +608,10 @@ impl Plugin for HordePlugin {
 fn setup_horde(mut commands: Commands, role: Res<crate::state::NetRole>, map: Res<Map>, mut state: ResMut<MatchState>, mut horde: ResMut<Horde>) {
     let Some(layout) = map.horde.as_deref() else { return };
     *horde = Horde { last_drop: NOBODY, ..default() };
+    // Every machine moves its own robots, so every machine knows where they may stand.
+    let everywhere = HordeNav::build(&map, layout, u64::MAX);
+    let from = Vec3::new(map.spawn.x, layout.ground, map.spawn.y);
+    commands.insert_resource(crate::player::Perches { reach: everywhere.nav.reach_floors(from), ground: layout.ground });
     if *role == crate::state::NetRole::Client {
         return;
     }
@@ -1408,7 +1477,22 @@ fn rounds(
             horde.wave_started_at = time.elapsed_secs();
             horde.brutes = if round % 5 == 0 { (1 + round as u32 / 10) * (1 + squad as u32 / 3) } else { 0 };
             horde.volts = if content.enemies.len() > kind::VOLT as usize { volt_count(round, size) } else { 0 };
-            horde.queue = size.saturating_sub(horde.brutes + horde.volts);
+            horde.specials.clear();
+            if content.enemies.len() >= kind::COUNT as usize {
+                for (k, count) in special_counts(round, size) {
+                    for _ in 0..count {
+                        horde.specials.push(k);
+                    }
+                }
+            }
+            // Leave room for the ordinary husks: specials are spice, not the meal.
+            let keep = (size.saturating_sub(horde.brutes + horde.volts) / 2) as usize;
+            horde.specials.truncate(keep);
+            for i in (1..horde.specials.len()).rev() {
+                let j = rng.0.below(i + 1);
+                horde.specials.swap(i, j);
+            }
+            horde.queue = size.saturating_sub(horde.brutes + horde.volts + horde.specials.len() as u32);
             horde.spawn_timer = 1.5;
             horde.drops = 0;
             h.left = size as u16;
@@ -1421,6 +1505,9 @@ fn rounds(
             fx.write(FxEvent::notice(match round {
                 r if r % 5 == 0 => format!("ROUND {r} - BRUTES ON THE PROWL"),
                 VOLT_ROUND => format!("ROUND {VOLT_ROUND} - VOLT HUSKS: SCRAP THEM AT A DISTANCE"),
+                LEAPER_ROUND => format!("ROUND {LEAPER_ROUND} - LEAPERS: THEY POUNCE, AND THEY CLIMB"),
+                SPITTER_ROUND => format!("ROUND {SPITTER_ROUND} - SPITTERS: GET OUT OF THE ACID"),
+                SHRIEKER_ROUND => format!("ROUND {SHRIEKER_ROUND} - SHRIEKERS: SILENCE THEM FIRST"),
                 r => format!("ROUND {r}"),
             }));
             fx.write(FxEvent::Sound { sfx: Sfx::Horn, at: None });
@@ -1433,14 +1520,18 @@ fn rounds(
     // Send husks while there is room.
     horde.spawn_timer -= dt;
     let room = max_alive(squad) as u32;
-    while horde.spawn_timer <= 0.0 && horde.queue + horde.brutes + horde.volts > 0 && alive < room {
+    while horde.spawn_timer <= 0.0 && horde.queue + horde.brutes + horde.volts + horde.specials.len() as u32 > 0 && alive < room {
         horde.spawn_timer += (2.0 * 0.92f32.powi(h.round as i32 - 1)).max(0.35);
-        let brute = horde.brutes > 0 && (horde.queue + horde.volts == 0 || rng.0.chance(0.15));
-        let volt = !brute && horde.volts > 0 && (horde.queue == 0 || rng.0.chance(horde.volts as f32 / (horde.queue + horde.volts) as f32));
+        let specials = horde.specials.len() as u32;
+        let brute = horde.brutes > 0 && (horde.queue + horde.volts + specials == 0 || rng.0.chance(0.15));
+        let volt = !brute && horde.volts > 0 && (horde.queue + specials == 0 || rng.0.chance(horde.volts as f32 / (horde.queue + horde.volts + specials) as f32));
+        let special = !brute && !volt && specials > 0 && (horde.queue == 0 || rng.0.chance(specials as f32 / (horde.queue + specials) as f32));
         let kind = if brute {
             kind::BRUTE
         } else if volt {
             kind::VOLT
+        } else if special {
+            *horde.specials.last().unwrap_or(&kind::HUSK)
         } else {
             kind::HUSK
         };
@@ -1450,6 +1541,8 @@ fn rounds(
             horde.brutes -= 1;
         } else if volt {
             horde.volts -= 1;
+        } else if special {
+            horde.specials.pop();
         } else {
             horde.queue -= 1;
         }
@@ -1458,6 +1551,9 @@ fn rounds(
             kind::BRUTE => (husk_health(round) * 5.0, gait(round, true, &mut rng)),
             // Fragile, and in a hurry.
             kind::VOLT => (husk_health(round) * 0.6, rng.0.range(4.4, 5.2)),
+            kind::LEAPER => (husk_health(round) * 0.7, rng.0.range(3.9, 4.6)),
+            kind::SPITTER => (husk_health(round) * 0.9, rng.0.range(1.7, 2.1)),
+            kind::SHRIEKER => (husk_health(round) * 1.3, rng.0.range(2.0, 2.4)),
             _ => (husk_health(round), gait(round, false, &mut rng)),
         };
         spawn_husk(&mut commands, &mut ids, &content, kind, at, phase, hp, speed, &mut rng);
@@ -1465,8 +1561,8 @@ fn rounds(
         break;
     }
     let h = &mut state.horde;
-    h.left = (horde.queue + horde.brutes + horde.volts + alive) as u16;
-    if horde.queue + horde.brutes + horde.volts == 0 && alive == 0 {
+    h.left = (horde.queue + horde.brutes + horde.volts + horde.specials.len() as u32 + alive) as u16;
+    if horde.queue + horde.brutes + horde.volts + horde.specials.len() as u32 == 0 && alive == 0 {
         h.rest = REST;
         h.cleared = Some(WaveSummary {
             number: h.round,
@@ -1777,7 +1873,7 @@ fn husk_brains(
     mut ids: ResMut<NetIds>,
     mut commands: Commands,
     mut husks: Query<(Entity, &mut Transform, &mut Enemy, &mut Husk, &Health)>,
-    mut players: Query<(Entity, &Player, &Transform, &mut Health, &mut Arsenal), Without<Husk>>,
+    mut players: Query<(Entity, &mut Player, &Transform, &mut Health, &mut Arsenal), Without<Husk>>,
     mut horde: ResMut<Horde>,
     mut hits: EventWriter<Hit>,
     mut fx: EventWriter<FxEvent>,
@@ -1792,10 +1888,11 @@ fn husk_brains(
     for (at, by) in std::mem::take(&mut horde.bursts) {
         fx.write(FxEvent::Explosion { at: at + Vec3::Y * 0.9, radius: VOLT_RADIUS });
         fx.write(FxEvent::Sound { sfx: Sfx::Explosion, at: Some(at) });
-        for (_, player, transform, mut health, mut arsenal) in &mut players {
+        for (_, mut player, transform, mut health, mut arsenal) in &mut players {
             if !health.alive() || state.horde.is_down(player.id) || transform.translation.distance(at) > VOLT_RADIUS {
                 continue;
             }
+            player.calm = 0.0;
             let player = player.clone();
             health.hp -= VOLT_PLAYER_DAMAGE;
             fx.write(FxEvent::Hurt { player: player.id, strength: (VOLT_PLAYER_DAMAGE / health.max.max(1.0) * 255.0).clamp(0.0, 255.0) as u8 });
@@ -1806,6 +1903,52 @@ fn husk_brains(
         for (entity, transform, _, _, health) in &husks {
             if health.alive() && transform.translation.distance(at) < VOLT_RADIUS {
                 hits.write(Hit::plain(entity, VOLT_HUSK_DAMAGE, by));
+            }
+        }
+    }
+    // Shrieks: every husk in earshot goes into a frenzy.
+    for at in std::mem::take(&mut horde.shrieks) {
+        for (_, transform, _, mut husk, health) in &mut husks {
+            if health.alive() && transform.translation.distance(at) < SHRIEK_RADIUS {
+                husk.frenzy = FRENZY_SECONDS;
+            }
+        }
+    }
+    // Acid in flight: it bursts on the first robot, wall or floor it meets.
+    let mut splashes = Vec::new();
+    let robots: Vec<Vec3> = players.iter().filter(|(_, p, _, h, _)| h.alive() && !state.horde.is_down(p.id)).map(|(_, _, t, ..)| t.translation).collect();
+    horde.globs.retain_mut(|glob| {
+        glob.velocity.y -= ACID_GRAVITY * dt;
+        glob.life -= dt;
+        let step = glob.velocity * dt;
+        let length = step.length().max(1e-4);
+        if let Some((d, _)) = statics.raycast(glob.at, step / length, length) {
+            splashes.push(glob.at + step / length * (d - 0.05).max(0.0));
+            return false;
+        }
+        glob.at += step;
+        let floor = ground_under(&map, &statics, glob.at.x, glob.at.z, glob.at.y + 0.2);
+        if glob.life <= 0.0 || glob.at.y <= floor || robots.iter().any(|r| (*r + Vec3::Y).distance(glob.at) < 0.8) {
+            splashes.push(glob.at);
+            return false;
+        }
+        true
+    });
+    for at in splashes {
+        fx.write(FxEvent::Sound { sfx: Sfx::Spit, at: Some(at) });
+        fx.write(FxEvent::Smoke { at, radius: 1.2, seconds: 1.6 });
+        let damage = ACID_DAMAGE + (state.horde.round as f32 * 0.6).min(20.0);
+        for (_, mut player, transform, mut health, mut arsenal) in &mut players {
+            let to = transform.translation + Vec3::Y * 0.9 - at;
+            if !health.alive() || state.horde.is_down(player.id) || to.length() > ACID_RADIUS {
+                continue;
+            }
+            player.calm = 0.0;
+            let player = player.clone();
+            health.hp -= damage;
+            fx.write(FxEvent::hurt(player.id, damage, health.max));
+            if health.hp <= 0.0 {
+                go_down(&mut state.horde, &content, &player, &mut health, &mut arsenal, solo, &mut fx);
             }
         }
     }
@@ -1903,14 +2046,63 @@ fn husk_brains(
             }
             Phase2::Hunt => {}
         }
+        // Mid-climb onto a crate, a counter, a ledge: follow the arc, nothing else.
+        if let Some((from, to, top, t)) = husk.scale {
+            let t = t + dt / if matches!(enemy.kind, kind::VOLT | kind::LEAPER) { 0.5 } else { 0.9 };
+            let k = t.min(1.0);
+            let mut p = from.lerp(to, k * k * (3.0 - 2.0 * k));
+            p.y = p.y.max(from.y + (top + 0.1 - from.y) * (k * 1.6).min(1.0));
+            transform.translation = p;
+            face(&mut transform, (to - from).xz(), dt);
+            husk.scale = (t < 1.0).then_some((from, to, top, t));
+            continue;
+        }
+        // Mid-pounce: a crouch to coil, then a flying arc onto its robot.
+        if let Some((from, to, target, t)) = husk.pounce {
+            let t = t + dt / 0.5;
+            face(&mut transform, (to - from).xz(), dt);
+            if t < 0.0 {
+                husk.pounce = Some((from, to, target, t));
+                continue;
+            }
+            let k = t.min(1.0);
+            let mut p = from.lerp(to, k);
+            p.y += (k * std::f32::consts::PI).sin() * 1.1;
+            transform.translation = p;
+            if t < 1.0 {
+                husk.pounce = Some((from, to, target, t));
+                continue;
+            }
+            husk.pounce = None;
+            husk.cooldown = 0.7;
+            fx.write(FxEvent::Sound { sfx: Sfx::Land, at: Some(to) });
+            if let Ok((_, mut player, robot, mut health, mut arsenal)) = players.get_mut(target)
+                && health.alive()
+                && !state.horde.is_down(player.id)
+                && robot.translation.distance(to) < reach + 0.7
+            {
+                let damage = def.damage * 1.2;
+                health.hp -= damage;
+                player.calm = 0.0;
+                fx.write(FxEvent::hurt(player.id, damage, health.max));
+                fx.write(FxEvent::Sound { sfx: Sfx::ImpactMetal, at: Some(robot.translation + Vec3::Y) });
+                if health.hp <= 0.0 {
+                    go_down(&mut state.horde, &content, &player, &mut health, &mut arsenal, solo, &mut fx);
+                }
+            }
+            continue;
+        }
 
         // A committed swipe stays on its original target, even during a dodge.
-        husk.cooldown -= dt;
+        let frenzied = husk.frenzy > 0.0;
+        husk.frenzy = (husk.frenzy - dt).max(0.0);
+        husk.ability -= dt;
+        husk.cooldown -= dt * if frenzied { 1.6 } else { 1.0 };
         if let Some(mut swipe) = husk.swipe {
             let previous = swipe.progress;
             swipe.progress += dt / swipe_time;
             enemy.melee_progress = (swipe.progress * 255.0).round().clamp(1.0, 255.0) as u8;
-            if let Ok((_, player, target, mut health, mut arsenal)) = players.get_mut(swipe.target) {
+            if let Ok((_, mut player, target, mut health, mut arsenal)) = players.get_mut(swipe.target) {
                 let goal = target.translation;
                 if previous < SWIPE_IMPACT {
                     face(&mut transform, (goal - here).xz(), dt);
@@ -1921,9 +2113,10 @@ fn husk_brains(
                 {
                     health.hp -= def.damage;
                     fx.write(FxEvent::hurt(player.id, def.damage, health.max));
+                    player.calm = 0.0;
                     fx.write(FxEvent::Sound { sfx: Sfx::ImpactMetal, at: Some(goal + Vec3::Y) });
                     if health.hp <= 0.0 {
-                        go_down(&mut state.horde, &content, player, &mut health, &mut arsenal, solo, &mut fx);
+                        go_down(&mut state.horde, &content, &player, &mut health, &mut arsenal, solo, &mut fx);
                     }
                 }
             }
@@ -1947,6 +2140,59 @@ fn husk_brains(
         };
         let to_goal = goal - here;
         let distance = to_goal.xz().length();
+        let sees = || clear_segment(here + Vec3::Y * 1.4, goal + Vec3::Y * 1.2, &statics, &closed);
+        // Special moves: the leaper's pounce, the spitter's acid, the shrieker's scream.
+        let mut hold = false;
+        match enemy.kind {
+            kind::LEAPER if husk.ability <= 0.0 && distance > POUNCE_RANGE.0 && distance < POUNCE_RANGE.1 && (goal.y - here.y).abs() < 0.8 && sees() && nav.nav.line_clear(here, goal) => {
+                let dir = to_goal.xz().normalize_or_zero();
+                let land = goal.xz() - dir * 0.9;
+                let to = Vec3::new(land.x, ground_under(&map, &statics, land.x, land.y, goal.y + 0.3), land.y);
+                if free(to) {
+                    husk.pounce = Some((here, to, target, -0.35));
+                    husk.ability = rng.0.range(4.5, 6.5);
+                    husk.path.clear();
+                    enemy.attacks = enemy.attacks.wrapping_add(1);
+                    fx.write(FxEvent::Sound { sfx: Sfx::Pounce, at: Some(here + Vec3::Y) });
+                    continue;
+                }
+                husk.ability = 0.5;
+            }
+            kind::SPITTER if distance > 4.0 && distance < 17.0 && sees() => {
+                // Keeps its distance while it has a clear lob, closes in otherwise.
+                hold = distance < 13.0;
+                if husk.ability <= 0.0 {
+                    let forward = (transform.rotation * Vec3::NEG_Z).normalize_or_zero();
+                    let from = here + Vec3::Y * 1.55 + forward * 0.3;
+                    let aim = goal + Vec3::Y * 0.9;
+                    let flight = (distance / 12.0).clamp(0.45, 1.3);
+                    let velocity = (aim - from) / flight + Vec3::Y * 0.5 * ACID_GRAVITY * flight;
+                    horde.globs.push(Glob { at: from, velocity, life: flight + 0.6 });
+                    crate::combat::spawn_projectile(&mut commands, &mut ids, from, crate::combat::Projectile {
+                        velocity,
+                        gravity: ACID_GRAVITY,
+                        damage: 0.0,
+                        splash: 0.0,
+                        look: oz_core::content::ShotLook::Acid,
+                        owner: None,
+                        team: 255,
+                        life: flight + 0.6,
+                        effect: crate::combat::Impact::Blast,
+                    });
+                    fx.write(FxEvent::Sound { sfx: Sfx::Spit, at: Some(from) });
+                    husk.ability = rng.0.range(3.0, 4.5);
+                    enemy.attacks = enemy.attacks.wrapping_add(1);
+                }
+            }
+            kind::SHRIEKER if husk.ability <= 0.0 && distance < 22.0 && sees() => {
+                horde.shrieks.push(here);
+                husk.ability = rng.0.range(10.0, 13.0);
+                husk.frenzy = FRENZY_SECONDS;
+                enemy.attacks = enemy.attacks.wrapping_add(1);
+                fx.write(FxEvent::Sound { sfx: Sfx::Shriek, at: Some(here + Vec3::Y * 1.6) });
+            }
+            _ => {}
+        }
         if husk.cooldown <= 0.0 && swipe_reaches(here, goal, claw_height, reach, &statics, &closed) {
             husk.swipe = Some(Swipe { target, progress: 0.0 });
             husk.cooldown = swipe_time * SWIPE_IMPACT + def.attack_interval;
@@ -1955,6 +2201,21 @@ fn husk_brains(
             continue;
         }
 
+        // Its robot is up on something (a crate, a counter, a low roof)? Close by, haul
+        // itself up after it, the way a robot vaults.
+        if goal.y - here.y > 0.45 && distance < 3.2 && !husk.crawl {
+            let dir = Vec3::new(to_goal.x, 0.0, to_goal.z);
+            if let Some((to, top)) = crate::player::vault_target(&map, &statics, here, dir)
+                && top - here.y <= HUSK_CLIMB
+                && to.y > here.y + 0.3
+                && !closed.iter().any(|b| b.touches(to.x, to.z, 0.3))
+            {
+                husk.scale = Some((here, to, top, 0.0));
+                husk.path.clear();
+                fx.write(FxEvent::Sound { sfx: Sfx::ImpactMetal, at: Some(here + Vec3::Y) });
+                continue;
+            }
+        }
         // Where to step: straight at the robot when the way is clear, else along a path.
         husk.repath -= dt;
         let direct = distance < 16.0 && nav.nav.line_clear(here, goal);
@@ -1979,10 +2240,10 @@ fn husk_brains(
             husk.dodge -= dt;
             dir = (Vec2::new(-dir.y, dir.x) * husk.dodge_side + dir * 0.4).normalize_or_zero();
         }
-        let pace = if hurry { husk.speed.max(if enemy.kind == kind::CRAWLER { 1.7 } else { 3.0 }) } else { husk.speed };
+        let pace = if hurry { husk.speed.max(if enemy.kind == kind::CRAWLER { 1.7 } else { 3.0 }) } else { husk.speed } * if frenzied { 1.45 } else { 1.0 };
         // Close in until well inside claw reach (stopping just outside it left husks standing
         // next to a robot that never moved, never swinging).
-        let speed = if direct && distance < reach * 0.7 { 0.0 } else { pace * slow };
+        let speed = if hold || (direct && distance < reach * 0.7) { 0.0 } else { pace * slow };
         let mut step = dir * speed;
         // Shoulder past other husks instead of stacking up.
         let mut push = Vec2::ZERO;
@@ -2051,7 +2312,8 @@ fn husk_brains(
 
 fn swipe_reaches(here: Vec3, goal: Vec3, claw_height: f32, reach: f32, statics: &Statics, closed: &[Aabb]) -> bool {
     let difference = goal - here;
-    if difference.xz().length_squared() > reach * reach || difference.y.abs() > 1.2 {
+    // Claws reach up at legs on a ledge a little higher than down at a robot below.
+    if difference.xz().length_squared() > reach * reach || difference.y > 1.45 || difference.y < -1.2 {
         return false;
     }
     let from = here + Vec3::Y * claw_height;

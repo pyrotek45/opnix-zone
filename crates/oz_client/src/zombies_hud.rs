@@ -217,8 +217,8 @@ fn dress_map(mut commands: Commands, map: Res<Map>, content: Res<Content>, art: 
         piece(&mut commands, &art, root, Shape::Cube, Paint::Dark, Vec3::new(0.0, 1.02, 0.0), Vec3::new(1.3, 0.08, 0.9), Quat::IDENTITY);
         piece(&mut commands, &art, root, Shape::Cube, Paint::Iron, Vec3::new(0.0, 1.95, 0.35), Vec3::new(1.3, 1.6, 0.2), Quat::IDENTITY);
         for (i, kind) in oz_sim::zombies::HORDE_MODS.iter().enumerate() {
-            let (x, y) = (-0.42 + (i % 3) as f32 * 0.42, 1.55 + (i / 3) as f32 * 0.55);
-            piece(&mut commands, &art, root, Shape::Cylinder, kind.paint(), Vec3::new(x, y, 0.22), Vec3::new(0.16, 0.3, 0.16), Quat::IDENTITY);
+            let (x, y) = (-0.42 + (i % 3) as f32 * 0.42, 1.45 + (i / 3) as f32 * 0.45);
+            piece(&mut commands, &art, root, Shape::Cylinder, kind.paint(), Vec3::new(x, y, 0.22), Vec3::new(0.16, 0.26, 0.16), Quat::IDENTITY);
         }
         piece(&mut commands, &art, root, Shape::Cube, Paint::Violet, Vec3::new(0.0, 2.85, 0.3), Vec3::new(1.0, 0.14, 0.25), Quat::IDENTITY);
     }
@@ -514,14 +514,29 @@ fn attach_husks(mut commands: Commands, art: Res<Art>, husks: Query<(Entity, &En
         let brute = enemy.kind == kind::BRUTE;
         let crawler = enemy.kind == kind::CRAWLER;
         let volt = enemy.kind == kind::VOLT;
+        let leaper = enemy.kind == kind::LEAPER;
+        let spitter = enemy.kind == kind::SPITTER;
+        let shrieker = enemy.kind == kind::SHRIEKER;
         let (shell, plate, eye) = if brute {
             (Paint::Iron, Paint::Rust, Paint::Spark)
         } else if volt {
             (Paint::Steel, Paint::Teal, Paint::Aether)
+        } else if leaper {
+            (Paint::Dark, Paint::Steel, Paint::Green)
+        } else if spitter {
+            (Paint::Shell, Paint::Rust, Paint::Green)
+        } else if shrieker {
+            (Paint::Purple, Paint::Dark, Paint::Violet)
         } else {
             (Paint::Rust, Paint::Steel, Paint::Red)
         };
-        let scale = if brute { 1.4 } else { 1.0 };
+        let scale = if brute {
+            1.4
+        } else if shrieker {
+            1.15
+        } else {
+            1.0
+        };
         commands.entity(entity).insert(Visibility::Inherited);
         let body = commands.spawn((Transform::from_scale(Vec3::splat(scale)), Visibility::Inherited, ChildOf(entity))).id();
         let hips_y = if crawler { 0.35 } else { 0.9 };
@@ -543,6 +558,26 @@ fn attach_husks(mut commands: Commands, art: Res<Art>, husks: Query<(Entity, &En
             }
             piece(&mut commands, &art, torso, Shape::Cylinder, Paint::Aether, Vec3::new(0.0, 0.62, 0.12), Vec3::new(0.06, 0.3, 0.06), Quat::from_rotation_x(0.3));
         }
+        if leaper {
+            // A ridge of bent spines down its back.
+            for k in 0..4 {
+                let y = 0.1 + k as f32 * 0.13;
+                piece(&mut commands, &art, torso, Shape::Cone, Paint::Steel, Vec3::new(0.0, y, 0.2), Vec3::new(0.05, 0.18, 0.05), Quat::from_rotation_x(-1.1));
+            }
+        }
+        if spitter {
+            // A swollen acid sac on its back, glowing through cracks, and a drip tube to the jaw.
+            piece(&mut commands, &art, torso, Shape::Shard, Paint::Green, Vec3::new(0.0, 0.38, 0.24), Vec3::new(0.3, 0.3, 0.22), Quat::IDENTITY);
+            piece(&mut commands, &art, torso, Shape::Cube, Paint::Dark, Vec3::new(0.0, 0.38, 0.27), Vec3::new(0.34, 0.04, 0.2), Quat::from_rotation_z(0.3));
+            piece(&mut commands, &art, torso, Shape::Cylinder, Paint::Copper, Vec3::new(0.12, 0.6, 0.05), Vec3::new(0.05, 0.36, 0.05), Quat::from_rotation_x(0.8));
+        }
+        if shrieker {
+            // Torn loudspeakers on its shoulders.
+            for side in [-1.0f32, 1.0] {
+                piece(&mut commands, &art, torso, Shape::Cone, Paint::Dark, Vec3::new(0.22 * side, 0.62, 0.05), Vec3::new(0.22, 0.2, 0.22), Quat::from_rotation_x(-1.2));
+                piece(&mut commands, &art, torso, Shape::Cylinder, Paint::Violet, Vec3::new(0.22 * side, 0.66, -0.06), Vec3::new(0.12, 0.02, 0.12), Quat::from_rotation_x(-1.2));
+            }
+        }
         if brute {
             piece(&mut commands, &art, torso, Shape::Cube, Paint::Iron, Vec3::new(0.3, 0.52, 0.0), Vec3::new(0.24, 0.16, 0.34), Quat::from_rotation_z(-0.3));
             piece(&mut commands, &art, torso, Shape::Cube, Paint::Iron, Vec3::new(-0.3, 0.52, 0.0), Vec3::new(0.24, 0.16, 0.34), Quat::from_rotation_z(0.3));
@@ -555,11 +590,25 @@ fn attach_husks(mut commands: Commands, art: Res<Art>, husks: Query<(Entity, &En
             piece(&mut commands, &art, head, Shape::Cube, eye, Vec3::new(x, 0.17 - x * 0.12, -0.137), Vec3::new(0.06, 0.035, 0.01), Quat::from_rotation_z(-0.12 + x * 2.0));
         }
         piece(&mut commands, &art, head, Shape::Cube, Paint::Dark, Vec3::new(0.06, 0.08, -0.135), Vec3::new(0.12, 0.012, 0.01), Quat::from_rotation_z(0.4));
+        if shrieker {
+            // Its mouth: a speaker horn where the screen's lower half used to be.
+            piece(&mut commands, &art, head, Shape::Cone, Paint::Dark, Vec3::new(0.0, 0.04, -0.2), Vec3::new(0.2, 0.16, 0.2), Quat::from_rotation_x(-FRAC_PI_2));
+            piece(&mut commands, &art, head, Shape::Cylinder, Paint::Violet, Vec3::new(0.0, 0.04, -0.27), Vec3::new(0.14, 0.01, 0.14), Quat::from_rotation_x(FRAC_PI_2));
+        }
+        if spitter {
+            piece(&mut commands, &art, head, Shape::Cube, Paint::Green, Vec3::new(0.0, 0.03, -0.14), Vec3::new(0.14, 0.05, 0.02), Quat::IDENTITY);
+        }
         piece(&mut commands, &art, head, Shape::Cube, Paint::Copper, Vec3::new(0.05, 0.32, 0.0), Vec3::new(0.015, 0.14, 0.015), Quat::from_rotation_z(0.6));
         let mut arms = [Entity::PLACEHOLDER; 2];
         for (i, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             let shoulder = joint(&mut commands, torso, Vec3::new(0.29 * side, 0.46, 0.0));
-            let long = if brute { 0.8 } else { 0.66 };
+            let long = if brute {
+                0.8
+            } else if leaper {
+                0.9
+            } else {
+                0.66
+            };
             piece(&mut commands, &art, shoulder, Shape::Cube, shell, Vec3::new(0.0, -0.17, 0.0), Vec3::new(0.11, 0.34, 0.11), Quat::IDENTITY);
             piece(&mut commands, &art, shoulder, Shape::Cube, Paint::Dark, Vec3::new(0.0, -long + 0.12, 0.0), Vec3::new(0.09, 0.34, 0.09), Quat::IDENTITY);
             // Claws.
@@ -699,7 +748,10 @@ struct RoundLabel;
 #[derive(Component)]
 struct HuskCount;
 #[derive(Component)]
-struct LastHuskMarker;
+struct LastHuskMarker(usize);
+
+/// How many of a round's last husks get a marker over them.
+const MARKED: usize = 3;
 #[derive(Component)]
 struct PointsText;
 
@@ -753,8 +805,10 @@ fn spawn_hud(mut commands: Commands) {
         hud.spawn(at(Node { width: Val::Percent(100.0), bottom: Val::Px(26.0), justify_content: JustifyContent::Center, ..default() })).with_children(|bottom| {
             bottom.spawn((PowerUps, Text::new(""), TextFont { font_size: 17.0, ..default() }, TextColor(Color::srgb(0.6, 1.0, 0.55)), TextShadow::default()));
         });
-        hud.spawn((LastHuskMarker, at(Node { width: Val::Px(112.0), margin: UiRect::left(Val::Px(-56.0)), ..default() }), Visibility::Hidden,
-            Text::new("LAST HUSK"), TextFont { font_size: 16.0, ..default() }, TextColor(ui::WARN), TextLayout::new_with_justify(JustifyText::Center), TextShadow::default()));
+        for i in 0..MARKED {
+            hud.spawn((LastHuskMarker(i), at(Node { width: Val::Px(140.0), margin: UiRect::left(Val::Px(-70.0)), ..default() }), Visibility::Hidden,
+                Text::new("LAST HUSK"), TextFont { font_size: 16.0, ..default() }, TextColor(ui::WARN), TextLayout::new_with_justify(JustifyText::Center), TextShadow::default()));
+        }
     });
 }
 
@@ -791,8 +845,9 @@ fn update_hud(
     mut fill: Query<(&mut Node, &mut BackgroundColor), With<BarFill>>,
     perk_row: Query<(Entity, Option<&Children>), With<PerkRow>>,
     anchor: Query<Entity, With<PopupAnchor>>,
-    mut shown: Local<(u8, u32)>,
+    mut locals: Local<((u8, u32), (Option<u8>, Option<std::time::Instant>))>,
 ) {
+    let (shown, place) = &mut *locals;
     if let Ok(mut visibility) = overlay.single_mut() {
         let shown = if state.phase == Phase::Lobby { Visibility::Hidden } else { Visibility::Inherited };
         if *visibility != shown {
@@ -876,6 +931,13 @@ fn update_hud(
         }
     }
 
+    // Which room you are in: a new one gets its name on screen.
+    let here = layout.zone_at(transform.translation.xz());
+    if here.is_some() && here != place.0 {
+        let first = place.0.is_none();
+        *place = (here, if first { None } else { Some(std::time::Instant::now()) });
+    }
+
     // What Use does here.
     let look = camera.single().map(|c| c.forward().as_vec3()).unwrap_or(Vec3::NEG_Z);
     let downed: Vec<(u8, Vec3)> = others.iter().filter(|(p, _)| h.is_down(p.id)).map(|(p, t)| (p.id, t.translation)).collect();
@@ -939,7 +1001,16 @@ fn update_hud(
         }
     } else {
         let down: Vec<String> = h.survivors.iter().filter(|s| s.down && s.id != id).map(|s| name_of(s.id)).collect();
-        if down.is_empty() { String::new() } else { format!("{} IS DOWN - HOLD [{key}] ON THEM", down.join(", ")) }
+        if !down.is_empty() {
+            format!("{} IS DOWN - HOLD [{key}] ON THEM", down.join(", "))
+        } else if let Some(zone) = place.0.filter(|_| place.1.is_some_and(|at| at.elapsed().as_secs_f32() < 3.0)) {
+            // Walking into a new room names it, for a moment.
+            layout.zones.get(zone as usize).map_or(String::new(), |z| format!("- {} -", z.name))
+        } else if arsenal.state().is_some_and(|w| w.owned && w.reserve == 0 && w.ammo < 6) {
+            "LOW AMMO - BUY MORE AT ITS WALL OUTLINE".to_string()
+        } else {
+            String::new()
+        }
     };
     if let Ok((mut text, mut color)) = texts.p2().single_mut() {
         if text.0 != status {
@@ -987,34 +1058,44 @@ fn update_hud(
     }
 }
 
+/// The last few husks of a round are marked through walls (with what they are and how far),
+/// so nobody spends a minute hunting a crawler under a truck.
 fn mark_last_husk(
     state: Res<MatchState>,
     screen: Res<Screen>,
     camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
     enemies: Query<(&Transform, &Enemy, &Health)>,
-    mut marker: Query<(&mut Node, &mut Visibility), With<LastHuskMarker>>,
+    mut markers: Query<(&LastHuskMarker, &mut Node, &mut Visibility, &mut Text)>,
 ) {
-    let Ok((mut node, mut visibility)) = marker.single_mut() else { return };
-    let position = (state.horde.left == 1 && !state.over() && *screen == Screen::None).then(|| {
-        let (camera, view) = camera.single().ok()?;
-        let mut alive = enemies.iter().filter(|(_, _, hp)| hp.alive());
-        let (transform, enemy, _) = alive.next()?;
-        if alive.next().is_some() {
-            return None;
+    let show = state.horde.left as usize <= MARKED && state.horde.left > 0 && !state.over() && *screen == Screen::None;
+    let view = camera.single().ok();
+    let alive: Vec<(&Transform, &Enemy)> = if show { enemies.iter().filter(|(_, _, hp)| hp.alive()).map(|(t, e, _)| (t, e)).collect() } else { Vec::new() };
+    let marked = alive.len() <= MARKED;
+    for (marker, mut node, mut visibility, mut text) in &mut markers {
+        let spot = alive.get(marker.0).filter(|_| marked).and_then(|(transform, enemy)| {
+            let (camera, view) = view?;
+            let overhead = match enemy.kind {
+                kind::CRAWLER => 1.1,
+                kind::BRUTE => 2.7,
+                kind::SHRIEKER => 2.4,
+                _ => 2.1,
+            };
+            let at = crate::objectives::marker_position(camera, view, transform.translation + Vec3::Y * overhead)?;
+            let metres = view.translation().distance(transform.translation);
+            let name = kind::NAMES.get(enemy.kind as usize).copied().unwrap_or("HUSK");
+            let label = if alive.len() == 1 { format!("LAST {name}\n{metres:.0} M") } else { format!("{name}\n{metres:.0} M") };
+            Some((at, label))
+        });
+        if let Some((position, label)) = spot {
+            *visibility = Visibility::Inherited;
+            node.left = Val::Percent((position.x + 1.0) * 50.0);
+            node.top = Val::Percent((1.0 - position.y) * 50.0);
+            if text.0 != label {
+                text.0 = label;
+            }
+        } else if *visibility != Visibility::Hidden {
+            *visibility = Visibility::Hidden;
         }
-        let overhead = match enemy.kind {
-            kind::CRAWLER => 1.1,
-            kind::BRUTE => 2.7,
-            _ => 2.1,
-        };
-        crate::objectives::marker_position(camera, view, transform.translation + Vec3::Y * overhead)
-    }).flatten();
-    if let Some(position) = position {
-        *visibility = Visibility::Inherited;
-        node.left = Val::Percent((position.x + 1.0) * 50.0);
-        node.top = Val::Percent((1.0 - position.y) * 50.0);
-    } else if *visibility != Visibility::Hidden {
-        *visibility = Visibility::Hidden;
     }
 }
 
