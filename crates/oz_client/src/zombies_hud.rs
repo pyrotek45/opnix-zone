@@ -132,6 +132,18 @@ struct DropLook(usize);
 struct TrapLook(usize, bool);
 #[derive(Component)]
 struct RelayLamp(usize);
+/// A part of the wonder weapon, floating over its plinth until someone takes it.
+#[derive(Component)]
+struct PartLook(usize);
+/// The relic itself (it bobs and turns).
+#[derive(Component)]
+struct PartRelic;
+/// A socket on the altar: lit once its part is found.
+#[derive(Component)]
+struct AltarSocket(usize);
+/// The wonder weapon hanging over the altar, shown once every part is in.
+#[derive(Component)]
+struct AltarGun;
 
 fn machine_center(m: &oz_core::worldgen::HordeMachine) -> Vec3 {
     m.pos - Vec3::new(m.facing.x, 0.0, m.facing.y) * 0.95
@@ -273,6 +285,44 @@ fn dress_map(mut commands: Commands, map: Res<Map>, content: Res<Content>, art: 
         let lamp = piece(&mut commands, &art, root, Shape::Cube, Paint::Red, Vec3::new(0.25, 2.65, 0.0), Vec3::splat(0.2), Quat::from_rotation_y(0.785));
         commands.entity(lamp).insert(RelayLamp(i));
     }
+    // The wonder weapon's parts: a relic glowing over a little plinth, each its own shape.
+    for (i, part) in layout.parts.iter().enumerate() {
+        let root = commands.spawn((MatchEntity, PartLook(i), Transform::from_translation(part.pos), Visibility::Inherited)).id();
+        piece(&mut commands, &art, root, Shape::Cube, Paint::Dark, Vec3::new(0.0, 0.3, 0.0), Vec3::new(0.55, 0.6, 0.55), Quat::IDENTITY);
+        piece(&mut commands, &art, root, Shape::Cube, Paint::Gold, Vec3::new(0.0, 0.62, 0.0), Vec3::new(0.62, 0.05, 0.62), Quat::IDENTITY);
+        let relic = commands.spawn((PartRelic, Transform::from_xyz(0.0, 1.15, 0.0), Visibility::Inherited, ChildOf(root))).id();
+        match i {
+            0 => {
+                piece(&mut commands, &art, relic, Shape::Cube, Paint::Glow, Vec3::ZERO, Vec3::splat(0.22), Quat::from_euler(EulerRot::XYZ, 0.6, 0.6, 0.0));
+                piece(&mut commands, &art, relic, Shape::Cube, Paint::Iron, Vec3::ZERO, Vec3::new(0.34, 0.06, 0.06), Quat::IDENTITY);
+                piece(&mut commands, &art, relic, Shape::Cube, Paint::Iron, Vec3::ZERO, Vec3::new(0.06, 0.06, 0.34), Quat::IDENTITY);
+            }
+            1 => {
+                piece(&mut commands, &art, relic, Shape::Cylinder, Paint::Aether, Vec3::ZERO, Vec3::new(0.28, 0.08, 0.28), Quat::from_rotation_x(FRAC_PI_2));
+                piece(&mut commands, &art, relic, Shape::Cylinder, Paint::Gold, Vec3::ZERO, Vec3::new(0.34, 0.05, 0.34), Quat::from_rotation_x(FRAC_PI_2));
+            }
+            _ => {
+                piece(&mut commands, &art, relic, Shape::Cube, Paint::Gold, Vec3::ZERO, Vec3::new(0.1, 0.32, 0.12), Quat::from_rotation_z(0.3));
+                piece(&mut commands, &art, relic, Shape::Cube, Paint::Violet, Vec3::new(0.0, 0.18, 0.0), Vec3::new(0.16, 0.08, 0.16), Quat::IDENTITY);
+            }
+        }
+    }
+    // The altar: a slab with three sockets, and the wonder weapon over it once it is whole.
+    if let Some(altar) = layout.altar {
+        let root = commands.spawn((MatchEntity, Transform::from_translation(machine_center(&altar)).with_rotation(facing_rotation(altar.facing)), Visibility::Inherited)).id();
+        piece(&mut commands, &art, root, Shape::Cube, Paint::Dark, Vec3::new(0.0, 0.51, 0.0), Vec3::new(1.26, 1.02, 0.9), Quat::IDENTITY);
+        piece(&mut commands, &art, root, Shape::Cube, Paint::Gold, Vec3::new(0.0, 1.03, 0.0), Vec3::new(1.3, 0.06, 0.9), Quat::IDENTITY);
+        piece(&mut commands, &art, root, Shape::Cube, Paint::Violet, Vec3::new(0.0, 0.5, -0.41), Vec3::new(0.9, 0.06, 0.02), Quat::IDENTITY);
+        for k in 0..3 {
+            let x = (k as f32 - 1.0) * 0.38;
+            let socket = piece(&mut commands, &art, root, Shape::Cylinder, Paint::Dark, Vec3::new(x, 1.08, 0.1), Vec3::new(0.18, 0.05, 0.18), Quat::IDENTITY);
+            commands.entity(socket).insert(AltarSocket(k));
+        }
+        if let Some(gun) = content.wonder.and_then(|w| guns.get(w)) {
+            let holder = commands.spawn((AltarGun, Transform::from_xyz(0.0, 1.65, 0.0), Visibility::Hidden, ChildOf(root))).id();
+            baked(&mut commands, &art, holder, gun, Transform::from_rotation(Quat::from_rotation_y(FRAC_PI_2)));
+        }
+    }
     // The crate: one, moved between its spots.
     let crate_root = commands.spawn((MatchEntity, CrateLook, Transform::default(), Visibility::Hidden)).id();
     piece(&mut commands, &art, crate_root, Shape::Cube, Paint::Wood, Vec3::new(0.0, 0.45, 0.0), Vec3::new(1.5, 0.9, 0.8), Quat::IDENTITY);
@@ -411,6 +461,12 @@ fn update_extras(
     art: Res<Art>,
     mut traps: Query<(&TrapLook, &mut MeshMaterial3d<StandardMaterial>, &mut Visibility)>,
     mut relays: Query<(&RelayLamp, &mut MeshMaterial3d<StandardMaterial>), Without<TrapLook>>,
+    (mut parts, mut relics, mut sockets, mut altar_gun): (
+        Query<(&PartLook, &mut Visibility), (Without<TrapLook>, Without<AltarGun>)>,
+        Query<&mut Transform, (With<PartRelic>, Without<AltarGun>)>,
+        Query<(&AltarSocket, &mut MeshMaterial3d<StandardMaterial>), (Without<TrapLook>, Without<RelayLamp>)>,
+        Query<(&mut Transform, &mut Visibility), (With<AltarGun>, Without<PartRelic>, Without<PartLook>, Without<TrapLook>)>,
+    ),
 ) {
     let h = &state.horde;
     let t = time.elapsed_secs();
@@ -441,6 +497,32 @@ fn update_extras(
                 *v = show;
             }
         }
+    }
+    for (part, mut v) in &mut parts {
+        let show = if h.parts & (1 << part.0) == 0 { Visibility::Inherited } else { Visibility::Hidden };
+        if *v != show {
+            *v = show;
+        }
+    }
+    for mut relic in &mut relics {
+        relic.translation.y = 1.15 + 0.08 * (t * 1.7).sin();
+        relic.rotation = Quat::from_rotation_y(t * 0.9);
+    }
+    for (socket, mut material) in &mut sockets {
+        let found = h.parts & (1 << socket.0) != 0;
+        let want = art.paint(if found { [Paint::Glow, Paint::Aether, Paint::Violet][socket.0.min(2)] } else { Paint::Dark });
+        if material.0 != want {
+            material.0 = want;
+        }
+    }
+    let whole = h.parts != 0 && h.parts.count_ones() >= 3;
+    for (mut transform, mut v) in &mut altar_gun {
+        let show = if whole { Visibility::Inherited } else { Visibility::Hidden };
+        if *v != show {
+            *v = show;
+        }
+        transform.translation.y = 1.65 + 0.06 * (t * 1.3).sin();
+        transform.rotation = Quat::from_rotation_y(t * 0.6);
     }
     for (lamp, mut material) in &mut relays {
         let on = h.relay_on(lamp.0);
@@ -1047,6 +1129,9 @@ fn update_hud(
             if running {
                 parts.push(format!("ARC GRATE  {:.0}", left.ceil()));
             }
+        }
+        if h.parts != 0 && (h.parts.count_ones() as usize) < layout.parts.len() {
+            parts.push(format!("PARTS {}/{}", h.parts.count_ones(), layout.parts.len()));
         }
         if h.relays != 0 && (h.relays.count_ones() as usize) < layout.relays.len() {
             parts.push(format!("RELAYS {}/{}", h.relays.count_ones(), layout.relays.len()));

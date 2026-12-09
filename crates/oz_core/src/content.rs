@@ -296,6 +296,8 @@ pub struct Catalog {
     pub gear: Vec<GearDef>,
     /// Model shown for the objective / beacon core.
     pub objective_model: BlockModel,
+    /// Horde: the map's wonder weapon (catalog index), built from parts found about the map.
+    pub wonder: Option<usize>,
 }
 
 impl Catalog {

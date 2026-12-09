@@ -298,6 +298,8 @@ pub struct HordeState {
     pub traps: Vec<f32>,
     /// Bitmask of relay beacons switched on.
     pub relays: u8,
+    /// Bitmask of the wonder weapon's parts picked up.
+    pub parts: u8,
     pub cleared: Option<WaveSummary>,
 }
 
@@ -648,10 +650,10 @@ fn sync_blocks(mut commands: Commands, state: Res<MatchState>, doors: Query<(Ent
 
 /// Every machine, for the robots it moves: a downed robot crawls with its pistol; a new gun
 /// comes straight to hand; after a revive, the gun it had comes back.
-fn downed_controls(state: Res<MatchState>, content: Res<Content>, mut players: Query<(&Player, &mut PlayerInput, &Arsenal), Or<(With<LocalPlayer>, With<Bot>)>>, mut seen: Local<HashMap<u8, (bool, u8, u64)>>) {
+fn downed_controls(state: Res<MatchState>, content: Res<Content>, mut players: Query<(&Player, &mut PlayerInput, &Arsenal), Or<(With<LocalPlayer>, With<Bot>)>>, mut seen: Local<HashMap<u8, (bool, u8, u128)>>) {
     for (player, mut input, arsenal) in &mut players {
         let down = state.horde.is_down(player.id);
-        let owned = arsenal.weapons.iter().enumerate().filter(|(_, w)| w.owned).fold(0u64, |m, (i, _)| m | (1 << i.min(63)));
+        let owned = arsenal.weapons.iter().enumerate().filter(|(_, w)| w.owned).fold(0u128, |m, (i, _)| m | (1 << i.min(127)));
         let (was_down, before, was_owned) = seen.get(&player.id).copied().unwrap_or((false, arsenal.current, owned));
         if down {
             input.stance = stance::PRONE;
@@ -667,7 +669,7 @@ fn downed_controls(state: Res<MatchState>, content: Res<Content>, mut players: Q
         } else {
             let fresh = owned & !was_owned;
             if fresh != 0 {
-                input.weapon = (63 - fresh.leading_zeros()) as u8;
+                input.weapon = (127 - fresh.leading_zeros()) as u8;
             }
         }
         if !arsenal.owns(input.weapon as usize) && arsenal.owns(arsenal.current as usize) {
@@ -727,6 +729,10 @@ pub enum Interact {
     Trap(usize),
     /// Switch a relay beacon on.
     Relay(usize),
+    /// Pick up a part of the wonder weapon.
+    Part(usize),
+    /// Put the wonder weapon together (or take another), at the altar.
+    Wonder,
     /// Hold: board a window back up.
     Repair(usize),
     /// Hold: get a downed teammate up.
@@ -821,6 +827,16 @@ pub fn interaction(layout: &HordeLayout, state: &HordeState, me: u8, feet: Vec3,
             consider(1, relay.pos, 1.6, Interact::Relay(i));
         }
     }
+    for (i, part) in layout.parts.iter().enumerate() {
+        if zone_open(part.zone) && state.parts & (1 << i) == 0 {
+            consider(1, part.pos, 1.7, Interact::Part(i));
+        }
+    }
+    if let Some(altar) = layout.altar.as_ref()
+        && zone_open(altar.zone)
+    {
+        consider(1, altar.pos, 1.7, Interact::Wonder);
+    }
     for (i, window) in layout.windows.iter().enumerate() {
         if state.planks.get(i).is_some_and(|p| *p < PLANKS) && zone_open(window.zone) {
             consider(2, window.inside, 1.9, Interact::Repair(i));
@@ -909,6 +925,19 @@ pub fn describe(layout: &HordeLayout, state: &HordeState, catalog: &Catalog, me:
         Interact::Relay(_) => {
             let on = state.relays.count_ones();
             (format!("SWITCH ON RELAY - {on}/{} ONLINE", layout.relays.len()), None)
+        }
+        Interact::Part(i) => (format!("TAKE {} - PART {} OF {}", PART_NAMES[i.min(2)], i + 1, layout.parts.len()), None),
+        Interact::Wonder => {
+            let found = state.parts.count_ones() as usize;
+            let Some(wonder) = catalog.wonder else { return ("A STRANGE ALTAR".to_string(), None) };
+            let name = weapon_name(wonder);
+            if found < layout.parts.len() {
+                (format!("{name} - {found}/{} PARTS FOUND", layout.parts.len()), None)
+            } else if owns_wonder(catalog, arsenal) {
+                (format!("{name} - YOURS"), None)
+            } else {
+                (format!("BUILD {name}"), Some(WONDER_PRICE))
+            }
         }
         Interact::Repair(_) => ("REBUILD BARRICADE".to_string(), None),
         Interact::Revive(id) => (format!("REVIVE {}", names(id)), None),
@@ -1245,16 +1274,67 @@ fn horde_commands(
                     fx.write(FxEvent::Sound { sfx: Sfx::Streak, at: None });
                 }
             }
+            Interact::Part(i) => {
+                let Some(part) = layout.parts.get(i).copied() else { continue };
+                if h.parts & (1 << i) != 0 {
+                    continue;
+                }
+                h.parts |= 1 << i;
+                let found = h.parts.count_ones() as usize;
+                fx.write(FxEvent::Sound { sfx: Sfx::Medal, at: Some(part.pos) });
+                let name = content.wonder.and_then(|w| content.weapons.get(w)).map_or("THE WONDER WEAPON", |w| w.name);
+                if found < layout.parts.len() {
+                    fx.write(FxEvent::notice(format!("{} FOUND - {found} OF {} PARTS OF {name}", PART_NAMES[i.min(2)], layout.parts.len())));
+                } else {
+                    fx.write(FxEvent::notice(format!("EVERY PART FOUND - BUILD {name} AT THE ALTAR")));
+                    fx.write(FxEvent::Sound { sfx: Sfx::Streak, at: None });
+                }
+            }
+            Interact::Wonder => {
+                let Some(wonder) = content.wonder else { continue };
+                if (h.parts.count_ones() as usize) < layout.parts.len() {
+                    deny(&mut fx, "PARTS ARE STILL MISSING");
+                    continue;
+                }
+                if owns_wonder(&content, &arsenal) {
+                    deny(&mut fx, "YOU ALREADY CARRY ONE");
+                    continue;
+                }
+                if !h.pay(id, WONDER_PRICE) {
+                    deny(&mut fx, "NOT ENOUGH POINTS");
+                    continue;
+                }
+                let Some(survivor) = h.survivor_mut(id) else { continue };
+                give_weapon(&content, survivor, &mut arsenal, wonder);
+                fx.write(FxEvent::Cue { to: id, sfx: Sfx::Swap });
+                if let Some(altar) = layout.altar {
+                    fx.write(FxEvent::Explosion { at: altar.pos + Vec3::Y * 1.2, radius: 1.5 });
+                    fx.write(FxEvent::Sound { sfx: Sfx::Streak, at: Some(altar.pos) });
+                }
+                let name = content.weapons[wonder].name;
+                fx.write(FxEvent::notice(format!("THE {name} IS BUILT")));
+            }
             // Held: the generator, boards and revives are worked in `survivors`.
             Interact::Power | Interact::Repair(_) | Interact::Revive(_) => {}
         }
     }
 }
 
-/// A random gun from the crate: any stock gun but the pistol, and none the robot carries.
+/// What building the wonder weapon costs (once every part is found).
+pub const WONDER_PRICE: u32 = 2500;
+/// What the three parts of every wonder weapon are called.
+pub const PART_NAMES: [&str; 3] = ["THE CORE", "THE FOCUS", "THE GRIP"];
+
+/// Whether a robot already carries the map's wonder weapon (or its reforged twin).
+pub fn owns_wonder(catalog: &Catalog, arsenal: &Arsenal) -> bool {
+    catalog.wonder.is_some_and(|w| arsenal.owns(w) || upgraded(catalog, w).is_some_and(|u| arsenal.owns(u)))
+}
+
+/// A random gun from the crate: any stock gun but the pistol (and never the wonder weapon,
+/// which is built), and none the robot carries.
 fn roll_crate(catalog: &Catalog, arsenal: &Arsenal, rng: &mut SimRng) -> u8 {
     let half = catalog.weapons.len() / 2;
-    let pool: Vec<usize> = (0..half).filter(|i| *i != gun::PISTOL && !arsenal.owns(*i) && upgraded(catalog, *i).is_none_or(|u| !arsenal.owns(u))).collect();
+    let pool: Vec<usize> = (0..half).filter(|i| *i != gun::PISTOL && Some(*i) != catalog.wonder && !arsenal.owns(*i) && upgraded(catalog, *i).is_none_or(|u| !arsenal.owns(u))).collect();
     rng.0.pick(&pool).copied().unwrap_or(gun::SMG) as u8
 }
 

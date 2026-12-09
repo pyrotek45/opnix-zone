@@ -23,7 +23,7 @@
 
 use super::{Layout, Prop, PropKind, World};
 use crate::{collide::Aabb, kit::gun, model::Paint, noise, rng::Rng};
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::f32::consts::TAU;
 
 /// Wall thickness.
@@ -175,6 +175,11 @@ pub struct HordeLayout {
     pub traps: Vec<HordeTrap>,
     /// Relay beacons: switch every one on (a side job) for points and a power-up.
     pub relays: Vec<HordeMachine>,
+    /// The three parts of the map's wonder weapon, lying about in far-flung rooms
+    /// (`kind` is the part's number).
+    pub parts: Vec<HordeMachine>,
+    /// Where the wonder weapon is put together once every part is found.
+    pub altar: Option<HordeMachine>,
     /// Ground height of the play area.
     pub ground: f32,
 }
@@ -188,7 +193,7 @@ impl HordeLayout {
     /// Every machine on the map: perks, crate spots, the reforge, the generator, trap panels
     /// and relays.
     pub fn machines(&self) -> impl Iterator<Item = &HordeMachine> {
-        self.perks.iter().chain(&self.crates).chain(self.forge.iter()).chain(self.bench.iter()).chain(self.mod_bench.iter()).chain(self.power.iter()).chain(self.traps.iter().map(|t| &t.panel)).chain(&self.relays)
+        self.perks.iter().chain(&self.crates).chain(self.forge.iter()).chain(self.bench.iter()).chain(self.mod_bench.iter()).chain(self.power.iter()).chain(self.traps.iter().map(|t| &t.panel)).chain(&self.relays).chain(&self.parts).chain(self.altar.iter())
     }
 
     /// Zones that are open with doors `open` (a bitmask of door indices) open.
@@ -544,6 +549,8 @@ impl World {
 
         self.spawn = Vec2::new(0.0, -2.0);
         self.waypoints_over(g, (-11.0, 11.0, -11.0, 9.0), 5.0);
+        // The Cinder Heart: its parts in the warehouse, the scrap yard and the rail siding; its forge in the courtyard.
+        self.wonder_parts(&mut lay, [(Vec2::new(-4.0, 22.0), 1), (Vec2::new(52.0, 0.0), 6), (Vec2::new(18.0, -40.0), 8)], (Vec2::new(-6.0, 4.0), 0, None));
         self.finish_horde(lay);
     }
 
@@ -990,6 +997,8 @@ impl World {
 
         self.spawn = Vec2::new(0.0, 0.0);
         self.waypoints_over(g, (-9.0, 9.0, -9.0, 9.0), 5.0);
+        // The Mire Tempest: parts in the cold store, the hangar and the reed yard; assembled on the pad.
+        self.wonder_parts(&mut lay, [(Vec2::new(-25.0, 18.0), 5), (Vec2::new(44.0, -12.0), 10), (Vec2::new(8.0, -40.0), 9)], (Vec2::new(-4.0, 6.0), 0, None));
         self.finish_horde(lay);
     }
 
@@ -1276,6 +1285,54 @@ impl World {
         }
     }
 
+    /// A clear floor spot near `want` inside `zone`: away from walls and clutter (`margin`),
+    /// windows, doorways, trap floors and other machines.
+    fn free_spot(&self, lay: &HordeLayout, want: Vec2, zone: u8, margin: f32) -> Vec2 {
+        let (x0, x1, z0, z1) = lay.zones[zone as usize].rect;
+        let ok = |p: Vec2| {
+            p.x > x0 + 1.2 && p.x < x1 - 1.2 && p.y > z0 + 1.2 && p.y < z1 - 1.2
+                && !self.occupied(p, margin)
+                && lay.windows.iter().all(|w| w.inside.xz().distance(p) > 2.0)
+                && lay.doors.iter().all(|d| Vec2::new(d.aabb.center.x, d.aabb.center.z).distance(p) > 2.5)
+                && lay.traps.iter().all(|t| !t.covers(p) && t.panel.pos.xz().distance(p) > 1.5)
+                && lay.machines().all(|m| m.pos.xz().distance(p) > 2.0)
+        };
+        for ring in 0..60 {
+            let r = ring as f32 * 0.5;
+            let n = (ring * 6).max(1);
+            for k in 0..n {
+                let p = want + Vec2::from_angle(k as f32 / n as f32 * TAU) * r;
+                if ok(p) {
+                    return p;
+                }
+            }
+        }
+        want
+    }
+
+    /// The wonder weapon's three parts (near the `spots` asked for, one per zone) and the altar
+    /// (free-standing near `altar`, or against the wall at `altar.0` facing `altar.2` if given).
+    fn wonder_parts(&mut self, lay: &mut HordeLayout, spots: [(Vec2, u8); 3], altar: (Vec2, u8, Option<Vec2>)) {
+        let g = lay.ground;
+        for (i, (want, zone)) in spots.into_iter().enumerate() {
+            let p = self.free_spot(lay, want, zone, 0.9);
+            lay.parts.push(HordeMachine { pos: Vec3::new(p.x, g, p.y), facing: Vec2::Y, zone, kind: i as u8 });
+        }
+        let (want, zone, facing) = altar;
+        let m = match facing {
+            Some(facing) => self.machine(lay, want, facing, zone, 0, 0.0),
+            None => {
+                // Free-standing: face it towards the middle of its room.
+                let (x0, x1, z0, z1) = lay.zones[zone as usize].rect;
+                let middle = Vec2::new((x0 + x1) * 0.5, (z0 + z1) * 0.5);
+                let p = self.free_spot(lay, want, zone, 1.9);
+                let facing = (middle - p).try_normalize().map_or(Vec2::Y, |d| if d.x.abs() > d.y.abs() { Vec2::new(d.x.signum(), 0.0) } else { Vec2::new(0.0, d.y.signum()) });
+                self.machine(lay, p - facing * 1.4, facing, zone, 0, 1.0)
+            }
+        };
+        lay.altar = Some(m);
+    }
+
     /// Done: no swinging doors or glass on these maps (the horde mode has its own), and the
     /// layout recorded.
     fn finish_horde(&mut self, mut lay: HordeLayout) {
@@ -1456,6 +1513,9 @@ impl World {
 
         self.spawn = Vec2::new(0.0, -32.0);
         self.waypoints_over(g, (-16.0, 16.0, -44.0, -20.0), 5.0);
+        // The Duskfall Sunstaff: parts in the embalming hall, the tomb and the obelisk garden; it is
+        // put together on the sun altar.
+        self.wonder_parts(&mut lay, [(Vec2::new(-36.0, -40.0), 1), (Vec2::new(-26.0, 42.0), 7), (Vec2::new(40.0, 40.0), 8)], (Vec2::new(36.0, 9.0), 6, Some(Vec2::NEG_X)));
         self.finish_horde(lay);
     }
 
@@ -1478,6 +1538,7 @@ impl World {
         self.decor(Aabb::span(Vec3::new(p.x - 0.3, floor + 1.2, p.y - 0.3), Vec3::new(p.x + 0.3, floor + 1.42, p.y + 0.3)), Paint::Glow);
         self.decor(Aabb::span(Vec3::new(p.x - 0.14, floor + 1.42, p.y - 0.14), Vec3::new(p.x + 0.14, floor + 1.7, p.y + 0.14)), Paint::Spark);
         self.lights.push(super::MapLight { at: Vec3::new(p.x, floor + 2.0, p.y), paint: Paint::Glow, intensity: 60_000.0, range: 10.0 });
+        self.flames.push(Vec3::new(p.x, floor + 1.4, p.y));
     }
 
     /// A squared stone column with a base and a capital, `top` above the floor.
@@ -1928,7 +1989,6 @@ mod tests {
     use super::super::{Biome, Weather, WorldRecipe};
     use super::*;
     use crate::collide::StaticWorld;
-    use glam::Vec3Swizzles;
 
     fn statics(w: &World) -> StaticWorld {
         let mut s = StaticWorld::new(w.recipe.half_extent);
@@ -1955,6 +2015,9 @@ mod tests {
             assert!(lay.buys.len() >= 15 && lay.perks.len() == 7 && lay.crates.len() >= 6, "{what}");
             assert!(lay.forge.is_some() && lay.power.is_some(), "{what}");
             assert!(lay.traps.len() >= 2 && lay.relays.len() >= 4 && lay.relays.len() <= 8, "{what}");
+            // The wonder weapon: three parts in three different rooms, and an altar.
+            assert!(lay.parts.len() == 3 && lay.altar.is_some(), "{what}");
+            assert_eq!(lay.parts.iter().map(|p| p.zone).collect::<std::collections::HashSet<_>>().len(), 3, "{what}: parts share a room");
             // Zones never overlap, and each one has a door or two (so there is always a way round).
             for (i, a) in lay.zones.iter().enumerate() {
                 for b in &lay.zones[i + 1..] {

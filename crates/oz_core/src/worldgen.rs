@@ -717,6 +717,8 @@ pub struct World {
     pub grass: Vec<Vec3>,
     /// The top of the fountain's spout, if the map has one.
     pub fountain: Option<Vec3>,
+    /// Open flames (braziers, torches): the client keeps fire particles licking up off them.
+    pub flames: Vec<Vec3>,
     /// Flag pole tops (flags wave in the wind).
     pub flags: Vec<Vec3>,
     /// Breakable street furniture.
@@ -822,6 +824,7 @@ impl World {
             horde: None,
             grass: Vec::new(),
             fountain: None,
+            flames: Vec::new(),
             flags: Vec::new(),
             clutter: Vec::new(),
             waypoints: Vec::new(),
