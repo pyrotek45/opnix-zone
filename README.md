@@ -371,11 +371,18 @@ The fixed maps:
   look, call out what they see to each other, and fire back at gunshots
   they hear. They never respawn; the squad shares five lives. Clear the town
   to win.
-* **Horde** - round-based co-op survival against scrap husks on three fixed
+* **Horde** - round-based co-op survival against scrap husks on five fixed
   maps: **Cinder Works** (a foundry at night), **Blackfen Station** (a swamp
-  lab in fog) and **Duskfall Pyramid** (a temple compound in the desert, with
+  lab in fog), **Duskfall Pyramid** (a temple compound in the desert, with
   a stepped pyramid you can climb - stairs up two faces, a passage and burial
-  chamber through its base, and the reforge on the summit). Buy doors open,
+  chamber through its base, and the reforge on the summit), **Hollowmere
+  Hospital** (an abandoned asylum over three floors and a rooftop, with
+  wards, a morgue, an operating theatre and caged stairwells) and
+  **Wraithwater Isle** (a squad-sized pirate island: a fishing village,
+  smugglers' dock, tavern, gallows square, chapel and pirates' graveyard, a
+  mangrove bog, the governor's manor, a fort with ramparts and a bastion, a
+  lighthouse, a skull cavern and a beached galleon you fight through hold
+  and deck, with ghost ships drifting offshore). Buy doors open,
   board up windows, buy guns off the walls, drink perks, roll the salvage
   crate, crank the generator, switch on the relay network, run the arc
   grates, and fit weapon mods at the mod bench (heavy, capacitor, arc,
@@ -392,12 +399,25 @@ The fixed maps:
     in the dark.
   * **Crate-only weapons**: the salvage crate can roll guns found nowhere
     else - the **Solar Lance** (a burning beam), the **Arc Caster** (chain
-    lightning) and the **Graviton** (a slow, crushing energy orb).
+    lightning), the **Graviton** (a slow, crushing energy orb), the
+    **Photon Repeater** (a ray pistol firing plasma darts) and the **Nova
+    Scatter** (an energy shotgun) - plus one gun unique to each map: the
+    **Furnace Bellows** (Cinder Works), **Wisp Lantern** (Blackfen),
+    **Scarab Repeater** (Duskfall), **Bonesaw Laser** (Hollowmere) and
+    **Spectral Blunderbuss** (Wraithwater). Energy guns burn in their own
+    colour: tinted beams, tracers and glowing bolts with comet trails that
+    burst in a flash of coloured light and sparks.
   * **Wonder weapons**: each map hides three parts (the core, the focus and
     the grip) in three different rooms. Carry all three to the map's altar
     and buy the weapon there: the **Cinder Heart** on Cinder Works, the
-    **Mire Tempest** on Blackfen and the **Duskfall Sunstaff** on the
-    pyramid. The HUD tracks the parts found.
+    **Mire Tempest** on Blackfen, the **Duskfall Sunstaff** on the
+    pyramid, the **Lazarus Engine** in the hospital and the **Wraithfire
+    Culverin** on the island. The HUD tracks the parts found.
+  * **Machines**: perk machines, the mod bench, the gun bench, the salvage
+    crate and the reforge are detailed models with lit panels, pipes,
+    gauges and moving parts, each in its own colours.
+  * **Guns**: every gun's iron sights and optics sit level and centred
+    down the barrel (checked for every gun and part by a test).
   * **Quality of life**: ready up to skip the break, point popups, the last
     three husks marked through walls with their type and distance, each
     room's name shown as you walk in, and a low-ammo hint.
