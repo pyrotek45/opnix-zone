@@ -37,7 +37,9 @@ pub mod face {
     pub const HURT: usize = 2;
     pub const DEAD: usize = 3;
     pub const BLINK: usize = 4;
-    pub const COUNT: usize = 5;
+    /// Knocked silly by a flash: spiral eyes and a wobbly mouth.
+    pub const DIZZY: usize = 5;
+    pub const COUNT: usize = 6;
 }
 
 /// Team colours for the robot's casing and plates; 2 = neutral (menus).
@@ -55,6 +57,7 @@ pub(crate) struct RobotMeshes {
     /// Left and right arm, separately so either can be shot off.
     pub(crate) arms: [Baked; 2],
     pub(crate) faces: Vec<Baked>,
+    pub(crate) star: Baked,
 }
 
 #[derive(Resource)]
@@ -105,6 +108,9 @@ pub struct Rig {
     /// Parts not drawn: limbs shot off, or blown away on death (see `HIDE_*`).
     pub hidden: u8,
     pub(crate) faces: [Entity; face::COUNT],
+    /// The ring of stars over its head, and seconds left seeing them (a flash).
+    pub(crate) stars: Entity,
+    pub dazed: f32,
     pub(crate) phase: f32,
     pub(crate) dead_for: f32,
     pub(crate) blink: f32,
@@ -190,7 +196,7 @@ impl Plugin for AvatarPlugin {
             .add_systems(OnEnter(MatchPhase::Active), |mut cache: ResMut<GunCache>| cache.clear())
             .add_systems(
                 Update,
-                ((attach_to_players, pose_players, react_to_shots, hold_weapons, hide_viewer_body, shine_torches).run_if(in_state(MatchPhase::Active)), animate_rigs.in_set(AnimateRigs)).chain().in_set(ClientSet::Present),
+                ((attach_to_players, pose_players, react_to_shots, daze_robots, hold_weapons, hide_viewer_body, shine_torches).run_if(in_state(MatchPhase::Active)), animate_rigs.in_set(AnimateRigs)).chain().in_set(ClientSet::Present),
             );
     }
 }
@@ -239,6 +245,28 @@ fn face_model(expression: usize) -> BlockModel {
                 m = m.segment(paint, [x - 0.03, 0.23, z], [x + 0.03, 0.17, z], 0.016).segment(paint, [x + 0.03, 0.23, z], [x - 0.03, 0.17, z], 0.016);
             }
             pixel(m, paint, 0.0, 0.12, 0.09, 0.016)
+        }
+        face::DIZZY => {
+            let paint = Paint::Glow;
+            let mut m = BlockModel::new();
+            // Spiral eyes: a dozen short strokes winding in.
+            for x in [-0.065f32, 0.065] {
+                let at = |k: usize| {
+                    let a = k as f32 * 0.95 * if x < 0.0 { 1.0 } else { -1.0 };
+                    let r = 0.038 - k as f32 * 0.0028;
+                    [x + a.cos() * r, 0.2 + a.sin() * r, z]
+                };
+                for k in 0..11 {
+                    m = m.segment(paint, at(k), at(k + 1), 0.011);
+                }
+            }
+            // A wavy mouth.
+            for k in 0..5 {
+                let x0 = -0.06 + k as f32 * 0.024;
+                let y = |i: usize| 0.12 + if i % 2 == 0 { 0.008 } else { -0.008 };
+                m = m.segment(paint, [x0, y(k), z], [x0 + 0.024, y(k + 1), z], 0.012);
+            }
+            m
         }
         face::BLINK => {
             let paint = Paint::Aether;
@@ -333,6 +361,7 @@ fn bake_robots(mut commands: Commands, art: Res<Art>, mut meshes: ResMut<Assets<
                 head: art.bake(&head_model(paint, light), &mut meshes),
                 arms: [art.bake(&arm_model(paint, light, false), &mut meshes), art.bake(&arm_model(paint, light, true), &mut meshes)],
                 faces: (0..face::COUNT).map(|f| art.bake(&face_model(f), &mut meshes)).collect(),
+                star: art.bake(&crate::dizzy::star_model(), &mut meshes),
             }
         })
         .collect();
@@ -382,6 +411,7 @@ pub fn spawn_robot(commands: &mut Commands, art: &Art, parts: &RobotParts, root:
         commands.entity(entity).insert(if f == face::SMILE { Visibility::Inherited } else { Visibility::Hidden });
         entity
     });
+    let stars = crate::dizzy::spawn_stars(commands, art, &m.star, head, 0.5);
     let aim = joint(commands, art, torso, Vec3::Y * SHOULDER, None);
     let arms = [joint(commands, art, aim, Vec3::ZERO, Some(&m.arms[0])), joint(commands, art, aim, Vec3::ZERO, Some(&m.arms[1]))];
     let gun_root = joint(commands, art, aim, GRIP, gun);
@@ -396,6 +426,8 @@ pub fn spawn_robot(commands: &mut Commands, art: &Art, parts: &RobotParts, root:
         arms,
         gun: gun_root,
         faces,
+        stars,
+        dazed: 0.0,
         team,
         hidden: 0,
         phase: 0.0,
@@ -651,6 +683,23 @@ fn pose_players(
     }
 }
 
+/// A flash in front of a robot leaves it seeing stars (the same rule the server uses to
+/// stun bots, worked out here so every screen shows them over the same heads).
+fn daze_robots(mut events: EventReader<FxEvent>, statics: Res<Statics>, mut robots: Query<(&mut Rig, &Transform, &PlayerInput, &Health)>) {
+    for event in events.read() {
+        let FxEvent::Flash { at, radius, seconds } = *event else { continue };
+        for (mut rig, transform, input, health) in &mut robots {
+            if !health.alive() {
+                continue;
+            }
+            let eye = transform.translation + Vec3::Y * input.eye();
+            if let Some(dazed) = crate::dizzy::flash_daze(eye, input.aim_dir(), at, radius, seconds, &statics) {
+                rig.dazed = rig.dazed.max(dazed);
+            }
+        }
+    }
+}
+
 /// Robots scowl while shooting, wind up and throw grenades, and swing their guns in melee.
 fn react_to_shots(mut events: EventReader<FxEvent>, mut robots: Query<(&mut Rig, &Player)>) {
     for event in events.read() {
@@ -701,6 +750,7 @@ fn set(transforms: &mut Query<&mut Transform, Without<Rig>>, entity: Entity, tra
 /// timer, and recoil is an impulse on a bouncy spring.
 pub fn animate_rigs(time: Res<Time>, mut rigs: Query<(&mut Rig, &Pose)>, mut transforms: Query<&mut Transform, Without<Rig>>, mut visibility: Query<&mut Visibility, Without<Rig>>) {
     let dt = time.delta_secs().min(0.05);
+    let elapsed = time.elapsed_secs();
     let blend = 1.0 - (-dt * 22.0).exp();
     let rot = |x: f32| Quat::from_rotation_x(x);
     let ease = |t: f32| {
@@ -708,6 +758,8 @@ pub fn animate_rigs(time: Res<Time>, mut rigs: Query<(&mut Rig, &Pose)>, mut tra
         t * t * (3.0 - 2.0 * t)
     };
     for (mut rig, pose) in &mut rigs {
+        // Into a death the joints ease over from wherever they were, not snap.
+        let blend = if pose.dead && rig.dead_for < 0.3 { 1.0 - (-dt * (8.0 + 50.0 * rig.dead_for)).exp() } else { blend };
         // Gait: long, unhurried strides - one full cycle (two steps) per ~3.3 m when upright,
         // shorter for a crouch-walk and a crawl - running backwards when retreating.
         let k = (pose.speed.abs() / WALK).min(1.6);
@@ -722,9 +774,15 @@ pub fn animate_rigs(time: Res<Time>, mut rigs: Query<(&mut Rig, &Pose)>, mut tra
         rig.climb += ((pose.climbing as u8 as f32) - rig.climb) * (1.0 - (-dt * 10.0).exp());
         rig.climb_phase += pose.climb_rate * dt * 5.5;
         let p = rig.phase;
+        // The moment it dies: anything already lying down dies lying down, so a downed
+        // robot never stands back up to fall over.
+        if pose.dead && rig.dead_for == 0.0 && rig.prone > 0.4 {
+            rig.death = death::PRONE;
+        }
         rig.dead_for = if pose.dead { rig.dead_for + dt } else { 0.0 };
         rig.angry = (rig.angry - dt).max(0.0);
         rig.hurt = (rig.hurt - dt).max(0.0);
+        rig.dazed = if pose.dead { 0.0 } else { (rig.dazed - dt).max(0.0) };
         rig.flinch = (rig.flinch - 4.6 * dt).max(0.0);
         rig.blink -= dt;
         if rig.blink < -0.12 {
@@ -901,7 +959,11 @@ pub fn animate_rigs(time: Res<Time>, mut rigs: Query<(&mut Rig, &Pose)>, mut tra
         }
         // The head follows the aim, and glances down at the gun while reloading.
         let head_pitch = if pose.dead { 0.0 } else { pose.pitch * 0.8 + correction - 0.35 * r - 0.5 * hunker };
-        set(&mut transforms, rig.head, Vec3::Y * NECK, rot(head_pitch), blend);
+        // Seeing stars: the head lolls round in slow circles.
+        let woozy = rig.dazed.min(1.0);
+        let lolly = Quat::from_rotation_z((elapsed * 3.4).sin() * 0.28 * woozy) * rot((elapsed * 3.4).cos() * 0.18 * woozy);
+        set(&mut transforms, rig.head, Vec3::Y * NECK, rot(head_pitch) * lolly, blend);
+        crate::dizzy::spin_stars(rig.stars, rig.dazed, elapsed, &mut transforms, &mut visibility);
         // A dying robot's joints go limp and follow the fall instead.
         if let Some(d) = &dying {
             set(&mut transforms, rig.hips, Vec3::Y * d.hip, Quat::IDENTITY, blend);
@@ -918,6 +980,8 @@ pub fn animate_rigs(time: Res<Time>, mut rigs: Query<(&mut Rig, &Pose)>, mut tra
         // Face: dead > hurt > angry > blink > smile.
         let current = pose.face.unwrap_or(if pose.dead {
             face::DEAD
+        } else if rig.dazed > 0.0 {
+            face::DIZZY
         } else if rig.hurt > 0.0 {
             face::HURT
         } else if rig.angry > 0.0 || pose.aiming {
@@ -946,6 +1010,13 @@ pub mod death {
     pub const SLUMP: u8 = 1;
     /// Close-range blast or shotgun: thrown back off its feet, twisting as it goes.
     pub const KNOCKBACK: u8 = 2;
+    /// Already down on the ground (downed, or shot while prone): a last shudder, then it
+    /// rolls half over and goes still. It never gets up first.
+    pub const PRONE: u8 = 3;
+    /// Body shot from the side: spun round by the hit, staggers a step and topples sideways.
+    pub const SPIN: u8 = 4;
+    /// Stumbles back two steps, arms flailing, and lands flat on its back.
+    pub const STAGGER: u8 = 5;
 }
 
 /// Where every joint of a dying robot is, `t` seconds into its fall.
@@ -979,6 +1050,58 @@ fn death_pose(kind: u8, fall: Vec3, travel: f32, t: f32) -> Death {
     let flop = |t0: f32, phase: f32| if t > t0 { ((t - t0) * 14.0 + phase).sin() * (-(t - t0) * 4.0).exp() } else { 0.0 };
     let limp = |out: f32, forward: f32, side: f32| rot(forward) * Quat::from_rotation_z(out * side);
     match kind {
+        death::PRONE => {
+            // Face down already: a shudder through the frame, then it rolls half onto its side.
+            let shudder = if t < 0.5 { (t * 38.0).sin() * 0.06 * (1.0 - t / 0.5) } else { 0.0 };
+            let roll = smooth((t - 0.35) / 0.6);
+            let side = if fall.x >= 0.0 { 1.0 } else { -1.0 };
+            let land = flop(0.95, 0.0);
+            Death {
+                body_at: Vec3::new(0.0, 0.2 + 0.08 * roll, 1.08) + Vec3::X * side * 0.2 * roll,
+                body_rot: Quat::from_rotation_z(side * (1.1 * roll + settle(0.95, 0.08))) * rot(-FRAC_PI_2 + shudder),
+                hip: HIP,
+                legs: [(0.15 + 0.45 * roll, -0.2 - 0.6 * roll), (-0.05 + 0.1 * roll, -0.1 - 0.2 * roll)],
+                arms: [limp(0.4 + 0.5 * roll, 2.6 - 1.6 * roll + 0.3 * land, 1.0), limp(0.3, 2.4 - 0.4 * roll - 0.2 * land, -1.0)],
+                torso: rot(shudder * 2.0) * Quat::from_rotation_z(0.2 * roll * side),
+                head: rot(0.5 + 0.4 * roll) * Quat::from_rotation_y(0.7 * roll * side),
+            }
+        }
+        death::SPIN => {
+            // Twisted round by the hit, one staggering step, then over sideways.
+            let side = if fall.x >= 0.0 { 1.0 } else { -1.0 };
+            let twist = smooth(t / 0.35);
+            let knees = smooth((t - 0.2) / 0.3);
+            let over = drop((t - 0.35) / 0.45);
+            let hip = HIP + (0.62 - HIP) * knees;
+            let dir = Vec3::new(side, 0.0, 0.25).normalize();
+            let land = flop(0.8, 1.0);
+            Death {
+                body_at: dir * 0.45 * smooth(t / 0.8),
+                body_rot: Quat::from_rotation_y(side * 1.9 * twist) * tilt(dir, 1.5 * over + settle(0.8, 0.12)),
+                hip,
+                legs: [(0.6 * knees - 0.3 * over, -0.9 * knees * (1.0 - 0.5 * over)), (-0.3 * knees + 0.5 * over, -0.3 * knees)],
+                arms: [limp(0.3 + 1.1 * twist * (1.0 - 0.5 * over), 0.4 * over + 0.5 * land, 1.0), limp(0.2 + 0.4 * twist, 0.9 * twist - 0.3 * land, -1.0)],
+                torso: Quat::from_rotation_y(side * 0.5 * twist) * rot(-0.2 * knees),
+                head: rot(-0.3 * knees) * Quat::from_rotation_y(side * 0.6 * twist),
+            }
+        }
+        death::STAGGER => {
+            // Two stumbling steps back, arms windmilling, then flat on its back.
+            let step = smooth(t / 0.7);
+            let over = drop((t - 0.55) / 0.4);
+            let wind = if t < 0.8 { (t * 16.0).sin() } else { 0.0 };
+            let land = flop(0.95, 0.0);
+            let stride = (t * 11.0).sin() * (1.0 - over);
+            Death {
+                body_at: push * 0.9 * step + Vec3::Y * 0.12 * over,
+                body_rot: tilt(push, 1.55 * over + 0.12 * step + settle(0.95, 0.12)),
+                hip: HIP - 0.08 * step,
+                legs: [(0.5 * stride + 0.9 * over, -0.4 * stride.max(0.0) - 0.3 * over), (-0.5 * stride + 0.6 * over, -0.4 * (-stride).max(0.0) - 0.5 * over)],
+                arms: [limp(0.6 + 0.3 * wind, 1.6 + 0.9 * wind + 0.5 * land, 1.0), limp(0.6 - 0.3 * wind, 1.6 - 0.9 * wind - 0.4 * land, -1.0)],
+                torso: rot(0.3 * step),
+                head: rot(0.5 * step - 0.3 * over),
+            }
+        }
         death::KNOCKBACK => {
             let k = drop(t / 0.42);
             let spin = Quat::from_rotation_y(if fall.x >= 0.0 { 1.0 } else { -1.0 } * 1.2 * smooth(t / 0.55));

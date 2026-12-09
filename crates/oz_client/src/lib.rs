@@ -38,6 +38,7 @@ mod comms;
 pub mod cover;
 pub mod debuglog;
 pub mod devshots;
+pub mod dizzy;
 pub mod frametime;
 pub mod fx;
 pub mod gunsmith;

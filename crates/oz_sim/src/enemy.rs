@@ -46,6 +46,30 @@ pub struct Enemy {
     pub attacks: u8,
     /// Horde swipe progress from windup through recovery. Zero means idle.
     pub melee_progress: u8,
+    /// What a horde husk is doing, for its animation (see [`pose`]). Replicated.
+    pub pose: u8,
+    /// Limbs a horde husk has had shot off (the player `limb` bits). Replicated.
+    pub limbs: u8,
+}
+
+/// Bits of [`Enemy::pose`]: what a husk is busy with, so every client animates it alike.
+pub mod pose {
+    /// Down on its hands, dragging itself along.
+    pub const CRAWL: u8 = 1;
+    /// Crouched, coiling for a pounce.
+    pub const COIL: u8 = 2;
+    /// In the air, mid-pounce.
+    pub const LEAP: u8 = 4;
+    /// Hauling itself up onto something, or through a window.
+    pub const CLIMB: u8 = 8;
+    /// Tearing the boards off a window.
+    pub const TEAR: u8 = 16;
+    /// Its special: a spitter hawking up acid, a shrieker screaming.
+    pub const CAST: u8 = 32;
+    /// Blinded by a flash: reeling, stars round its head.
+    pub const DAZED: u8 = 64;
+    /// Whipped into a frenzy by a shriek.
+    pub const FRENZY: u8 = 128;
 }
 
 pub fn spawn_enemy(commands: &mut Commands, ids: &mut NetIds, content: &Content, kind: u16, at: Vec3, hp_scale: f32, rng: &mut SimRng) -> Entity {

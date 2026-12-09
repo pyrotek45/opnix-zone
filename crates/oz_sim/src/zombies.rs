@@ -461,6 +461,16 @@ pub struct Husk {
     ability: f32,
     /// Seconds of frenzy left (a shrieker's scream): faster, and swinging sooner.
     pub frenzy: f32,
+    /// Damage soaked by each limb (left arm, right arm, left leg, right leg): enough and it
+    /// comes off.
+    wounds: [f32; 4],
+    /// Seconds rocked back on its heels by a heavy hit, and the shove still carrying it.
+    stagger: f32,
+    shove: Vec2,
+    /// Seconds reeling, blinded by a flash.
+    pub daze: f32,
+    /// Seconds left of its special move's animation (a spit, a shriek).
+    cast: f32,
 }
 
 /// Highest thing a husk hauls itself up onto, above its feet (a little more than a robot
@@ -473,7 +483,7 @@ pub const HUSK_STEP: f32 = 0.65;
 
 impl Husk {
     fn new(phase: Phase2, speed: f32) -> Self {
-        Self { phase, speed, path: VecDeque::new(), repath: 0.0, target: None, retarget: 0.0, swipe: None, cooldown: 0.5, last: Vec3::ZERO, check: 4.0, stuck: 0, tear: 0.6, legs: 0.0, crawl: false, lane: 0.0, dodge: 0.0, dodge_side: 1.0, scale: None, pounce: None, ability: 2.0, frenzy: 0.0 }
+        Self { phase, speed, path: VecDeque::new(), repath: 0.0, target: None, retarget: 0.0, swipe: None, cooldown: 0.5, last: Vec3::ZERO, check: 4.0, stuck: 0, tear: 0.6, legs: 0.0, crawl: false, lane: 0.0, dodge: 0.0, dodge_side: 1.0, scale: None, pounce: None, ability: 2.0, frenzy: 0.0, wounds: [0.0; 4], stagger: 0.0, shove: Vec2::ZERO, daze: 0.0, cast: 0.0 }
     }
 }
 
@@ -612,7 +622,7 @@ impl Plugin for HordePlugin {
             .add_systems(Update, horde_commands.in_set(SimSet::Orders).after(crate::orders::process_commands).run_if(horde).run_if(playing))
             .add_systems(Update, hit_spheres.in_set(SimSet::Logic).after(combat::rebuild_grid).before(lagcomp::record_history).run_if(horde))
             .add_systems(Update, horde_bots.in_set(SimSet::Logic).after(bots::drive_bots).before(bots::hazards::evade).run_if(horde).run_if(playing))
-            .add_systems(Update, (rounds, survivors, husk_brains).chain().in_set(SimSet::Logic).after(enemy::act).run_if(horde).run_if(playing))
+            .add_systems(Update, (rounds, survivors, husk_reactions, husk_brains).chain().in_set(SimSet::Logic).after(enemy::act).run_if(horde).run_if(playing))
             .add_systems(Update, perk_effects.in_set(SimSet::Logic).after(weapons::fire_weapons).run_if(horde))
             .add_systems(Update, score_hits.in_set(SimSet::Resolve).before(combat::resolve_hits).run_if(horde).run_if(authority))
             .add_systems(Update, curios.in_set(SimSet::Logic).after(weapons::fire_weapons).run_if(horde).run_if(playing).run_if(authority));
@@ -702,7 +712,7 @@ fn hit_spheres(mut grid: ResMut<Grid>, husks: Query<(Entity, &Transform, &Enemy)
     }
 }
 
-use crate::enemy::Enemy;
+use crate::enemy::{Enemy, pose};
 
 /// A husk's hit spheres: legs, chest, head (centre, radius).
 pub fn body_spheres(kind: u16, transform: &Transform) -> [(Vec3, f32); 3] {
@@ -715,11 +725,36 @@ pub fn body_spheres(kind: u16, transform: &Transform) -> [(Vec3, f32); 3] {
     }
 }
 
-/// Where a ray goes through a husk: its head, its legs, or neither.
-fn struck_part(kind: u16, transform: &Transform, eye: Vec3, dir: Vec3) -> (bool, bool) {
-    let [legs, _, head] = body_spheres(kind, transform);
+/// Where a ray goes through a husk: its head, its legs, or neither; and which limb it
+/// clipped, if any (a `limb` bit: a leg for a legs shot, an arm for a shot through the
+/// edge of the chest).
+fn struck_part(kind: u16, transform: &Transform, eye: Vec3, dir: Vec3) -> (bool, bool, u8) {
+    use crate::player::limb;
+    let [legs, chest, head] = body_spheres(kind, transform);
     let hits = |(c, r): (Vec3, f32), grow: f32| crate::combat::ray_sphere(eye, dir, c, r + grow).is_some();
-    (hits(head, 0.06), hits(legs, 0.0) && !hits(body_spheres(kind, transform)[1], 0.0))
+    let head_hit = hits(head, 0.06);
+    let legs_hit = hits(legs, 0.0) && !hits(chest, 0.0);
+    // Which side of the body the ray passes: its closest approach to the body's middle line.
+    let side_of = |(c, _): (Vec3, f32)| {
+        let along = (c - eye).dot(dir).max(0.0);
+        let closest = eye + dir * along;
+        (closest - c).dot(transform.rotation * Vec3::X)
+    };
+    let part = if head_hit {
+        0
+    } else if legs_hit {
+        if side_of(legs) < 0.0 { limb::LEFT_LEG } else { limb::RIGHT_LEG }
+    } else if hits(chest, 0.0) {
+        let side = side_of(chest);
+        if side.abs() > chest.1 * 0.5 {
+            if side < 0.0 { limb::LEFT_ARM } else { limb::RIGHT_ARM }
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    (head_hit, legs_hit, part)
 }
 
 /// Something to use, near a player.
@@ -2146,8 +2181,12 @@ fn husk_brains(
         let here = transform.translation;
         let slow = if enemy.slow > 0.0 { 0.5 } else { 1.0 };
         enemy.think = f32::MAX;
+        husk.stagger = (husk.stagger - dt).max(0.0);
+        husk.daze = (husk.daze - dt).max(0.0);
+        husk.cast = (husk.cast - dt).max(0.0);
+        husk.shove *= (-dt * 5.0).exp();
         if husk.crawl && enemy.kind == kind::HUSK {
-            crawlers.push((entity, here, transform.rotation, health.fraction()));
+            crawlers.push((entity, here, transform.rotation, health.fraction(), enemy.limbs));
             continue;
         }
         let face = |transform: &mut Transform, dir: Vec2, dt: f32| {
@@ -2270,6 +2309,15 @@ fn husk_brains(
             continue;
         }
 
+        // Blinded by a flash: it reels on the spot, clawing at nothing.
+        if husk.daze > 0.0 {
+            husk.swipe = None;
+            enemy.melee_progress = 0;
+            husk.frenzy = 0.0;
+            let wobble = Quat::from_rotation_y((husk.daze * 3.1).sin() * 1.6 * dt);
+            transform.rotation = wobble * transform.rotation;
+            continue;
+        }
         // A committed swipe stays on its original target, even during a dodge.
         let frenzied = husk.frenzy > 0.0;
         husk.frenzy = (husk.frenzy - dt).max(0.0);
@@ -2288,8 +2336,10 @@ fn husk_brains(
                     && health.alive() && !state.horde.is_down(player.id)
                     && swipe_reaches(here, goal, claw_height, reach + 0.45, &statics, &closed)
                 {
-                    health.hp -= def.damage;
-                    fx.write(FxEvent::hurt(player.id, def.damage, health.max));
+                    // Missing an arm (or both: just teeth) takes the weight out of it.
+                    let damage = def.damage * (1.0 - 0.3 * (enemy.limbs & crate::player::limb::ARMS).count_ones() as f32);
+                    health.hp -= damage;
+                    fx.write(FxEvent::hurt(player.id, damage, health.max));
                     player.calm = 0.0;
                     fx.write(FxEvent::Sound { sfx: Sfx::ImpactMetal, at: Some(goal + Vec3::Y) });
                     if health.hp <= 0.0 {
@@ -2320,7 +2370,8 @@ fn husk_brains(
         let sees = || clear_segment(here + Vec3::Y * 1.4, goal + Vec3::Y * 1.2, &statics, &closed);
         // Special moves: the leaper's pounce, the spitter's acid, the shrieker's scream.
         let mut hold = false;
-        match enemy.kind {
+        // Rocked back by a hit: no special move until it has its feet again.
+        match if husk.stagger > 0.0 { u16::MAX } else { enemy.kind } {
             kind::LEAPER if husk.ability <= 0.0 && distance > POUNCE_RANGE.0 && distance < POUNCE_RANGE.1 && (goal.y - here.y).abs() < 0.8 && sees() && nav.nav.line_clear(here, goal) => {
                 let dir = to_goal.xz().normalize_or_zero();
                 let land = goal.xz() - dir * 0.9;
@@ -2357,6 +2408,7 @@ fn husk_brains(
                         effect: crate::combat::Impact::Blast,
                     });
                     fx.write(FxEvent::Sound { sfx: Sfx::Spit, at: Some(from) });
+                    husk.cast = 0.65;
                     husk.ability = rng.0.range(3.0, 4.5);
                     enemy.attacks = enemy.attacks.wrapping_add(1);
                 }
@@ -2365,12 +2417,13 @@ fn husk_brains(
                 horde.shrieks.push(here);
                 husk.ability = rng.0.range(10.0, 13.0);
                 husk.frenzy = FRENZY_SECONDS;
+                husk.cast = 1.2;
                 enemy.attacks = enemy.attacks.wrapping_add(1);
                 fx.write(FxEvent::Sound { sfx: Sfx::Shriek, at: Some(here + Vec3::Y * 1.6) });
             }
             _ => {}
         }
-        if husk.cooldown <= 0.0 && swipe_reaches(here, goal, claw_height, reach, &statics, &closed) {
+        if husk.cooldown <= 0.0 && husk.stagger <= 0.0 && husk.cast <= 0.0 && swipe_reaches(here, goal, claw_height, reach, &statics, &closed) {
             husk.swipe = Some(Swipe { target, progress: 0.0 });
             husk.cooldown = swipe_time * SWIPE_IMPACT + def.attack_interval;
             enemy.attacks = enemy.attacks.wrapping_add(1);
@@ -2420,8 +2473,9 @@ fn husk_brains(
         let pace = if hurry { husk.speed.max(if enemy.kind == kind::CRAWLER { 1.7 } else { 3.0 }) } else { husk.speed } * if frenzied { 1.45 } else { 1.0 };
         // Close in until well inside claw reach (stopping just outside it left husks standing
         // next to a robot that never moved, never swinging).
-        let speed = if hold || (direct && distance < reach * 0.7) { 0.0 } else { pace * slow };
-        let mut step = dir * speed;
+        // Staggered, or screaming, it stands its ground (while a shove still carries it).
+        let speed = if hold || husk.stagger > 0.0 || husk.cast > 0.0 || (direct && distance < reach * 0.7) { 0.0 } else { pace * slow };
+        let mut step = dir * speed + husk.shove;
         // Shoulder past other husks instead of stacking up.
         let mut push = Vec2::ZERO;
         grid.for_each_near(here, def.radius + 1.2, |other| {
@@ -2493,12 +2547,45 @@ fn husk_brains(
             }
         }
     }
+    // What each is doing, for every client's animation.
+    for (_, _, mut enemy, husk, health) in &mut husks {
+        if !health.alive() {
+            continue;
+        }
+        let mut bits = 0;
+        if husk.crawl {
+            bits |= pose::CRAWL;
+        }
+        if let Some((.., t)) = husk.pounce {
+            bits |= if t < 0.0 { pose::COIL } else { pose::LEAP };
+        }
+        if husk.scale.is_some() || matches!(husk.phase, Phase2::Climb { .. }) {
+            bits |= pose::CLIMB;
+        }
+        if matches!(husk.phase, Phase2::Tear { .. }) && husk.swipe.is_none() {
+            bits |= pose::TEAR;
+        }
+        if husk.cast > 0.0 {
+            bits |= pose::CAST;
+        }
+        if husk.daze > 0.0 {
+            bits |= pose::DAZED;
+        }
+        if husk.frenzy > 0.0 {
+            bits |= pose::FRENZY;
+        }
+        if enemy.pose != bits {
+            enemy.pose = bits;
+        }
+    }
     // Husks that lost their legs come back on their hands.
-    for (entity, at, rotation, fraction) in crawlers {
+    for (entity, at, rotation, fraction, limbs) in crawlers {
         commands.entity(entity).despawn();
         let hp = husk_health(state.horde.round) * fraction.max(0.05);
         let crawler = spawn_husk(&mut commands, &mut ids, &content, kind::CRAWLER, at, Phase2::Hunt, hp, 1.0, &mut rng);
-        commands.entity(crawler).insert(Transform::from_translation(at).with_rotation(rotation));
+        // An arm it lost before stays lost.
+        let limbs = limbs & crate::player::limb::ARMS;
+        commands.entity(crawler).insert((Transform::from_translation(at).with_rotation(rotation), Enemy { kind: kind::CRAWLER, think: f32::MAX, limbs, ..default() }));
         fx.write(FxEvent::Sound { sfx: Sfx::LimbOff, at: Some(at + Vec3::Y * 0.5) });
     }
 }
@@ -2542,6 +2629,21 @@ fn clear_segment(from: Vec3, to: Vec3, statics: &StaticWorld, closed: &[Aabb]) -
 
 #[cfg(test)]
 #[test]
+fn shots_through_a_husk_find_the_limb_they_clip() {
+    use crate::player::limb;
+    // A husk at the origin facing -Z (its right is +X), shot at from in front.
+    let husk = Transform::default();
+    let shoot = |x: f32, y: f32| struck_part(kind::HUSK, &husk, Vec3::new(x, y, -6.0), Vec3::Z);
+    assert_eq!(shoot(0.0, 1.62), (true, false, 0), "the head");
+    assert_eq!(shoot(0.0, 1.1), (false, false, 0), "the middle of the chest");
+    assert_eq!(shoot(0.26, 1.1).2, limb::RIGHT_ARM, "the right edge of the chest");
+    assert_eq!(shoot(-0.26, 1.1).2, limb::LEFT_ARM, "the left edge of the chest");
+    assert_eq!(shoot(-0.12, 0.3), (false, true, limb::LEFT_LEG), "the left leg");
+    assert_eq!(shoot(0.12, 0.3), (false, true, limb::RIGHT_LEG), "the right leg");
+}
+
+#[cfg(test)]
+#[test]
 fn swipe_cannot_reach_through_walls_closed_doors_or_between_floors() {
     use oz_core::collide::StaticWorld;
     use std::sync::Arc;
@@ -2558,6 +2660,39 @@ fn swipe_cannot_reach_through_walls_closed_doors_or_between_floors() {
     assert!(!swipe_reaches(here, target, 1.0, 1.2, &Statics(Arc::new(walled)), &[]));
 }
 
+/// Flashes leave husks that saw them reeling; blasts throw the ones close by off their feet.
+fn husk_reactions(mut events: EventReader<FxEvent>, statics: Res<Statics>, mut husks: Query<(&Transform, &Enemy, &mut Husk, &Health)>) {
+    for event in events.read() {
+        match *event {
+            FxEvent::Flash { at, radius, seconds } => {
+                for (transform, enemy, mut husk, health) in &mut husks {
+                    let eye = transform.translation + Vec3::Y * if enemy.kind == kind::CRAWLER { 0.5 } else { 1.5 };
+                    let to = at - eye;
+                    let distance = to.length();
+                    if !health.alive() || distance > radius * 1.2 || statics.raycast(eye, to / distance.max(1e-3), distance).is_some() {
+                        continue;
+                    }
+                    let strength = (1.0 - distance / (radius * 1.2)).clamp(0.3, 1.0);
+                    husk.daze = husk.daze.max(seconds * strength * if enemy.kind == kind::BRUTE { 0.5 } else { 0.9 });
+                }
+            }
+            FxEvent::Explosion { at, radius } => {
+                for (transform, enemy, mut husk, health) in &mut husks {
+                    let away = (transform.translation - at).xz();
+                    let distance = away.length();
+                    if !health.alive() || distance > radius * 1.4 || husk.pounce.is_some() || husk.scale.is_some() {
+                        continue;
+                    }
+                    let force = (1.0 - distance / (radius * 1.4)) * if enemy.kind == kind::BRUTE { 2.0 } else { 6.0 };
+                    husk.shove += away.normalize_or(Vec2::X) * force;
+                    husk.stagger = husk.stagger.max(0.35 + 0.4 * force / 6.0);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Authority (before hits are applied): points, headshots, melee, crawlers, power-up drops.
 #[allow(clippy::too_many_arguments)]
 fn score_hits(
@@ -2568,7 +2703,7 @@ fn score_hits(
     mut state: ResMut<MatchState>,
     mut rng: ResMut<SimRng>,
     mut players: Query<(&mut Player, &Transform, &PlayerInput, &Health)>,
-    mut husks: Query<(&Transform, &Enemy, &mut Health, &mut Husk), Without<Player>>,
+    mut husks: Query<(&Transform, &mut Enemy, &mut Health, &mut Husk), Without<Player>>,
     mut pending: Local<HashMap<Entity, f32>>,
     mut paid: Local<Vec<(Entity, u8)>>,
     mut horde: ResMut<Horde>,
@@ -2577,18 +2712,18 @@ fn score_hits(
     pending.clear();
     paid.clear();
     for hit in hits.read() {
-        let Ok((transform, enemy, mut health, mut husk)) = husks.get_mut(hit.target) else { continue };
+        let Ok((transform, mut enemy, mut health, mut husk)) = husks.get_mut(hit.target) else { continue };
         let hp = *pending.entry(hit.target).or_insert(health.hp);
         if hp <= 0.0 {
             continue;
         }
         let shooter = hit.by.and_then(|id| players.iter().find(|(p, ..)| p.id == id).map(|(p, t, input, _)| (p.id, t.translation + Vec3::Y * input.eye(), input.aim_dir(), p.melee > 0.7)));
-        let (head, legs, melee) = match shooter {
+        let (head, legs, melee, part, shot_dir) = match shooter {
             Some((_, eye, dir, melee)) => {
-                let (head, legs) = struck_part(enemy.kind, transform, eye, dir);
-                (head && !melee, legs && !melee, melee)
+                let (head, legs, part) = struck_part(enemy.kind, transform, eye, dir);
+                (head && !melee, legs && !melee, melee, if melee { 0 } else { part }, dir)
             }
-            None => (false, false, false),
+            None => (false, false, false, 0, Vec3::ZERO),
         };
         // Headshots hurt three times as much; the killswitch drops anything in one.
         let bonus = if state.horde.insta > 0.0 && hit.by.is_some() {
@@ -2608,6 +2743,35 @@ fn score_hits(
             if husk.legs > health.max * 0.45 && rng.0.chance(0.5) {
                 husk.crawl = true;
             }
+        }
+        // Limbs come off: a leg leaves it limping (both, crawling), an arm takes the weight
+        // out of its swing.
+        if left > 0.0 && part != 0 && enemy.kind != kind::CRAWLER {
+            use crate::player::limb;
+            let index = part.trailing_zeros() as usize;
+            husk.wounds[index] += hit.amount + bonus;
+            // Only a plain husk can lose both legs (it goes down on its hands); the others
+            // keep one to hop on.
+            let last_leg = part & limb::LEGS != 0 && enemy.limbs & limb::LEGS != 0 && enemy.kind != kind::HUSK;
+            if husk.wounds[index] > health.max * 0.3 && enemy.limbs & part == 0 && !last_leg && rng.0.chance(0.6) {
+                enemy.limbs |= part;
+                if part & limb::LEGS != 0 {
+                    husk.speed *= 0.72;
+                    husk.stagger = husk.stagger.max(0.6);
+                    if enemy.limbs & limb::LEGS == limb::LEGS || (enemy.kind == kind::HUSK && rng.0.chance(0.35)) {
+                        husk.crawl = enemy.kind == kind::HUSK;
+                    }
+                }
+            }
+        }
+        // A heavy hit rocks it back on its heels, shoved along the shot.
+        let weight = (hit.amount + bonus) / health.max.max(1.0);
+        if left > 0.0 && weight > 0.18 && !melee && enemy.kind != kind::BRUTE {
+            husk.stagger = husk.stagger.max((0.2 + weight * 0.6).min(0.55));
+            husk.shove += shot_dir.xz().normalize_or_zero() * (weight * 5.0).min(2.5);
+        } else if melee && left > 0.0 {
+            husk.stagger = husk.stagger.max(0.3);
+            husk.shove += shot_dir.xz().normalize_or_zero() * if enemy.kind == kind::BRUTE { 0.6 } else { 2.2 };
         }
         // A volt husk scrapped by someone goes off (a meltdown just switches it off).
         if left <= 0.0 && enemy.kind == kind::VOLT && hit.by.is_some() {

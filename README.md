@@ -392,6 +392,12 @@ The fixed maps:
     and lob acid that splashes, **shriekers** scream and send every husk near
     them into a frenzy. Husks climb anything up to 1.5 m and claw up at
     whoever stands just above them.
+  * **Wounds**: shots through the edge of the chest or a leg can tear the
+    limb off, leaving a sparking stump. One leg gone and a husk limps and
+    hops; both and it drags itself along on its hands; an arm gone takes the
+    weight out of its swing. Heavy hits and blasts rock husks back and shove
+    them, and a flashbang leaves the ones that saw it reeling with stars
+    round their heads.
   * **No safe perches**: you can only vault or climb onto places husks can
     walk to. Get onto anything they can't reach and you slide back off it.
   * **Atmosphere**: each map has its own close fog, drifting ground mist,
@@ -501,6 +507,35 @@ map to make sure nothing solid-looking can be walked into.
 
 The minimap draws the town from above - buildings, walls, low cover, team
 bases and ladders - north up, with your arrow turning as you look.
+
+## Animation
+
+Everything moves procedurally: poses are worked out each frame and every
+joint eases toward them, so one state flows into the next.
+
+* **Husks** each get their own walk (a shamble dragging one leg, a rolling
+  lurch, a stiff sleepwalker's march with arms out, a knuckle-dragging
+  hunch) and run, and kinds lean toward their own. Swings vary between an
+  overhead hammer, a sideways rake, a lunge to bite and a flurry of chops.
+  Leapers coil and fly, spitters rear back and hawk, shriekers throw their
+  arms wide and shake, husks haul themselves up ledges and wrench boards off
+  windows. Crawlers army-crawl, go hand over hand or scuttle; one-armed,
+  they drag and roll.
+* **Faces**: the TV screens show one of several idle faces, rage when
+  swinging or frenzied, pain when hit, a scream, spirals when dazed and X
+  eyes when they drop, and glitch out now and then.
+* **Deaths**: husk bodies stay a few seconds and fall their own way:
+  crumpling forward, thrown onto their backs, spun round, sitting down to
+  slump over, blown off their feet, toppling onto a lost leg, rolling over,
+  skidding on their faces mid-run, or reeling round a dazed circle. Then the
+  screen flickers out and the body sinks away.
+* **Robots** fall by how they were hit (crumple, slump, knockback, spin,
+  stagger back); one already down dies where it lies instead of standing up
+  first. A flashbang leaves robots with spiral eyes, a lolling head and
+  stars.
+
+`OPNIX_HUSK_GALLERY=gaits|moves|hurt|deaths` lines up puppet husks in front
+of the player in horde mode, each looping one animation, for checking them.
 
 ## Look and sound
 

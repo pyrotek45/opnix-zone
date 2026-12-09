@@ -24,7 +24,7 @@ use oz_core::{
 };
 use oz_sim::{
     prelude::*,
-    zombies::{self, Interact, SWIPE_IMPACT, act, crate_phase, drop, forge_phase, kind, perk},
+    zombies::{self, Interact, act, crate_phase, drop, forge_phase, kind, perk},
 };
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -35,19 +35,22 @@ use machines::Kit;
 mod curios;
 #[path = "zombies_flourish.rs"]
 mod flourish;
+#[path = "zombies_rig.rs"]
+mod rig;
 
 pub struct HordeHudPlugin;
 
 impl Plugin for HordeHudPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Prompt>()
+        app.add_plugins(rig::HuskRigPlugin)
+            .init_resource::<Prompt>()
             .add_systems(OnEnter(MatchPhase::Active), (dress_map, curios::dress_curios, flourish::dress_flourishes, spawn_hud).run_if(zombies::horde))
             .add_systems(Update, demo.in_set(ClientSet::Input).after(crate::input::DrivePlayer).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde))
             .add_systems(Update, send_use.in_set(ClientSet::Input).after(crate::input::ReadDevices).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde))
             .add_systems(Update, (crate::weapon_upgrades::actions, crate::weapon_upgrades::mod_actions).in_set(ClientSet::Input)
                 .after(ui::UiInteract).before(send_use).before(crate::input::DrivePlayer).before(crate::menu::MenuActions)
                 .run_if(in_state(MatchPhase::Active)).run_if(zombies::horde))
-            .add_systems(Update, (attach_husks, animate_husks, update_map, update_extras, machines::animate_machines, curios::update_curios, flourish::update_flourishes, update_drops, update_hud, mark_last_husk, float_popups).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde));
+            .add_systems(Update, (rig::gallery, rig::attach_husks, rig::animate_husks, rig::raise_corpses, rig::animate_corpses, update_map, update_extras, machines::animate_machines, curios::update_curios, flourish::update_flourishes, update_drops, update_hud, mark_last_husk, float_popups).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde));
     }
 }
 
@@ -533,252 +536,6 @@ fn update_drops(mut commands: Commands, art: Res<Art>, time: Res<Time>, state: R
             commands.entity(entity).despawn();
         }
     }
-}
-
-/// The husk rig: joints we swing every frame.
-#[derive(Component)]
-struct HuskRig {
-    body: Entity,
-    torso: Entity,
-    head: Entity,
-    arms: [Entity; 2],
-    legs: [Entity; 2],
-    phase: f32,
-    last: Vec3,
-    speed: f32,
-    board_swing: f32,
-    swipe: f32,
-    counter: u8,
-    seed: f32,
-}
-
-fn joint(commands: &mut Commands, parent: Entity, at: Vec3) -> Entity {
-    commands.spawn((Transform::from_translation(at), Visibility::Inherited, ChildOf(parent))).id()
-}
-
-fn attach_husks(
-    mut commands: Commands,
-    art: Res<Art>,
-    husks: Query<(Entity, &Enemy, &Transform), Added<Enemy>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut cache: Local<bevy::platform::collections::HashMap<(u16, usize), Baked>>,
-) {
-    for (entity, enemy, transform) in &husks {
-        // Each limb's pieces, merged into one mesh per limb and kind (baked once, shared):
-        // a husk is a handful of entities, not forty.
-        let mut limbs: [Vec<oz_core::model::Part>; 5] = Default::default();
-        let brute = enemy.kind == kind::BRUTE;
-        let crawler = enemy.kind == kind::CRAWLER;
-        let volt = enemy.kind == kind::VOLT;
-        let leaper = enemy.kind == kind::LEAPER;
-        let spitter = enemy.kind == kind::SPITTER;
-        let shrieker = enemy.kind == kind::SHRIEKER;
-        let (shell, plate, eye) = if brute {
-            (Paint::Iron, Paint::Rust, Paint::Spark)
-        } else if volt {
-            (Paint::Steel, Paint::Teal, Paint::Aether)
-        } else if leaper {
-            (Paint::Dark, Paint::Steel, Paint::Green)
-        } else if spitter {
-            (Paint::Shell, Paint::Rust, Paint::Green)
-        } else if shrieker {
-            (Paint::Purple, Paint::Dark, Paint::Violet)
-        } else {
-            (Paint::Rust, Paint::Steel, Paint::Red)
-        };
-        let scale = if brute {
-            1.4
-        } else if shrieker {
-            1.15
-        } else {
-            1.0
-        };
-        commands.entity(entity).insert(Visibility::Inherited);
-        let body = commands.spawn((Transform::from_scale(Vec3::splat(scale)), Visibility::Inherited, ChildOf(entity))).id();
-        let hips_y = if crawler { 0.35 } else { 0.9 };
-        let hips = joint(&mut commands, body, Vec3::Y * hips_y);
-        limbs[0].push(limb_part(Shape::Cube, Paint::Dark, Vec3::ZERO, Vec3::new(0.36, 0.16, 0.22), Quat::IDENTITY));
-        let torso = joint(&mut commands, hips, Vec3::Y * 0.06);
-        // A gutted chassis: a dented casing, a torn plate, wires spilling out, a dim core.
-        limbs[1].push(limb_part(Shape::Cube, shell, Vec3::new(0.0, 0.3, 0.0), Vec3::new(0.46, 0.46, 0.3), Quat::from_rotation_z(0.08)));
-        limbs[1].push(limb_part(Shape::Cube, plate, Vec3::new(0.1, 0.34, -0.16), Vec3::new(0.24, 0.26, 0.03), Quat::from_rotation_z(-0.3)));
-        limbs[1].push(limb_part(Shape::Cube, Paint::Copper, Vec3::new(-0.12, 0.1, -0.16), Vec3::new(0.03, 0.22, 0.03), Quat::from_rotation_z(0.5)));
-        limbs[1].push(limb_part(Shape::Cube, Paint::Copper, Vec3::new(-0.05, 0.06, -0.15), Vec3::new(0.025, 0.18, 0.025), Quat::from_rotation_z(-0.4)));
-        limbs[1].push(limb_part(Shape::Shard, if brute { Paint::Spark } else { Paint::Red }, Vec3::new(-0.08, 0.32, -0.16), Vec3::splat(0.07), Quat::IDENTITY));
-        limbs[1].push(limb_part(Shape::Cube, Paint::Dark, Vec3::new(0.0, 0.3, 0.17), Vec3::new(0.3, 0.32, 0.08), Quat::IDENTITY));
-        if volt {
-            // An overcharged cell bulging out of the chest, with coils round it: shoot it from afar.
-            limbs[1].push(limb_part(Shape::Shard, Paint::Aether, Vec3::new(0.0, 0.32, -0.2), Vec3::new(0.2, 0.24, 0.14), Quat::IDENTITY));
-            for y in [0.18, 0.46] {
-                limbs[1].push(limb_part(Shape::Cube, Paint::Copper, Vec3::new(0.0, y, -0.17), Vec3::new(0.36, 0.035, 0.04), Quat::IDENTITY));
-            }
-            limbs[1].push(limb_part(Shape::Cylinder, Paint::Aether, Vec3::new(0.0, 0.62, 0.12), Vec3::new(0.06, 0.3, 0.06), Quat::from_rotation_x(0.3)));
-        }
-        if leaper {
-            // A ridge of bent spines down its back.
-            for k in 0..4 {
-                let y = 0.1 + k as f32 * 0.13;
-                limbs[1].push(limb_part(Shape::Cone, Paint::Steel, Vec3::new(0.0, y, 0.2), Vec3::new(0.05, 0.18, 0.05), Quat::from_rotation_x(-1.1)));
-            }
-        }
-        if spitter {
-            // A swollen acid sac on its back, glowing through cracks, and a drip tube to the jaw.
-            limbs[1].push(limb_part(Shape::Shard, Paint::Green, Vec3::new(0.0, 0.38, 0.24), Vec3::new(0.3, 0.3, 0.22), Quat::IDENTITY));
-            limbs[1].push(limb_part(Shape::Cube, Paint::Dark, Vec3::new(0.0, 0.38, 0.27), Vec3::new(0.34, 0.04, 0.2), Quat::from_rotation_z(0.3)));
-            limbs[1].push(limb_part(Shape::Cylinder, Paint::Copper, Vec3::new(0.12, 0.6, 0.05), Vec3::new(0.05, 0.36, 0.05), Quat::from_rotation_x(0.8)));
-        }
-        if shrieker {
-            // Torn loudspeakers on its shoulders.
-            for side in [-1.0f32, 1.0] {
-                limbs[1].push(limb_part(Shape::Cone, Paint::Dark, Vec3::new(0.22 * side, 0.62, 0.05), Vec3::new(0.22, 0.2, 0.22), Quat::from_rotation_x(-1.2)));
-                limbs[1].push(limb_part(Shape::Cylinder, Paint::Violet, Vec3::new(0.22 * side, 0.66, -0.06), Vec3::new(0.12, 0.02, 0.12), Quat::from_rotation_x(-1.2)));
-            }
-        }
-        if brute {
-            limbs[1].push(limb_part(Shape::Cube, Paint::Iron, Vec3::new(0.3, 0.52, 0.0), Vec3::new(0.24, 0.16, 0.34), Quat::from_rotation_z(-0.3)));
-            limbs[1].push(limb_part(Shape::Cube, Paint::Iron, Vec3::new(-0.3, 0.52, 0.0), Vec3::new(0.24, 0.16, 0.34), Quat::from_rotation_z(0.3)));
-        }
-        let head = joint(&mut commands, torso, Vec3::new(0.0, 0.56, -0.03));
-        // A cracked television head, the screen dead but for two burning eyes.
-        limbs[2].push(limb_part(Shape::Cube, plate, Vec3::new(0.0, 0.15, 0.0), Vec3::new(0.34, 0.27, 0.25), Quat::from_rotation_z(-0.12)));
-        limbs[2].push(limb_part(Shape::Cube, Paint::Screen, Vec3::new(0.0, 0.15, -0.128), Vec3::new(0.27, 0.19, 0.01), Quat::from_rotation_z(-0.12)));
-        for x in [-0.07, 0.07] {
-            limbs[2].push(limb_part(Shape::Cube, eye, Vec3::new(x, 0.17 - x * 0.12, -0.137), Vec3::new(0.06, 0.035, 0.01), Quat::from_rotation_z(-0.12 + x * 2.0)));
-        }
-        limbs[2].push(limb_part(Shape::Cube, Paint::Dark, Vec3::new(0.06, 0.08, -0.135), Vec3::new(0.12, 0.012, 0.01), Quat::from_rotation_z(0.4)));
-        if shrieker {
-            // Its mouth: a speaker horn where the screen's lower half used to be.
-            limbs[2].push(limb_part(Shape::Cone, Paint::Dark, Vec3::new(0.0, 0.04, -0.2), Vec3::new(0.2, 0.16, 0.2), Quat::from_rotation_x(-FRAC_PI_2)));
-            limbs[2].push(limb_part(Shape::Cylinder, Paint::Violet, Vec3::new(0.0, 0.04, -0.27), Vec3::new(0.14, 0.01, 0.14), Quat::from_rotation_x(FRAC_PI_2)));
-        }
-        if spitter {
-            limbs[2].push(limb_part(Shape::Cube, Paint::Green, Vec3::new(0.0, 0.03, -0.14), Vec3::new(0.14, 0.05, 0.02), Quat::IDENTITY));
-        }
-        limbs[2].push(limb_part(Shape::Cube, Paint::Copper, Vec3::new(0.05, 0.32, 0.0), Vec3::new(0.015, 0.14, 0.015), Quat::from_rotation_z(0.6)));
-        let mut arms = [Entity::PLACEHOLDER; 2];
-        for (i, side) in [-1.0f32, 1.0].into_iter().enumerate() {
-            let shoulder = joint(&mut commands, torso, Vec3::new(0.29 * side, 0.46, 0.0));
-            let long = if brute {
-                0.8
-            } else if leaper {
-                0.9
-            } else {
-                0.66
-            };
-            limbs[3].push(limb_part(Shape::Cube, shell, Vec3::new(0.0, -0.17, 0.0), Vec3::new(0.11, 0.34, 0.11), Quat::IDENTITY));
-            limbs[3].push(limb_part(Shape::Cube, Paint::Dark, Vec3::new(0.0, -long + 0.12, 0.0), Vec3::new(0.09, 0.34, 0.09), Quat::IDENTITY));
-            // Claws.
-            for k in [-0.03, 0.03] {
-                limbs[3].push(limb_part(Shape::Cone, Paint::Steel, Vec3::new(k, -long - 0.08, 0.0), Vec3::new(0.03, 0.12, 0.03), Quat::from_rotation_x(PI)));
-            }
-            arms[i] = shoulder;
-        }
-        let mut legs = [Entity::PLACEHOLDER; 2];
-        for (i, side) in [-1.0f32, 1.0].into_iter().enumerate() {
-            let hip = joint(&mut commands, hips, Vec3::new(0.12 * side, -0.02, 0.0));
-            if !crawler {
-                limbs[4].push(limb_part(Shape::Cube, shell, Vec3::new(0.0, -0.22, 0.0), Vec3::new(0.15, 0.44, 0.16), Quat::IDENTITY));
-                limbs[4].push(limb_part(Shape::Cube, Paint::Dark, Vec3::new(0.0, -0.66, 0.02), Vec3::new(0.13, 0.44, 0.14), Quat::IDENTITY));
-                limbs[4].push(limb_part(Shape::Cube, plate, Vec3::new(0.0, -0.88, -0.05), Vec3::new(0.16, 0.07, 0.27), Quat::IDENTITY));
-            } else {
-                // Stumps trailing wires.
-                limbs[4].push(limb_part(Shape::Cube, shell, Vec3::new(0.0, -0.08, 0.0), Vec3::new(0.15, 0.16, 0.16), Quat::IDENTITY));
-                limbs[4].push(limb_part(Shape::Cube, Paint::Copper, Vec3::new(0.0, -0.18, 0.05), Vec3::new(0.02, 0.16, 0.02), Quat::from_rotation_x(0.6)));
-            }
-            legs[i] = hip;
-        }
-        // Both arms (and both legs) were described alike: one set serves the pair.
-        for pair in [3, 4] {
-            let half = limbs[pair].len() / 2;
-            limbs[pair].truncate(half);
-        }
-        for (limb, joints) in [(0usize, vec![hips]), (1, vec![torso]), (2, vec![head]), (3, arms.to_vec()), (4, legs.to_vec())] {
-            if limbs[limb].is_empty() {
-                continue;
-            }
-            let model = BlockModel { parts: std::mem::take(&mut limbs[limb]), ..Default::default() };
-            let mesh = cache.entry((enemy.kind, limb)).or_insert_with(|| art.bake(&model, &mut meshes)).clone();
-            for joint in joints {
-                baked(&mut commands, &art, joint, &mesh, Transform::IDENTITY);
-            }
-        }
-        let seed = (entity.index() % 97) as f32 * 0.37;
-        commands.entity(entity).insert(HuskRig { body, torso, head, arms, legs, phase: seed, last: transform.translation, speed: 0.0, board_swing: 0.0, swipe: enemy.melee_progress as f32 / 255.0, counter: enemy.attacks, seed });
-    }
-}
-
-fn animate_husks(time: Res<Time>, mut rigs: Query<(&Transform, &Enemy, &mut HuskRig)>, mut joints: Query<&mut Transform, Without<HuskRig>>) {
-    let dt = time.delta_secs().max(1e-4);
-    let t = time.elapsed_secs();
-    for (transform, enemy, mut rig) in &mut rigs {
-        let moved = (transform.translation - rig.last).xz().length() / dt;
-        rig.last = transform.translation;
-        let moved = if moved > 20.0 { 0.0 } else { moved };
-        rig.speed += (moved - rig.speed) * (dt * 8.0).min(1.0);
-        let speed = rig.speed;
-        let run = ((speed - 2.0) / 2.5).clamp(0.0, 1.0);
-        rig.phase += dt * (0.8 + speed * 1.15);
-        if enemy.attacks != rig.counter {
-            rig.counter = enemy.attacks;
-            rig.board_swing = if enemy.melee_progress == 0 { 1.0 } else { 0.0 };
-        }
-        rig.board_swing = (rig.board_swing - dt * 2.6).max(0.0);
-        if enemy.melee_progress == 0 {
-            rig.swipe = 0.0;
-        } else {
-            rig.swipe += (enemy.melee_progress as f32 / 255.0 - rig.swipe) * (dt * 42.0).min(1.0);
-        }
-        // Pull the claws back, sweep through the impact point, then settle into the idle pose.
-        const WINDUP: f32 = 0.42;
-        let arc = if rig.swipe < WINDUP {
-            1.05 * smooth_step(rig.swipe / WINDUP)
-        } else if rig.swipe < SWIPE_IMPACT {
-            1.05 - 2.0 * smooth_step((rig.swipe - WINDUP) / (SWIPE_IMPACT - WINDUP))
-        } else {
-            -0.95 * (1.0 - smooth_step((rig.swipe - SWIPE_IMPACT) / (1.0 - SWIPE_IMPACT)))
-        };
-        let p = rig.phase * TAU * 0.5;
-        let seed = rig.seed;
-        let crawler = enemy.kind == kind::CRAWLER;
-        let walking = (speed / 1.2).min(1.0);
-        let set = |joints: &mut Query<&mut Transform, Without<HuskRig>>, e: Entity, rot: Quat| {
-            if let Ok(mut j) = joints.get_mut(e) {
-                j.rotation = rot;
-            }
-        };
-        // A shambler drags one leg and lists; a runner leans in and pumps its arms.
-        let lean = if crawler { 1.35 } else { 0.28 + 0.35 * run };
-        let sway = (p * 0.5).sin() * 0.14 * (1.0 - run) + (t * 0.7 + seed).sin() * 0.05;
-        set(&mut joints, rig.torso, Quat::from_rotation_x(-lean + arc * 0.16) * Quat::from_rotation_z(sway));
-        set(&mut joints, rig.head, Quat::from_rotation_x(if crawler { 1.1 } else { 0.25 }) * Quat::from_rotation_z((t * 1.9 + seed).sin() * 0.25 + 0.2) * Quat::from_rotation_y((t * 0.6 + seed * 3.0).sin() * 0.3));
-        if let Ok(mut body) = joints.get_mut(rig.body) {
-            let scale = body.scale;
-            body.translation.y = (p * 2.0).sin().abs() * 0.05 * walking;
-            body.scale = scale;
-        }
-        for (i, side) in [-1.0f32, 1.0].into_iter().enumerate() {
-            let phase = p + i as f32 * PI;
-            let drag = if i == 0 { 0.45 } else { 1.0 };
-            let stride = (0.25 + 0.45 * run) * walking * if run > 0.5 { 1.0 } else { drag };
-            set(&mut joints, rig.legs[i], Quat::from_rotation_x(phase.sin() * stride));
-            // Arms: reaching out, clawing on a swing; pumping on a run; paddling on a crawl.
-            let reach = if crawler {
-                -1.6 + phase.sin() * 0.7
-            } else {
-                let forward = -1.35 + (t * 2.3 + seed + i as f32).sin() * 0.12;
-                let pump = -0.4 - phase.cos() * 0.8;
-                forward * (1.0 - run) + pump * run
-            };
-            let claw = rig.board_swing * if i == 0 { 1.4 } else { 1.0 };
-            let up = (rig.board_swing * PI).sin();
-            let swipe = arc * if i == 0 { 1.0 } else { 0.65 };
-            set(&mut joints, rig.arms[i], Quat::from_rotation_x(reach + swipe - up * 1.2 + claw * 0.9) * Quat::from_rotation_z(side * (0.12 + 0.1 * (1.0 - run))));
-        }
-    }
-}
-
-fn smooth_step(t: f32) -> f32 {
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// The local player's Use: once on the press, then a steady "still held".
