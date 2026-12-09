@@ -28,6 +28,10 @@ use oz_sim::{
 };
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+#[path = "zombies_machines.rs"]
+mod machines;
+use machines::Kit;
+
 pub struct HordeHudPlugin;
 
 impl Plugin for HordeHudPlugin {
@@ -39,20 +43,22 @@ impl Plugin for HordeHudPlugin {
             .add_systems(Update, (crate::weapon_upgrades::actions, crate::weapon_upgrades::mod_actions).in_set(ClientSet::Input)
                 .after(ui::UiInteract).before(send_use).before(crate::input::DrivePlayer).before(crate::menu::MenuActions)
                 .run_if(in_state(MatchPhase::Active)).run_if(zombies::horde))
-            .add_systems(Update, (attach_husks, animate_husks, update_map, update_extras, update_drops, update_hud, mark_last_husk, float_popups).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde));
+            .add_systems(Update, (attach_husks, animate_husks, update_map, update_extras, machines::animate_machines, update_drops, update_hud, mark_last_husk, float_popups).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)).run_if(zombies::horde));
     }
 }
 
-/// Developer photo spot: `OPNIX_HORDE_DEMO=x,z,yaw_degrees[,pitch_degrees][,open]` keeps the
-/// local player standing there looking that way (`open` also opens every door, turns the power
-/// on and hands out points). Handy for screenshots.
+/// Developer photo spot: `OPNIX_HORDE_DEMO=x,z,yaw_degrees[,pitch_degrees][,open][,y=height]` keeps
+/// the local player standing there looking that way (`open` also opens every door, turns the power
+/// on and hands out points; `y=` stands on a raised deck). Handy for screenshots.
 fn demo(mut state: ResMut<MatchState>, mut players: Query<(&mut Transform, &mut PlayerInput), With<LocalPlayer>>, map: Res<Map>, mut done: Local<bool>) {
     let Ok(spec) = std::env::var("OPNIX_HORDE_DEMO") else { return };
     let parts: Vec<&str> = spec.split(',').collect();
     let num = |i: usize| parts.get(i).and_then(|v| v.trim().parse::<f32>().ok());
     let (Some(x), Some(z), Some(yaw)) = (num(0), num(1), num(2)) else { return };
     let Ok((mut transform, mut input)) = players.single_mut() else { return };
-    transform.translation = Vec3::new(x, map.horde.as_ref().map_or(0.0, |l| l.ground), z);
+    let ground = map.horde.as_ref().map_or(0.0, |l| l.ground);
+    let y = parts.iter().find_map(|p| p.trim().strip_prefix("y=")).and_then(|v| v.parse::<f32>().ok()).unwrap_or(ground);
+    transform.translation = Vec3::new(x, y, z);
     input.yaw = yaw.to_radians();
     input.pitch = num(3).unwrap_or(0.0).to_radians();
     if !*done && !state.horde.survivors.is_empty() && parts.iter().any(|p| p.trim() == "open") {
@@ -69,14 +75,6 @@ fn demo(mut state: ResMut<MatchState>, mut players: Query<(&mut Transform, &mut 
 /// What Use would do right now for the local player (shared by the sender and the HUD).
 #[derive(Resource, Default)]
 pub struct Prompt(pub Option<Interact>);
-
-fn glow(paint: Paint) -> Paint {
-    match paint {
-        Paint::Gold => Paint::Glow,
-        Paint::Coral => Paint::Spark,
-        other => other,
-    }
-}
 
 fn piece(commands: &mut Commands, art: &Art, parent: Entity, shape: Shape, paint: Paint, at: Vec3, size: Vec3, rot: Quat) -> Entity {
     let mut e = commands.spawn((Mesh3d(art.primitive(shape)), MeshMaterial3d(art.paint(paint)), Transform { translation: at, rotation: rot, scale: size }, ChildOf(parent)));
@@ -113,8 +111,6 @@ fn chalk(model: &BlockModel, paint: Paint) -> BlockModel {
 struct DoorLook(usize);
 #[derive(Component)]
 struct Board(usize, u8);
-#[derive(Component)]
-struct PerkLight(u8);
 #[derive(Component)]
 struct PowerLever;
 #[derive(Component)]
@@ -182,65 +178,45 @@ fn dress_map(mut commands: Commands, map: Res<Map>, content: Res<Content>, art: 
             piece(&mut commands, &art, root, Shape::Cube, Paint::Bone, at, size, Quat::IDENTITY);
         }
     }
-    // Perk machines: a lit front, a sign on top, an emblem.
+    // Perk machines: colour-coded vending cabinets with a lit window, a logo and a marquee.
     for machine in &layout.perks {
-        let root = commands.spawn((MatchEntity, Transform::from_translation(machine_center(machine)).with_rotation(facing_rotation(machine.facing)), Visibility::Inherited)).id();
-        let color = perk::COLORS[machine.kind as usize];
-        piece(&mut commands, &art, root, Shape::Cube, color, Vec3::new(0.0, 1.1, -0.43), Vec3::new(1.05, 1.9, 0.04), Quat::IDENTITY);
-        let lit = piece(&mut commands, &art, root, Shape::Cube, glow(color), Vec3::new(0.0, 1.35, -0.46), Vec3::new(0.8, 0.9, 0.03), Quat::IDENTITY);
-        commands.entity(lit).insert(PerkLight(machine.kind));
-        let sign = piece(&mut commands, &art, root, Shape::Cube, glow(color), Vec3::new(0.0, 2.38, -0.2), Vec3::new(1.15, 0.28, 0.5), Quat::IDENTITY);
-        commands.entity(sign).insert(PerkLight(machine.kind));
-        let emblem = [Shape::Shard, Shape::Cylinder, Shape::Cone, Shape::Cube, Shape::Shard, Shape::Cylinder][machine.kind as usize % 6];
-        piece(&mut commands, &art, root, emblem, Paint::White, Vec3::new(0.0, 1.35, -0.5), Vec3::splat(0.32), Quat::from_rotation_z(machine.kind as f32 * 0.4));
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Dark, Vec3::new(0.0, 0.5, -0.47), Vec3::new(0.5, 0.18, 0.04), Quat::IDENTITY);
+        let mut k = Kit::new(&mut commands, &art, machine_center(machine), facing_rotation(machine.facing));
+        machines::perk_machine(&mut k, machine.kind);
     }
-    // The reforge: an anvil press over a glowing core.
+    // The reforge: a furnace between tesla towers, a press over the anvil, a glowing core.
     if let Some(forge) = layout.forge {
-        let root = commands.spawn((MatchEntity, Transform::from_translation(machine_center(&forge)).with_rotation(facing_rotation(forge.facing)), Visibility::Inherited)).id();
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Iron, Vec3::new(0.0, 1.75, 0.0), Vec3::new(1.3, 0.3, 0.95), Quat::IDENTITY);
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Steel, Vec3::new(0.0, 2.6, 0.15), Vec3::new(0.25, 1.4, 0.25), Quat::IDENTITY);
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Dark, Vec3::new(0.0, 3.3, 0.0), Vec3::new(1.4, 0.3, 0.7), Quat::IDENTITY);
-        let core = piece(&mut commands, &art, root, Shape::Shard, Paint::Violet, Vec3::new(0.0, 1.0, -0.46), Vec3::splat(0.4), Quat::IDENTITY);
+        let mut k = Kit::new(&mut commands, &art, machine_center(&forge), facing_rotation(forge.facing));
+        machines::forge_machine(&mut k);
+        let root = k.root;
+        let core = piece(&mut commands, &art, root, Shape::Shard, Paint::Violet, Vec3::new(0.0, 0.99, -0.32), Vec3::splat(0.26), Quat::IDENTITY);
         commands.entity(core).insert(ForgeCore);
         for (i, gun) in guns.iter().enumerate() {
             let g = baked(&mut commands, &art, root, gun, Transform::from_xyz(0.0, 2.15, -0.1).with_rotation(Quat::from_rotation_y(FRAC_PI_2)));
             commands.entity(g).insert((ForgeGun(i as u8), Visibility::Hidden));
         }
     }
-    // The gun bench: a workbench with a pegboard of tools behind it, a vice and a lamp.
+    // The gun bench: a workbench with drawers, a pegboard of tools, a vice and a grinder.
     if let Some(bench) = layout.bench {
-        let root = commands.spawn((MatchEntity, Transform::from_translation(machine_center(&bench)).with_rotation(facing_rotation(bench.facing)), Visibility::Inherited)).id();
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Wood, Vec3::new(0.0, 1.02, 0.0), Vec3::new(1.3, 0.08, 0.9), Quat::IDENTITY);
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Steel, Vec3::new(0.0, 1.9, 0.42), Vec3::new(1.3, 1.5, 0.05), Quat::IDENTITY);
-        for (x, y) in [(-0.45, 1.6), (-0.15, 2.1), (0.2, 1.7), (0.45, 2.2)] {
-            piece(&mut commands, &art, root, Shape::Cube, Paint::Iron, Vec3::new(x, y, 0.38), Vec3::new(0.06, 0.35, 0.03), Quat::from_rotation_z(0.3));
-        }
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Dark, Vec3::new(-0.4, 1.17, -0.1), Vec3::new(0.25, 0.22, 0.2), Quat::IDENTITY);
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Gold, Vec3::new(0.0, 2.75, 0.2), Vec3::new(0.9, 0.12, 0.3), Quat::IDENTITY);
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Glow, Vec3::new(0.0, 2.68, 0.2), Vec3::new(0.7, 0.04, 0.22), Quat::IDENTITY);
+        let mut k = Kit::new(&mut commands, &art, machine_center(&bench), facing_rotation(bench.facing));
+        machines::gun_bench(&mut k);
+        let root = k.root;
         if let Some(gun) = guns.get(oz_core::kit::gun::CARBINE) {
-            baked(&mut commands, &art, root, gun, Transform::from_xyz(0.2, 1.12, -0.05).with_rotation(Quat::from_rotation_y(FRAC_PI_2)));
+            baked(&mut commands, &art, root, gun, Transform::from_xyz(0.2, 1.12, -0.12).with_rotation(Quat::from_rotation_y(FRAC_PI_2)));
         }
     }
-    // The mod bench: a cabinet of glowing mod cells, one shelf per kind.
+    // The mod bench: a tinkerer's station with a rack of glowing mod cells.
     if let Some(bench) = layout.mod_bench {
-        let root = commands.spawn((MatchEntity, Transform::from_translation(machine_center(&bench)).with_rotation(facing_rotation(bench.facing)), Visibility::Inherited)).id();
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Dark, Vec3::new(0.0, 1.02, 0.0), Vec3::new(1.3, 0.08, 0.9), Quat::IDENTITY);
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Iron, Vec3::new(0.0, 1.95, 0.35), Vec3::new(1.3, 1.6, 0.2), Quat::IDENTITY);
-        for (i, kind) in oz_sim::zombies::HORDE_MODS.iter().enumerate() {
-            let (x, y) = (-0.42 + (i % 3) as f32 * 0.42, 1.45 + (i / 3) as f32 * 0.45);
-            piece(&mut commands, &art, root, Shape::Cylinder, kind.paint(), Vec3::new(x, y, 0.22), Vec3::new(0.16, 0.26, 0.16), Quat::IDENTITY);
-        }
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Violet, Vec3::new(0.0, 2.85, 0.3), Vec3::new(1.0, 0.14, 0.25), Quat::IDENTITY);
+        let mut k = Kit::new(&mut commands, &art, machine_center(&bench), facing_rotation(bench.facing));
+        machines::mod_bench(&mut k);
     }
-    // The power switch: a box on the wall with a big lever and a lamp.
+    // The generator: engine, flywheel and exhaust, with the switch box and its lever on the wall.
     if let Some(power) = layout.power {
         let at = power.pos - Vec3::new(power.facing.x, 0.0, power.facing.y) * 1.3;
-        let root = commands.spawn((MatchEntity, Transform::from_translation(at).with_rotation(facing_rotation(power.facing)), Visibility::Inherited)).id();
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Steel, Vec3::new(0.0, 1.4, 0.0), Vec3::new(0.8, 1.0, 0.25), Quat::IDENTITY);
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Gold, Vec3::new(0.0, 1.4, -0.13), Vec3::new(0.6, 0.06, 0.02), Quat::IDENTITY);
-        let lever = commands.spawn((PowerLever, Transform::from_xyz(0.0, 1.4, -0.15).with_rotation(Quat::from_rotation_x(0.9)), Visibility::Inherited, ChildOf(root))).id();
+        let mut k = Kit::new(&mut commands, &art, at, facing_rotation(power.facing));
+        let switch = Vec3::new(0.45, 1.75, 0.0);
+        machines::generator(&mut k, switch);
+        let root = k.root;
+        let lever = commands.spawn((PowerLever, Transform::from_xyz(switch.x, switch.y, -0.16).with_rotation(Quat::from_rotation_x(0.9)), Visibility::Inherited, ChildOf(root))).id();
         piece(&mut commands, &art, lever, Shape::Cube, Paint::Dark, Vec3::new(0.0, 0.25, 0.0), Vec3::new(0.08, 0.5, 0.08), Quat::IDENTITY);
         piece(&mut commands, &art, lever, Shape::Cube, Paint::Red, Vec3::new(0.0, 0.52, 0.0), Vec3::new(0.2, 0.1, 0.1), Quat::IDENTITY);
     }
@@ -266,23 +242,19 @@ fn dress_map(mut commands: Commands, map: Res<Map>, content: Res<Content>, art: 
         }
         let panel = trap.panel;
         let at = panel.pos - Vec3::new(panel.facing.x, 0.0, panel.facing.y) * 1.3;
-        let root = commands.spawn((MatchEntity, Transform::from_translation(at).with_rotation(facing_rotation(panel.facing)), Visibility::Inherited)).id();
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Dark, Vec3::new(0.0, 1.35, 0.0), Vec3::new(0.7, 0.9, 0.22), Quat::IDENTITY);
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Gold, Vec3::new(0.0, 1.35, -0.12), Vec3::new(0.62, 0.08, 0.02), Quat::IDENTITY);
-        piece(&mut commands, &art, root, Shape::Shard, Paint::Gold, Vec3::new(0.0, 1.62, -0.12), Vec3::new(0.18, 0.18, 0.03), Quat::IDENTITY);
-        let lamp = piece(&mut commands, &art, root, Shape::Cube, Paint::Dark, Vec3::new(0.0, 1.06, -0.13), Vec3::new(0.3, 0.14, 0.03), Quat::IDENTITY);
+        let mut k = Kit::new(&mut commands, &art, at, facing_rotation(panel.facing));
+        machines::fuse_box(&mut k, i);
+        let root = k.root;
+        let lamp = piece(&mut commands, &art, root, Shape::Cube, Paint::Dark, Vec3::new(0.0, 1.03, -0.13), Vec3::new(0.3, 0.12, 0.03), Quat::IDENTITY);
         commands.entity(lamp).insert(TrapLook(i, true));
-        // A cable from the panel down to the floor.
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Dark, Vec3::new(0.25, 0.45, 0.0), Vec3::new(0.06, 0.9, 0.06), Quat::IDENTITY);
     }
-    // Relay beacons: a mast on the transmitter with a lamp that lights when switched on.
+    // Relay beacons: transmitter cabinets under lattice towers, a lamp on top that lights when
+    // switched on.
     for (i, relay) in layout.relays.iter().enumerate() {
-        let root = commands.spawn((MatchEntity, Transform::from_translation(machine_center(relay)).with_rotation(facing_rotation(relay.facing)), Visibility::Inherited)).id();
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Steel, Vec3::new(0.0, 0.85, -0.43), Vec3::new(0.9, 0.5, 0.03), Quat::IDENTITY);
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Screen, Vec3::new(-0.2, 0.9, -0.45), Vec3::new(0.35, 0.22, 0.02), Quat::IDENTITY);
-        piece(&mut commands, &art, root, Shape::Cylinder, Paint::Iron, Vec3::new(0.25, 1.9, 0.0), Vec3::new(0.06, 1.4, 0.06), Quat::IDENTITY);
-        piece(&mut commands, &art, root, Shape::Cube, Paint::Iron, Vec3::new(0.25, 2.3, 0.0), Vec3::new(0.6, 0.04, 0.04), Quat::IDENTITY);
-        let lamp = piece(&mut commands, &art, root, Shape::Cube, Paint::Red, Vec3::new(0.25, 2.65, 0.0), Vec3::splat(0.2), Quat::from_rotation_y(0.785));
+        let mut k = Kit::new(&mut commands, &art, machine_center(relay), facing_rotation(relay.facing));
+        let top = machines::relay_tower(&mut k);
+        let root = k.root;
+        let lamp = piece(&mut commands, &art, root, Shape::Cube, Paint::Red, top, Vec3::splat(0.15), Quat::from_rotation_y(0.785));
         commands.entity(lamp).insert(RelayLamp(i));
     }
     // The wonder weapon's parts: a relic glowing over a little plinth, each its own shape.
@@ -325,13 +297,7 @@ fn dress_map(mut commands: Commands, map: Res<Map>, content: Res<Content>, art: 
     }
     // The crate: one, moved between its spots.
     let crate_root = commands.spawn((MatchEntity, CrateLook, Transform::default(), Visibility::Hidden)).id();
-    piece(&mut commands, &art, crate_root, Shape::Cube, Paint::Wood, Vec3::new(0.0, 0.45, 0.0), Vec3::new(1.5, 0.9, 0.8), Quat::IDENTITY);
-    for x in [-0.72, 0.72] {
-        piece(&mut commands, &art, crate_root, Shape::Cube, Paint::Dark, Vec3::new(x, 0.45, 0.0), Vec3::new(0.08, 0.95, 0.85), Quat::IDENTITY);
-    }
-    piece(&mut commands, &art, crate_root, Shape::Cube, Paint::Glow, Vec3::new(0.0, 0.92, 0.0), Vec3::new(1.4, 0.04, 0.7), Quat::IDENTITY);
-    piece(&mut commands, &art, crate_root, Shape::Shard, Paint::Glow, Vec3::new(0.0, 0.45, -0.41), Vec3::new(0.25, 0.25, 0.04), Quat::IDENTITY);
-    piece(&mut commands, &art, crate_root, Shape::Cylinder, Paint::Aether, Vec3::new(0.0, 6.0, 0.0), Vec3::new(0.12, 10.0, 0.12), Quat::IDENTITY);
+    machines::crate_chest(&mut Kit { c: &mut commands, art: &art, root: crate_root });
     for (i, gun) in guns.iter().enumerate() {
         let g = baked(&mut commands, &art, crate_root, gun, Transform::from_xyz(0.0, 1.3, 0.0).with_rotation(Quat::from_rotation_y(FRAC_PI_2)));
         commands.entity(g).insert((CrateGun(i as u8), Visibility::Hidden));
@@ -386,8 +352,6 @@ fn update_map(
     mut forge_guns: Query<(&ForgeGun, &mut Visibility, &mut Transform), (Without<DoorLook>, Without<Board>, Without<CrateLook>, Without<CrateGun>, Without<PowerLever>, Without<ForgeCore>)>,
     mut lever: Query<&mut Transform, (With<PowerLever>, Without<CrateLook>, Without<CrateGun>, Without<ForgeGun>, Without<ForgeCore>)>,
     mut core: Query<&mut Transform, (With<ForgeCore>, Without<PowerLever>, Without<CrateLook>, Without<CrateGun>, Without<ForgeGun>)>,
-    mut lights: Query<(&PerkLight, &mut MeshMaterial3d<StandardMaterial>)>,
-    art: Res<Art>,
     content: Res<Content>,
 ) {
     let Some(layout) = map.horde.as_deref() else { return };
@@ -405,19 +369,12 @@ fn update_map(
     for (board, mut v) in &mut boards {
         set(&mut v, h.planks.get(board.0).is_some_and(|p| board.1 < *p));
     }
-    for (light, mut material) in &mut lights {
-        let on = h.power || light.0 == perk::PATCH_UP;
-        let want = art.paint(if on { glow(perk::COLORS[light.0 as usize]) } else { Paint::Dark });
-        if material.0 != want {
-            material.0 = want;
-        }
-    }
     for mut lever in &mut lever {
         lever.rotation = Quat::from_rotation_x(if h.power { -0.9 } else { 0.9 - 1.2 * h.charge });
     }
     for mut core in &mut core {
         let working = h.forge_phase == forge_phase::WORKING;
-        let s = if h.power { 0.4 + if working { 0.12 * (t * 14.0).sin() } else { 0.04 * (t * 3.0).sin() } } else { 0.15 };
+        let s = if h.power { 0.26 + if working { 0.08 * (t * 14.0).sin() } else { 0.03 * (t * 3.0).sin() } } else { 0.1 };
         core.scale = Vec3::splat(s);
         core.rotation = Quat::from_rotation_y(t * if working { 6.0 } else { 0.8 });
     }
