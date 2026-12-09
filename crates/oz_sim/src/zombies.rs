@@ -465,6 +465,10 @@ pub struct Husk {
 /// can vault, so wherever a robot can climb, a husk can follow).
 pub const HUSK_CLIMB: f32 = 1.5;
 
+/// Tallest step a husk walks straight up, the same as the nav grid's (so every path it plans,
+/// it can walk).
+pub const HUSK_STEP: f32 = 0.65;
+
 impl Husk {
     fn new(phase: Phase2, speed: f32) -> Self {
         Self { phase, speed, path: VecDeque::new(), repath: 0.0, target: None, retarget: 0.0, swipe: None, cooldown: 0.5, last: Vec3::ZERO, check: 4.0, stuck: 0, tear: 0.6, legs: 0.0, crawl: false, lane: 0.0, dodge: 0.0, dodge_side: 1.0, scale: None, pounce: None, ability: 2.0, frenzy: 0.0 }
@@ -517,6 +521,12 @@ impl HordeNav {
 
     pub fn path(&mut self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
         self.nav.path(&mut self.scratch, from, to)
+    }
+
+    /// A husk's path: right to its robot, or when its robot is up on something nothing walks
+    /// onto, to the floor beside it, close enough to climb up or claw.
+    pub fn hunt(&mut self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
+        self.nav.path_toward(&mut self.scratch, from, to, HUSK_CLIMB)
     }
 }
 
@@ -2038,7 +2048,10 @@ fn husk_brains(
     let mut climbing: Vec<u8> = husks.iter().filter_map(|(_, _, _, h, _)| if let Phase2::Climb { window, .. } = h.phase { Some(window) } else { None }).collect();
     let targets: Vec<(Entity, Vec3)> = players.iter().filter(|(_, p, _, h, _)| h.alive() && !state.horde.is_down(p.id)).map(|(e, _, t, ..)| (e, t.translation)).collect();
     let closed = closed_doors(layout, &state.horde);
-    let free = |p: Vec3| !statics.blocked(p.x, p.z, p.y, 1.5, 0.28) && !closed.iter().any(|b| b.touches(p.x, p.z, 0.28)) && map.in_bounds(p.x, p.z);
+    // Husks step up anything the nav grid calls a step (`HUSK_STEP`): anything lower than that
+    // under their feet is a step, not a wall, or the paths it plans run them into the side of
+    // a stair they could have taken.
+    let free = |p: Vec3| !statics.blocked(p.x, p.z, p.y + HUSK_STEP - oz_core::collide::STEP, 1.5 - (HUSK_STEP - oz_core::collide::STEP), 0.28) && !closed.iter().any(|b| b.touches(p.x, p.z, 0.28)) && map.in_bounds(p.x, p.z);
     let mut searches = 4;
     let mut crawlers = Vec::new();
     for (entity, mut transform, mut enemy, mut husk, health) in &mut husks {
@@ -2304,7 +2317,7 @@ fn husk_brains(
             if (husk.path.is_empty() || husk.repath <= 0.0) && searches > 0 {
                 searches -= 1;
                 husk.repath = rng.0.range(1.2, 2.0);
-                husk.path = nav.path(here, goal).unwrap_or_default().into();
+                husk.path = nav.hunt(here, goal).unwrap_or_default().into();
             }
             while husk.path.front().is_some_and(|p| p.xz().distance_squared(here.xz()) < 0.6 * 0.6) {
                 husk.path.pop_front();
@@ -2340,6 +2353,16 @@ fn husk_brains(
         step += push.clamp_length_max(1.0) * 2.5;
         let delta = step * dt;
         let mut p = here;
+        // Somehow inside something (shouldered in by the crowd, landed on an edge): step out
+        // to the nearest clear spot rather than stand there jammed for good.
+        if !free(p) {
+            let out = [0.12f32, 0.25, 0.4, 0.6].into_iter().find_map(|r| {
+                (0..8).map(|k| p + (Quat::from_rotation_y(k as f32 * std::f32::consts::FRAC_PI_4) * Vec3::X) * r).find(|q| free(*q))
+            });
+            if let Some(out) = out {
+                p = out;
+            }
+        }
         let tryx = Vec3::new(p.x + delta.x, p.y, p.z);
         if free(tryx) {
             p = tryx;
@@ -2348,10 +2371,16 @@ fn husk_brains(
         if free(tryz) {
             p = tryz;
         }
-        p.y = ground_under(&map, &statics, p.x, p.z, p.y + 0.3).max(layout.ground - 0.5);
-        if p.y < here.y - 0.6 {
-            p.y = here.y - (here.y - p.y).min(8.0 * dt);
+        let mut y = ground_under(&map, &statics, p.x, p.z, p.y + HUSK_STEP - 0.12).max(layout.ground - 0.5);
+        if y < here.y - 0.6 {
+            y = here.y - (here.y - y).min(8.0 * dt);
         }
+        // Off a ledge: only drop once the whole body is past the edge. Dropping as soon as
+        // its middle cleared sank it into the side of the block, where it stuck.
+        if y < p.y && !free(Vec3::new(p.x, y, p.z)) {
+            y = p.y;
+        }
+        p.y = y;
         transform.translation = p;
         face(&mut transform, if distance < 3.0 { to_goal.xz() } else { dir }, dt);
 

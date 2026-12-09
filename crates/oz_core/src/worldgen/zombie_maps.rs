@@ -387,10 +387,14 @@ impl World {
             let h = top - i as f32 * rise;
             self.solid(Aabb::span(Vec3::new(x0, base, a.min(b)), Vec3::new(x1, h, a.max(b))), if i % 2 == 0 { treads.1 } else { treads.0 });
         }
-        // Stringers either side.
-        let far = edge + dir * (steps - 1) as f32 * RUN;
-        for x in [x0 - 0.06, x1] {
-            self.decor(Aabb::span(Vec3::new(x, base, edge.min(far)), Vec3::new(x + 0.06, top - rise * 0.5, edge.max(far))), stringer);
+        // Stringers either side, stepping down with the treads: a thin lip just above each
+        // one, never a flat wall standing beside the flight.
+        for i in 1..steps {
+            let (a, b) = (edge + dir * (i - 1) as f32 * RUN, edge + dir * i as f32 * RUN);
+            let h = top - i as f32 * rise;
+            for x in [x0 - 0.06, x1] {
+                self.decor(Aabb::span(Vec3::new(x, base, a.min(b)), Vec3::new(x + 0.06, h + 0.1, a.max(b))), stringer);
+            }
         }
     }
 

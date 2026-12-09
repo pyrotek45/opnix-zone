@@ -1090,3 +1090,165 @@ fn the_gun_bench_and_the_mod_bench_upgrade_any_gun_without_power() {
         assert_eq!(points(&app), funds);
     }
 }
+
+/// A husk up on a crate or counter whose robot is down on the floor beside it climbs back
+/// down and gets to it: it never sinks into the side of the block on the way down and
+/// stands there stuck.
+#[test]
+fn a_husk_climbs_down_off_a_block_to_reach_its_robot() {
+    for layout in Layout::HORDE {
+        let mut app = start(layout, 1);
+        let map = GameMap::generate(WorldRecipe::horde(layout));
+        let lay = map.horde.clone().unwrap();
+        let ground = lay.ground;
+        let walls = statics(&map);
+        // A waist-high block well inside the map with open floor along one side of it.
+        let open = |p: Vec3| !walls.blocked(p.x, p.z, p.y, 1.6, 0.45) && (map.height(p.x, p.z) - ground).abs() < 0.05 && lay.zone_at(p.xz()).is_some();
+        let pick = map.solids().filter(|b| {
+            let rise = b.top() - ground;
+            (0.8..=1.4).contains(&rise) && (b.bottom() - ground).abs() < 0.1 && b.half.x > 0.4 && b.half.z > 0.4 && b.half.x < 2.0 && b.half.z < 2.0
+                && walls.tops_at(b.center.x, b.center.z).iter().all(|t| *t <= b.top() + 0.01)
+                && !walls.blocked(b.center.x, b.center.z, b.top(), 2.0, 0.35)
+        }).find_map(|b| {
+            [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z].into_iter().find_map(|d| {
+                let edge = b.center + d * (b.half.x * d.x.abs() + b.half.z * d.z.abs());
+                let spots: Vec<Vec3> = (1..=8).map(|i| Vec3::new(edge.x, ground, edge.z) + d * (i as f32 * 0.5)).collect();
+                spots.iter().all(|p| open(*p)).then(|| (b, spots[6]))
+            })
+        });
+        let Some((block, stand)) = pick else { panic!("{layout:?}: no waist-high block with open floor beside it") };
+        let top = Vec3::new(block.center.x, block.top(), block.center.z);
+        // One husk, on top of the block, hunting; the player on the floor 3.5 m off its edge.
+        let husk = (0..3600).find_map(|_| {
+            app.update();
+            let world = app.world_mut();
+            world.query_filtered::<Entity, With<Husk>>().iter(world).next()
+        }).expect("a husk turns up");
+        let world = app.world_mut();
+        let others: Vec<Entity> = world.query_filtered::<Entity, With<Husk>>().iter(world).filter(|e| *e != husk).collect();
+        for e in others {
+            world.despawn(e);
+        }
+        world.get_mut::<Transform>(husk).unwrap().translation = top;
+        world.get_mut::<Husk>(husk).unwrap().phase = zombies::Phase2::Hunt;
+        place(&mut app, stand, top - stand);
+        let mut closest = f32::MAX;
+        let mut embedded = 0;
+        run(&mut app, 8.0, |app| {
+            invulnerable(app);
+            let world = app.world_mut();
+            let Some(at) = world.get::<Transform>(husk).map(|t| t.translation) else { return };
+            // Keep it the only husk, and keep the player where it was put.
+            let others: Vec<Entity> = world.query_filtered::<Entity, With<Husk>>().iter(world).filter(|e| *e != husk).collect();
+            for e in others {
+                world.despawn(e);
+            }
+            world.query_filtered::<&mut Transform, With<LocalPlayer>>().single_mut(world).unwrap().translation = stand;
+            closest = closest.min(at.xz().distance(stand.xz()));
+            if walls.blocked(at.x, at.z, at.y, 1.5, 0.25) {
+                embedded += 1;
+            }
+        });
+        println!("{layout:?}: block top {:.2} at {:?}, closest {closest:.2}, {embedded} frames inside the block", block.top() - ground, block.center);
+        assert!(embedded < 5, "{layout:?}: the husk sank into the block on the way down ({embedded} frames)");
+        assert!(closest < 1.6, "{layout:?}: the husk never got down off the block to its robot (closest {closest:.2} m)");
+    }
+}
+
+/// Every raised spot a robot may stand on (a crate, a counter, a ledge the husks cannot just
+/// walk onto) is somewhere a husk gets to: one put on the floor nearby climbs up or claws up
+/// and lands a blow. Nowhere on any map is a safe perch.
+#[test]
+fn husks_reach_every_spot_a_robot_may_stand() {
+    for layout in Layout::HORDE {
+        let mut app = start(layout, 1);
+        let map = GameMap::generate(WorldRecipe::horde(layout));
+        let lay = map.horde.clone().unwrap();
+        let walls = statics(&map);
+        let perches = app.world().resource::<oz_sim::player::Perches>().clone();
+        // Every door open: a robot only stands somewhere once the squad has bought its way in.
+        app.world_mut().resource_mut::<MatchState>().horde.doors = u64::MAX;
+        let floor_at = |q: Vec2| perches.reach.highest_near(q, 0.2);
+        // Raised spots: the middle and the inset corners of every block top a robot may stand on
+        // that is not itself floor the husks walk on.
+        let mut spots: Vec<Vec3> = Vec::new();
+        for b in map.solids() {
+            if b.half.x < 0.3 || b.half.z < 0.3 {
+                continue;
+            }
+            let inset = Vec2::new((b.half.x - 0.35).max(0.0), (b.half.z - 0.35).max(0.0));
+            for k in [Vec2::ZERO, Vec2::new(1.0, 1.0), Vec2::new(-1.0, 1.0), Vec2::new(1.0, -1.0), Vec2::new(-1.0, -1.0)] {
+                let q = b.center.xz() + k * inset;
+                let p = Vec3::new(q.x, b.top(), q.y);
+                let stands = lay.zone_at(q).is_some()
+                    && !walls.blocked(p.x, p.z, p.y, 1.7, 0.3)
+                    && (oz_sim::player::ground_under(&map, &walls, p.x, p.z, p.y + 0.1) - p.y).abs() < 0.02;
+                if stands && perches.allows(p) && floor_at(q) < p.y - 0.6 && !spots.iter().any(|s| s.distance(p) < 1.0) {
+                    spots.push(p);
+                }
+            }
+        }
+        // One husk to send at each.
+        let husk = (0..3600).find_map(|_| {
+            app.update();
+            let world = app.world_mut();
+            world.query_filtered::<Entity, With<Husk>>().iter(world).next()
+        }).expect("a husk turns up");
+        let mut failures = Vec::new();
+        for &spot in &spots {
+            // Start it on walkable floor 3 to 7 m away.
+            let start = (6..=14).flat_map(|r| (0..16).map(move |k| (r, k))).find_map(|(r, k)| {
+                let q = spot.xz() + Vec2::from_angle(k as f32 * std::f32::consts::TAU / 16.0) * (r as f32 * 0.5);
+                let y = floor_at(q);
+                // In sight of the spot: nothing taller than waist height in between.
+                let open = (1..20).all(|i| {
+                    let m = q.lerp(spot.xz(), i as f32 / 20.0);
+                    !walls.blocked(m.x, m.y, spot.y.max(y) + 0.2, 1.2, 0.05)
+                });
+                (y.is_finite() && y < spot.y - 0.3 && open && !walls.blocked(q.x, q.y, y, 1.6, 0.4) && lay.zone_at(q).is_some()).then(|| Vec3::new(q.x, y, q.y))
+            });
+            let Some(start) = start else {
+                failures.push(format!("{spot:?}: no floor nearby for a husk to start on"));
+                continue;
+            };
+            let world = app.world_mut();
+            world.get_mut::<Transform>(husk).unwrap().translation = start;
+            {
+                // A runner, as late rounds send: this is about where it can get, not how fast.
+                let mut h = world.get_mut::<Husk>(husk).unwrap();
+                h.phase = zombies::Phase2::Hunt;
+                h.speed = 3.5;
+            }
+            invulnerable(&mut app);
+            let mut hit = false;
+            let mut closest = f32::MAX;
+            for _ in 0..(20.0 / FRAME) as usize {
+                let world = app.world_mut();
+                let others: Vec<Entity> = world.query_filtered::<Entity, With<Husk>>().iter(world).filter(|e| *e != husk).collect();
+                for e in others {
+                    world.despawn(e);
+                }
+                world.query_filtered::<&mut Transform, With<LocalPlayer>>().single_mut(world).unwrap().translation = spot;
+                app.update();
+                let world = app.world_mut();
+                let hp = world.query_filtered::<&Health, With<LocalPlayer>>().single(world).unwrap();
+                if hp.hp < hp.max {
+                    hit = true;
+                    break;
+                }
+                if let Some(t) = world.get::<Transform>(husk) {
+                    closest = closest.min(t.translation.distance(spot));
+                }
+                invulnerable(&mut app);
+            }
+            if !hit {
+                failures.push(format!("{spot:?} ({:.2} up, husk from {start:?}, closest {closest:.2})", spot.y - lay.ground));
+            }
+        }
+        println!("{layout:?}: {} raised spots, {} out of reach", spots.len(), failures.len());
+        for f in &failures {
+            println!("  {f}");
+        }
+        assert!(failures.is_empty(), "{layout:?}: husks never got to {} spots a robot may stand on", failures.len());
+    }
+}

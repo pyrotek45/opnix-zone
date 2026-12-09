@@ -329,6 +329,40 @@ impl Nav {
         (self.floor[node] - b.y).abs() < 1.2
     }
 
+    /// A path to `to`, or when nothing walks right up to it (someone up on a crate or a
+    /// machine with no way onto it), to the floor beside it that `from` can get to: as close
+    /// as possible, and no more than `climb` below it if there is such a floor.
+    pub fn path_toward(&self, scratch: &mut NavScratch, from: Vec3, to: Vec3, climb: f32) -> Option<Vec<Vec3>> {
+        if let Some(path) = self.path(scratch, from, to) {
+            return Some(path);
+        }
+        let start = self.nearest(from)?;
+        let home = self.region[start];
+        let c = self.column_at(to.xz())?;
+        let (cx, cz) = ((c % self.side) as i32, (c / self.side) as i32);
+        let mut best: Option<(f32, usize)> = None;
+        for dz in -6..=6i32 {
+            for dx in -6..=6i32 {
+                let (x, z) = (cx + dx, cz + dz);
+                if x < 0 || z < 0 || x >= self.side as i32 || z >= self.side as i32 {
+                    continue;
+                }
+                for n in self.nodes(z as usize * self.side + x as usize) {
+                    let gap = to.y - self.floor[n];
+                    if gap < -0.3 || !self.reachable(home, self.region[n]) {
+                        continue;
+                    }
+                    let score = self.center(n).xz().distance(to.xz()) + if gap > climb { 10.0 + gap } else { 0.0 };
+                    if best.is_none_or(|(s, _)| score < s) {
+                        best = Some((score, n));
+                    }
+                }
+            }
+        }
+        let (_, node) = best?;
+        self.path(scratch, from, self.center(node))
+    }
+
     /// A* from `from` to `to`, then smoothed to as few straight legs as possible.
     pub fn path(&self, scratch: &mut NavScratch, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
         let (start, goal) = (self.nearest(from)?, self.nearest(to)?);
