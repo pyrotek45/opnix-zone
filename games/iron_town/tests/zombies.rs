@@ -481,7 +481,7 @@ fn horde_maps_connect_through_their_doors() {
         // The spawn is clear and the budgets are sane.
         let s = statics(&map);
         assert!(!s.blocked(start.x, start.z, start.y, 1.7, 0.35), "{what}: spawn blocked");
-        assert!(map.blocks.len() < 4000, "{what}: {} blocks", map.blocks.len());
+        assert!(map.blocks.len() < if layout == Layout::Isle { 7000 } else { 4000 }, "{what}: {} blocks", map.blocks.len());
         println!("{what}: {} blocks, {} windows, {} doors, {} wall buys", map.blocks.len(), lay.windows.len(), lay.doors.len(), lay.buys.len());
     }
 }
@@ -1174,7 +1174,8 @@ fn husks_reach_every_spot_a_robot_may_stand() {
         let perches = app.world().resource::<oz_sim::player::Perches>().clone();
         // Every door open: a robot only stands somewhere once the squad has bought its way in.
         app.world_mut().resource_mut::<MatchState>().horde.doors = u64::MAX;
-        let floor_at = |q: Vec2| perches.reach.highest_near(q, 0.2);
+        // The floor a husk can walk on at `q`, on the spot's own storey or below it.
+        let floor_at = |q: Vec2, top: f32| perches.reach.highest_below(Vec3::new(q.x, top, q.y), 0.2);
         // Raised spots: the middle and the inset corners of every block top a robot may stand on
         // that is not itself floor the husks walk on.
         let mut spots: Vec<Vec3> = Vec::new();
@@ -1189,7 +1190,7 @@ fn husks_reach_every_spot_a_robot_may_stand() {
                 let stands = lay.zone_at(q).is_some()
                     && !walls.blocked(p.x, p.z, p.y, 1.7, 0.3)
                     && (oz_sim::player::ground_under(&map, &walls, p.x, p.z, p.y + 0.1) - p.y).abs() < 0.02;
-                if stands && perches.allows(p) && floor_at(q) < p.y - 0.6 && !spots.iter().any(|s| s.distance(p) < 1.0) {
+                if stands && perches.allows(p) && floor_at(q, p.y) < p.y - 0.6 && !spots.iter().any(|s| s.distance(p) < 1.0) {
                     spots.push(p);
                 }
             }
@@ -1205,13 +1206,13 @@ fn husks_reach_every_spot_a_robot_may_stand() {
             // Start it on walkable floor 3 to 7 m away.
             let start = (6..=14).flat_map(|r| (0..16).map(move |k| (r, k))).find_map(|(r, k)| {
                 let q = spot.xz() + Vec2::from_angle(k as f32 * std::f32::consts::TAU / 16.0) * (r as f32 * 0.5);
-                let y = floor_at(q);
+                let y = floor_at(q, spot.y);
                 // In sight of the spot: nothing taller than waist height in between.
                 let open = (1..20).all(|i| {
                     let m = q.lerp(spot.xz(), i as f32 / 20.0);
                     !walls.blocked(m.x, m.y, spot.y.max(y) + 0.2, 1.2, 0.05)
                 });
-                (y.is_finite() && y < spot.y - 0.3 && open && !walls.blocked(q.x, q.y, y, 1.6, 0.4) && lay.zone_at(q).is_some()).then(|| Vec3::new(q.x, y, q.y))
+                (y.is_finite() && y < spot.y - 0.3 && y > spot.y - 3.0 && open && !walls.blocked(q.x, q.y, y, 1.6, 0.4) && lay.zone_at(q).is_some()).then(|| Vec3::new(q.x, y, q.y))
             });
             let Some(start) = start else {
                 failures.push(format!("{spot:?}: no floor nearby for a husk to start on"));

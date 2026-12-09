@@ -74,8 +74,10 @@ fn dress_world(mut commands: Commands, map: Res<Map>, rules: Res<Rules>, art: Re
     }
 
     // Clouds: big flat blocks high up, drifting with the wind. Fair-weather ones always,
-    // a heavy grey deck that rolls in when the weather turns.
-    for i in 0..44 {
+    // a heavy grey deck that rolls in when the weather turns. None over the horde maps: their
+    // night sky is its own (see `dread`), and slabs hanging in the fog look wrong.
+    let clouds = if map.horde.is_some() { 0 } else { 44 };
+    for i in 0..clouds {
         let heavy = i >= 16;
         let at = Vec3::new(rng.range(-220.0, 220.0), rng.range(70.0, 95.0), rng.range(-220.0, 220.0));
         let size = Vec3::new(rng.range(18.0, 45.0), rng.range(3.0, 7.0), rng.range(12.0, 30.0));

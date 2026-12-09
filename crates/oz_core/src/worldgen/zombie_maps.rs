@@ -27,6 +27,7 @@ use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::f32::consts::TAU;
 
 mod hospital;
+mod island;
 
 /// Wall thickness.
 const T: f32 = 0.4;
@@ -267,6 +268,14 @@ impl World {
                 let rise = (out / 22.0).clamp(0.0, 1.0);
                 let dunes = (noise::fbm(seed ^ 0xd00e, x * 0.03, z * 0.045, 3) * 0.5 + 0.5).clamp(0.0, 1.0);
                 NECRO_GROUND + rise * rise * (0.8 + 5.0 * dunes) + 0.12 * rise * noise::value(seed ^ 0x5a, x * 0.25, z * 0.25)
+            }
+            Layout::Isle => {
+                // Inside the town walls the ground is level; outside, a beach runs down into
+                // the black water, with rocks and shoals further out.
+                let out = (x.abs() - 71.5).max(z.abs() - 57.5).max(0.0);
+                let shore = out.min(20.0) * 0.08 + (out - 20.0).max(0.0) * 0.22;
+                let lumps = (out / 10.0).clamp(0.0, 1.0) * 0.35 * noise::fbm(seed ^ 0x15e, x * 0.05, z * 0.05, 3);
+                (island::ISLE_GROUND - shore + lumps).max(-3.5)
             }
             Layout::Hospital => {
                 // The hospital's lawns are level; past the fence the hill falls away in hummocks.
@@ -2062,9 +2071,13 @@ mod tests {
             let area: f32 = lay.zones.iter().map(|z| (z.rect.1 - z.rect.0) * (z.rect.3 - z.rect.2)).sum();
             println!("{what}: {} blocks ({} solid), {} zones, {area:.0} m2, {} windows, {} doors, {} buys", w.blocks.len(), w.blocks.iter().filter(|b| b.solid).count(), lay.zones.len(), lay.windows.len(), lay.doors.len(), lay.buys.len());
             // Budgets: a few thousand blocks at most.
-            assert!(w.blocks.len() > 300 && w.blocks.len() < 4000, "{what}: {} blocks", w.blocks.len());
+            // The island is the squad-sized one: about twice the others.
+            let squad = layout == Layout::Isle;
+            let blocks = if squad { 7000 } else { 4000 };
+            assert!(w.blocks.len() > 300 && w.blocks.len() < blocks, "{what}: {} blocks", w.blocks.len());
             // Big: two to three times the floor the first versions had (about 3000 m2).
-            assert!(area > 6500.0 && area < 10_000.0, "{what}: {area:.0} m2 of zones");
+            let (lo, hi) = if squad { (14_000.0, 22_000.0) } else { (6500.0, 10_000.0) };
+            assert!(area > lo && area < hi, "{what}: {area:.0} m2 of zones");
             assert!(lay.zones.len() >= 10 && lay.doors.len() >= 15, "{what}");
             assert!(lay.windows.len() >= 30, "{what}: {} windows", lay.windows.len());
             assert!(lay.buys.len() >= 15 && lay.perks.len() == 7 && lay.crates.len() >= 6, "{what}");

@@ -182,6 +182,22 @@ fn wonder(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> WeaponDef
             frame: Some(GunFrame { body: Paint::White, accent: Paint::Aether, furniture: Paint::Red, ..launcher.frame.unwrap_or(GunFrame::RIFLE) }),
             ..launcher.clone()
         },
+        // A ghost ship's bow-chaser: hurls cannonballs of green wraithfire that burst over a
+        // whole deck.
+        Layout::Isle => WeaponDef {
+            name: "WRAITHFIRE CULVERIN",
+            blurb: "The Widow's own bow-chaser, sawn down to carry. Hurls cannonballs of green ghost-fire that burst over a whole deck.",
+            caliber: Caliber::Energy,
+            mag: 3,
+            reserve: 30,
+            damage: 1300.0,
+            splash: 6.5,
+            interval: 0.8,
+            reload: 2.8,
+            mode: FireMode::Projectile { speed: 44.0, gravity: 3.0 },
+            frame: Some(GunFrame { body: Paint::Iron, accent: Paint::Green, furniture: Paint::Wood, ..launcher.frame.unwrap_or(GunFrame::RIFLE) }),
+            ..launcher.clone()
+        },
         // The foundry's heart: lobs molten slag that bursts in a sea of fire.
         _ => WeaponDef {
             name: "CINDER HEART",

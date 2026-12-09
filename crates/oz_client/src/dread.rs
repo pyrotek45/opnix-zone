@@ -41,6 +41,7 @@ pub fn air(layout: Layout) -> (Vec3, f32, Paint, bool) {
         Layout::Blackfen => (Vec3::new(0.55, 0.68, 0.6), 0.2, Paint::Aether, false),
         Layout::Necropolis => (Vec3::new(0.78, 0.66, 0.5), 0.16, Paint::Bone, false),
         Layout::Hospital => (Vec3::new(0.62, 0.68, 0.64), 0.2, Paint::Bone, false),
+        Layout::Isle => (Vec3::new(0.52, 0.66, 0.62), 0.22, Paint::Green, true),
         _ => (Vec3::new(0.5, 0.44, 0.42), 0.15, Paint::Spark, true),
     }
 }
@@ -53,6 +54,7 @@ pub fn fog(layout: Layout) -> (Vec3, f32, f32) {
         Layout::Blackfen => (Vec3::new(0.05, 0.075, 0.07), 10.0, 64.0),
         Layout::Necropolis => (Vec3::new(0.16, 0.09, 0.08), 16.0, 88.0),
         Layout::Hospital => (Vec3::new(0.055, 0.065, 0.065), 9.0, 60.0),
+        Layout::Isle => (Vec3::new(0.04, 0.07, 0.075), 12.0, 78.0),
         _ => (Vec3::new(0.075, 0.045, 0.04), 13.0, 76.0),
     }
 }

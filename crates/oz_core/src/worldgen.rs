@@ -189,6 +189,9 @@ pub enum Layout {
     /// Horde map: a derelict three-storey hospital on a fog-bound hill (see
     /// `zombie_maps::hospital`).
     Hospital,
+    /// Horde map: a big, fog-bound pirate island - a walled harbour town, a beached ghost
+    /// galleon, a fort, a manor, a lighthouse and a cavern (see `zombie_maps::island`).
+    Isle,
 }
 
 /// How big a versus map is: the lobby's MAP SIZE setting picks from the maps of one size.
@@ -217,14 +220,14 @@ impl MapSize {
 impl Layout {
     /// Built as a town (flat ground, streets, team bases).
     pub fn is_town(self) -> bool {
-        !matches!(self, Layout::Archipelago | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital)
+        !matches!(self, Layout::Archipelago | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital | Layout::Isle)
     }
 
     /// Horde (round survival) maps.
-    pub const HORDE: [Layout; 4] = [Layout::CinderWorks, Layout::Blackfen, Layout::Necropolis, Layout::Hospital];
+    pub const HORDE: [Layout; 5] = [Layout::CinderWorks, Layout::Blackfen, Layout::Necropolis, Layout::Hospital, Layout::Isle];
 
     pub fn is_horde(self) -> bool {
-        matches!(self, Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital)
+        matches!(self, Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital | Layout::Isle)
     }
 
     /// Versus map choices: the random town, then the fixed maps, then the smaller random towns.
@@ -251,7 +254,7 @@ impl Layout {
     /// Which size class the map belongs to.
     pub fn size(self) -> MapSize {
         match self {
-            Layout::SmallTown | Layout::Crossroads | Layout::Dockyard | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital | Layout::ShipyardSmall | Layout::TrainStationSmall => MapSize::Small,
+            Layout::SmallTown | Layout::Crossroads | Layout::Dockyard | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital | Layout::Isle | Layout::ShipyardSmall | Layout::TrainStationSmall => MapSize::Small,
             Layout::MediumTown | Layout::OfficeTower | Layout::SpaceStation | Layout::Shipyard | Layout::TrainStation => MapSize::Medium,
             Layout::Town | Layout::Mountainside | Layout::Archipelago | Layout::ShipyardLarge | Layout::TrainStationLarge => MapSize::Large,
         }
@@ -270,6 +273,7 @@ impl Layout {
             Layout::Blackfen => "BLACKFEN STATION",
             Layout::Necropolis => "DUSKFALL PYRAMID",
             Layout::Hospital => "HOLLOWMERE HOSPITAL",
+            Layout::Isle => "WRAITHWATER ISLE",
             Layout::SmallTown => "SMALL TOWN",
             Layout::MediumTown => "MEDIUM TOWN",
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => "SHIPYARD",
@@ -360,6 +364,7 @@ impl WorldRecipe {
             Layout::Shipyard | Layout::TrainStation => 74.0,
             Layout::ShipyardSmall | Layout::TrainStationSmall => 60.0,
             Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital => 70.0,
+            Layout::Isle => 100.0,
             _ => 112.0,
         }
     }
@@ -370,6 +375,7 @@ impl WorldRecipe {
             Layout::Blackfen => Self::preset(layout, Biome::SunkenReach, Weather::Fog),
             Layout::Necropolis => Self::preset(layout, Biome::EmberAtoll, Weather::Clear),
             Layout::Hospital => Self::preset(layout, Biome::IronShoals, Weather::Fog),
+            Layout::Isle => Self::preset(layout, Biome::BlackwaterCaldera, Weather::Fog),
             _ => Self::preset(Layout::CinderWorks, Biome::BlackwaterCaldera, Weather::Overcast),
         }
     }
@@ -386,6 +392,7 @@ impl WorldRecipe {
             Layout::Blackfen => 0xB1AC_F3E0,
             Layout::Necropolis => 0xD05C_FA11,
             Layout::Hospital => 0x4057_1DAE,
+            Layout::Isle => 0x15_1E_DEAD,
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => 0x5A17_7A2D,
             Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => 0x7AA1_610C,
             _ => 7,
@@ -404,6 +411,7 @@ impl WorldRecipe {
             Layout::Blackfen => (80.0, 70.0),
             Layout::Necropolis => (92.0, 80.0),
             Layout::Hospital => (92.0, 80.0),
+            Layout::Isle => (124.0, 100.0),
             _ => (150.0, 128.0),
         };
         Self { layout, weather, half_extent, main_radius, ..Self::town(seed, biome) }
@@ -884,6 +892,7 @@ impl World {
                     Layout::Blackfen => Paint::Aether,
                     Layout::Necropolis => Paint::Glow,
                     Layout::Hospital => Paint::White,
+                    Layout::Isle => Paint::Green,
                     _ => Paint::Spark,
                 };
                 world.lights.push(MapLight { at: lamp.pos + Vec3::Y * 2.8 * lamp.scale, paint, intensity: 85_000.0, range: 11.0 });
@@ -916,7 +925,7 @@ impl World {
             Layout::Mountainside => return self.mountain_height(x, z),
             Layout::OfficeTower | Layout::SpaceStation | Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => return self.square_land(x, z),
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => return self.shipyard_height(x, z),
-            Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital => return self.horde_height(x, z),
+            Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital | Layout::Isle => return self.horde_height(x, z),
             _ => {}
         }
         let mut best = SEABED + 0.25 * noise::fbm(seed ^ 0xbed, x * 0.03, z * 0.03, 2);
@@ -1136,6 +1145,7 @@ impl World {
             Layout::Blackfen => return self.blackfen(rng),
             Layout::Necropolis => return self.necropolis(rng),
             Layout::Hospital => return self.hospital(rng),
+            Layout::Isle => return self.isle(rng),
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => return self.shipyard(rng),
             Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => return self.train_station(rng),
             _ => return self.themed_town(rng),
