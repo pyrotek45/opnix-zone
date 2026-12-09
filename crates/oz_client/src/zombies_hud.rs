@@ -523,8 +523,8 @@ fn update_drops(mut commands: Commands, art: Res<Art>, time: Res<Time>, state: R
             continue;
         }
         let root = commands.spawn((MatchEntity, DropLook(i), Transform::from_translation(d.at), Visibility::Inherited)).id();
-        const PAINTS: [Paint; 7] = [Paint::Glow, Paint::Green, Paint::Red, Paint::Spark, Paint::Wood, Paint::Gold, Paint::Aether];
-        const SHAPES: [Shape; 7] = [Shape::Cube, Shape::Cylinder, Shape::Shard, Shape::Cone, Shape::Cube, Shape::Cylinder, Shape::Shard];
+        const PAINTS: [Paint; 8] = [Paint::Glow, Paint::Green, Paint::Red, Paint::Spark, Paint::Wood, Paint::Gold, Paint::Aether, Paint::Glow];
+        const SHAPES: [Shape; 8] = [Shape::Cube, Shape::Cylinder, Shape::Shard, Shape::Cone, Shape::Cube, Shape::Cylinder, Shape::Shard, Shape::Cylinder];
         let paint = PAINTS[d.kind as usize % PAINTS.len()];
         let shape = SHAPES[d.kind as usize % SHAPES.len()];
         piece(&mut commands, &art, root, shape, paint, Vec3::ZERO, Vec3::splat(0.45), Quat::from_rotation_z(0.4));

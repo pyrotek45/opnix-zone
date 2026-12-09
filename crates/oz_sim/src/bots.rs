@@ -358,7 +358,7 @@ pub fn loot_wish(content: &Content, player: &Player, health: &Health, arsenal: &
 
 /// Pitch to lob a thrown grenade `range` metres (they leave the hand at about 19 m/s, a
 /// little upward).
-fn lob_pitch(range: f32) -> f32 {
+pub(crate) fn lob_pitch(range: f32) -> f32 {
     ((range - 13.0) / 50.0).clamp(-0.25, 0.55)
 }
 

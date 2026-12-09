@@ -685,7 +685,7 @@ fn pose_players(
 
 /// A flash in front of a robot leaves it seeing stars (the same rule the server uses to
 /// stun bots, worked out here so every screen shows them over the same heads).
-fn daze_robots(mut events: EventReader<FxEvent>, statics: Res<Statics>, mut robots: Query<(&mut Rig, &Transform, &PlayerInput, &Health)>) {
+fn daze_robots(mut events: EventReader<FxEvent>, mut sounds: EventWriter<crate::fx::PlaySfx>, statics: Res<Statics>, mut robots: Query<(&mut Rig, &Transform, &PlayerInput, &Health)>) {
     for event in events.read() {
         let FxEvent::Flash { at, radius, seconds } = *event else { continue };
         for (mut rig, transform, input, health) in &mut robots {
@@ -694,6 +694,9 @@ fn daze_robots(mut events: EventReader<FxEvent>, statics: Res<Statics>, mut robo
             }
             let eye = transform.translation + Vec3::Y * input.eye();
             if let Some(dazed) = crate::dizzy::flash_daze(eye, input.aim_dir(), at, radius, seconds, &statics) {
+                if dazed > 0.6 {
+                    sounds.write(crate::fx::PlaySfx::new(Sfx::Dizzy, Some(eye + Vec3::Y * 0.3)).quiet(0.7).later(0.5));
+                }
                 rig.dazed = rig.dazed.max(dazed);
             }
         }

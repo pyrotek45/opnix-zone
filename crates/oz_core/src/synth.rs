@@ -136,6 +136,12 @@ pub enum Sfx {
     Creak,
     /// Something heavy dropped somewhere out of sight.
     Clang,
+    /// Seeing stars: a twitter of little chirps, round and round.
+    Dizzy,
+    /// A dead husk's TV screen going off: a falling whine and a pop.
+    ScreenOff,
+    /// Metal dragged along the floor: a crawler hauling itself, a limper's foot.
+    Scrape,
 }
 
 /// Where a sound is heard, which changes how it sounds.
@@ -235,6 +241,9 @@ impl Sfx {
             Sfx::Moan,
             Sfx::Creak,
             Sfx::Clang,
+            Sfx::Dizzy,
+            Sfx::ScreenOff,
+            Sfx::Scrape,
         ]);
         all
     }
@@ -247,7 +256,8 @@ impl Sfx {
             Sfx::Explosion | Sfx::Ricochet | Sfx::Debris | Sfx::Thunder | Sfx::HitTick | Sfx::Rumble | Sfx::Crack | Sfx::BodyFall => 2,
             Sfx::Clink | Sfx::Hurt | Sfx::BurnSizzle => 3,
             Sfx::Moan | Sfx::Creak | Sfx::Clang => 3,
-            Sfx::Spit | Sfx::Shriek => 2,
+            Sfx::Spit | Sfx::Shriek | Sfx::Dizzy => 2,
+            Sfx::Scrape => 3,
             _ => 1,
         }
     }
@@ -823,6 +833,21 @@ fn render_voices(sfx: Sfx, take: u32) -> Vec<f32> {
             add(Voice { seconds: 1.6, freq: (430.0, 410.0), tone: 0.5, noise: 0.15, bright: 0.7, decay: 3.5, gain: 0.4, ..B }, 0.0);
             add(Voice { seconds: 1.4, freq: (1083.0, 1060.0), tone: 0.3, decay: 4.0, gain: 0.25, ..B }, 0.0);
             add(Voice { seconds: 0.08, freq: (200.0, 80.0), noise: 1.0, bright: 0.4, decay: 9.0, gain: 0.4, ..B }, 0.0);
+        }
+        Sfx::Dizzy => {
+            // Little rising chirps chasing each other, like birds round a head.
+            for k in 0..6 {
+                let base = 1800.0 + (k % 3) as f32 * 320.0;
+                add(Voice { seconds: 0.07, freq: (base, base * 1.45), tone: 0.8, decay: 8.0, attack: 0.01, gain: 0.32, ..B }, k as f32 * 0.11);
+            }
+        }
+        Sfx::ScreenOff => {
+            // The tube's whine falling away, then the pop as the picture collapses.
+            add(Voice { seconds: 0.35, freq: (9000.0, 2500.0), tone: 0.35, decay: 4.0, gain: 0.12, ..B }, 0.0);
+            add(Voice { seconds: 0.06, freq: (160.0, 70.0), tone: 0.4, noise: 0.8, bright: 0.5, decay: 10.0, gain: 0.3, ..B }, 0.3);
+        }
+        Sfx::Scrape => {
+            add(Voice { seconds: 0.3, freq: (520.0, 380.0), tone: 0.15, square: true, noise: 0.85, bright: 0.55, decay: 3.0, attack: 0.06, gain: 0.35 }, 0.0);
         }
         Sfx::StepSoft => add(Voice { seconds: 0.06, freq: (150.0, 90.0), tone: 0.3, noise: 0.7, bright: 0.25, decay: 9.0, gain: 0.32, ..B }, 0.0),
         Sfx::StepHeavy => {

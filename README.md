@@ -115,6 +115,9 @@ To save authoritative match recordings, launch the game or server with
 `--record-directory` and a folder. Inspect a saved file with `--replay-info`
 or open it with `--theater` to pause, change speed and choose a perspective.
 Click or drag the timeline to seek. **Home** and **End** jump to the start or finish.
+Horde recordings keep each husk's pose and lost limbs too, so a replay shows
+crawlers crawling, leapers coiling and dazed husks reeling (older files still
+open, without them).
 
 ```bash
 ./IronTown-x86_64.AppImage --record-directory ./replays
@@ -397,7 +400,13 @@ The fixed maps:
     hops; both and it drags itself along on its hands; an arm gone takes the
     weight out of its swing. Heavy hits and blasts rock husks back and shove
     them, and a flashbang leaves the ones that saw it reeling with stars
-    round their heads.
+    round their heads. Shots are judged against the body as it stands:
+    lower on a coiled leaper or a limper, flat on a crawler.
+  * **Power-ups** husks drop: FULL LOAD, DOUBLE SCRAP, KILLSWITCH, MELTDOWN,
+    LOCKDOWN, SCRAP HAUL, CLEARANCE and **FLASH PACK** (flashbangs instead
+    of frags until the round ends; husks that see one go off reel about
+    dazed and are easy to pick off). Bots throw grenades into tight packs of
+    husks and go for leapers, frenzied husks and dazed ones first.
   * **No safe perches**: you can only vault or climb onto places husks can
     walk to. Get onto anything they can't reach and you slide back off it.
   * **Atmosphere**: each map has its own close fog, drifting ground mist,
@@ -534,8 +543,16 @@ joint eases toward them, so one state flows into the next.
   first. A flashbang leaves robots with spiral eyes, a lolling head and
   stars.
 
+* **Hits** knock husks the way the shot was going. Husk strides are timed
+  to their speed so feet don't skate; crawlers and limpers scrape along the
+  floor, and bodies thud down and their screens whine off.
+* **First person**: getting hit rocks your view, a nearby blast throws it
+  about, and a flashbang leaves you woozy with stars circling the top of
+  the screen.
+
 `OPNIX_HUSK_GALLERY=gaits|moves|hurt|deaths` lines up puppet husks in front
 of the player in horde mode, each looping one animation, for checking them.
+`OPNIX_FLASH_TEST=1` sets off a flashbang in front of you every eight seconds.
 
 ## Look and sound
 
@@ -601,6 +618,14 @@ teleporting, and that no shot reaches anyone through a wall. Run it long:
 
 ```bash
 SOAK_SECONDS=600 SOAK_SEEDS=1,2,3,4,5,6,7,8 cargo test --release -p iron_town --test soak -- --nocapture
+```
+
+`games/iron_town/tests/balance_probe.rs` leaves a squad of four bots alone
+on every horde map for ten minutes and prints how far they got, with kills,
+downs, limbs torn off and husks dazed, for checking balance changes:
+
+```bash
+cargo test -p iron_town --test balance_probe -- --ignored --nocapture
 ```
 
 ## Documentation

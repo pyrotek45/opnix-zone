@@ -92,3 +92,92 @@ pub fn flash_daze(eye: Vec3, look: Vec3, at: Vec3, radius: f32, seconds: f32, st
     let facing = (look.dot(to / distance.max(1e-3)) + 1.0) * 0.5;
     Some(seconds * (1.0 - distance / radius) * (0.35 + 0.65 * facing))
 }
+
+/// Stars circling the top of your own screen after a flashbang, fading with the daze.
+pub struct DizzyPlugin;
+
+impl Plugin for DizzyPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(OnEnter(oz_sim::prelude::MatchPhase::Active), spawn_screen_stars)
+            .add_systems(Update, screen_stars.run_if(in_state(oz_sim::prelude::MatchPhase::Active)));
+        // Dev switch: `OPNIX_FLASH_TEST=1` sets off a flashbang in front of you every eight
+        // seconds, for checking the screen stars, the wooziness and dazed husks and robots.
+        if std::env::var_os("OPNIX_FLASH_TEST").is_some() {
+            app.add_systems(Update, flash_test.run_if(in_state(oz_sim::prelude::MatchPhase::Active)));
+        }
+    }
+}
+
+fn flash_test(time: Res<Time>, mut next: Local<f32>, camera: Query<&GlobalTransform, With<crate::view::WorldCamera>>, mut fx: EventWriter<oz_sim::prelude::FxEvent>) {
+    let now = time.elapsed_secs();
+    if *next == 0.0 {
+        *next = now + 4.0;
+    }
+    let Ok(eye) = camera.single() else { return };
+    if now >= *next {
+        *next = now + 8.0;
+        fx.write(oz_sim::prelude::FxEvent::Flash { at: eye.translation() + eye.forward() * 4.0, radius: 12.0, seconds: 4.0 });
+    }
+}
+
+#[derive(Component)]
+struct ScreenStar(usize);
+
+const STAR_GOLD: Color = Color::srgb(1.0, 0.68, 0.12);
+
+fn spawn_screen_stars(mut commands: Commands) {
+    for k in 0..5 {
+        commands
+            .spawn((
+                oz_sim::prelude::MatchEntity,
+                ScreenStar(k),
+                Node { position_type: PositionType::Absolute, width: Val::Px(22.0), height: Val::Px(22.0), ..default() },
+                Visibility::Hidden,
+                // Over the flash's whiteout (the hurt overlay), so they circle as it clears.
+                GlobalZIndex(41),
+            ))
+            .with_children(|star| {
+                for (w, h, l, t) in [(22.0, 5.0, 0.0, 8.5), (5.0, 22.0, 8.5, 0.0)] {
+                    star.spawn((
+                        Node { position_type: PositionType::Absolute, left: Val::Px(l), top: Val::Px(t), width: Val::Px(w), height: Val::Px(h), ..default() },
+                        BackgroundColor(STAR_GOLD),
+                    ));
+                }
+            });
+    }
+}
+
+fn screen_stars(
+    time: Res<Time>,
+    view: Res<crate::view::ViewState>,
+    me: Query<&oz_sim::prelude::Health, With<oz_sim::prelude::LocalPlayer>>,
+    mut stars: Query<(&ScreenStar, &mut Node, &mut Visibility, &mut Transform, &Children)>,
+    mut bars: Query<&mut BackgroundColor>,
+) {
+    let alive = me.single().is_ok_and(|h| h.alive());
+    let dazed = if alive { view.blind } else { 0.0 };
+    let t = time.elapsed_secs();
+    for (star, mut node, mut visible, mut transform, children) in &mut stars {
+        let show = dazed > 0.05;
+        let wanted = if show { Visibility::Inherited } else { Visibility::Hidden };
+        if *visible != wanted {
+            *visible = wanted;
+        }
+        if !show {
+            continue;
+        }
+        let a = t * 2.4 + star.0 as f32 / 5.0 * TAU;
+        node.left = Val::Percent(50.0 + a.cos() * 9.0);
+        node.top = Val::Percent(16.0 + a.sin() * 3.5);
+        transform.rotation = Quat::from_rotation_z(t * 3.0 + star.0 as f32);
+        // In front of the circle they are bigger and brighter.
+        let near = 0.75 + 0.25 * a.sin();
+        transform.scale = Vec3::splat(near * dazed.clamp(0.0, 1.0));
+        let alpha = (dazed * 1.2).clamp(0.0, 0.95) * near;
+        for child in children.iter() {
+            if let Ok(mut colour) = bars.get_mut(child) {
+                colour.0 = STAR_GOLD.with_alpha(alpha);
+            }
+        }
+    }
+}

@@ -137,10 +137,15 @@ pub(super) struct HuskRig {
     counter: u8,
     swipe: f32,
     board: f32,
+    /// How much its strides are lengthened to keep up with its speed (see `step_rate`).
+    gain: f32,
     hp: f32,
     hurt: f32,
     pitch: Jolt,
     roll: Jolt,
+    /// The body knocked along with a hit (how far, and which way in its own frame).
+    shove: Jolt,
+    shove_dir: Vec3,
     /// Smoothed weights of each state, so poses blend in and out.
     w: Weights,
     cast_t: f32,
@@ -528,16 +533,58 @@ pub(super) fn attach_husks(
             counter: enemy.attacks,
             swipe: enemy.melee_progress as f32 / 255.0,
             board: 0.0,
+            gain: 1.0,
             hp: health.hp,
             hurt: 0.0,
             pitch: Jolt::default(),
             roll: Jolt::default(),
+            shove: Jolt::default(),
+            shove_dir: Vec3::Z,
             w: Weights::default(),
             cast_t: 9.0,
             limbs: 0,
             face: pick(4, face::STYLES as u32) as u8,
         });
     }
+}
+
+/// Half-cycles a second for its gait at its speed (one planted foot sweeping back each),
+/// and how much longer than usual its strides must be to keep up without stepping
+/// frantically fast.
+fn step_rate(rig: &HuskRig, kind: u16, limping: bool) -> (f32, f32) {
+    let walking = (rig.speed / 1.2).min(1.0);
+    let run = ((rig.speed - 2.0) / 2.5).clamp(0.0, 1.0);
+    let crawling = kind == kind::CRAWLER || rig.w.crawl > 0.5;
+    // Swing of the stepping limb at a walk (radians), its length, and any speed-up the gait
+    // applies to the phase itself.
+    let (swing, length, quicken) = if crawling {
+        (0.7, 0.66, 1.0)
+    } else if limping {
+        (0.5, 0.9, 1.0)
+    } else {
+        match rig.gait {
+            gait::LURCH => (0.34, 0.9, 1.0),
+            gait::MARCH => (0.42, 0.9, 1.0),
+            gait::HUNCH => (0.28, 0.9, 1.2),
+            // The shambler's dragging leg sweeps less than half as far.
+            _ => (0.27 * 0.72, 0.9, 1.0),
+        }
+    };
+    let swing = (swing * (1.0 - run) + 0.78 * run) * walking.max(0.2);
+    let leg = length * kind_scale(kind);
+    let stride = 2.0 * leg * swing.sin().max(0.06);
+    // No more than about three steps a second at a walk (a little more at a run): past
+    // that the strides lengthen instead.
+    let most = 3.0 + 1.5 * run;
+    let cadence = rig.speed / stride;
+    let (cadence, gain) = if cadence > most {
+        let wanted = (rig.speed / (2.0 * leg * most)).clamp(0.0, 0.95).asin();
+        (most, (wanted / swing.max(0.05)).clamp(1.0, 2.2))
+    } else {
+        (cadence, 1.0)
+    };
+    // A slow drift when standing, so it still sways and breathes.
+    ((cadence + 0.3) / quicken, gain)
 }
 
 /// How it walks or runs, with no special move on.
@@ -562,7 +609,7 @@ fn locomotion(rig: &HuskRig, kind: u16, t: f32) -> Pose {
             pose.head = lean(0.35) * roll((p * 0.5 - 0.6).sin() * 0.35 + 0.1);
             for i in 0..2 {
                 let phase = p + i as f32 * PI;
-                pose.legs[i] = limb_at(phase.sin() * 0.34 * walking, 0.08 * heavy, SIDES[i]);
+                pose.legs[i] = limb_at(phase.sin() * 0.34 * walking * rig.gain, 0.08 * heavy, SIDES[i]);
                 let pendulum = (phase - 0.7).sin() * 0.45 * walking + 0.12 + (t * 1.3 + seed + i as f32).sin() * 0.06;
                 pose.arms[i] = limb_at(-pendulum, 0.14, SIDES[i]);
             }
@@ -575,7 +622,7 @@ fn locomotion(rig: &HuskRig, kind: u16, t: f32) -> Pose {
             pose.head = roll(0.42 * if seed.fract() > 0.5 { 1.0 } else { -1.0 }) * lean(0.1 + (pj * 2.0).sin().abs() * 0.05);
             for i in 0..2 {
                 let phase = pj + i as f32 * PI;
-                pose.legs[i] = limb_at(phase.sin() * 0.42 * walking, 0.0, SIDES[i]);
+                pose.legs[i] = limb_at(phase.sin() * 0.42 * walking * rig.gain, 0.0, SIDES[i]);
                 pose.arms[i] = limb_at(1.5 + (pj * 2.0).cos().abs() * 0.06 + i as f32 * 0.08, 0.06, SIDES[i]);
             }
             pose.lift = Vec3::Y * pj.sin().abs() * 0.07 * walking;
@@ -586,7 +633,7 @@ fn locomotion(rig: &HuskRig, kind: u16, t: f32) -> Pose {
             pose.head = lean(-0.55 + (t * 2.1 + seed).sin() * 0.08);
             for i in 0..2 {
                 let phase = p * 1.2 + i as f32 * PI;
-                pose.legs[i] = limb_at(0.35 + phase.sin() * 0.28 * walking, 0.05, SIDES[i]);
+                pose.legs[i] = limb_at(0.35 + phase.sin() * 0.28 * walking * rig.gain, 0.05, SIDES[i]);
                 pose.arms[i] = limb_at(0.5 - phase.sin() * 0.35 * walking, 0.1, SIDES[i]);
             }
             pose.lift = Vec3::new(0.0, -0.12 + (p * 2.4).sin().abs() * 0.04 * walking, 0.0);
@@ -598,7 +645,7 @@ fn locomotion(rig: &HuskRig, kind: u16, t: f32) -> Pose {
             pose.head = lean(0.25) * roll((t * 1.9 + seed).sin() * 0.25 + 0.2) * twist((t * 0.6 + seed * 3.0).sin() * 0.3);
             for i in 0..2 {
                 let phase = p + i as f32 * PI;
-                let stride = 0.27 * walking * if i == drag { 0.45 } else { 1.0 };
+                let stride = 0.27 * walking * rig.gain * if i == drag { 0.45 } else { 1.0 };
                 pose.legs[i] = limb_at(phase.sin() * stride, 0.0, SIDES[i]);
                 pose.arms[i] = limb_at(1.35 + (t * 2.3 + seed + i as f32).sin() * 0.12, 0.15, SIDES[i]);
             }
@@ -626,7 +673,7 @@ fn locomotion(rig: &HuskRig, kind: u16, t: f32) -> Pose {
         sprint.head = lean(-0.4 + (p * 2.0).cos() * 0.05);
         for i in 0..2 {
             let phase = p + i as f32 * PI;
-            sprint.legs[i] = limb_at(phase.sin() * 0.78, 0.0, SIDES[i]);
+            sprint.legs[i] = limb_at(phase.sin() * (0.78 * rig.gain).min(1.1), 0.0, SIDES[i]);
             sprint.arms[i] = if trailing { limb_at(-1.0 + phase.sin() * 0.15, 0.3, SIDES[i]) } else { limb_at(-phase.sin() * 0.9 + 0.35, 0.12, SIDES[i]) };
         }
         sprint.lift = Vec3::Y * (p * 2.0).sin().abs() * 0.09;
@@ -858,12 +905,25 @@ pub(super) fn animate_husks(
     mut joints: Query<&mut Transform, Without<HuskRig>>,
     mut visibility: Query<&mut Visibility, Without<HuskRig>>,
     globals: Query<&GlobalTransform>,
+    camera: Query<Entity, With<crate::view::WorldCamera>>,
+    mut recent: Local<Vec<(Vec3, Vec3, f32)>>,
 ) {
+    let ear = camera.single().ok().and_then(|e| globals.get(e).ok()).map_or(Vec3::splat(f32::MAX), |g| g.translation());
     let dt = time.delta_secs().clamp(1e-4, 0.05);
     let t = time.elapsed_secs();
     // Blasts close by throw husks about (their positions are shoved by the server; this is
     // the jolt through the body).
-    let blasts: Vec<(Vec3, f32)> = events.read().filter_map(|e| if let FxEvent::Explosion { at, radius } = *e { Some((at, radius)) } else { None }).collect();
+    let mut blasts: Vec<(Vec3, f32)> = Vec::new();
+    // Shots and swings this frame, so a hit knows which way it came from.
+    let mut shots: Vec<(Vec3, Vec3)> = Vec::new();
+    for event in events.read() {
+        match *event {
+            FxEvent::Explosion { at, radius } => blasts.push((at, radius)),
+            FxEvent::Shot { from, to, .. } => shots.push((from, to)),
+            _ => {}
+        }
+    }
+    *recent = recent.iter().copied().filter(|s| t - s.2 < 0.2).chain(shots.into_iter().map(|(a, b)| (a, b, t))).collect();
     for (transform, enemy, health, mut rig) in &mut rigs {
         let rig = &mut *rig;
         let kind = enemy.kind;
@@ -883,8 +943,19 @@ pub(super) fn animate_husks(
             limb::RIGHT_LEG => Some(1),
             _ => None,
         };
-        let rate = 0.8 + rig.speed * 1.15;
-        rig.phase += dt * rate * if frenzy { 1.3 } else { 1.0 } * if limp_leg.is_some() { 0.8 } else { 1.0 };
+        // Steps keep time with the ground going by, so planted feet don't slide: each half
+        // cycle a foot sweeps from front to back, covering 2 * leg * sin(swing).
+        let (rate, gain) = step_rate(rig, kind, limp_leg.is_some());
+        let before = rig.phase;
+        rig.phase += dt * rate;
+        // Close by, you hear them coming: a crawler's scrape with each pull, a limper's
+        // thumping hop.
+        let crawling = kind == kind::CRAWLER || flags & flag::CRAWL != 0;
+        if (crawling || limp_leg.is_some()) && rig.speed > 0.4 && before.floor() != rig.phase.floor() && ear.distance(transform.translation) < 16.0 {
+            let (sfx, volume) = if crawling { (Sfx::Scrape, 0.45) } else if rig.phase.floor() as i64 % 2 == 0 { (Sfx::Land, 0.35) } else { (Sfx::Scrape, 0.25) };
+            sounds.write(PlaySfx::new(sfx, Some(transform.translation)).quiet(volume));
+        }
+        rig.gain += (gain - rig.gain) * (dt * 5.0).min(1.0);
 
         // Swings: a new attack picks how it swings; zero progress with a new attack is a
         // plank torn off instead.
@@ -914,8 +985,22 @@ pub(super) fn animate_husks(
         if health.hp < rig.hp - 0.5 {
             let frac = ((rig.hp - health.hp) / health.max.max(1.0)).min(1.0);
             let heavy = if kind == kind::BRUTE { 0.45 } else { 1.0 };
-            rig.pitch.kick((5.0 + 30.0 * frac).min(16.0) * heavy);
-            rig.roll.kick((2.0 + 14.0 * frac).min(8.0) * heavy * if hash(t + rig.seed) > 0.5 { 1.0 } else { -1.0 });
+            let strength = (5.0 + 30.0 * frac).min(16.0) * heavy;
+            // Which way the hit came: the nearest recent shot passing through it, in its own
+            // frame (+z is back, +x its right). A shot from behind tips it forward, one from
+            // the side rolls it over.
+            let chest = transform.translation + Vec3::Y * 1.1;
+            let through = recent.iter().filter_map(|&(from, to, _)| {
+                let line = to - from;
+                let along = ((chest - from).dot(line) / line.length_squared().max(1e-4)).clamp(0.0, 1.0);
+                let miss = (from + line * along).distance(chest);
+                (miss < 1.2).then_some((miss, line))
+            }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, line)| line);
+            let push = through.map_or(Vec3::Z, |line| (transform.rotation.inverse() * line).with_y(0.0).normalize_or(Vec3::Z));
+            rig.pitch.kick(strength * push.z);
+            rig.roll.kick(-strength * 0.8 * push.x + (2.0 + 6.0 * frac) * heavy * if hash(t + rig.seed) > 0.5 { 0.3 } else { -0.3 });
+            rig.shove.kick(strength * 0.02);
+            rig.shove_dir = push;
             rig.hurt = 0.35;
         }
         rig.hp = health.hp;
@@ -933,6 +1018,7 @@ pub(super) fn animate_husks(
         }
         let jolt_pitch = rig.pitch.update(110.0, 10.0, dt).clamp(-1.2, 1.2);
         let jolt_roll = rig.roll.update(90.0, 9.0, dt).clamp(-0.9, 0.9);
+        let knocked = rig.shove.update(60.0, 11.0, dt).clamp(-0.3, 0.3);
 
         // Limbs shot off: hide them, leave a sparking stump, throw the limb.
         let lost = enemy.limbs & !rig.limbs;
@@ -990,7 +1076,7 @@ pub(super) fn animate_husks(
             let mut limp = pose;
             limp.hips = roll(-SIDES[leg] * 0.18);
             limp.torso = roll(SIDES[leg] * 0.12) * pose.torso;
-            limp.legs[good] = limb_at(p.sin() * 0.5 * walking, -0.05, SIDES[good]);
+            limp.legs[good] = limb_at(p.sin() * (0.5 * walking * rig.gain).min(0.95), -0.05, SIDES[good]);
             limp.arms[leg] = limb_at(0.4, 0.7 + (t * 4.0).sin() * 0.1, SIDES[leg]);
             limp.lift = pose.lift + Vec3::Y * (p.sin().abs() * 0.1 * walking - 0.05);
             pose = pose.blend(&limp, rig.w.limp);
@@ -1040,7 +1126,7 @@ pub(super) fn animate_husks(
         let bank = (-rig.turn * 0.05).clamp(-0.25, 0.25) * (rig.speed / 3.0).min(1.0);
         pose.torso = lean(-jolt_pitch * 0.5) * roll(jolt_roll * 0.5 + bank) * pose.torso;
         pose.head = lean(-jolt_pitch * 0.4) * pose.head;
-        pose.lift += Vec3::new(0.0, 0.0, jolt_pitch * 0.12);
+        pose.lift += Vec3::new(0.0, 0.0, jolt_pitch * 0.12) + rig.shove_dir * knocked;
         for i in 0..2 {
             pose.arms[i] = Quat::from_rotation_x(jolt_pitch * 0.7) * pose.arms[i];
         }
@@ -1050,6 +1136,11 @@ pub(super) fn animate_husks(
         let quick = if rig.swipe > 0.0 { 1.0 - (-dt * 32.0).exp() } else { soft };
         drive(&mut joints, &rig.parts, &pose, soft, quick, kind);
 
+        // Seeing stars, and hearing them.
+        let dazed = flags & flag::DAZED != 0;
+        if dazed && (rig.w.daze < 0.02 || (t + rig.seed).rem_euclid(1.4) < dt) && ear.distance(transform.translation) < 25.0 {
+            sounds.write(PlaySfx::new(Sfx::Dizzy, Some(transform.translation + Vec3::Y * 1.8)).quiet(0.6));
+        }
         // Stars while dazed.
         dizzy::spin_stars(rig.stars, if flags & flag::DAZED != 0 { 1.0 } else { 0.0 }, t + rig.seed, &mut joints, &mut visibility);
 
@@ -1282,14 +1373,24 @@ pub(super) fn raise_corpses(
 pub(super) fn animate_corpses(
     mut commands: Commands,
     time: Res<Time>,
-    mut corpses: Query<(Entity, &mut Corpse)>,
+    mut sounds: EventWriter<PlaySfx>,
+    mut corpses: Query<(Entity, &mut Corpse, &Transform)>,
     mut joints: Query<&mut Transform, Without<Corpse>>,
     mut visibility: Query<&mut Visibility, Without<Corpse>>,
 ) {
     let dt = time.delta_secs().clamp(1e-4, 0.05);
-    for (entity, mut corpse) in &mut corpses {
+    for (entity, mut corpse, root) in &mut corpses {
+        let was = corpse.t;
         corpse.t += dt;
         let t = corpse.t;
+        // The thud as it hits the floor, and the screen going off.
+        let crossed = |at: f32| was < at && t >= at;
+        if crossed(landing(corpse.death)) {
+            sounds.write(PlaySfx::new(Sfx::BodyFall, Some(root.translation)).quiet(if corpse.kind == kind::BRUTE { 1.0 } else { 0.7 }));
+        }
+        if crossed(1.6 + hash(corpse.seed) * 1.2) {
+            sounds.write(PlaySfx::new(Sfx::ScreenOff, Some(root.translation + Vec3::Y * 0.4)).quiet(0.5));
+        }
         let mut pose = death_pose(&corpse, t);
         // Sinking away at the end.
         if t > corpse.life {
@@ -1329,6 +1430,18 @@ pub(super) fn animate_corpses(
                 *v = want;
             }
         }
+    }
+}
+
+/// When a falling body hits the floor, by how it fell.
+fn landing(death: u8) -> f32 {
+    match death {
+        death::SLUMP => 1.6,
+        death::REEL => 1.3,
+        death::FLUNG => 0.7,
+        death::BACKWARD | death::TOPPLE | death::FLOP => 0.5,
+        death::DIVE => 0.4,
+        _ => 0.72,
     }
 }
 

@@ -438,7 +438,11 @@ pub fn catalog(rules: &Rules) -> Catalog {
             PerkDef { name: "NONE", blurb: "", effect: PerkEffect::Speed(1.0) },
             PerkDef { name: "FLEETFOOT", blurb: "Run and walk faster", effect: PerkEffect::Speed(1.15) },
         ],
-        gear: vec![GearDef { name: "FRAG GRENADE", blurb: "Two a round", kind: GearKind::Frag { damage: 400.0, radius: 6.5 }, count: 2, weight: 0.4 }],
+        gear: vec![
+            GearDef { name: "FRAG GRENADE", blurb: "Two a round", kind: GearKind::Frag { damage: 400.0, radius: 6.5 }, count: 2, weight: 0.4 },
+            // Only from a FLASH PACK power-up: husks facing the blast reel about dazed.
+            GearDef { name: "FLASHBANG", blurb: "Dazes husks facing the blast", kind: GearKind::Flash { radius: 11.0, seconds: 4.0 }, count: 3, weight: 0.3 },
+        ],
         wonder: Some(base - 1),
         ..Default::default()
     }

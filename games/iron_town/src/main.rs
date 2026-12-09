@@ -46,7 +46,7 @@ fn replay_info(path: &Path) -> io::Result<()> {
     let mut events = 0;
     while let Some(packet) = replay.next_packet()? {
         match packet {
-            Packet::Frame(frame) | Packet::Scene(oz_sim::replay::archive::SceneFrame { frame, .. }) => {
+            Packet::Frame(frame) | Packet::Scene(oz_sim::replay::archive::SceneFrame { frame, .. }) | Packet::Posed(oz_sim::replay::archive::SceneFrame { frame, .. }, _) => {
                 frames += 1;
                 latest = latest.max(frame.time);
             }

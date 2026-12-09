@@ -432,6 +432,16 @@ fn spawn_effects(
                     }
                 }
                 view.shake += rumble(*at, radius * 0.6);
+                // Close enough to feel it: the head is thrown away from the blast.
+                let near = camera.translation.distance(*at);
+                if near < radius * 2.5 && local.single().is_ok() {
+                    let k = 1.0 - near / (radius * 2.5);
+                    let away = (camera.translation - *at).normalize_or(Vec3::Y);
+                    let right = camera.right().as_vec3();
+                    let back = camera.back().as_vec3();
+                    view.rock_pitch.kick(4.0 * k * (0.4 + away.dot(back).max(0.0)));
+                    view.rock_roll.kick(-5.0 * k * away.dot(right));
+                }
                 sounds.write(PlaySfx::new(Sfx::Explosion, Some(*at)));
                 // Bits of the street rain back down.
                 sounds.write(PlaySfx::new(Sfx::Debris, Some(*at)).quiet(0.5).later(0.45));
@@ -515,6 +525,10 @@ fn spawn_effects(
     if hit > 0 {
         let weight = hit_weight(hit);
         view.hurt = view.hurt.max(weight);
+        // A blow knocks the head back and to one side.
+        let side = if fx.rng.range(0.0, 1.0) > 0.5 { 1.0 } else { -1.0 };
+        view.rock_pitch.kick(1.2 + 3.0 * weight);
+        view.rock_roll.kick(side * (0.8 + 2.5 * weight));
         if hit > 3 && view.hurt_sound <= 0.0 {
             sounds.write(PlaySfx::new(Sfx::Hurt, None).quiet(0.32 + 0.4 * weight));
             view.hurt_sound = 0.075;

@@ -110,6 +110,9 @@ pub struct ViewState {
     pub kill: bool,
     /// Camera shake energy; explosions, hits and recoil add to it.
     pub shake: f32,
+    /// The head rocked by hits and blasts: pitch (up is positive) and roll, on springs.
+    pub(crate) rock_pitch: crate::dizzy::Jolt,
+    pub(crate) rock_roll: crate::dizzy::Jolt,
     /// Weapon lag behind the look direction.
     sway: Vec2,
     land: f32,
@@ -602,7 +605,18 @@ fn follow_player(
     let head = player.translation + Vec3::Y * (eye - view.land * 0.13 + view.stair) + bob + view.lean;
     // Recoil already moves PlayerInput. Keep the settled sight on that actual aim.
     let hit_pitch = -0.012 * view.hurt * settings.camera_shake;
-    camera.rotation = Quat::from_euler(EulerRot::YXZ, input.yaw + shake.x, input.pitch + shake.y + (view.recoil * 0.012 + hit_pitch) * hip_view, roll * hip_view + shake.z);
+    // Rocked by hits and blasts; and once a flash's whiteout has faded, still woozy for a
+    // while, the view drifting in slow circles.
+    let rock_pitch = view.rock_pitch.update(70.0, 7.0, dt).clamp(-0.3, 0.3) * settings.camera_shake;
+    let rock_roll = view.rock_roll.update(55.0, 6.0, dt).clamp(-0.35, 0.35) * settings.camera_shake;
+    let woozy = (view.blind * 0.5).min(1.0) * settings.camera_shake;
+    let wobble = Vec2::new((t * 1.7).sin(), (t * 2.3).cos()) * 0.025 * woozy;
+    camera.rotation = Quat::from_euler(
+        EulerRot::YXZ,
+        input.yaw + shake.x + wobble.x,
+        input.pitch + shake.y + wobble.y + (view.recoil * 0.012 + hit_pitch) * hip_view + rock_pitch,
+        roll * hip_view + shake.z + rock_roll + (t * 1.3).sin() * 0.03 * woozy,
+    );
     // In cover the camera pulls back over a shoulder, stopping short of walls. Which
     // shoulder follows where you look along the wall, and at the wall's end it swings out
     // past the corner so you see round it instead of into the wall.

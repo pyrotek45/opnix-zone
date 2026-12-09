@@ -141,8 +141,10 @@ pub mod drop {
     pub const HAUL: u8 = 5;
     /// The salvage crate for next to nothing, for a while.
     pub const CLEARANCE: u8 = 6;
-    pub const COUNT: u8 = 7;
-    pub const NAMES: [&str; COUNT as usize] = ["FULL LOAD", "DOUBLE SCRAP", "KILLSWITCH", "MELTDOWN", "LOCKDOWN", "SCRAP HAUL", "CLEARANCE"];
+    /// Flashbangs instead of frags, for the rest of the round: husks caught facing one reel about dazed.
+    pub const FLASH: u8 = 7;
+    pub const COUNT: u8 = 8;
+    pub const NAMES: [&str; COUNT as usize] = ["FULL LOAD", "DOUBLE SCRAP", "KILLSWITCH", "MELTDOWN", "LOCKDOWN", "SCRAP HAUL", "CLEARANCE", "FLASH PACK"];
     /// What each does, for the pickup notice.
     pub const BLURBS: [&str; COUNT as usize] = [
         "every gun topped up",
@@ -152,9 +154,10 @@ pub mod drop {
         "every window boarded",
         "500 points each",
         "the crate for 10 points",
+        "flashbangs for everyone this round",
     ];
     /// How often each turns up (relative).
-    pub const WEIGHTS: [u32; COUNT as usize] = [4, 3, 2, 2, 2, 2, 1];
+    pub const WEIGHTS: [u32; COUNT as usize] = [4, 3, 2, 2, 2, 2, 1, 2];
 }
 
 pub const START_POINTS: u32 = 500;
@@ -500,6 +503,11 @@ pub struct HordeBot {
     pulse: bool,
     /// Seconds before it presses Use at a wall buy again.
     use_wait: f32,
+    /// A grenade on its way: seconds of cooking left, where it goes, and how long until it
+    /// thinks about throwing another.
+    throw: f32,
+    throw_at: Vec3,
+    throw_wait: f32,
 }
 
 /// Where a closed door stands (on every machine), and the boards on a window.
@@ -706,7 +714,7 @@ fn downed_controls(state: Res<MatchState>, content: Res<Content>, mut players: Q
 /// Husks are tall: the engine's grid holds one sphere at the feet, so add the chest and head.
 fn hit_spheres(mut grid: ResMut<Grid>, husks: Query<(Entity, &Transform, &Enemy)>) {
     for (entity, transform, enemy) in &husks {
-        for (center, radius) in body_spheres(enemy.kind, transform).into_iter().skip(1) {
+        for (center, radius) in body_spheres(enemy, transform).into_iter().skip(1) {
             grid.insert(GridItem { entity, pos: center, radius });
         }
     }
@@ -714,8 +722,34 @@ fn hit_spheres(mut grid: ResMut<Grid>, husks: Query<(Entity, &Transform, &Enemy)
 
 use crate::enemy::{Enemy, pose};
 
-/// A husk's hit spheres: legs, chest, head (centre, radius).
-pub fn body_spheres(kind: u16, transform: &Transform) -> [(Vec3, f32); 3] {
+/// A husk's hit spheres: legs, chest, head (centre, radius), following what its body is
+/// doing (the client draws it the same way): crouched to pounce, hopping on one leg, or
+/// down on its hands.
+pub fn body_spheres(enemy: &Enemy, transform: &Transform) -> [(Vec3, f32); 3] {
+    use crate::player::limb;
+    let kind = if enemy.pose & pose::CRAWL != 0 { kind::CRAWLER } else { enemy.kind };
+    let mut spheres = standing_spheres(kind, transform);
+    let forward = transform.rotation * Vec3::NEG_Z;
+    let right = transform.rotation * Vec3::X;
+    let shift = if enemy.pose & pose::COIL != 0 {
+        // Crouched low and leaning in.
+        Vec3::Y * -0.3 + forward * 0.15
+    } else {
+        // Missing a leg: down a little and leaning over the missing side.
+        match enemy.limbs & limb::LEGS {
+            limb::LEFT_LEG => Vec3::Y * -0.08 - right * 0.12,
+            limb::RIGHT_LEG => Vec3::Y * -0.08 + right * 0.12,
+            _ => Vec3::ZERO,
+        }
+    };
+    if kind != kind::CRAWLER {
+        spheres[1].0 += shift;
+        spheres[2].0 += shift * 1.3;
+    }
+    spheres
+}
+
+fn standing_spheres(kind: u16, transform: &Transform) -> [(Vec3, f32); 3] {
     let p = transform.translation;
     let forward = transform.rotation * Vec3::NEG_Z;
     match kind {
@@ -728,9 +762,9 @@ pub fn body_spheres(kind: u16, transform: &Transform) -> [(Vec3, f32); 3] {
 /// Where a ray goes through a husk: its head, its legs, or neither; and which limb it
 /// clipped, if any (a `limb` bit: a leg for a legs shot, an arm for a shot through the
 /// edge of the chest).
-fn struck_part(kind: u16, transform: &Transform, eye: Vec3, dir: Vec3) -> (bool, bool, u8) {
+fn struck_part(enemy: &Enemy, transform: &Transform, eye: Vec3, dir: Vec3) -> (bool, bool, u8) {
     use crate::player::limb;
-    let [legs, chest, head] = body_spheres(kind, transform);
+    let [legs, chest, head] = body_spheres(enemy, transform);
     let hits = |(c, r): (Vec3, f32), grow: f32| crate::combat::ray_sphere(eye, dir, c, r + grow).is_some();
     let head_hit = hits(head, 0.06);
     let legs_hit = hits(legs, 0.0) && !hits(chest, 0.0);
@@ -1482,7 +1516,7 @@ fn rounds(
     mut ids: ResMut<NetIds>,
     mut commands: Commands,
     husks: Query<(Entity, &Transform), With<Husk>>,
-    mut players: Query<(&Player, &Transform, &Health, &mut Arsenal), Without<Husk>>,
+    mut players: Query<(&mut Player, &Transform, &Health, &mut Arsenal), Without<Husk>>,
     mut hits: EventWriter<Hit>,
     mut fx: EventWriter<FxEvent>,
 ) {
@@ -1635,6 +1669,15 @@ fn rounds(
                     state.horde.earn(id, 200);
                 }
             }
+            drop::FLASH => {
+                // The catalog's second gear, when the game has one.
+                if content.gear.len() > 1 {
+                    for (mut player, ..) in &mut players {
+                        player.gear = 1;
+                        player.gear_left = player.gear_left.max(3);
+                    }
+                }
+            }
             drop::HAUL => {
                 let ids: Vec<u8> = state.horde.survivors.iter().map(|s| s.id).collect();
                 for id in ids {
@@ -1726,9 +1769,11 @@ fn rounds(
     if h.round == 0 {
         return;
     }
-    // Send husks while there is room.
+    // Send husks while there is room: at most one a frame (the loop is only there so a
+    // spawn with nowhere to go can bail out with `break`).
     horde.spawn_timer -= dt;
     let room = max_alive(squad) as u32;
+    #[allow(clippy::never_loop)]
     while horde.spawn_timer <= 0.0 && horde.queue + horde.brutes + horde.volts + horde.specials.len() as u32 > 0 && alive < room {
         horde.spawn_timer += (2.0 * 0.92f32.powi(h.round as i32 - 1)).max(0.35);
         let specials = horde.specials.len() as u32;
@@ -1874,6 +1919,11 @@ fn survivors(
     if horde.started != state.horde.round && state.horde.rest <= 0.0 {
         horde.started = state.horde.round;
         for (mut player, mut health, mut transform, mut arsenal, mut input) in &mut players {
+            // A flash pack lasts the round it was found in.
+            if player.gear != 0 {
+                player.gear = 0;
+                player.gear_left = 0;
+            }
             player.gear_left = (player.gear_left + 2).min(4);
             if health.alive() {
                 continue;
@@ -2633,13 +2683,21 @@ fn shots_through_a_husk_find_the_limb_they_clip() {
     use crate::player::limb;
     // A husk at the origin facing -Z (its right is +X), shot at from in front.
     let husk = Transform::default();
-    let shoot = |x: f32, y: f32| struck_part(kind::HUSK, &husk, Vec3::new(x, y, -6.0), Vec3::Z);
+    let enemy = Enemy { kind: kind::HUSK, ..default() };
+    let shoot = |x: f32, y: f32| struck_part(&enemy, &husk, Vec3::new(x, y, -6.0), Vec3::Z);
     assert_eq!(shoot(0.0, 1.62), (true, false, 0), "the head");
     assert_eq!(shoot(0.0, 1.1), (false, false, 0), "the middle of the chest");
     assert_eq!(shoot(0.26, 1.1).2, limb::RIGHT_ARM, "the right edge of the chest");
     assert_eq!(shoot(-0.26, 1.1).2, limb::LEFT_ARM, "the left edge of the chest");
     assert_eq!(shoot(-0.12, 0.3), (false, true, limb::LEFT_LEG), "the left leg");
     assert_eq!(shoot(0.12, 0.3), (false, true, limb::RIGHT_LEG), "the right leg");
+    // Coiled to pounce, its head is lower: a shot where it stood tall misses the head.
+    let coiled = Enemy { kind: kind::HUSK, pose: pose::COIL, ..default() };
+    assert!(!struck_part(&coiled, &husk, Vec3::new(0.0, 1.62, -6.0), Vec3::Z).0);
+    assert!(struck_part(&coiled, &husk, Vec3::new(0.0, 1.25, -6.0), Vec3::Z).0);
+    // Down on its hands, it is shot low.
+    let crawling = Enemy { kind: kind::HUSK, pose: pose::CRAWL, ..default() };
+    assert_eq!(body_spheres(&crawling, &husk), standing_spheres(kind::CRAWLER, &husk));
 }
 
 #[cfg(test)]
@@ -2720,7 +2778,7 @@ fn score_hits(
         let shooter = hit.by.and_then(|id| players.iter().find(|(p, ..)| p.id == id).map(|(p, t, input, _)| (p.id, t.translation + Vec3::Y * input.eye(), input.aim_dir(), p.melee > 0.7)));
         let (head, legs, melee, part, shot_dir) = match shooter {
             Some((_, eye, dir, melee)) => {
-                let (head, legs, part) = struck_part(enemy.kind, transform, eye, dir);
+                let (head, legs, part) = struck_part(&enemy, transform, eye, dir);
                 (head && !melee, legs && !melee, melee, if melee { 0 } else { part }, dir)
             }
             None => (false, false, false, 0, Vec3::ZERO),
@@ -2753,7 +2811,7 @@ fn score_hits(
             // Only a plain husk can lose both legs (it goes down on its hands); the others
             // keep one to hop on.
             let last_leg = part & limb::LEGS != 0 && enemy.limbs & limb::LEGS != 0 && enemy.kind != kind::HUSK;
-            if husk.wounds[index] > health.max * 0.3 && enemy.limbs & part == 0 && !last_leg && rng.0.chance(0.6) {
+            if husk.wounds[index] > health.max * 0.25 && enemy.limbs & part == 0 && !last_leg && rng.0.chance(0.7) {
                 enemy.limbs |= part;
                 if part & limb::LEGS != 0 {
                     husk.speed *= 0.72;
@@ -2955,6 +3013,9 @@ fn horde_bots(
     let mut downed: Vec<(u8, Vec3)> = people.iter().chain(bots.iter().map(|(p, t, _, _, h, ..)| (p, t, h))).filter(|(p, _, h)| h.alive() && state.horde.is_down(p.id)).map(|(p, t, _)| (p.id, t.translation)).collect();
     let leader = people.iter().filter(|(p, _, h)| h.alive() && !state.horde.is_down(p.id)).map(|(_, t, _)| t.translation).next();
     let enemies: Vec<(Vec3, u16)> = husks.iter().map(|(t, e)| (t.translation, e.kind)).collect();
+    // Where to shoot each (the middle of its body as it is now: crouched, crawling...), and
+    // what it is up to.
+    let marks: Vec<(Vec3, Vec3, u8)> = husks.iter().map(|(t, e)| (t.translation, body_spheres(e, t)[1].0, e.pose)).collect();
     downed.sort_unstable_by_key(|(id, _)| *id);
     let mut rescue = HashMap::new();
     for &(patient, at) in &downed {
@@ -3047,17 +3108,58 @@ fn horde_bots(
         }
         brain.use_wait -= dt;
 
-        // Shoot the closest husk in sight.
         let eye = me + Vec3::Y * input.eye();
-        // Nearest first, so the first one in sight is the one: one ray, not one per husk.
-        let mut candidates: Vec<(f32, Vec3)> = enemies
+        // A pack of husks bunched up a little way off: a grenade into the middle of them.
+        brain.throw_wait -= dt;
+        let throwable = content.gear.get(player.gear as usize).is_some_and(|g| crate::combat::throw(&g.kind, Vec3::NEG_Z).is_some());
+        if brain.throw <= 0.0 && brain.throw_wait <= 0.0 && !down && player.gear_left > 0 && throwable {
+            brain.throw_wait = 1.0;
+            let crowd = marks
+                .iter()
+                .filter(|(at, ..)| (7.0..18.0).contains(&at.distance(me)))
+                .map(|(at, ..)| {
+                    let near: Vec<Vec3> = marks.iter().map(|m| m.0).filter(|o| o.distance(*at) < 3.5).collect();
+                    (near.len(), near.iter().copied().sum::<Vec3>() / near.len() as f32)
+                })
+                .filter(|(count, _)| *count >= 4)
+                .max_by_key(|(count, _)| *count)
+                .map(|(_, centre)| centre)
+                .filter(|centre| {
+                    let to = *centre + Vec3::Y - eye;
+                    statics.raycast(eye, to.normalize_or(Vec3::NEG_Z), to.length()).is_none()
+                        // Not with a teammate in the middle of them.
+                        && !people.iter().any(|(_, t, h)| h.alive() && t.translation.distance(*centre) < 5.0)
+                });
+            if let Some(centre) = crowd {
+                brain.throw = 0.6;
+                brain.throw_at = centre;
+                brain.throw_wait = rng.0.range(9.0, 14.0);
+            }
+        }
+        if brain.throw > 0.0 {
+            brain.throw -= dt;
+            let to = brain.throw_at - eye;
+            let yaw = f32::atan2(-to.x, -to.z);
+            let pitch = crate::bots::lob_pitch(to.xz().length()) + ((to.y / to.length().max(1e-3)).asin() * 0.5).clamp(-0.3, 0.3);
+            brain.look.steer(&mut input, yaw, pitch, 9.0, dt);
+            // Held while it cooks; let go to throw.
+            if brain.throw > 0.05 {
+                held |= buttons::GEAR;
+            }
+        }
+        // Shoot the husk that matters most in sight: the nearest, but sooner one about to
+        // pounce or whipped into a frenzy, and later one reeling blind from a flash.
+        let mut candidates: Vec<(f32, f32, Vec3)> = marks
             .iter()
-            .map(|(at, kind)| *at + Vec3::Y * if *kind == kind::CRAWLER { 0.4 } else if *kind == kind::BRUTE { 1.6 } else { 1.2 })
-            .map(|aim| (aim.distance(eye), aim))
-            .filter(|(d, _)| *d < 28.0)
+            .map(|(_, aim, pose)| {
+                let d = aim.distance(eye);
+                let urgency = if pose & (pose::COIL | pose::LEAP | pose::FRENZY) != 0 { -4.0 } else { 0.0 } + if pose & pose::DAZED != 0 && d > 3.0 { 10.0 } else { 0.0 };
+                (d + urgency, d, *aim)
+            })
+            .filter(|(_, d, _)| *d < 28.0)
             .collect();
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let target = candidates.into_iter().find(|(d, aim)| statics.raycast(eye, (*aim - eye) / d.max(1e-3), *d).is_none()).map(|(_, aim)| aim);
+        let target = if brain.throw > 0.0 { None } else { candidates.into_iter().find(|(_, d, aim)| statics.raycast(eye, (*aim - eye) / d.max(1e-3), *d).is_none()).map(|(.., aim)| aim) };
         if let Some(aim) = target {
             let wobble = Vec2::new(rng.0.range(-1.0, 1.0), rng.0.range(-1.0, 1.0)) * 0.03;
             let drift = (wobble - brain.aim) * (dt * 2.0).min(1.0);

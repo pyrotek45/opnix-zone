@@ -15,7 +15,9 @@ use std::{
 
 const MAGIC: &[u8; 8] = b"OPNIXREC";
 const LEGACY_FORMAT_VERSION: u16 = 4;
-pub const ARCHIVE_FORMAT_VERSION: u16 = 5;
+/// Format 5 without husk poses (still read).
+const POSELESS_FORMAT_VERSION: u16 = 5;
+pub const ARCHIVE_FORMAT_VERSION: u16 = 6;
 const MAX_PACKET: usize = 4 * 1024 * 1024;
 const QUEUE: usize = 256;
 static FILE_NUMBER: AtomicU64 = AtomicU64::new(0);
@@ -46,11 +48,22 @@ pub struct PickupFrame {
     pub pickup: Pickup,
 }
 
+/// What a horde husk was doing and which limbs it had lost (`Enemy::pose`, `Enemy::limbs`),
+/// one per entry of `SceneFrame::enemies`.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct EnemyLook {
+    pub pose: u8,
+    pub limbs: u8,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SceneFrame {
     pub frame: Frame,
     pub enemies: Vec<EnemyFrame>,
     pub pickups: Vec<PickupFrame>,
+    /// Stored beside the scene (see `Packet::Posed`) so older replays still read.
+    #[serde(skip)]
+    pub looks: Vec<EnemyLook>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -59,6 +72,8 @@ pub enum Packet {
     Events(Vec<EventAt>),
     End(Phase),
     Scene(SceneFrame),
+    /// A scene with each husk's pose and lost limbs (format 6 on).
+    Posed(SceneFrame, Vec<EnemyLook>),
 }
 
 /// Optional full-match export from this authority.
@@ -199,7 +214,7 @@ impl ArchiveReader {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid OPNIX replay signature"));
         }
         let header: Header = read_packet(&mut file)?;
-        if !matches!(header.format, LEGACY_FORMAT_VERSION | ARCHIVE_FORMAT_VERSION) || !header.started_at.is_finite() {
+        if !matches!(header.format, LEGACY_FORMAT_VERSION | POSELESS_FORMAT_VERSION | ARCHIVE_FORMAT_VERSION) || !header.started_at.is_finite() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported replay format"));
         }
         Ok(Self { header, file, ended: false })
@@ -241,7 +256,7 @@ impl ArchiveTimeline {
         let phase = loop {
             let offset = reader.file.stream_position()?;
             match reader.next_packet()?.ok_or_else(corrupt)? {
-                Packet::Frame(frame) | Packet::Scene(SceneFrame { frame, .. }) => {
+                Packet::Frame(frame) | Packet::Scene(SceneFrame { frame, .. }) | Packet::Posed(SceneFrame { frame, .. }, _) => {
                     if !frame.time.is_finite() || frame.time < latest_frame {
                         return Err(corrupt());
                     }
@@ -285,8 +300,12 @@ impl ArchiveTimeline {
         let Some(&(_, offset)) = self.frames.get(index) else { return Ok(None) };
         self.reader.file.seek(SeekFrom::Start(offset))?;
         match read_packet(&mut self.reader.file)? {
-            Packet::Frame(frame) => Ok(Some(SceneFrame { frame, enemies: Vec::new(), pickups: Vec::new() })),
+            Packet::Frame(frame) => Ok(Some(SceneFrame { frame, enemies: Vec::new(), pickups: Vec::new(), looks: Vec::new() })),
             Packet::Scene(scene) => Ok(Some(scene)),
+            Packet::Posed(mut scene, looks) => {
+                scene.looks = looks;
+                Ok(Some(scene))
+            }
             _ => Err(io::Error::new(io::ErrorKind::InvalidData, "replay frame changed after indexing")),
         }
     }
