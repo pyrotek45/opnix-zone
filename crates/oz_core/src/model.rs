@@ -105,7 +105,7 @@ impl Paint {
             Paint::Bone | Paint::Cream => S::Plaster,
             Paint::Teal | Paint::Coral | Paint::Purple | Paint::Shell | Paint::Gold | Paint::Mustard | Paint::Navy => S::Chipped,
             Paint::Tile => S::Tiles,
-            Paint::Lino => S::Concrete,
+            Paint::Lino => S::Lino,
             Paint::Carpet => S::Fabric,
             Paint::Leaf | Paint::LeafLight => S::Foliage,
             Paint::Rock | Paint::Slate => S::Stone,

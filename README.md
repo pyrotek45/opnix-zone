@@ -431,7 +431,7 @@ The fixed maps:
 
 The engine draws every static surface through a triplanar textured material
 (`oz_client::surfaces`). The textures themselves are generated in code
-(`oz_core::texture`): 19 tileable 128 x 128 surfaces - brick, concrete,
+(`oz_core::texture`): 21 tileable 128 x 128 surfaces - brick, concrete,
 corroded and sheet metal, tread plate, panels, grime, planks, sand, plaster,
 chipped paint, tiles, fabric, foliage, stone, sandstone, carved glyphs and
 asphalt - each a detail map multiplied into the vertex paint plus a normal
@@ -439,6 +439,11 @@ map. Every `Paint` picks its surface (`Paint::surface`), so new geometry is
 textured with no extra work; meshes carry the layer and tile size in UV0.
 `OPNIX_TEXTURE_SHEET=sheet.ppm cargo test -p oz_core texture_sheet -- --ignored`
 writes all of them to one image.
+
+Each texture also carries a gloss map, so glazed tiles, bare metal, varnished
+boards, wet mud and puddles catch the lamps while grout, rust and dirt stay
+matt. The shader breaks up repeats with slow world-space variation, and rain
+(or a swamp or sea isle) wets the world: floors and ledges darken and shine.
 
 ## Particles
 

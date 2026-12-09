@@ -59,7 +59,7 @@ pub struct LightingPlugin;
 
 impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (light_lamps.in_set(ClientSet::Present), flashlight.in_set(ClientSet::Present), emitters));
+        app.add_systems(Update, (light_lamps.in_set(ClientSet::Present), flashlight.in_set(ClientSet::Present), emitters, wet_surfaces.in_set(ClientSet::Present)));
     }
 }
 
@@ -161,4 +161,24 @@ fn flashlight(
     *near += (hit - *near) * k;
     let scale = lighting::torch_scale(*near);
     lamp.intensity = full * scale;
+}
+
+/// Rain and damp maps wet the world's surfaces (the surface shader's `strength.w`). Only
+/// written when it changes, so the material is not re-uploaded every frame.
+fn wet_surfaces(
+    state: Res<MatchState>,
+    rules: Res<Rules>,
+    surfaces: Option<Res<crate::surfaces::Surfaces>>,
+    mut materials: ResMut<Assets<crate::surfaces::Textured>>,
+    mut last: Local<Option<f32>>,
+) {
+    let Some(surfaces) = surfaces else { return };
+    let wet = lighting::wetness(rules.recipe.layout, state.weather);
+    if *last == Some(wet) {
+        return;
+    }
+    if let Some(material) = materials.get_mut(&surfaces.material) {
+        material.extension.strength.w = wet;
+        *last = Some(wet);
+    }
 }

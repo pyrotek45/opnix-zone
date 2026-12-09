@@ -59,9 +59,10 @@ pub fn surface_uv(paint: Paint) -> [f32; 2] {
     [surface.layer() as f32, 1.0 / surface.tile()]
 }
 
-/// UV for a terrain vertex.
-pub fn ground_uv() -> [f32; 2] {
-    [Surface::Ground.layer() as f32, 1.0 / Surface::Ground.tile()]
+/// UV for a terrain vertex: rippled sand in the desert, earth everywhere else.
+pub fn ground_uv(layout: oz_core::worldgen::Layout) -> [f32; 2] {
+    let surface = if layout == oz_core::worldgen::Layout::Necropolis { Surface::Sand } else { Surface::Ground };
+    [surface.layer() as f32, 1.0 / surface.tile()]
 }
 
 pub struct SurfacesPlugin;

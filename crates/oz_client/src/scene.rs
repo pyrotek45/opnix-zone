@@ -174,7 +174,7 @@ fn build_scene(
             if chunk.positions.is_empty() {
                 continue;
             }
-            let uvs = vec![crate::surfaces::ground_uv(); chunk.positions.len()];
+            let uvs = vec![crate::surfaces::ground_uv(rules.recipe.layout); chunk.positions.len()];
             let mesh = Mesh::new(PrimitiveTopology::TriangleList, crate::art::KEEP_FOR_BOUNDS)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, chunk.positions)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, chunk.normals)

@@ -30,6 +30,20 @@ fn unpack(t: vec4<f32>) -> vec3<f32> {
     return t.xyz * 2.0 - 1.0;
 }
 
+fn hash3(p: vec3<f32>) -> f32 {
+    return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+}
+
+// Smooth value noise in world space, 0..1.
+fn vnoise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(mix(hash3(i), hash3(i + vec3<f32>(1.0, 0.0, 0.0)), u.x), mix(hash3(i + vec3<f32>(0.0, 1.0, 0.0)), hash3(i + vec3<f32>(1.0, 1.0, 0.0)), u.x), u.y);
+    let b = mix(mix(hash3(i + vec3<f32>(0.0, 0.0, 1.0)), hash3(i + vec3<f32>(1.0, 0.0, 1.0)), u.x), mix(hash3(i + vec3<f32>(0.0, 1.0, 1.0)), hash3(i + vec3<f32>(1.0, 1.0, 1.0)), u.x), u.y);
+    return mix(a, b, u.z);
+}
+
 @fragment
 fn fragment(
     in: VertexOutput,
@@ -53,13 +67,23 @@ fn fragment(
         let dx = textureSample(detail_maps, detail_sampler, uv_x, layer);
         let dy = textureSample(detail_maps, detail_sampler, uv_y, layer);
         let dz = textureSample(detail_maps, detail_sampler, uv_z, layer);
-        let detail = (dx * w.x + dy * w.y + dz * w.z).rgb * 2.0;
+        let mixed = dx * w.x + dy * w.y + dz * w.z;
+        let detail = mixed.rgb * 2.0;
+        let gloss = mixed.a;
 
         // Far away the detail calms down, so distant walls do not shimmer.
         let distance = length(in.world_position.xyz - view.world_position);
         let fade = clamp(1.0 - (distance - strength.z) / (strength.z * 1.5), 0.25, 1.0);
         let k = strength.x * fade;
-        pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * mix(vec3<f32>(1.0), detail, k), pbr_input.material.base_color.a);
+        // Large, slow variation in world space so repeats never line up: patches a little
+        // darker or lighter, warmer or cooler, every few metres.
+        let wp = in.world_position.xyz;
+        let broad = vnoise(wp * 0.11) * 0.6 + vnoise(wp * 0.37 + vec3<f32>(17.0)) * 0.4;
+        let tint = mix(vec3<f32>(0.86, 0.87, 0.9), vec3<f32>(1.08, 1.05, 1.0), broad);
+        // Rain (strength.w): floors and ledges turn dark and glassy, walls a little.
+        let wet = strength.w * mix(0.25, 1.0, smoothstep(0.4, 0.9, n.y)) * smoothstep(0.25, 0.6, vnoise(wp * 0.23 + vec3<f32>(5.0)) + gloss * 0.6);
+        let colour = pbr_input.material.base_color.rgb * mix(vec3<f32>(1.0), detail * tint, k) * (1.0 - wet * 0.3);
+        pbr_input.material.base_color = vec4<f32>(colour, pbr_input.material.base_color.a);
 
         // Relief: each projection's tangent-space normal, "whiteout" blended onto the face.
         var tx = unpack(textureSample(normal_maps, normal_sampler, uv_x, layer));
@@ -71,8 +95,12 @@ fn fragment(
         tz = vec3<f32>(tz.xy * r * vec2<f32>(-sign(n.z), -1.0) + n.xy, abs(tz.z) * n.z);
         let bumped = normalize(tx.zyx * w.x + ty.xzy * w.y + tz.xyz * w.z);
         pbr_input.N = bumped;
-        // Recesses (mortar, plank gaps, rivet shadows) read a touch rougher and darker.
-        pbr_input.material.perceptual_roughness = clamp(pbr_input.material.perceptual_roughness + (1.0 - dot(detail, vec3<f32>(0.333))) * 0.1, 0.3, 1.0);
+        // Recesses (mortar, plank gaps, rivet shadows) read a touch rougher and darker;
+        // polished texels (the gloss map) and wet ones turn smooth and catch the lamps.
+        let rough = clamp(pbr_input.material.perceptual_roughness + (1.0 - dot(detail, vec3<f32>(0.333))) * 0.1, 0.3, 1.0);
+        let shine = clamp(max(gloss * k, wet * 0.9), 0.0, 1.0);
+        pbr_input.material.perceptual_roughness = mix(rough, 0.14, shine);
+        pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.6), shine * 0.6);
     }
 #endif
 

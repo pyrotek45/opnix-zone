@@ -9,7 +9,10 @@
 //!   brick and grey brick alike; the paint stays the colour, the texture adds the courses,
 //!   the stains and the chips;
 //! * **normal**: a tangent-space normal map built from the same height field, so mortar
-//!   lines, rivets and plank gaps catch the light.
+//!   lines, rivets and plank gaps catch the light;
+//! * **gloss** (the detail map's alpha): how polished each texel is, so glazed tiles, bare
+//!   metal, varnished boards, wet mud and puddles in the asphalt catch the lamps while
+//!   grout, rust and dry dirt stay matt.
 //!
 //! The client projects them in world space (triplanar), so nothing needs UV coordinates:
 //! any box, hull or terrain chunk can be textured.
@@ -50,13 +53,17 @@ pub enum Surface {
     /// Sandstone carved with glyphs.
     Glyphs,
     Asphalt,
+    /// Wind-rippled sand.
+    Sand,
+    /// Speckled vinyl flooring, scuffed and polished.
+    Lino,
 }
 
 impl Surface {
-    pub const ALL: [Surface; 19] = [
+    pub const ALL: [Surface; 21] = [
         Surface::Plain, Surface::Brick, Surface::Concrete, Surface::Corroded, Surface::Sheet, Surface::Tread, Surface::Panel,
         Surface::Grime, Surface::Planks, Surface::Ground, Surface::Plaster, Surface::Chipped, Surface::Tiles, Surface::Fabric,
-        Surface::Foliage, Surface::Stone, Surface::Sandstone, Surface::Glyphs, Surface::Asphalt,
+        Surface::Foliage, Surface::Stone, Surface::Sandstone, Surface::Glyphs, Surface::Asphalt, Surface::Sand, Surface::Lino,
     ];
 
     /// Its layer in the texture array.
@@ -86,6 +93,8 @@ impl Surface {
             Surface::Sandstone => 4.0,
             Surface::Glyphs => 2.0,
             Surface::Asphalt => 4.0,
+            Surface::Sand => 6.0,
+            Surface::Lino => 2.0,
         }
     }
 
@@ -96,6 +105,7 @@ impl Surface {
             Surface::Brick | Surface::Stone | Surface::Sandstone | Surface::Glyphs => 5.0,
             Surface::Sheet => 3.5,
             Surface::Tread | Surface::Panel | Surface::Tiles | Surface::Planks => 4.0,
+            Surface::Sand => 2.5,
             Surface::Foliage => 3.0,
             _ => 2.0,
         }
@@ -280,15 +290,25 @@ fn texel(surface: Surface, u: f32, v: f32) -> (Vec3, f32) {
         Surface::Tiles => {
             let (tu, tv) = (u * 4.0, v * 4.0);
             let grout = smooth(0.0, 0.04, edge(tu, tv));
-            let id = hash(tu.floor() as i32, tv.floor() as i32, 121);
+            let (iu, iv) = (tu.floor() as i32, tv.floor() as i32);
+            let id = hash(iu, iv, 121);
             let dirt = fbm(u, v, 4, 3, 122) * 0.15;
-            (grey((0.62 + 0.4 * grout) * (0.95 + id * 0.1) - dirt), 0.2 + 0.6 * grout)
+            // Grime gathers in the grout; a few tiles are cracked, a few stained.
+            let grime = (1.0 - grout) * (0.25 + fbm(u, v, 16, 2, 123) * 0.35);
+            let cracked = if id > 0.86 { cracks(tu.fract() * 0.5 + id, tv.fract() * 0.5, 2, 124 + iu as u32 * 3 + iv as u32, 0.03) * grout } else { 0.0 };
+            let stain = if hash(iu, iv, 125) > 0.8 { smooth(0.4, 0.9, fbm(u, v, 6, 3, 126)) * 0.2 } else { 0.0 };
+            let tone = (0.62 + 0.4 * grout) * (0.95 + id * 0.1) - dirt - grime - cracked * 0.35 - stain;
+            (Vec3::new(1.0, 1.0 - stain * 0.3, 1.0 - stain * 0.6) * tone, 0.2 + 0.6 * grout - cracked * 0.3)
         }
         Surface::Fabric => {
-            let (a, b) = ((u * 64.0 * std::f32::consts::PI).sin(), (v * 64.0 * std::f32::consts::PI).sin());
-            let weave = if a * b > 0.0 { a.abs() } else { b.abs() };
-            let wear = fbm(u, v, 4, 3, 131) * 0.15;
-            (grey(0.9 + weave * 0.15 - wear), 0.4 + weave * 0.3)
+            // A coarse basket weave you can see, worn shiny in patches, with the odd stain.
+            let (a, b) = ((u * 32.0 * std::f32::consts::PI).sin(), (v * 32.0 * std::f32::consts::PI).sin());
+            let over = ((u * 16.0).floor() as i32 + (v * 16.0).floor() as i32) % 2 == 0;
+            let weave = if over { a.abs() * 0.7 + 0.3 } else { b.abs() * 0.7 + 0.3 };
+            let wear = smooth(0.5, 0.85, fbm(u, v, 4, 3, 131)) * 0.18;
+            let stain = smooth(0.7, 0.75, fbm(u, v, 3, 4, 132)) * 0.25;
+            let fuzz = (hash((u * 128.0) as i32, (v * 128.0) as i32, 133) - 0.5) * 0.08;
+            (grey(0.84 + weave * 0.22 - wear - stain + fuzz), 0.3 + weave * 0.5 - wear)
         }
         Surface::Foliage => {
             let n = fbm(u, v, 12, 4, 141);
@@ -326,8 +346,57 @@ fn texel(surface: Surface, u: f32, v: f32) -> (Vec3, f32) {
             let speck = hash((u * 128.0) as i32, (v * 128.0) as i32, 161);
             let n = fbm(u, v, 5, 4, 162);
             let crack = cracks(u, v, 4, 163, 0.01);
-            (grey(0.85 + n * 0.2 + (speck - 0.5) * 0.18 - crack * 0.35), 0.5 + (speck - 0.5) * 0.2 - crack * 0.4)
+            let puddle = puddles(u, v);
+            (grey((0.85 + n * 0.2 + (speck - 0.5) * 0.18 - crack * 0.35) * (1.0 - puddle * 0.3)), 0.5 + (speck - 0.5) * 0.2 * (1.0 - puddle) - crack * 0.4 - puddle * 0.1)
         }
+        Surface::Sand => {
+            // Ripples that wander, drifted grains, the odd shell or pebble.
+            let warp = fbm(u, v, 3, 3, 171) * 2.5;
+            let ripple = ((v * 14.0 + warp + u * 1.5) * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+            let grain = hash((u * 128.0) as i32, (v * 128.0) as i32, 172);
+            let drift = fbm(u, v, 5, 4, 173);
+            let pebble = smooth(0.8, 0.84, noise(u, v, 24, 174));
+            let tone = 0.9 + ripple * 0.1 + (grain - 0.5) * 0.12 + drift * 0.12 - pebble * 0.25;
+            (Vec3::new(1.02, 1.0, 0.96) * tone, ripple * 0.55 + drift * 0.2 + pebble * 0.3)
+        }
+        Surface::Lino => {
+            // Large sheets with welded seams, speckle, scuffs and a worn lane.
+            let seam = smooth(0.0, 0.006, edge(u, v * 0.5));
+            let speck = hash((u * 128.0) as i32, (v * 128.0) as i32, 181);
+            let fleck = if speck > 0.88 { 1.22 } else if speck < 0.1 { 0.74 } else { 1.0 };
+            let scuff = cracks(u * 0.6 + v * 0.2, v, 6, 182, 0.008);
+            let wear = smooth(0.45, 0.8, fbm(u, v, 3, 3, 183));
+            (grey((0.94 + fbm(u, v, 12, 2, 184) * 0.1) * fleck * (1.0 - scuff * 0.25) * (1.0 - wear * 0.12) * (0.75 + 0.25 * seam)), 0.5 - (1.0 - seam) * 0.3)
+        }
+    }
+}
+
+/// Low wide hollows where rain collects (0 dry, 1 standing water), for asphalt and ground.
+fn puddles(u: f32, v: f32) -> f32 {
+    smooth(0.62, 0.7, fbm(u, v, 2, 4, 191))
+}
+
+/// How polished a texel is (0 matt .. 1 glassy).
+fn gloss(surface: Surface, u: f32, v: f32, height: f32) -> f32 {
+    match surface {
+        Surface::Plain => 0.1,
+        // Glazed tiles shine, the grout (low) does not.
+        Surface::Tiles => 0.75 * smooth(0.45, 0.6, height),
+        // Bare metal shines where it is not rusted or grimed.
+        Surface::Sheet => 0.55 * (1.0 - smooth(0.6, 0.75, fbm(u, v, 4, 4, 42))),
+        Surface::Tread => 0.25 + 0.45 * smooth(0.5, 0.8, height),
+        Surface::Panel => 0.4 * (0.6 + 0.4 * fbm(u, v, 8, 3, 62)),
+        Surface::Grime => 0.15 + cracks(u * 0.2 + v, v * 0.05, 8, 72, 0.01) * 0.5,
+        Surface::Corroded => 0.35 * (1.0 - smooth(0.5, 0.62, fbm(u, v, 4, 5, 31))),
+        Surface::Chipped => 0.35 * (1.0 - smooth(0.68, 0.72, fbm(u, v, 5, 5, 111))),
+        // Varnished boards, dull in the gaps.
+        Surface::Planks => 0.3 * smooth(0.3, 0.6, height),
+        Surface::Lino => 0.5 * (1.0 - smooth(0.45, 0.8, fbm(u, v, 3, 3, 183)) * 0.6),
+        // Wet mud in the damp hollows.
+        Surface::Ground => 0.55 * smooth(0.6, 0.85, fbm(u, v, 3, 3, 93)),
+        Surface::Asphalt => 0.05 + 0.8 * puddles(u, v),
+        Surface::Foliage => 0.3,
+        Surface::Concrete | Surface::Plaster | Surface::Fabric | Surface::Brick | Surface::Stone | Surface::Sandstone | Surface::Glyphs | Surface::Sand => 0.03,
     }
 }
 
@@ -403,7 +472,9 @@ pub fn generate(surface: Surface) -> SurfaceMaps {
         for x in 0..n {
             let c = colors[y * n + x];
             let k = |f: f32| ((f * 128.0).round()).clamp(0.0, 255.0) as u8;
-            detail.push([k(c.x), k(c.y), k(c.z), 255]);
+            let (u, v) = ((x as f32 + 0.5) / n as f32, (y as f32 + 0.5) / n as f32);
+            let shine = (gloss(surface, u, v, heights[y * n + x]).clamp(0.0, 1.0) * 255.0).round() as u8;
+            detail.push([k(c.x), k(c.y), k(c.z), shine]);
             let dx = (at(x + 1, y) - at(x + n - 1, y)) * relief;
             let dy = (at(x, y + 1) - at(x, y + n - 1)) * relief;
             let nn = Vec3::new(-dx, -dy, 1.0).normalize();
@@ -456,7 +527,10 @@ mod tests {
             assert!(row_gap < 40.0, "{surface:?} shows a seam: {row_gap}");
         }
         assert_eq!(Surface::Plain.layer(), 0);
-        assert_eq!(Surface::Asphalt.layer() as usize, Surface::ALL.len() - 1);
+        assert_eq!(Surface::Lino.layer() as usize, Surface::ALL.len() - 1);
+        // Glazed tiles and puddles shine; plaster does not.
+        let shine = |s: Surface| generate(s).detail.iter().map(|p| p[3] as f32).sum::<f32>() / (SIZE * SIZE) as f32;
+        assert!(shine(Surface::Tiles) > 80.0 && shine(Surface::Plaster) < 20.0 && shine(Surface::Asphalt) > shine(Surface::Concrete));
     }
 }
 

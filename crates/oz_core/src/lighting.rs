@@ -117,6 +117,8 @@ pub struct Rig {
     /// How bright the skybox is drawn, and whether it is the night sky.
     pub sky_brightness: f32,
     pub night_sky: bool,
+    /// How wet the ground is (0 dry, 1 soaked): rain, fog damp, a swamp or a sea isle.
+    pub wetness: f32,
 }
 
 /// The sky light of `layout` at `daylight` (0 night, 1 noon) in `weather`. `haze` is the
@@ -157,6 +159,7 @@ pub fn rig(layout: Layout, daylight: f32, weather: Weather, haze: [f32; 3]) -> R
         fog_end,
         sky_brightness,
         night_sky,
+        wetness: wetness(layout, weather),
     };
     // The horde maps close in: their own murk, much nearer, and their own moon.
     if let Some(murk) = murk(layout) {
@@ -171,6 +174,23 @@ pub fn rig(layout: Layout, daylight: f32, weather: Weather, haze: [f32; 3]) -> R
         rig.ambient = Vec3::from(murk.fill).lerp(Vec3::from(rig.ambient), day).to_array();
     }
     rig
+}
+
+/// How wet a map's surfaces are in `weather`.
+pub fn wetness(layout: Layout, weather: Weather) -> f32 {
+    let sky: f32 = match weather {
+        Weather::Rain => 1.0,
+        Weather::Fog => 0.35,
+        Weather::Overcast => 0.1,
+        Weather::Clear => 0.0,
+    };
+    let place = match layout {
+        Layout::Blackfen | Layout::Isle => 0.5,
+        Layout::Hospital | Layout::CinderWorks => 0.2,
+        Layout::SpaceStation | Layout::OfficeTower | Layout::Necropolis => -1.0,
+        _ => 0.0,
+    };
+    (sky + place).clamp(0.0, 1.0)
 }
 
 /// A horde map's night: fog colour and edges, the moon's tint and the ambient fill.
@@ -339,6 +359,7 @@ mod tests {
         let fen = rig(Layout::Blackfen, 0.0, Weather::Clear, [0.6, 0.7, 0.8]);
         assert!(fen.fog_end < 70.0);
         assert!(!rig(Layout::SpaceStation, 1.0, Weather::Clear, [0.5; 3]).sun_shadows);
+        assert!(rig(Layout::Town, 1.0, Weather::Rain, [0.5; 3]).wetness > 0.9 && rig(Layout::SpaceStation, 1.0, Weather::Rain, [0.5; 3]).wetness == 0.0);
     }
 
     #[test]
