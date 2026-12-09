@@ -41,6 +41,12 @@ pub struct Nav {
     /// goal no region it can reach holds (a rooftop with no way up) fails at once instead
     /// of flooding the whole grid, which bots chasing someone up there did every frame.
     region: Vec<u32>,
+    /// Nodes a ladder leaves from (its foot, or the roof of one you can drop back off), so
+    /// a search only looks through the ladders where there is one.
+    linked: Vec<bool>,
+    /// For each region a ladder leaves from, every region a search could get to from it,
+    /// sorted. Any other region reaches only itself.
+    reach: std::collections::HashMap<u32, Vec<u32>>,
 }
 
 /// Every walkable floor reachable in each half-metre column (see [`Nav::reach_floors`]): the
@@ -144,7 +150,7 @@ impl Nav {
             }
         }
         start.push(floor.len() as u32);
-        let mut nav = Nav { half, side, start, floor, column, links: Vec::new(), region: Vec::new() };
+        let mut nav = Nav { half, side, start, floor, column, links: Vec::new(), region: Vec::new(), linked: Vec::new(), reach: Default::default() };
         nav.region = nav.regions();
         for ladder in &map.ladders {
             let out = Vec3::new(ladder.out.x, 0.0, ladder.out.y);
@@ -159,6 +165,21 @@ impl Nav {
                 // Dropping back down is only sensible off a low roof.
                 let drop = ladder.top - foot.y < 4.5;
                 nav.links.push((bottom as u32, top as u32, climb, drop));
+            }
+        }
+        nav.linked = vec![false; nav.floor.len()];
+        for &(bottom, top, _, drop) in &nav.links {
+            nav.linked[bottom as usize] = true;
+            if drop {
+                nav.linked[top as usize] = true;
+            }
+        }
+        let sources: Vec<u32> = nav.links.iter().flat_map(|&(b, t, _, drop)| [Some(nav.region[b as usize]), drop.then_some(nav.region[t as usize])]).flatten().collect();
+        for region in sources {
+            if !nav.reach.contains_key(&region) {
+                let mut set = nav.flood_regions(region);
+                set.sort_unstable();
+                nav.reach.insert(region, set);
             }
         }
         nav
@@ -200,12 +221,14 @@ impl Nav {
     /// Could a search get from region `from` to region `to`, walking and taking ladders
     /// (up any, back down the short ones)?
     fn reachable(&self, from: u32, to: u32) -> bool {
+        from == to || self.reach.get(&from).is_some_and(|set| set.binary_search(&to).is_ok())
+    }
+
+    /// Every region a search could get to from `from` by walking and ladders.
+    fn flood_regions(&self, from: u32) -> Vec<u32> {
         let mut seen = vec![from];
         let mut i = 0;
         while let Some(&at) = seen.get(i) {
-            if at == to {
-                return true;
-            }
             for &(bottom, top, _, drop) in &self.links {
                 let (low, high) = (self.region[bottom as usize], self.region[top as usize]);
                 for next in [(low == at).then_some(high), (drop && high == at).then_some(low)].into_iter().flatten() {
@@ -216,7 +239,7 @@ impl Nav {
             }
             i += 1;
         }
-        false
+        seen
     }
 
     /// For every column, every floor anyone standing at `from` can walk to there: the floors a
@@ -453,7 +476,8 @@ impl Nav {
                 }
             }
             // Up a ladder (or back down a short one).
-            for &(bottom, top, climb, drop) in &self.links {
+            let ladders: &[(u32, u32, u32, bool)] = if self.linked[current] { &self.links } else { &[] };
+            for &(bottom, top, climb, drop) in ladders {
                 let next = if bottom as usize == current {
                     top as usize
                 } else if drop && top as usize == current {

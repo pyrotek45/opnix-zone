@@ -93,17 +93,31 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
 }
 
 /// Moves the pool on and rebuilds both meshes facing the camera.
-fn draw(time: Res<Time>, mut sparks: ResMut<Sparks>, camera: Query<&Transform, With<WorldCamera>>, batches: Query<(&Batch, &Mesh3d)>, mut meshes: ResMut<Assets<Mesh>>) {
+fn draw(
+    time: Res<Time>,
+    mut sparks: ResMut<Sparks>,
+    camera: Query<&Transform, With<WorldCamera>>,
+    batches: Query<(&Batch, &Mesh3d)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut was_empty: Local<[bool; 2]>,
+) {
     let dt = time.delta_secs().min(0.1);
     sparks.0.step(dt);
     let Ok(camera) = camera.single() else { return };
     let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
     for (batch, mesh) in &batches {
+        let count = sparks.0.live.iter().filter(|p| p.blend == batch.0).count();
+        // An empty batch that was already empty needs no new mesh (and no upload).
+        let slot = usize::from(batch.0 == Blend::Glow);
+        if count == 0 && was_empty[slot] {
+            continue;
+        }
+        was_empty[slot] = count == 0;
         let Some(mesh) = meshes.get_mut(&mesh.0) else { continue };
-        let mut positions = Vec::new();
-        let mut uvs = Vec::new();
-        let mut colors = Vec::new();
-        let mut indices = Vec::new();
+        let mut positions = Vec::with_capacity(count * 4);
+        let mut uvs = Vec::with_capacity(count * 4);
+        let mut colors = Vec::with_capacity(count * 4);
+        let mut indices = Vec::with_capacity(count * 6);
         for p in sparks.0.live.iter().filter(|p| p.blend == batch.0) {
             let half = p.size_now() * 0.5;
             // A little spin so a cloud of dots never lines up.

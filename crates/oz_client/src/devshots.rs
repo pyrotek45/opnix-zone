@@ -42,6 +42,9 @@ impl Plugin for DevShotsPlugin {
         if std::env::var("OPNIX_SHATTER_CARS").is_ok() {
             app.add_systems(Update, shatter_cars.run_if(in_state(MatchPhase::Active)));
         }
+        if std::env::var("OPNIX_FACE_HUSK").is_ok() {
+            app.add_systems(Update, face_husk.in_set(crate::ClientSet::Input).after(crate::input::DrivePlayer).run_if(in_state(MatchPhase::Active)));
+        }
         if std::env::var("OPNIX_POSE_CAM").is_ok() {
             app.add_systems(Update, pose_cam.after(crate::avatar::AnimateRigs).run_if(in_state(MatchPhase::Active)));
         }
@@ -419,4 +422,15 @@ fn hold_sights(mut controls: ResMut<crate::input::Controls>, mut players: Query<
         input.buttons &= !buttons::AIM;
     }
     controls.aim = aim;
+}
+
+/// `OPNIX_FACE_HUSK=1`: keeps the local player looking at the nearest husk, so screenshots
+/// catch them as they come.
+fn face_husk(mut me: Query<(&Transform, &mut PlayerInput), With<LocalPlayer>>, husks: Query<&Transform, (With<Enemy>, Without<LocalPlayer>)>) {
+    let Ok((at, mut input)) = me.single_mut() else { return };
+    let eye = at.translation + Vec3::Y * 1.6;
+    let Some(husk) = husks.iter().map(|t| t.translation + Vec3::Y * 1.0).min_by(|a, b| a.distance(eye).total_cmp(&b.distance(eye))) else { return };
+    let dir = (husk - eye).normalize_or(Vec3::NEG_Z);
+    input.yaw = f32::atan2(-dir.x, -dir.z);
+    input.pitch = dir.y.clamp(-1.0, 1.0).asin();
 }

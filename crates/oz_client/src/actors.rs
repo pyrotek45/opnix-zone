@@ -345,7 +345,11 @@ fn animate_parts(time: Res<Time>, roots: Query<&Motion>, mut parts: Query<(&Chil
             Anim::Bob => transform.translation.y = part.base.translation.y + (t * 2.0).sin() * 0.12,
             Anim::Recoil => {
                 let kick = roots.get(child_of.parent()).map_or(0.0, |motion| motion.kick);
-                transform.translation = part.base.translation + Vec3::Z * 0.22 * kick;
+                // At rest most of the time: leave the transform alone (no re-propagation).
+                let target = part.base.translation + Vec3::Z * 0.22 * kick;
+                if transform.translation != target {
+                    transform.translation = target;
+                }
             }
             Anim::None | Anim::Leg { .. } | Anim::Mag | Anim::Slide => {}
         }

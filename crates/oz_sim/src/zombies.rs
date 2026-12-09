@@ -2885,19 +2885,15 @@ fn horde_bots(
 
         // Shoot the closest husk in sight.
         let eye = me + Vec3::Y * input.eye();
-        let mut target: Option<Vec3> = None;
-        let mut nearest = f32::MAX;
-        for (at, kind) in &enemies {
-            let aim = *at + Vec3::Y * if *kind == kind::CRAWLER { 0.4 } else if *kind == kind::BRUTE { 1.6 } else { 1.2 };
-            let d = aim.distance(eye);
-            if d < 28.0 && d < nearest {
-                let dir = (aim - eye) / d.max(1e-3);
-                if statics.raycast(eye, dir, d).is_none() {
-                    nearest = d;
-                    target = Some(aim);
-                }
-            }
-        }
+        // Nearest first, so the first one in sight is the one: one ray, not one per husk.
+        let mut candidates: Vec<(f32, Vec3)> = enemies
+            .iter()
+            .map(|(at, kind)| *at + Vec3::Y * if *kind == kind::CRAWLER { 0.4 } else if *kind == kind::BRUTE { 1.6 } else { 1.2 })
+            .map(|aim| (aim.distance(eye), aim))
+            .filter(|(d, _)| *d < 28.0)
+            .collect();
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let target = candidates.into_iter().find(|(d, aim)| statics.raycast(eye, (*aim - eye) / d.max(1e-3), *d).is_none()).map(|(_, aim)| aim);
         if let Some(aim) = target {
             let wobble = Vec2::new(rng.0.range(-1.0, 1.0), rng.0.range(-1.0, 1.0)) * 0.03;
             let drift = (wobble - brain.aim) * (dt * 2.0).min(1.0);

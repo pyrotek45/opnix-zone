@@ -92,7 +92,7 @@ impl Plugin for FxPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<PlaySfx>()
             .init_resource::<DeathInfo>()
-            .add_systems(Update, (spawn_effects.in_set(GameSounds), smoulder, dress_fire, burn_feedback, tick_particles, night_calls, dress_smoke, swell_smoke, churn_puffs).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
+            .add_systems(Update, (spawn_effects.in_set(GameSounds), smoulder, dress_fire, burn_feedback, tick_particles, trim_marks, night_calls, dress_smoke, swell_smoke, churn_puffs).chain().in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)));
     }
 }
 
@@ -150,7 +150,7 @@ fn spawn_effects(
     particles: Query<(), With<Particle>>,
     cameras: Query<&Transform, With<WorldCamera>>,
     (role, mut death, statics, bodies, map): (Res<NetRole>, ResMut<DeathInfo>, Res<Statics>, Query<(&Player, &Transform)>, Res<Map>),
-    (rigs, joints, holes): (Query<(&crate::avatar::Rig, &Player)>, Query<&GlobalTransform>, Query<Entity, With<BulletHole>>),
+    (rigs, joints): (Query<(&crate::avatar::Rig, &Player)>, Query<&GlobalTransform>),
     mut rng: Local<Option<Rng>>,
     recent: Res<crate::actors::RecentBolts>,
 ) {
@@ -272,12 +272,6 @@ fn spawn_effects(
                             );
                         }
                         // Bullet hole: a dark chip in the surface, facing out of it.
-                        let count = holes.iter().len();
-                        if count > 500
-                            && let Some(oldest) = holes.iter().next()
-                        {
-                            fx.commands.entity(oldest).despawn();
-                        }
                         let size = Vec3::new(0.07, 0.07, 0.01) * fx.rng.range(0.8, 1.3);
                         let at = *to + normal * 0.012;
                         fx.commands.spawn((
@@ -594,6 +588,24 @@ fn churn_puffs(time: Res<Time>, mut puffs: Query<(&mut Transform, &Puff)>) {
     let dt = time.delta_secs();
     for (mut transform, puff) in &mut puffs {
         transform.rotate_y(puff.0 * dt);
+    }
+}
+
+/// Most bullet holes and scorch patches kept; the oldest go first, however many a blast adds.
+const MAX_MARKS: usize = 500;
+
+fn trim_marks(mut commands: Commands, fresh: Query<Entity, Added<BulletHole>>, alive: Query<(), With<BulletHole>>, mut order: Local<std::collections::VecDeque<Entity>>) {
+    order.extend(fresh.iter());
+    while order.len() > MAX_MARKS {
+        if let Some(oldest) = order.pop_front()
+            && alive.contains(oldest)
+        {
+            commands.entity(oldest).despawn();
+        }
+    }
+    // Marks cleared with the match leave no stale entries behind.
+    if order.front().is_some_and(|e| !alive.contains(*e)) {
+        order.retain(|e| alive.contains(*e));
     }
 }
 

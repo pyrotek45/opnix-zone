@@ -32,3 +32,5 @@ opt-level = 3
 
 [profile.release]
 lto = "thin"
+# One codegen unit: slower release builds, a faster game.
+codegen-units = 1

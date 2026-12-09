@@ -88,6 +88,10 @@ fn piece(commands: &mut Commands, art: &Art, parent: Entity, shape: Shape, paint
     e.id()
 }
 
+fn limb_part(shape: Shape, paint: Paint, at: Vec3, size: Vec3, rot: Quat) -> oz_core::model::Part {
+    oz_core::model::Part { shape, paint, pos: at, size, rot, anim: oz_core::model::Anim::None }
+}
+
 fn baked(commands: &mut Commands, art: &Art, parent: Entity, baked: &Baked, transform: Transform) -> Entity {
     let root = commands.spawn((transform, Visibility::Inherited, ChildOf(parent))).id();
     if let Some(mesh) = &baked.lit {
@@ -552,8 +556,17 @@ fn joint(commands: &mut Commands, parent: Entity, at: Vec3) -> Entity {
     commands.spawn((Transform::from_translation(at), Visibility::Inherited, ChildOf(parent))).id()
 }
 
-fn attach_husks(mut commands: Commands, art: Res<Art>, husks: Query<(Entity, &Enemy, &Transform), Added<Enemy>>) {
+fn attach_husks(
+    mut commands: Commands,
+    art: Res<Art>,
+    husks: Query<(Entity, &Enemy, &Transform), Added<Enemy>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut cache: Local<bevy::platform::collections::HashMap<(u16, usize), Baked>>,
+) {
     for (entity, enemy, transform) in &husks {
+        // Each limb's pieces, merged into one mesh per limb and kind (baked once, shared):
+        // a husk is a handful of entities, not forty.
+        let mut limbs: [Vec<oz_core::model::Part>; 5] = Default::default();
         let brute = enemy.kind == kind::BRUTE;
         let crawler = enemy.kind == kind::CRAWLER;
         let volt = enemy.kind == kind::VOLT;
@@ -584,64 +597,64 @@ fn attach_husks(mut commands: Commands, art: Res<Art>, husks: Query<(Entity, &En
         let body = commands.spawn((Transform::from_scale(Vec3::splat(scale)), Visibility::Inherited, ChildOf(entity))).id();
         let hips_y = if crawler { 0.35 } else { 0.9 };
         let hips = joint(&mut commands, body, Vec3::Y * hips_y);
-        piece(&mut commands, &art, hips, Shape::Cube, Paint::Dark, Vec3::ZERO, Vec3::new(0.36, 0.16, 0.22), Quat::IDENTITY);
+        limbs[0].push(limb_part(Shape::Cube, Paint::Dark, Vec3::ZERO, Vec3::new(0.36, 0.16, 0.22), Quat::IDENTITY));
         let torso = joint(&mut commands, hips, Vec3::Y * 0.06);
         // A gutted chassis: a dented casing, a torn plate, wires spilling out, a dim core.
-        piece(&mut commands, &art, torso, Shape::Cube, shell, Vec3::new(0.0, 0.3, 0.0), Vec3::new(0.46, 0.46, 0.3), Quat::from_rotation_z(0.08));
-        piece(&mut commands, &art, torso, Shape::Cube, plate, Vec3::new(0.1, 0.34, -0.16), Vec3::new(0.24, 0.26, 0.03), Quat::from_rotation_z(-0.3));
-        piece(&mut commands, &art, torso, Shape::Cube, Paint::Copper, Vec3::new(-0.12, 0.1, -0.16), Vec3::new(0.03, 0.22, 0.03), Quat::from_rotation_z(0.5));
-        piece(&mut commands, &art, torso, Shape::Cube, Paint::Copper, Vec3::new(-0.05, 0.06, -0.15), Vec3::new(0.025, 0.18, 0.025), Quat::from_rotation_z(-0.4));
-        piece(&mut commands, &art, torso, Shape::Shard, if brute { Paint::Spark } else { Paint::Red }, Vec3::new(-0.08, 0.32, -0.16), Vec3::splat(0.07), Quat::IDENTITY);
-        piece(&mut commands, &art, torso, Shape::Cube, Paint::Dark, Vec3::new(0.0, 0.3, 0.17), Vec3::new(0.3, 0.32, 0.08), Quat::IDENTITY);
+        limbs[1].push(limb_part(Shape::Cube, shell, Vec3::new(0.0, 0.3, 0.0), Vec3::new(0.46, 0.46, 0.3), Quat::from_rotation_z(0.08)));
+        limbs[1].push(limb_part(Shape::Cube, plate, Vec3::new(0.1, 0.34, -0.16), Vec3::new(0.24, 0.26, 0.03), Quat::from_rotation_z(-0.3)));
+        limbs[1].push(limb_part(Shape::Cube, Paint::Copper, Vec3::new(-0.12, 0.1, -0.16), Vec3::new(0.03, 0.22, 0.03), Quat::from_rotation_z(0.5)));
+        limbs[1].push(limb_part(Shape::Cube, Paint::Copper, Vec3::new(-0.05, 0.06, -0.15), Vec3::new(0.025, 0.18, 0.025), Quat::from_rotation_z(-0.4)));
+        limbs[1].push(limb_part(Shape::Shard, if brute { Paint::Spark } else { Paint::Red }, Vec3::new(-0.08, 0.32, -0.16), Vec3::splat(0.07), Quat::IDENTITY));
+        limbs[1].push(limb_part(Shape::Cube, Paint::Dark, Vec3::new(0.0, 0.3, 0.17), Vec3::new(0.3, 0.32, 0.08), Quat::IDENTITY));
         if volt {
             // An overcharged cell bulging out of the chest, with coils round it: shoot it from afar.
-            piece(&mut commands, &art, torso, Shape::Shard, Paint::Aether, Vec3::new(0.0, 0.32, -0.2), Vec3::new(0.2, 0.24, 0.14), Quat::IDENTITY);
+            limbs[1].push(limb_part(Shape::Shard, Paint::Aether, Vec3::new(0.0, 0.32, -0.2), Vec3::new(0.2, 0.24, 0.14), Quat::IDENTITY));
             for y in [0.18, 0.46] {
-                piece(&mut commands, &art, torso, Shape::Cube, Paint::Copper, Vec3::new(0.0, y, -0.17), Vec3::new(0.36, 0.035, 0.04), Quat::IDENTITY);
+                limbs[1].push(limb_part(Shape::Cube, Paint::Copper, Vec3::new(0.0, y, -0.17), Vec3::new(0.36, 0.035, 0.04), Quat::IDENTITY));
             }
-            piece(&mut commands, &art, torso, Shape::Cylinder, Paint::Aether, Vec3::new(0.0, 0.62, 0.12), Vec3::new(0.06, 0.3, 0.06), Quat::from_rotation_x(0.3));
+            limbs[1].push(limb_part(Shape::Cylinder, Paint::Aether, Vec3::new(0.0, 0.62, 0.12), Vec3::new(0.06, 0.3, 0.06), Quat::from_rotation_x(0.3)));
         }
         if leaper {
             // A ridge of bent spines down its back.
             for k in 0..4 {
                 let y = 0.1 + k as f32 * 0.13;
-                piece(&mut commands, &art, torso, Shape::Cone, Paint::Steel, Vec3::new(0.0, y, 0.2), Vec3::new(0.05, 0.18, 0.05), Quat::from_rotation_x(-1.1));
+                limbs[1].push(limb_part(Shape::Cone, Paint::Steel, Vec3::new(0.0, y, 0.2), Vec3::new(0.05, 0.18, 0.05), Quat::from_rotation_x(-1.1)));
             }
         }
         if spitter {
             // A swollen acid sac on its back, glowing through cracks, and a drip tube to the jaw.
-            piece(&mut commands, &art, torso, Shape::Shard, Paint::Green, Vec3::new(0.0, 0.38, 0.24), Vec3::new(0.3, 0.3, 0.22), Quat::IDENTITY);
-            piece(&mut commands, &art, torso, Shape::Cube, Paint::Dark, Vec3::new(0.0, 0.38, 0.27), Vec3::new(0.34, 0.04, 0.2), Quat::from_rotation_z(0.3));
-            piece(&mut commands, &art, torso, Shape::Cylinder, Paint::Copper, Vec3::new(0.12, 0.6, 0.05), Vec3::new(0.05, 0.36, 0.05), Quat::from_rotation_x(0.8));
+            limbs[1].push(limb_part(Shape::Shard, Paint::Green, Vec3::new(0.0, 0.38, 0.24), Vec3::new(0.3, 0.3, 0.22), Quat::IDENTITY));
+            limbs[1].push(limb_part(Shape::Cube, Paint::Dark, Vec3::new(0.0, 0.38, 0.27), Vec3::new(0.34, 0.04, 0.2), Quat::from_rotation_z(0.3)));
+            limbs[1].push(limb_part(Shape::Cylinder, Paint::Copper, Vec3::new(0.12, 0.6, 0.05), Vec3::new(0.05, 0.36, 0.05), Quat::from_rotation_x(0.8)));
         }
         if shrieker {
             // Torn loudspeakers on its shoulders.
             for side in [-1.0f32, 1.0] {
-                piece(&mut commands, &art, torso, Shape::Cone, Paint::Dark, Vec3::new(0.22 * side, 0.62, 0.05), Vec3::new(0.22, 0.2, 0.22), Quat::from_rotation_x(-1.2));
-                piece(&mut commands, &art, torso, Shape::Cylinder, Paint::Violet, Vec3::new(0.22 * side, 0.66, -0.06), Vec3::new(0.12, 0.02, 0.12), Quat::from_rotation_x(-1.2));
+                limbs[1].push(limb_part(Shape::Cone, Paint::Dark, Vec3::new(0.22 * side, 0.62, 0.05), Vec3::new(0.22, 0.2, 0.22), Quat::from_rotation_x(-1.2)));
+                limbs[1].push(limb_part(Shape::Cylinder, Paint::Violet, Vec3::new(0.22 * side, 0.66, -0.06), Vec3::new(0.12, 0.02, 0.12), Quat::from_rotation_x(-1.2)));
             }
         }
         if brute {
-            piece(&mut commands, &art, torso, Shape::Cube, Paint::Iron, Vec3::new(0.3, 0.52, 0.0), Vec3::new(0.24, 0.16, 0.34), Quat::from_rotation_z(-0.3));
-            piece(&mut commands, &art, torso, Shape::Cube, Paint::Iron, Vec3::new(-0.3, 0.52, 0.0), Vec3::new(0.24, 0.16, 0.34), Quat::from_rotation_z(0.3));
+            limbs[1].push(limb_part(Shape::Cube, Paint::Iron, Vec3::new(0.3, 0.52, 0.0), Vec3::new(0.24, 0.16, 0.34), Quat::from_rotation_z(-0.3)));
+            limbs[1].push(limb_part(Shape::Cube, Paint::Iron, Vec3::new(-0.3, 0.52, 0.0), Vec3::new(0.24, 0.16, 0.34), Quat::from_rotation_z(0.3)));
         }
         let head = joint(&mut commands, torso, Vec3::new(0.0, 0.56, -0.03));
         // A cracked television head, the screen dead but for two burning eyes.
-        piece(&mut commands, &art, head, Shape::Cube, plate, Vec3::new(0.0, 0.15, 0.0), Vec3::new(0.34, 0.27, 0.25), Quat::from_rotation_z(-0.12));
-        piece(&mut commands, &art, head, Shape::Cube, Paint::Screen, Vec3::new(0.0, 0.15, -0.128), Vec3::new(0.27, 0.19, 0.01), Quat::from_rotation_z(-0.12));
+        limbs[2].push(limb_part(Shape::Cube, plate, Vec3::new(0.0, 0.15, 0.0), Vec3::new(0.34, 0.27, 0.25), Quat::from_rotation_z(-0.12)));
+        limbs[2].push(limb_part(Shape::Cube, Paint::Screen, Vec3::new(0.0, 0.15, -0.128), Vec3::new(0.27, 0.19, 0.01), Quat::from_rotation_z(-0.12)));
         for x in [-0.07, 0.07] {
-            piece(&mut commands, &art, head, Shape::Cube, eye, Vec3::new(x, 0.17 - x * 0.12, -0.137), Vec3::new(0.06, 0.035, 0.01), Quat::from_rotation_z(-0.12 + x * 2.0));
+            limbs[2].push(limb_part(Shape::Cube, eye, Vec3::new(x, 0.17 - x * 0.12, -0.137), Vec3::new(0.06, 0.035, 0.01), Quat::from_rotation_z(-0.12 + x * 2.0)));
         }
-        piece(&mut commands, &art, head, Shape::Cube, Paint::Dark, Vec3::new(0.06, 0.08, -0.135), Vec3::new(0.12, 0.012, 0.01), Quat::from_rotation_z(0.4));
+        limbs[2].push(limb_part(Shape::Cube, Paint::Dark, Vec3::new(0.06, 0.08, -0.135), Vec3::new(0.12, 0.012, 0.01), Quat::from_rotation_z(0.4)));
         if shrieker {
             // Its mouth: a speaker horn where the screen's lower half used to be.
-            piece(&mut commands, &art, head, Shape::Cone, Paint::Dark, Vec3::new(0.0, 0.04, -0.2), Vec3::new(0.2, 0.16, 0.2), Quat::from_rotation_x(-FRAC_PI_2));
-            piece(&mut commands, &art, head, Shape::Cylinder, Paint::Violet, Vec3::new(0.0, 0.04, -0.27), Vec3::new(0.14, 0.01, 0.14), Quat::from_rotation_x(FRAC_PI_2));
+            limbs[2].push(limb_part(Shape::Cone, Paint::Dark, Vec3::new(0.0, 0.04, -0.2), Vec3::new(0.2, 0.16, 0.2), Quat::from_rotation_x(-FRAC_PI_2)));
+            limbs[2].push(limb_part(Shape::Cylinder, Paint::Violet, Vec3::new(0.0, 0.04, -0.27), Vec3::new(0.14, 0.01, 0.14), Quat::from_rotation_x(FRAC_PI_2)));
         }
         if spitter {
-            piece(&mut commands, &art, head, Shape::Cube, Paint::Green, Vec3::new(0.0, 0.03, -0.14), Vec3::new(0.14, 0.05, 0.02), Quat::IDENTITY);
+            limbs[2].push(limb_part(Shape::Cube, Paint::Green, Vec3::new(0.0, 0.03, -0.14), Vec3::new(0.14, 0.05, 0.02), Quat::IDENTITY));
         }
-        piece(&mut commands, &art, head, Shape::Cube, Paint::Copper, Vec3::new(0.05, 0.32, 0.0), Vec3::new(0.015, 0.14, 0.015), Quat::from_rotation_z(0.6));
+        limbs[2].push(limb_part(Shape::Cube, Paint::Copper, Vec3::new(0.05, 0.32, 0.0), Vec3::new(0.015, 0.14, 0.015), Quat::from_rotation_z(0.6)));
         let mut arms = [Entity::PLACEHOLDER; 2];
         for (i, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             let shoulder = joint(&mut commands, torso, Vec3::new(0.29 * side, 0.46, 0.0));
@@ -652,11 +665,11 @@ fn attach_husks(mut commands: Commands, art: Res<Art>, husks: Query<(Entity, &En
             } else {
                 0.66
             };
-            piece(&mut commands, &art, shoulder, Shape::Cube, shell, Vec3::new(0.0, -0.17, 0.0), Vec3::new(0.11, 0.34, 0.11), Quat::IDENTITY);
-            piece(&mut commands, &art, shoulder, Shape::Cube, Paint::Dark, Vec3::new(0.0, -long + 0.12, 0.0), Vec3::new(0.09, 0.34, 0.09), Quat::IDENTITY);
+            limbs[3].push(limb_part(Shape::Cube, shell, Vec3::new(0.0, -0.17, 0.0), Vec3::new(0.11, 0.34, 0.11), Quat::IDENTITY));
+            limbs[3].push(limb_part(Shape::Cube, Paint::Dark, Vec3::new(0.0, -long + 0.12, 0.0), Vec3::new(0.09, 0.34, 0.09), Quat::IDENTITY));
             // Claws.
             for k in [-0.03, 0.03] {
-                piece(&mut commands, &art, shoulder, Shape::Cone, Paint::Steel, Vec3::new(k, -long - 0.08, 0.0), Vec3::new(0.03, 0.12, 0.03), Quat::from_rotation_x(PI));
+                limbs[3].push(limb_part(Shape::Cone, Paint::Steel, Vec3::new(k, -long - 0.08, 0.0), Vec3::new(0.03, 0.12, 0.03), Quat::from_rotation_x(PI)));
             }
             arms[i] = shoulder;
         }
@@ -664,15 +677,30 @@ fn attach_husks(mut commands: Commands, art: Res<Art>, husks: Query<(Entity, &En
         for (i, side) in [-1.0f32, 1.0].into_iter().enumerate() {
             let hip = joint(&mut commands, hips, Vec3::new(0.12 * side, -0.02, 0.0));
             if !crawler {
-                piece(&mut commands, &art, hip, Shape::Cube, shell, Vec3::new(0.0, -0.22, 0.0), Vec3::new(0.15, 0.44, 0.16), Quat::IDENTITY);
-                piece(&mut commands, &art, hip, Shape::Cube, Paint::Dark, Vec3::new(0.0, -0.66, 0.02), Vec3::new(0.13, 0.44, 0.14), Quat::IDENTITY);
-                piece(&mut commands, &art, hip, Shape::Cube, plate, Vec3::new(0.0, -0.88, -0.05), Vec3::new(0.16, 0.07, 0.27), Quat::IDENTITY);
+                limbs[4].push(limb_part(Shape::Cube, shell, Vec3::new(0.0, -0.22, 0.0), Vec3::new(0.15, 0.44, 0.16), Quat::IDENTITY));
+                limbs[4].push(limb_part(Shape::Cube, Paint::Dark, Vec3::new(0.0, -0.66, 0.02), Vec3::new(0.13, 0.44, 0.14), Quat::IDENTITY));
+                limbs[4].push(limb_part(Shape::Cube, plate, Vec3::new(0.0, -0.88, -0.05), Vec3::new(0.16, 0.07, 0.27), Quat::IDENTITY));
             } else {
                 // Stumps trailing wires.
-                piece(&mut commands, &art, hip, Shape::Cube, shell, Vec3::new(0.0, -0.08, 0.0), Vec3::new(0.15, 0.16, 0.16), Quat::IDENTITY);
-                piece(&mut commands, &art, hip, Shape::Cube, Paint::Copper, Vec3::new(0.0, -0.18, 0.05), Vec3::new(0.02, 0.16, 0.02), Quat::from_rotation_x(0.6));
+                limbs[4].push(limb_part(Shape::Cube, shell, Vec3::new(0.0, -0.08, 0.0), Vec3::new(0.15, 0.16, 0.16), Quat::IDENTITY));
+                limbs[4].push(limb_part(Shape::Cube, Paint::Copper, Vec3::new(0.0, -0.18, 0.05), Vec3::new(0.02, 0.16, 0.02), Quat::from_rotation_x(0.6)));
             }
             legs[i] = hip;
+        }
+        // Both arms (and both legs) were described alike: one set serves the pair.
+        for pair in [3, 4] {
+            let half = limbs[pair].len() / 2;
+            limbs[pair].truncate(half);
+        }
+        for (limb, joints) in [(0usize, vec![hips]), (1, vec![torso]), (2, vec![head]), (3, arms.to_vec()), (4, legs.to_vec())] {
+            if limbs[limb].is_empty() {
+                continue;
+            }
+            let model = BlockModel { parts: std::mem::take(&mut limbs[limb]), ..Default::default() };
+            let mesh = cache.entry((enemy.kind, limb)).or_insert_with(|| art.bake(&model, &mut meshes)).clone();
+            for joint in joints {
+                baked(&mut commands, &art, joint, &mesh, Transform::IDENTITY);
+            }
         }
         let seed = (entity.index() % 97) as f32 * 0.37;
         commands.entity(entity).insert(HuskRig { body, torso, head, arms, legs, phase: seed, last: transform.translation, speed: 0.0, board_swing: 0.0, swipe: enemy.melee_progress as f32 / 255.0, counter: enemy.attacks, seed });

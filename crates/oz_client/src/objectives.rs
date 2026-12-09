@@ -527,11 +527,12 @@ fn props(
             _ if obj.bomb == bomb::PLANTED && obj.site as usize == i && blink => ui::WARN,
             _ => BOMB_COLOR,
         };
-        if let Some(material) = materials.get_mut(paint) {
-            let wanted = color.with_alpha(0.75);
-            if material.base_color != wanted {
-                material.base_color = wanted;
-            }
+        // Look before touching: `get_mut` alone marks the material changed (a re-upload).
+        let wanted = color.with_alpha(0.75);
+        if materials.get(paint).is_some_and(|m| m.base_color != wanted)
+            && let Some(material) = materials.get_mut(paint)
+        {
+            material.base_color = wanted;
         }
     }
     // The bomb: a satchel on the floor, blinking once planted.
@@ -547,11 +548,12 @@ fn props(
     set(&mut *visibility, if lying { Visibility::Inherited } else { Visibility::Hidden });
     if lying {
         transform.translation = obj.bomb_at + Vec3::Y * 0.13;
-        if let Some(material) = props.bomb.as_ref().and_then(|h| materials.get_mut(h)) {
-            let glow = if obj.bomb == bomb::PLANTED && blink { LinearRgba::rgb(4.0, 0.3, 0.1) } else { LinearRgba::rgb(0.6, 0.25, 0.0) };
-            if material.emissive != glow {
-                material.emissive = glow;
-            }
+        let glow = if obj.bomb == bomb::PLANTED && blink { LinearRgba::rgb(4.0, 0.3, 0.1) } else { LinearRgba::rgb(0.6, 0.25, 0.0) };
+        if let Some(handle) = props.bomb.as_ref()
+            && materials.get(handle).is_some_and(|m| m.emissive != glow)
+            && let Some(material) = materials.get_mut(handle)
+        {
+            material.emissive = glow;
         }
     }
 }
