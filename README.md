@@ -390,6 +390,14 @@ The fixed maps:
   * **Atmosphere**: each map has its own close fog, drifting ground mist,
     embers, spores or dust in the air, and far-off moans, creaks and clangs
     in the dark.
+  * **Crate-only weapons**: the salvage crate can roll guns found nowhere
+    else - the **Solar Lance** (a burning beam), the **Arc Caster** (chain
+    lightning) and the **Graviton** (a slow, crushing energy orb).
+  * **Wonder weapons**: each map hides three parts (the core, the focus and
+    the grip) in three different rooms. Carry all three to the map's altar
+    and buy the weapon there: the **Cinder Heart** on Cinder Works, the
+    **Mire Tempest** on Blackfen and the **Duskfall Sunstaff** on the
+    pyramid. The HUD tracks the parts found.
   * **Quality of life**: ready up to skip the break, point popups, the last
     three husks marked through walls with their type and distance, each
     room's name shown as you walk in, and a low-ammo hint.
@@ -406,6 +414,16 @@ map. Every `Paint` picks its surface (`Paint::surface`), so new geometry is
 textured with no extra work; meshes carry the layer and tile size in UV0.
 `OPNIX_TEXTURE_SHEET=sheet.ppm cargo test -p oz_core texture_sheet -- --ignored`
 writes all of them to one image.
+
+## Particles
+
+`oz_core::particles` is a small pooled particle simulation: emitters with
+count, speed, cone, life, size, colour ramp, gravity, drag, bounce, fade-in
+and a glow or plain blend, plus presets (sparks, impacts, fireballs, embers,
+flames, zaps, beams, plasma, acid, smoke, scrap, dust and mist). The client
+(`oz_client::particles`) draws the whole pool as two camera-facing batches,
+and drives it from the game's events: explosions, deaths, impacts, beams,
+arcs, spit, landings, projectile trails, map fires and the ground mist.
 
 ## The armory and your career
 
