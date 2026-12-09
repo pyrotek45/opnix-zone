@@ -801,7 +801,7 @@ fn render_voices(sfx: Sfx, take: u32) -> Vec<f32> {
         Sfx::Shriek => {
             // Two detuned sirens tearing upward, with grit.
             for (i, (a, b)) in [(520.0, 1350.0), (540.0, 1290.0), (1040.0, 2500.0)].into_iter().enumerate() {
-                add(Voice { seconds: 1.1, freq: (a, b), tone: if i == 2 { 0.25 } else { 0.55 }, square: i == 1, noise: 0.25, bright: 0.6, decay: 1.4, attack: 0.08, gain: 0.32, ..B }, i as f32 * 0.02);
+                add(Voice { seconds: 1.1, freq: (a, b), tone: if i == 2 { 0.25 } else { 0.55 }, square: i == 1, noise: 0.25, bright: 0.6, decay: 1.4, attack: 0.08, gain: 0.32 }, i as f32 * 0.02);
             }
         }
         Sfx::Pounce => {
@@ -810,13 +810,13 @@ fn render_voices(sfx: Sfx, take: u32) -> Vec<f32> {
         }
         Sfx::Moan => {
             // Low, slow, falling apart: a voice coil fed from a dying battery.
-            add(Voice { seconds: 2.4, freq: (118.0, 82.0), tone: 0.55, square: true, noise: 0.18, bright: 0.1, decay: 1.2, attack: 0.5, gain: 0.42, ..B }, 0.0);
+            add(Voice { seconds: 2.4, freq: (118.0, 82.0), tone: 0.55, square: true, noise: 0.18, bright: 0.1, decay: 1.2, attack: 0.5, gain: 0.42 }, 0.0);
             add(Voice { seconds: 2.1, freq: (176.0, 121.0), tone: 0.35, decay: 1.4, attack: 0.6, gain: 0.3, ..B }, 0.15);
             add(Voice { seconds: 1.2, freq: (240.0, 140.0), tone: 0.2, square: true, decay: 2.0, attack: 0.3, gain: 0.16, ..B }, 1.0);
         }
         Sfx::Creak => {
             // Metal under strain: a slow, scraping glide.
-            add(Voice { seconds: 1.3, freq: (190.0, 260.0), tone: 0.45, square: true, noise: 0.3, bright: 0.5, decay: 1.5, attack: 0.25, gain: 0.3, ..B }, 0.0);
+            add(Voice { seconds: 1.3, freq: (190.0, 260.0), tone: 0.45, square: true, noise: 0.3, bright: 0.5, decay: 1.5, attack: 0.25, gain: 0.3 }, 0.0);
             add(Voice { seconds: 0.9, freq: (380.0, 520.0), tone: 0.2, square: true, decay: 2.0, attack: 0.2, gain: 0.14, ..B }, 0.3);
         }
         Sfx::Clang => {
