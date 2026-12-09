@@ -528,7 +528,8 @@ pub fn fly_projectiles(
             Impact::Flash { radius, seconds } => {
                 fx.write(FxEvent::Flash { at, radius, seconds });
                 // Bots facing the blast with a clear line are stunned; people get blinded on their own screens.
-                for (bot, transform, input) in &bots {
+                // (Not in horde, where every bot is on the thrower's side.)
+                for (bot, transform, input) in bots.iter().filter(|_| !rules.horde) {
                     let eye = transform.translation + Vec3::Y * input.eye();
                     let to_blast = at - eye;
                     let distance = to_blast.length();

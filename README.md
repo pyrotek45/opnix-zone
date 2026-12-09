@@ -405,7 +405,8 @@ The fixed maps:
   * **Power-ups** husks drop: FULL LOAD, DOUBLE SCRAP, KILLSWITCH, MELTDOWN,
     LOCKDOWN, SCRAP HAUL, CLEARANCE and **FLASH PACK** (flashbangs instead
     of frags until the round ends; husks that see one go off reel about
-    dazed and are easy to pick off). Bots throw grenades into tight packs of
+    dazed and are easy to pick off; your own flashes only dazzle you for a
+    moment). Bots throw grenades into tight packs of
     husks and go for leapers, frenzied husks and dazed ones first.
   * **No safe perches**: you can only vault or climb onto places husks can
     walk to. Get onto anything they can't reach and you slide back off it.
@@ -553,6 +554,8 @@ joint eases toward them, so one state flows into the next.
 `OPNIX_HUSK_GALLERY=gaits|moves|hurt|deaths` lines up puppet husks in front
 of the player in horde mode, each looping one animation, for checking them.
 `OPNIX_FLASH_TEST=1` sets off a flashbang in front of you every eight seconds.
+`OPNIX_DOWN_TEST=1` (team deathmatch) brings an enemy robot in front of you, shoots
+it down at 4 s and finishes it off at 7 s.
 
 ## Look and sound
 

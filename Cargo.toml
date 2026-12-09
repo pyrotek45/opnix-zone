@@ -23,6 +23,8 @@ bevy = { version = "=0.16.1", default-features = false, features = ["std", "asyn
 [workspace.lints.clippy]
 type_complexity = "allow"
 too_many_arguments = "allow"
+# Rigs, slots and grid columns walk several parallel arrays by index on purpose.
+needless_range_loop = "allow"
 
 [profile.dev]
 opt-level = 1

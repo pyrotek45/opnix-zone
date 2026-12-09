@@ -741,7 +741,7 @@ pub const KILLCAM_HOLD: f32 = 8.0;
 
 /// The facing (yaw) of a body with its back to the wall, from [`PlayerInput::cover`].
 pub fn cover_yaw(code: u8) -> Option<f32> {
-    (code & 1 != 0).then(|| ((code >> 1) & 7) as f32 * std::f32::consts::FRAC_PI_4)
+    (code & 1 != 0).then_some(((code >> 1) & 7) as f32 * std::f32::consts::FRAC_PI_4)
 }
 
 /// [`PlayerInput::cover`] for a wall whose face points along `normal` (horizontal).

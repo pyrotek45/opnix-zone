@@ -458,7 +458,7 @@ fn behaviour(rules: Rules, human: bool, seconds: f32) -> Behaviour {
         if std::env::var_os("BEHAVIOUR_DEBUG").is_some() && (obj.stage != last_obj.stage || obj.bomb != last_obj.bomb) {
             println!("{elapsed:.1} round {} stage {} bomb {} carrier {} at {:.1} site {} {}", obj.round, obj.stage, obj.bomb, obj.carrier, obj.bomb_at, obj.site, obj.last_reason);
         }
-        if std::env::var_os("BEHAVIOUR_DEBUG").is_some() && obj.bomb == bomb::CARRIED && (elapsed * 30.0) as u32 % 90 == 0 {
+        if std::env::var_os("BEHAVIOUR_DEBUG").is_some() && obj.bomb == bomb::CARRIED && ((elapsed * 30.0) as u32).is_multiple_of(90) {
             let world = app.world_mut();
             for (p, t, b) in world.query::<(&Player, &Transform, &Bot)>().iter(world) {
                 if p.id == obj.carrier {
@@ -502,7 +502,7 @@ fn behaviour(rules: Rules, human: bool, seconds: f32) -> Behaviour {
             }
             if elapsed - entry.1 > IDLE_AFTER && elapsed - entry.2 > IDLE_AFTER {
                 out.idle += FRAME;
-                if std::env::var_os("BEHAVIOUR_DEBUG").is_some() && (elapsed * 30.0) as u32 % 30 == 0 {
+                if std::env::var_os("BEHAVIOUR_DEBUG").is_some() && ((elapsed * 30.0) as u32).is_multiple_of(30) {
                     let world = app.world_mut();
                     if let Some(b) = world.query::<(&Player, &Bot)>().iter(world).find(|(p, _)| p.id == id).map(|(_, b)| b.describe()) {
                         println!("{elapsed:.1} idle bot {id} at {feet:.1}: {b}");
@@ -511,7 +511,7 @@ fn behaviour(rules: Rules, human: bool, seconds: f32) -> Behaviour {
             }
             if sidearm {
                 out.sidearm_only += FRAME;
-                if std::env::var_os("BEHAVIOUR_DEBUG").is_some() && (elapsed * 30.0) as u32 % 150 == 0 {
+                if std::env::var_os("BEHAVIOUR_DEBUG").is_some() && ((elapsed * 30.0) as u32).is_multiple_of(150) {
                     let world = app.world_mut();
                     let gun = world.query::<(&Transform, &oz_sim::loot::Pickup)>().iter(world).filter(|(_, p)| matches!(p.loot, oz_sim::loot::Loot::Weapon { .. })).map(|(t, _)| t.translation.distance(feet)).fold(f32::MAX, f32::min);
                     if let Some(b) = world.query::<(&Player, &Bot)>().iter(world).find(|(p, _)| p.id == id).map(|(_, b)| b.describe()) {

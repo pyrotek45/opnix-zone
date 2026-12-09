@@ -263,7 +263,7 @@ fn face_model(expression: usize) -> BlockModel {
             // A wavy mouth.
             for k in 0..5 {
                 let x0 = -0.06 + k as f32 * 0.024;
-                let y = |i: usize| 0.12 + if i % 2 == 0 { 0.008 } else { -0.008 };
+                let y = |i: usize| 0.12 + if i.is_multiple_of(2) { 0.008 } else { -0.008 };
                 m = m.segment(paint, [x0, y(k), z], [x0 + 0.024, y(k + 1), z], 0.012);
             }
             m

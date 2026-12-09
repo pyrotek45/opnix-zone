@@ -703,7 +703,7 @@ pub(crate) fn build(
                     ui::sized_button(
                         row,
                         &mut order,
-                        &format!("SPEED  {}X", SPEEDS[theater.speed]),
+                        format!("SPEED  {}X", SPEEDS[theater.speed]),
                         Act::Theater(TheaterAction::Speed),
                         None,
                         Val::Px(188.0),

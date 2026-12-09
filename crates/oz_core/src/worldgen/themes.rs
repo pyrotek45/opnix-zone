@@ -34,8 +34,6 @@ pub enum Theme {
     WoodsPark,
 }
 
-/// Where the team bases sit.
-
 impl Theme {
     pub const ALL: [Theme; 5] = [Theme::Suburbs, Theme::DesertOutpost, Theme::Farmland, Theme::Industrial, Theme::WoodsPark];
 

@@ -267,7 +267,7 @@ fn route_round(bot: &mut Bot, feet: Vec3, at: Vec3, now: f32, ground: impl Fn(f3
     if off_line(danger, feet, at) > 14.0 || danger.xz().distance(feet.xz()) < 8.0 {
         return at;
     }
-    let side = if (deaths + bot.shifts as usize) % 2 == 0 { 1.0 } else { -1.0 };
+    let side = if (deaths + bot.shifts as usize).is_multiple_of(2) { 1.0 } else { -1.0 };
     let across = (danger - feet).xz().normalize_or(Vec2::X).perp() * side * 22.0;
     let halfway = feet.lerp(danger, 0.6);
     let (x, z) = (halfway.x + across.x, halfway.z + across.y);
@@ -1020,7 +1020,7 @@ fn plan_versus(bot: &mut Bot, me: &Player, feet: Vec3, hurt: bool, long: bool, m
     let watch = |from: Vec3, at: Vec3| yaw_to((at - from).xz());
     let flank = |bot: &mut Bot, at: Vec3| {
         // Out to one side of the line between us, then in.
-        let side = if me.id % 2 == 0 { 1.0 } else { -1.0 };
+        let side = if me.id.is_multiple_of(2) { 1.0 } else { -1.0 };
         let across = (at - feet).xz().normalize_or_zero().perp() * side * 14.0;
         let wide = at + Vec3::new(across.x, 0.0, across.y);
         bot.plan = Plan::Flank;
@@ -1354,7 +1354,7 @@ pub(crate) fn drive_bots(
         }
         let committed = input.held(buttons::FIRE) || bot.is_none() && input.held(buttons::AIM);
         if committed && !state.is_downed(player.id)
-            && let Some(lane) = AimLane::new(player.team, player.id, crate::player::eye_point(&statics, at, &input), input.aim_dir())
+            && let Some(lane) = AimLane::new(player.team, player.id, crate::player::eye_point(&statics, at, input), input.aim_dir())
         {
             aim_lanes.push(lane);
         }
@@ -2420,7 +2420,7 @@ mod tests {
         assert!(aside.dot(wish).abs() < 0.3 && aside.length() > 0.9, "{aside}");
         assert!(unstick(wish, UNSTICK_SIDESTEP + 0.1, -1.0).dot(aside) < 0.0, "the other side");
         assert_eq!(unstick(wish, UNSTICK_BACK_OFF + 0.1, 1.0), -wish);
-        assert!(UNSTICK_SIDESTEP < UNSTICK_BACK_OFF && UNSTICK_BACK_OFF < UNSTICK_GIVE_UP);
+        const { assert!(UNSTICK_SIDESTEP < UNSTICK_BACK_OFF && UNSTICK_BACK_OFF < UNSTICK_GIVE_UP) };
     }
     use crate::player::EYE;
     use oz_core::{collide::Aabb, worldgen::COVER_HEIGHT};

@@ -1634,7 +1634,7 @@ fn town_size_is_preserved_during_lobby_edits_and_applied_at_kickoff() {
     rules.no_bots = true;
     start(&mut app, MatchSetup::offline(rules, "TEST"));
     let previous = app.world().resource::<Map>().0.clone();
-    let choice = |app: &App| app.world().resource::<MatchState>().selected_rules(app.world().resource::<Rules>()).recipe.clone();
+    let choice = |app: &App| app.world().resource::<MatchState>().selected_rules(app.world().resource::<Rules>()).recipe;
 
     lobby(&mut app, LobbyAction::MapSize(1));
     assert_eq!(choice(&app).layout, Layout::SmallTown);

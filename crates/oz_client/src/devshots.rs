@@ -13,6 +13,9 @@
 //!   `OPNIX_ADS_FIRE=1`: trigger held).
 //! * `OPNIX_SHATTER_CARS=secs`: (offline host) every car's windows shatter that many seconds
 //!   into the live match, for photographing the glass going.
+//! * `OPNIX_DOWN_TEST=1`: (offline host, a mode with revives) the nearest other robot is
+//!   brought 5 m in front of you, shot down at 4 s and finished off at 7 s, for checking that
+//!   a robot already down dies where it lies.
 
 use crate::{
     avatar::PlayerRobot,
@@ -36,6 +39,9 @@ pub struct DevShotsPlugin;
 impl Plugin for DevShotsPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Update, autostart.run_if(in_state(MatchPhase::Active)));
+        if std::env::var("OPNIX_DOWN_TEST").is_ok() {
+            app.add_systems(Update, down_test.run_if(in_state(MatchPhase::Active)));
+        }
         if std::env::var("OPNIX_UI_SHOT").is_ok() {
             app.add_systems(Update, ui_shot);
         }
@@ -433,4 +439,44 @@ fn face_husk(mut me: Query<(&Transform, &mut PlayerInput), With<LocalPlayer>>, h
     let dir = (husk - eye).normalize_or(Vec3::NEG_Z);
     input.yaw = f32::atan2(-dir.x, -dir.z);
     input.pitch = dir.y.clamp(-1.0, 1.0).asin();
+}
+
+fn down_test(
+    time: Res<Time>,
+    mut clock: Local<f32>,
+    mut victim: Local<Option<Entity>>,
+    mut state: ResMut<MatchState>,
+    mut me: Query<(&Player, &Transform, &PlayerInput, &mut Health), With<LocalPlayer>>,
+    mut others: Query<(Entity, &mut Player, &mut Transform, &mut Health), Without<LocalPlayer>>,
+    mut fx: EventWriter<FxEvent>,
+) {
+    if state.phase != Phase::Live {
+        return;
+    }
+    state.team_revives = true;
+    let Ok((my, mine, input, mut my_health)) = me.single_mut() else { return };
+    // The camera has to live through it.
+    my_health.hp = my_health.max;
+    let (name, team, id) = (my.name.clone(), my.team, my.id);
+    let before = *clock;
+    *clock += time.delta_secs();
+    let ahead = mine.translation + Vec3::new(-input.yaw.sin(), 0.0, -input.yaw.cos()) * 5.0;
+    let facing = Quat::from_rotation_y(input.yaw + std::f32::consts::PI);
+    if victim.is_none() {
+        *victim = others.iter().filter(|(_, p, _, h)| p.team != team && h.alive()).map(|(e, ..)| e).next();
+    }
+    let Some(target) = *victim else { return };
+    let Ok((_, mut player, mut transform, mut health)) = others.get_mut(target) else { return };
+    // Held in front of the camera until it is shot down; after that it lies where it fell.
+    if *clock < 4.0 && health.alive() {
+        transform.translation = ahead;
+        transform.rotation = facing;
+    }
+    for at in [4.0, 7.0] {
+        if before < at && *clock >= at {
+            let amount = health.hp + 50.0;
+            oz_sim::player::damage_player(&mut health, &mut player, amount, Some((&name, team, id)), &mut state, &mut fx);
+            info!("down test at {at} s: downed {} alive {}", state.is_downed(player.id), health.alive());
+        }
+    }
 }

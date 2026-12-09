@@ -65,12 +65,10 @@ impl ReachGrid {
         let r = if self.side == 0 { -1 } else { (radius / CELL).ceil() as i32 };
         let cx = ((p.x + self.half) / CELL).floor() as i32;
         let cz = ((p.y + self.half) / CELL).floor() as i32;
-        (-r..=r).flat_map(move |dz| (-r..=r).map(move |dx| (cx + dx, cz + dz))).filter_map(move |(x, z)| {
-            (x >= 0 && z >= 0 && (x as usize) < self.side && (z as usize) < self.side).then(|| {
+        (-r..=r).flat_map(move |dz| (-r..=r).map(move |dx| (cx + dx, cz + dz))).filter(|&(x, z)| x >= 0 && z >= 0 && (x as usize) < self.side && (z as usize) < self.side).map(|(x, z)| {
                 let c = z as usize * self.side + x as usize;
                 &self.floors[self.start[c] as usize..self.start[c + 1] as usize]
             })
-        })
     }
 
     /// The highest reachable floor within `radius` metres of `p` (`NEG_INFINITY` if none).

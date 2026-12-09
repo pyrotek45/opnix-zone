@@ -607,8 +607,8 @@ fn follow_player(
     let hit_pitch = -0.012 * view.hurt * settings.camera_shake;
     // Rocked by hits and blasts; and once a flash's whiteout has faded, still woozy for a
     // while, the view drifting in slow circles.
-    let rock_pitch = view.rock_pitch.update(70.0, 7.0, dt).clamp(-0.3, 0.3) * settings.camera_shake;
-    let rock_roll = view.rock_roll.update(55.0, 6.0, dt).clamp(-0.35, 0.35) * settings.camera_shake;
+    let rock_pitch = view.rock_pitch.update(70.0, 7.0, dt).clamp(-0.15, 0.15) * settings.camera_shake;
+    let rock_roll = view.rock_roll.update(55.0, 6.0, dt).clamp(-0.15, 0.15) * settings.camera_shake;
     let woozy = (view.blind * 0.5).min(1.0) * settings.camera_shake;
     let wobble = Vec2::new((t * 1.7).sin(), (t * 2.3).cos()) * 0.025 * woozy;
     camera.rotation = Quat::from_euler(

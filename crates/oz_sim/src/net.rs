@@ -266,6 +266,9 @@ impl JoinRole {
     }
 }
 
+// Snapshots dominate traffic and are already small; the big variants (the welcome with its
+// rules) go once per join, so boxing them would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Serialize, Deserialize, Debug)]
 pub enum S2C {
     /// `epoch` counts the host's relaunches; snapshots from any other epoch are stale.

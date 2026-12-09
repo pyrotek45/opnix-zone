@@ -1727,7 +1727,7 @@ fn rounds(
             let size = round_size(round, squad);
             horde.wave_size = size as u16;
             horde.wave_started_at = time.elapsed_secs();
-            horde.brutes = if round % 5 == 0 { (1 + round as u32 / 10) * (1 + squad as u32 / 3) } else { 0 };
+            horde.brutes = if round.is_multiple_of(5) { (1 + round as u32 / 10) * (1 + squad as u32 / 3) } else { 0 };
             horde.volts = if content.enemies.len() > kind::VOLT as usize { volt_count(round, size) } else { 0 };
             horde.specials.clear();
             if content.enemies.len() >= kind::COUNT as usize {

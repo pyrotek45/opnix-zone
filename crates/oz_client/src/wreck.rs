@@ -172,7 +172,7 @@ fn break_apart(
             } else if rig.fall.x.abs() > 0.6 {
                 // Hit from the side: spun round.
                 crate::avatar::death::SPIN
-            } else if rig.fall.z > 0.5 && seed % 2 == 0 {
+            } else if rig.fall.z > 0.5 && seed.is_multiple_of(2) {
                 // Hit square in the chest: knocked back off balance.
                 crate::avatar::death::STAGGER
             } else {

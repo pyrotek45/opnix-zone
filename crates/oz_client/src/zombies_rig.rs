@@ -258,7 +258,7 @@ fn face_model(kind: u16, which: u8) -> BlockModel {
             m = seg(m, paint, (0.11, 0.05), (0.03, 0.005), 0.032);
             for k in 0..5 {
                 let x = -0.08 + k as f32 * 0.032;
-                let y = |i: usize| if i % 2 == 0 { -0.04 } else { -0.075 };
+                let y = |i: usize| if i.is_multiple_of(2) { -0.04 } else { -0.075 };
                 m = seg(m, paint, (x, y(k)), (x + 0.032, y(k + 1)), 0.013);
             }
         }
@@ -284,7 +284,7 @@ fn face_model(kind: u16, which: u8) -> BlockModel {
             }
             for k in 0..5 {
                 let x = -0.06 + k as f32 * 0.024;
-                let y = |i: usize| -0.06 + if i % 2 == 0 { 0.008 } else { -0.008 };
+                let y = |i: usize| -0.06 + if i.is_multiple_of(2) { 0.008 } else { -0.008 };
                 m = seg(m, Paint::Glow, (x, y(k)), (x + 0.024, y(k + 1)), 0.012);
             }
         }
@@ -667,7 +667,7 @@ fn locomotion(rig: &HuskRig, kind: u16, t: f32) -> Pose {
     if run > 0.0 {
         // The run: leaning in, long strides; arms pumping, or trailing behind it.
         let mut sprint = Pose::REST;
-        let trailing = (seed * 13.0) as u32 % 3 == 0 || kind == kind::LEAPER;
+        let trailing = ((seed * 13.0) as u32).is_multiple_of(3) || kind == kind::LEAPER;
         let low = if kind == kind::LEAPER { 0.85 } else { 0.5 };
         sprint.torso = lean(low + (p * 2.0).sin() * 0.05) * twist(p.sin() * 0.18);
         sprint.head = lean(-0.4 + (p * 2.0).cos() * 0.05);
@@ -1423,7 +1423,7 @@ pub(super) fn animate_corpses(
         }
         // The screen dies: X eyes, a flicker, then dark.
         let off_at = 1.6 + hash(corpse.seed) * 1.2;
-        let lit = t < off_at || (t < off_at + 0.4 && (t * 26.0) as u32 % 2 == 0);
+        let lit = t < off_at || (t < off_at + 0.4 && ((t * 26.0) as u32).is_multiple_of(2));
         if let Ok(mut v) = visibility.get_mut(parts.faces[face::DEAD as usize]) {
             let want = if lit { Visibility::Inherited } else { Visibility::Hidden };
             if *v != want {
@@ -1715,7 +1715,7 @@ pub(super) fn gallery(
             n => {
                 // Gaits: walking (first four) or running (the rest) round a little circle.
                 if let Some(mut rig) = rig {
-                    rig.gait = (n - 30) as u8 % 4;
+                    rig.gait = (n - 30) % 4;
                 }
                 walk = if n < 34 { 1.2 } else { 4.0 };
             }

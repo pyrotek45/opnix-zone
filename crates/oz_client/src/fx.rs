@@ -149,7 +149,7 @@ fn spawn_effects(
     local: Query<(&Player, Option<&Arsenal>), With<LocalPlayer>>,
     particles: Query<(), With<Particle>>,
     cameras: Query<&Transform, With<WorldCamera>>,
-    (role, mut death, statics, bodies, map): (Res<NetRole>, ResMut<DeathInfo>, Res<Statics>, Query<(&Player, &Transform)>, Res<Map>),
+    (role, mut death, statics, bodies, map, rules): (Res<NetRole>, ResMut<DeathInfo>, Res<Statics>, Query<(&Player, &Transform)>, Res<Map>, Res<oz_sim::prelude::Rules>),
     (rigs, joints): (Query<(&crate::avatar::Rig, &Player)>, Query<&GlobalTransform>),
     mut rng: Local<Option<Rng>>,
     recent: Res<crate::actors::RecentBolts>,
@@ -439,8 +439,8 @@ fn spawn_effects(
                     let away = (camera.translation - *at).normalize_or(Vec3::Y);
                     let right = camera.right().as_vec3();
                     let back = camera.back().as_vec3();
-                    view.rock_pitch.kick(4.0 * k * (0.4 + away.dot(back).max(0.0)));
-                    view.rock_roll.kick(-5.0 * k * away.dot(right));
+                    view.rock_pitch.kick(1.3 * k * (0.4 + away.dot(back).max(0.0)));
+                    view.rock_roll.kick(-1.6 * k * away.dot(right));
                 }
                 sounds.write(PlaySfx::new(Sfx::Explosion, Some(*at)));
                 // Bits of the street rain back down.
@@ -466,7 +466,10 @@ fn spawn_effects(
                 if alive && distance < *radius && statics.raycast(eye, to / distance, distance).is_none() {
                     let facing = (camera.forward().dot(to / distance) + 1.0) * 0.5;
                     let strength = (1.0 - distance / radius) * (0.3 + 0.7 * facing * facing);
-                    view.blind = view.blind.max(seconds * strength + 0.3);
+                    // In horde the flashes are the squad's own, thrown at husks: a short glare
+                    // and a moment of stars, not a whiteout that gets you eaten.
+                    let (strength, most) = if rules.horde { (strength * 0.3, 1.2) } else { (strength, f32::MAX) };
+                    view.blind = view.blind.max((seconds * strength + 0.3).min(most));
                     view.shake += 0.6;
                     // Ears ring; the deafness itself is in the mixer (see `audio`).
                     sounds.write(PlaySfx::new(Sfx::FlashRing, None).quiet((strength * 1.4).min(1.0)));
@@ -527,8 +530,8 @@ fn spawn_effects(
         view.hurt = view.hurt.max(weight);
         // A blow knocks the head back and to one side.
         let side = if fx.rng.range(0.0, 1.0) > 0.5 { 1.0 } else { -1.0 };
-        view.rock_pitch.kick(1.2 + 3.0 * weight);
-        view.rock_roll.kick(side * (0.8 + 2.5 * weight));
+        view.rock_pitch.kick(0.2 + 0.45 * weight);
+        view.rock_roll.kick(side * (0.15 + 0.35 * weight));
         if hit > 3 && view.hurt_sound <= 0.0 {
             sounds.write(PlaySfx::new(Sfx::Hurt, None).quiet(0.32 + 0.4 * weight));
             view.hurt_sound = 0.075;

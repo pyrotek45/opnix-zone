@@ -226,7 +226,7 @@ fn rebuild(
     };
     let content = content.as_deref().map(|content| if armory { catalog.content(content) } else { content });
     let gun_for = |weapon: Option<(u8, [u8; SLOT_COUNT])>, meshes: &mut Assets<Mesh>| -> Baked {
-        match (weapon, content.as_deref()) {
+        match (weapon, content) {
             (Some((index, equipped)), Some(content)) => match content.weapons.get(index as usize) {
                 Some(def) => art.bake(&assemble(def, &equipped), meshes),
                 None => kit_gun(&art, meshes),
@@ -260,7 +260,7 @@ fn rebuild(
             *camera = Transform::from_translation(STAGE + Vec3::new(0.0, 1.5, 7.4)).looking_at(STAGE + Vec3::new(0.0, 0.95, 0.0), Vec3::Y);
         }
         Stage::Gun { weapon, parts: equipped } => {
-            let model = content.as_deref().and_then(|c| c.weapons.get(*weapon as usize)).map_or_else(BlockModel::new, |def| assemble(def, equipped));
+            let model = content.and_then(|c| c.weapons.get(*weapon as usize)).map_or_else(BlockModel::new, |def| assemble(def, equipped));
             let (center, size) = bounds(&model);
             let scale = 1.5 / size.z.max(size.y).max(0.3);
             let baked = art.bake(&model, &mut meshes);
@@ -270,7 +270,7 @@ fn rebuild(
             *camera = Transform::from_translation(STAGE + Vec3::new(0.0, 1.45, 2.6)).looking_at(STAGE + Vec3::new(0.0, 1.2, 0.0), Vec3::Y);
         }
         Stage::Armory { weapon, parts: equipped } => {
-            let model = content.as_deref().and_then(|c| c.weapons.get(*weapon as usize)).map_or_else(BlockModel::new, |def| assemble(def, equipped));
+            let model = content.and_then(|c| c.weapons.get(*weapon as usize)).map_or_else(BlockModel::new, |def| assemble(def, equipped));
             let (center, size) = bounds(&model);
             // Big guns fill the right of the screen; small ones are enlarged only so far, so a
             // pistol still reads as a pistol.

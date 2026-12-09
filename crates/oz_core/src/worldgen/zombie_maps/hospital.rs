@@ -250,7 +250,8 @@ impl World {
         self.decor(Aabb::span(Vec3::new(c.x - hx + 0.05, floor + 0.6, c.y - hz + 0.05), Vec3::new(c.x + hx - 0.05, floor + 0.72, c.y + hz - 0.05)), sheet);
         let head = if along_x { Vec2::new(c.x - hx + 0.25, c.y) } else { Vec2::new(c.x, c.y - hz + 0.25) };
         self.decor(Aabb::new(Vec3::new(head.x, floor + 0.78, head.y), Vec3::new(if along_x { 0.15 } else { 0.3 }, 0.06, if along_x { 0.3 } else { 0.15 })), Paint::Cream);
-        let rail = if along_x { Vec3::new(c.x - hx, floor, c.y - hz) } else { Vec3::new(c.x - hx, floor, c.y - hz) };
+        // The head rail, starting from the head-end corner either way.
+        let rail = Vec3::new(c.x - hx, floor, c.y - hz);
         self.decor(Aabb::span(rail, rail + if along_x { Vec3::new(0.06, 1.0, hz * 2.0) } else { Vec3::new(hx * 2.0, 1.0, 0.06) }), Paint::Steel);
     }
 
@@ -488,7 +489,7 @@ impl World {
         for _ in 0..14 {
             let p = Vec2::new(rng.range(15.0, 33.0), rng.range(-19.0, -6.0));
             let s = rng.range(0.08, 0.16);
-            self.decor(Aabb::new(Vec3::new(p.x, f + s, p.y), Vec3::splat(s)), [Paint::Red, Paint::Blue, Paint::Mustard, Paint::Green][rng.below(4) as usize]);
+            self.decor(Aabb::new(Vec3::new(p.x, f + s, p.y), Vec3::splat(s)), [Paint::Red, Paint::Blue, Paint::Mustard, Paint::Green][rng.below(4)]);
         }
         self.decor(Aabb::span(Vec3::new(28.0, f, -12.3), Vec3::new(29.4, f + 0.1, -11.7)), Paint::Wood);
         self.decor(Aabb::span(Vec3::new(28.2, f + 0.1, -12.15), Vec3::new(29.2, f + 0.75, -11.85)), Paint::Coral);

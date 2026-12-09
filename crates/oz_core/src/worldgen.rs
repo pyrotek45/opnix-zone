@@ -392,7 +392,7 @@ impl WorldRecipe {
             Layout::Blackfen => 0xB1AC_F3E0,
             Layout::Necropolis => 0xD05C_FA11,
             Layout::Hospital => 0x4057_1DAE,
-            Layout::Isle => 0x15_1E_DEAD,
+            Layout::Isle => 0x151E_DEAD,
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => 0x5A17_7A2D,
             Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => 0x7AA1_610C,
             _ => 7,
