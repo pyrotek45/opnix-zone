@@ -1423,3 +1423,84 @@ fn crawlers_at_the_windows_can_be_shot_from_inside() {
         assert!(hidden > 0, "{layout:?}: the check should tell a crawler down by the wall from one up in the window");
     }
 }
+
+#[test]
+fn husks_never_cross_any_shut_door() {
+    for layout in Layout::HORDE {
+        let mut app = start(layout, 1);
+        let lay = app.world().resource::<Map>().horde.clone().unwrap();
+        let map = GameMap::generate(WorldRecipe::horde(layout));
+        let s = statics(&map);
+        let mut breaches = Vec::new();
+        let mut last: std::collections::HashMap<Entity, Vec3> = Default::default();
+        let mut tested = 0;
+        app.world_mut().resource_mut::<MatchState>().horde.round = 14;
+        for (k, door) in lay.doors.iter().enumerate() {
+            let c = door.aabb.center;
+            let floor = c.y - door.aabb.half.y;
+            let normal = if door.along_x { Vec3::Z } else { Vec3::X };
+            let Some(at) = [1.0f32, -1.0].into_iter().map(|side| Vec3::new(c.x, floor, c.z) + normal * side * 0.75).find(|p| !s.blocked(p.x, p.z, p.y + 0.2, 1.4, 0.4)) else { continue };
+            tested += 1;
+            app.world_mut().resource_mut::<MatchState>().horde.doors = !(1 << k);
+            last.clear();
+            let mut seconds = 0.0;
+            while seconds < 20.0 {
+                place(&mut app, at, Vec3::new(c.x, at.y, c.z) - at);
+                invulnerable(&mut app);
+                let world = app.world_mut();
+                for (entity, transform, husk, enemy) in world.query::<(Entity, &Transform, &Husk, &oz_sim::enemy::Enemy)>().iter(world) {
+                    let p = transform.translation;
+                    let inside = |q: Vec3| door.aabb.touches(q.x, q.z, 0.0) && q.y < c.y + door.aabb.half.y && q.y + 1.5 > floor;
+                    if let Some(&before) = last.get(&entity) {
+                        let side = |q: Vec3| (q - c).dot(normal);
+                        let across = side(before).signum() != side(p).signum() && {
+                            let t = side(before) / (side(before) - side(p));
+                            inside(before.lerp(p, t))
+                        };
+                        if (across || inside(p)) && matches!(husk.phase, zombies::Phase2::Hunt) {
+                            breaches.push(format!("door {k}: {before:.2} -> {p:.2} (kind {}, pose {})", enemy.kind, enemy.pose));
+                        }
+                    }
+                    last.insert(entity, p);
+                }
+                app.update();
+                seconds += FRAME;
+            }
+        }
+        println!("{layout:?}: {tested} doors stood at, round {}", state(&app).horde.round);
+        assert!(breaches.is_empty(), "{layout:?}: {} husks went through a shut door: {:#?}", breaches.len(), &breaches[..breaches.len().min(12)]);
+    }
+}
+
+/// On the hospital the doors upstairs stand right over the ones downstairs: a door bought on
+/// the ground floor lets the husks through, though the one over it is still shut.
+#[test]
+fn husks_use_a_bought_door_under_a_shut_one_upstairs() {
+    let mut app = start(Layout::Hospital, 1);
+    let lay = app.world().resource::<Map>().horde.clone().unwrap();
+    let (k, door) = lay.doors.iter().enumerate().find(|(_, d)| d.zones == (0, 1)).map(|(k, d)| (k, *d)).unwrap();
+    let c = door.aabb.center;
+    assert!(lay.doors.iter().any(|d| d.zones != door.zones && d.aabb.center.xz().distance(c.xz()) < 0.1), "a door stands over the bought one");
+    app.world_mut().resource_mut::<MatchState>().horde.doors = 1 << k;
+    // The robot waits in the west ward, past the bought door.
+    let at = Vec3::new(c.x - 6.0, lay.ground, c.z);
+    let mut last: std::collections::HashMap<Entity, Vec3> = Default::default();
+    let mut through = 0;
+    let mut seconds = 0.0;
+    while seconds < 120.0 && through < 3 {
+        place(&mut app, at, Vec3::X);
+        invulnerable(&mut app);
+        let world = app.world_mut();
+        for (entity, transform) in world.query_filtered::<(Entity, &Transform), With<Husk>>().iter(world) {
+            let p = transform.translation;
+            if let Some(before) = last.insert(entity, p)
+                && before.x > c.x && p.x <= c.x && (p.z - c.z).abs() < 1.2
+            {
+                through += 1;
+            }
+        }
+        app.update();
+        seconds += FRAME;
+    }
+    assert!(through >= 3, "only {through} husks came through the bought door in {seconds:.0} s");
+}

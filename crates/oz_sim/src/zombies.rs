@@ -2453,7 +2453,7 @@ fn husk_brains(
     // Husks step up anything the nav grid calls a step (`HUSK_STEP`): anything lower than that
     // under their feet is a step, not a wall, or the paths it plans run them into the side of
     // a stair they could have taken.
-    let free = |p: Vec3| !statics.blocked(p.x, p.z, p.y + HUSK_STEP - oz_core::collide::STEP, 1.5 - (HUSK_STEP - oz_core::collide::STEP), 0.28) && !closed.iter().any(|b| b.touches(p.x, p.z, 0.28)) && map.in_bounds(p.x, p.z);
+    let free = |p: Vec3| !statics.blocked(p.x, p.z, p.y + HUSK_STEP - oz_core::collide::STEP, 1.5 - (HUSK_STEP - oz_core::collide::STEP), 0.28) && !closed.iter().any(|b| door_in_the_way(b, p, 0.28)) && map.in_bounds(p.x, p.z);
     let mut searches = 4;
     let mut crawlers = Vec::new();
     for (entity, mut transform, mut enemy, mut husk, health) in &mut husks {
@@ -2738,7 +2738,7 @@ fn husk_brains(
             if let Some((to, top)) = crate::player::vault_target(&map, &statics, here, dir)
                 && top - here.y <= HUSK_CLIMB
                 && to.y > here.y + 0.3
-                && !closed.iter().any(|b| b.touches(to.x, to.z, 0.3))
+                && !closed.iter().any(|b| door_in_the_way(b, to, 0.3))
             {
                 husk.scale = Some((here, to, top, 0.0));
                 husk.path.clear();
@@ -2917,6 +2917,12 @@ fn a_swing_carries_over_waist_high_cover() {
     // A counter 1.1 m high between them.
     world.add(Aabb::new(Vec3::new(0.5, 0.55, 0.0), Vec3::new(0.15, 0.55, 0.6)));
     assert!(swipe_reaches(Vec3::ZERO, Vec3::X, 1.35, 1.2, &Statics(Arc::new(world)), &[]));
+}
+
+/// Does a shut door stand in the way of a body `radius` wide with its feet at `feet`? Only on
+/// its own storey: a door upstairs does not block the open doorway right under it.
+fn door_in_the_way(door: &Aabb, feet: Vec3, radius: f32) -> bool {
+    door.touches(feet.x, feet.z, radius) && feet.y < door.center.y + door.half.y && feet.y + 1.5 > door.center.y - door.half.y
 }
 
 fn closed_doors(layout: &HordeLayout, state: &HordeState) -> Vec<Aabb> {
@@ -3172,7 +3178,7 @@ fn drop_position(at: Vec3, from: Vec3, map: &GameMap, layout: &HordeLayout, stat
             || !layout.zones.iter().enumerate().any(|(i, zone)| open & (1 << i) != 0 && zone.holds(p))
             || !nav.nav.walkable(p)
             || statics.blocked(x, z, feet, 1.4, 0.32)
-            || closed.iter().any(|door| door.touches(x, z, 0.32))
+            || closed.iter().any(|door| door_in_the_way(door, Vec3::new(x, feet, z), 0.32))
             || (!nav.nav.line_clear(from, p) && nav.path(from, p).is_none())
         {
             return None;
