@@ -1355,3 +1355,71 @@ fn the_ritual_at_the_altar_blesses_the_squad() {
     let me = state(&app).horde.survivor(0).unwrap();
     assert!(me.blessed && me.perk_room() == zombies::perk::MAX + 1, "blessed with a fifth perk slot");
 }
+
+/// Outside, walking up to their windows, husks stand on whatever floor is there (a pavement,
+/// a deck, a platform), not on the bare ground under it: sunk into a floor they looked like
+/// crawlers and their bodies sat inside it, where shots could not reach them.
+#[test]
+fn husks_outside_walk_on_the_floor_not_in_it() {
+    for layout in Layout::HORDE {
+        let mut app = start(layout, 1);
+        let mut worst = (0.0f32, Vec3::ZERO);
+        let mut checked = 0;
+        let mut seconds = 0.0;
+        while seconds < 40.0 {
+            invulnerable(&mut app);
+            app.update();
+            seconds += FRAME;
+            let map = app.world().resource::<Map>().0.clone();
+            let statics = app.world().resource::<oz_sim::session::Statics>().0.clone();
+            let world = app.world_mut();
+            for (transform, husk) in world.query::<(&Transform, &Husk)>().iter(world) {
+                if !matches!(husk.phase, zombies::Phase2::Approach { .. }) {
+                    continue;
+                }
+                let p = transform.translation;
+                let floor = oz_sim::player::ground_under(&map, &statics, p.x, p.z, p.y + 0.45);
+                checked += 1;
+                if floor - p.y > worst.0 {
+                    worst = (floor - p.y, p);
+                }
+            }
+        }
+        assert!(checked > 0, "{layout:?}: no husk walked up to a window");
+        assert!(worst.0 < 0.05, "{layout:?}: a husk walked {:.2} m inside the floor at {:?}", worst.0, worst.1);
+    }
+}
+
+/// A crawler tearing at a window's boards hauls itself up into the opening, so it can be shot
+/// from inside; down on the ground against the wall it was hidden under the sill.
+#[test]
+fn crawlers_at_the_windows_can_be_shot_from_inside() {
+    use oz_sim::enemy::{Enemy, pose};
+    for layout in Layout::HORDE {
+        let map = GameMap::generate(WorldRecipe::horde(layout));
+        let lay = map.horde.clone().unwrap();
+        let world = statics(&map);
+        let mut hidden = 0;
+        for (i, w) in lay.windows.iter().enumerate() {
+            let out = Vec3::new(w.out.x, 0.0, w.out.y);
+            let body = Transform::from_translation(w.outside).looking_to(-out, Vec3::Y);
+            // Standing somewhere just inside the window, aiming out through it.
+            let eyes: Vec<Vec3> = [0.0, 0.5, 1.0, 1.5].iter().map(|back| w.inside - out * *back + Vec3::Y * 1.5).collect();
+            let shootable = |enemy: &Enemy| {
+                eyes.iter().any(|eye| {
+                    zombies::body_spheres(enemy, &body).iter().skip(1).any(|(c, r)| {
+                        let to = *c - *eye;
+                        world.raycast(*eye, to.normalize(), to.length() - r).is_none()
+                    })
+                })
+            };
+            let tearing = Enemy { kind: zombies::kind::CRAWLER, pose: pose::TEAR, ..default() };
+            assert!(shootable(&tearing), "{layout:?} window {i}: a crawler tearing at it can't be shot from inside");
+            let legless = Enemy { kind: zombies::kind::HUSK, pose: pose::TEAR | pose::CRAWL, ..default() };
+            assert!(shootable(&legless), "{layout:?} window {i}: a legless husk tearing at it can't be shot from inside");
+            let crawling = Enemy { kind: zombies::kind::CRAWLER, ..default() };
+            hidden += usize::from(!shootable(&crawling));
+        }
+        assert!(hidden > 0, "{layout:?}: the check should tell a crawler down by the wall from one up in the window");
+    }
+}

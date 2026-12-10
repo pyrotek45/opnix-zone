@@ -1146,7 +1146,13 @@ pub(super) fn animate_husks(
             pose = pose.blend(&wild, rig.w.frenzy * 0.8);
         }
         if rig.w.tear > 0.01 {
-            pose = pose.blend(&tear_pose(t, rig.board, rig.hand), rig.w.tear);
+            let mut tear = tear_pose(t, rig.board, rig.hand);
+            if kind == kind::CRAWLER {
+                // Hauled up the wall into the window, where it can be shot (as the server
+                // counts its hits: see `zombies::body_spheres`).
+                tear.lift.y += 0.55;
+            }
+            pose = pose.blend(&tear, rig.w.tear);
         }
         if rig.w.climb > 0.01 {
             pose = pose.blend(&climb_pose(t), rig.w.climb);
@@ -1312,6 +1318,10 @@ pub(super) struct Corpse {
     seed: f32,
     start: Pose,
     life: f32,
+    /// Where the floor is under it, and how fast it is falling (killed mid-leap or on a jump,
+    /// the body drops before it lies still).
+    floor: f32,
+    fall: f32,
 }
 
 /// Pairs each husk death the server announced with the body that just vanished there, and
@@ -1333,6 +1343,7 @@ pub(super) fn raise_corpses(
     time: Res<Time>,
     art: Res<Art>,
     statics: Res<Statics>,
+    map: Res<Map>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut cache: ResMut<HuskMeshes>,
     mut fallen: ResMut<Fallen>,
@@ -1428,7 +1439,8 @@ pub(super) fn raise_corpses(
         let scale = Vec3::splat(kind_scale(body.kind));
         commands.entity(parts.body).insert(Transform { translation: body.pose.lift, rotation: body.pose.body, scale });
         let side = if push.x.abs() > 0.3 { push.x.signum() } else if pick > 0.5 { 1.0 } else { -1.0 };
-        let corpse = Corpse { parts, kind: body.kind, death, t: 0.0, push, travel, side, seed: body.seed, start: body.pose, life: CORPSE_SECONDS + hash(body.seed) * 2.0 };
+        let floor = oz_sim::player::ground_under(&map, &statics, body.at.x, body.at.z, body.at.y + 0.3).min(body.at.y);
+        let corpse = Corpse { parts, kind: body.kind, death, t: 0.0, push, travel, side, seed: body.seed, start: body.pose, life: CORPSE_SECONDS + hash(body.seed) * 2.0, floor, fall: 0.0 };
         commands.entity(root).insert(corpse);
     }
     // Bodies that went without a death (round cleared, a husk turned crawler) are forgotten;
@@ -1442,12 +1454,20 @@ pub(super) fn animate_corpses(
     mut commands: Commands,
     time: Res<Time>,
     mut sounds: EventWriter<PlaySfx>,
-    mut corpses: Query<(Entity, &mut Corpse, &Transform)>,
+    mut corpses: Query<(Entity, &mut Corpse, &mut Transform)>,
     mut joints: Query<&mut Transform, Without<Corpse>>,
     mut visibility: Query<&mut Visibility, Without<Corpse>>,
 ) {
     let dt = time.delta_secs().clamp(1e-4, 0.05);
-    for (entity, mut corpse, root) in &mut corpses {
+    for (entity, mut corpse, mut root) in &mut corpses {
+        // Died in the air: it falls to the floor under it.
+        if root.translation.y > corpse.floor {
+            corpse.fall -= 20.0 * dt;
+            root.translation.y = (root.translation.y + corpse.fall * dt).max(corpse.floor);
+            if root.translation.y <= corpse.floor && corpse.fall < -4.0 {
+                sounds.write(PlaySfx::new(Sfx::BodyFall, Some(root.translation)).quiet(0.8));
+            }
+        }
         let was = corpse.t;
         corpse.t += dt;
         let t = corpse.t;

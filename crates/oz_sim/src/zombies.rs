@@ -807,7 +807,19 @@ use crate::enemy::{Enemy, pose};
 /// down on its hands.
 pub fn body_spheres(enemy: &Enemy, transform: &Transform) -> [(Vec3, f32); 3] {
     use crate::player::limb;
-    let kind = if enemy.pose & pose::CRAWL != 0 { kind::CRAWLER } else { enemy.kind };
+    // At a window everything rears up into the opening to claw at the boards (a crawler hauls
+    // itself up the wall; a legless husk props itself on the sill), so it can be shot through
+    // the window rather than hiding under the sill. Climbing through, a legless husk is upright
+    // too. Otherwise a husk on its hands is as low as a crawler.
+    let tearing = enemy.pose & pose::TEAR != 0;
+    let climbing = enemy.pose & pose::CLIMB != 0;
+    let kind = if tearing && enemy.kind == kind::CRAWLER {
+        kind::HUSK
+    } else if enemy.pose & pose::CRAWL != 0 && !tearing && !climbing {
+        kind::CRAWLER
+    } else {
+        enemy.kind
+    };
     let mut spheres = standing_spheres(kind, transform);
     let forward = transform.rotation * Vec3::NEG_Z;
     let right = transform.rotation * Vec3::X;
