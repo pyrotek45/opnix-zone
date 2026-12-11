@@ -1031,6 +1031,60 @@ pub fn enforce_headroom(statics: Res<Statics>, mut players: Query<(&Transform, &
     }
 }
 
+/// How close two robots' middles may come (a little more than two bodies, so they never
+/// stand inside each other).
+pub const BODY_GAP: f32 = BODY_RADIUS * 2.0 + 0.06;
+
+/// Robots are solid to one another: the ones this machine moves are eased apart from every
+/// other standing robot they overlap (never into a wall), so squadmates no longer walk into,
+/// through or on top of each other. Bots give way fully; a player is only nudged.
+pub fn separate_robots(
+    time: Res<Time>,
+    map: Res<Map>,
+    statics: Res<Statics>,
+    mut robots: Query<(Entity, &mut Transform, &Health, Option<&Mover>, Has<crate::bots::Bot>, Has<LocalPlayer>), With<Player>>,
+    mut bodies: Local<Vec<(Entity, Vec3)>>,
+) {
+    let dt = sim_dt(&time);
+    if dt <= 0.0 {
+        return;
+    }
+    bodies.clear();
+    bodies.extend(robots.iter().filter(|(_, _, h, ..)| h.alive()).map(|(e, t, ..)| (e, t.translation)));
+    for (entity, mut transform, health, mover, bot, local) in &mut robots {
+        if !(bot || local) || !health.alive() || mover.is_none_or(|m| m.vault.is_some() || m.climbing) {
+            continue;
+        }
+        let me = transform.translation;
+        let mut push = Vec2::ZERO;
+        for &(other, at) in bodies.iter() {
+            if other == entity || (at.y - me.y).abs() > 1.6 {
+                continue;
+            }
+            let apart = (me - at).xz();
+            let distance = apart.length();
+            if distance >= BODY_GAP {
+                continue;
+            }
+            // Exactly on top of each other: split them by who is who.
+            let away = if distance > 1e-3 { apart / distance } else { Vec2::from_angle(entity.index() as f32 * 2.399) };
+            push += away * (BODY_GAP - distance);
+        }
+        if push == Vec2::ZERO {
+            continue;
+        }
+        let rate = if bot { 12.0 } else { 6.0 };
+        let step = push.clamp_length_max(0.5) * (dt * rate).min(1.0);
+        // Along each axis on its own, so a body against a wall slides along it.
+        for axis in [Vec2::new(step.x, 0.0), Vec2::new(0.0, step.y)] {
+            let to = transform.translation + Vec3::new(axis.x, 0.0, axis.y);
+            if map.in_bounds(to.x, to.z) && !statics.blocked(to.x, to.z, to.y, 1.0, BODY_RADIUS * 0.9) {
+                transform.translation = to;
+            }
+        }
+    }
+}
+
 pub fn move_players(
     time: Res<Time>,
     map: Res<Map>,
@@ -1057,6 +1111,19 @@ pub fn move_players(
         if !health.alive() {
             mover.speed = 0.0;
             mover.vault = None;
+            mover.climbing = false;
+            // A body never hangs in the air: killed mid-jump, mid-vault or on a ladder, it
+            // drops to the floor under it (a step or a deck, not the ground below them).
+            let pos = transform.translation;
+            let ground = ground_under(&map, &statics, pos.x, pos.z, pos.y);
+            if pos.y > ground + 1e-3 {
+                mover.grounded = false;
+                mover.vertical = (mover.vertical - GRAVITY * dt).max(-30.0);
+                transform.translation.y = (pos.y + mover.vertical * dt).max(ground);
+            } else {
+                mover.vertical = 0.0;
+                mover.grounded = true;
+            }
             continue;
         }
         // Mid-vault: follow the arc over the obstacle, nothing else.

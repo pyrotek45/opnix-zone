@@ -163,6 +163,7 @@ fn spawn_effects(
     let rng = rng.get_or_insert_with(|| Rng::new(0x5eed));
     let mut fx = Spawner { commands: &mut commands, art: &art, rng, budget: MAX_PARTICLES.saturating_sub(particles.iter().len()) };
     let mut hit = 0;
+    let mut blasts_here: Vec<(Vec3, f32)> = Vec::new();
     for event in events.read() {
         match event {
             FxEvent::Shot { by, local, .. } if *role == NetRole::Client && *by == me && !*local => {
@@ -351,59 +352,28 @@ fn spawn_effects(
                 // A blinding core, a big rolling fireball, a column of black smoke and a ring of debris.
                 // A plasma bolt's burst is drawn by `punch` alone: a shell of shards in its gun's
                 // colour, and no fire or smoke.
+                // The fireball, smoke column, shockwave and light are drawn by `punch`; this
+                // adds only a few heavier chunks and the scorch mark.
                 let tint = recent.tint_at(*at);
-                if tint.is_none() {
-                    let core = Vec3::splat(radius * 0.14);
-                    fx.particle(
-                        Shape::Shard,
-                        Paint::Spark,
-                        Transform::from_translation(*at).with_scale(core),
-                        Particle { velocity: Vec3::ZERO, gravity: 0.0, life: 0.14, initial: 0.14, size: core, grow: 3.0 },
-                    );
-                    let ball = Vec3::splat(radius * 0.2);
-                    fx.particle(
-                        Shape::Shard,
-                        Paint::Glow,
-                        Transform::from_translation(*at + Vec3::Y * 0.4).with_scale(ball),
-                        Particle { velocity: Vec3::Y * 2.0, gravity: 0.0, life: 0.45, initial: 0.45, size: ball, grow: 2.4 },
-                    );
-                    for _ in 0..6 {
-                        // Lobes of flame rolling out from the centre.
-                        let out = Vec3::new(fx.rng.range(-1.0, 1.0), fx.rng.range(0.2, 1.0), fx.rng.range(-1.0, 1.0)).normalize_or_zero();
-                        let lobe = Vec3::splat(radius * fx.rng.range(0.08, 0.13));
-                        let paint = if fx.rng.chance(0.5) { Paint::Glow } else { Paint::Spark };
-                        fx.particle(
-                            Shape::Shard,
-                            paint,
-                            Transform::from_translation(*at + out * radius * 0.15).with_scale(lobe),
-                            Particle { velocity: out * radius * 1.1, gravity: -1.0, life: 0.4, initial: 0.4, size: lobe, grow: 2.0 },
-                        );
-                    }
-                    for i in 0..12 {
-                        let drift = Vec3::new(fx.rng.range(-1.2, 1.2), fx.rng.range(1.8, 3.6), fx.rng.range(-1.2, 1.2));
-                        let puff = Vec3::splat(radius * fx.rng.range(0.07, 0.13));
-                        let at = *at + drift * 0.35 + Vec3::Y * 0.25 * i as f32;
-                        fx.particle(
-                            Shape::Shard,
-                            Paint::Dark,
-                            Transform::from_translation(at).with_scale(puff),
-                            Particle { velocity: drift, gravity: 0.0, life: 2.4, initial: 2.4, size: puff, grow: 1.8 },
-                        );
-                    }
-                }
+                // Blasts piling up on one spot in one frame (a pair of grenades, a chain of
+                // volt husks) share one set of chunks and one scorch mark.
+                let repeat = blasts_here.iter().any(|(p, r)| p.distance(*at) < r.max(*radius) * 0.6);
+                blasts_here.push((*at, *radius));
                 match tint {
-                    Some(tint) => fx.burst(*at, 30, &[tint, Paint::White, tint, Paint::Dark], radius * 1.6, 0.2, 0.9),
-                    None => fx.burst(*at, 30, &[Paint::Glow, Paint::Spark, Paint::Dark, Paint::Rust], radius * 1.6, 0.26, 1.3),
+                    _ if repeat => {}
+                    Some(tint) => fx.burst(*at, 14, &[tint, Paint::White, tint, Paint::Dark], radius * 1.6, 0.2, 0.9),
+                    None => fx.burst(*at, 12, &[Paint::Glow, Paint::Spark, Paint::Dark, Paint::Rust], radius * 1.6, 0.26, 1.3),
                 }
                 // A scorch mark that stays: a dark blast circle on the ground, singed walls nearby.
                 let ground = map.height(at.x, at.z).max(statics.support(at.x, at.z, at.y + 0.5));
-                if at.y - ground < radius * 0.6 {
-                    // Built from small patches, each kept only where the surface under it is
+                if at.y - ground < radius * 0.6 && !repeat {
+                    // Built from patches, each kept only where the surface under it is
                     // the floor the blast hit: the mark stops at roof edges and ledges instead
                     // of hanging out over them.
                     let surface = |x: f32, z: f32| map.height(x, z).max(statics.support(x, z, ground + 0.3));
                     let reach = radius * 0.4;
-                    let step = 0.45;
+                    // Coarse enough that a grenade lays a few dozen patches, not a hundred.
+                    let step = 0.7;
                     let cells = (reach / step).ceil() as i32;
                     for gz in -cells..=cells {
                         for gx in -cells..=cells {

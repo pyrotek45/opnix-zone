@@ -41,7 +41,7 @@ use oz_sim::prelude::*;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// Particle caps for FULL and REDUCED effects (on top of `fx`'s own).
-const MAX_BITS: [usize; 2] = [900, 260];
+const MAX_BITS: [usize; 2] = [650, 260];
 /// Short-lived point lights (blasts, muzzles) alive at once.
 const MAX_FLARES: usize = 6;
 /// Floating damage numbers on screen at once.
@@ -407,6 +407,7 @@ fn react(
     let cap = MAX_BITS[(!full) as usize];
     let mut kit = Kit { commands: &mut commands, art: &art, mats: &mats, rng, budget: cap.saturating_sub(bits.iter().len()), scale: if full { 1.0 } else { 0.35 } };
     let mut flare_count = flares.iter().len();
+    let mut blasts_drawn: Vec<(Vec3, f32)> = Vec::new();
     let calm = if full { 1.0 } else { 0.45 };
     punch.since_hit += dt;
     punch.since_kill += dt;
@@ -623,11 +624,17 @@ fn react(
             FxEvent::Explosion { at, radius } => {
                 let distance = camera.translation.distance(*at);
                 let tint = recent.tint_at(*at);
-                match tint {
-                    Some(tint) => plasma_burst(&mut kit, *at, *radius, &map, tint, flare_count),
-                    None => explode(&mut kit, *at, *radius, &map, distance, flare_count),
+                // Blasts on top of one another in one frame (a pair of grenades, a chain of
+                // volt husks) are drawn once: the rest only shake and sound.
+                let repeat = blasts_drawn.iter().any(|(p, r)| p.distance(*at) < r.max(*radius) * 0.6);
+                if !repeat {
+                    blasts_drawn.push((*at, *radius));
+                    match tint {
+                        Some(tint) => plasma_burst(&mut kit, *at, *radius, &map, tint, flare_count),
+                        None => explode(&mut kit, *at, *radius, &map, distance, flare_count),
+                    }
+                    flare_count += 1;
                 }
-                flare_count += 1;
                 // Up close the whole screen takes it: shake, fringing, an orange wash.
                 let close = (1.0 - distance / (radius * 6.0 + 10.0)).clamp(0.0, 1.0);
                 view.shake += close * radius * 0.25 * calm;
@@ -726,7 +733,9 @@ fn explode(kit: &mut Kit, at: Vec3, radius: f32, map: &Map, distance: f32, flare
         let spin = Vec3::new(kit.rng.range(-12.0, 12.0), kit.rng.range(-12.0, 12.0), kit.rng.range(-12.0, 12.0));
         let paint = [Paint::Dark, Paint::Rust, Paint::Steel, Paint::Concrete][i % 4];
         let bit = Bit::new(velocity, kit.rng.range(1.6, 2.6), Vec3::new(s, s * 0.7, s * 1.2)).gravity(13.0).drag(0.15).spin(spin).bouncy().grow(1.0, 0.7);
-        kit.spawn(Shape::Cube, paint, at + Vec3::Y * 0.3, if i % 3 == 0 { bit } else { bit.trail(0.05) });
+        // Every other chunk trails smoke, a puff each eighth of a second (each puff is a
+        // body of its own, and a grenade's worth at 20 a second was hundreds).
+        kit.spawn(Shape::Cube, paint, at + Vec3::Y * 0.3, if i % 2 == 0 { bit } else { bit.trail(0.12) });
     }
     // Sparks everywhere.
     kit.sparks(at + Vec3::Y * 0.3, 22, &[Paint::Spark, Paint::Glow, Paint::White], r * 4.0, (-0.1, 1.2), Vec3::ZERO);

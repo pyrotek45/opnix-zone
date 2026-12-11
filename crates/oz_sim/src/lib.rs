@@ -180,6 +180,7 @@ impl Plugin for SimPlugin {
             .add_systems(Update, replay::record.in_set(SimSet::Resolve).after(versus::update_roster))
             .add_systems(Update, spawning::mark_blasts.in_set(SimSet::Resolve).after(combat::resolve_hits))
             .add_systems(Update, (player::move_players, (net::smooth_remote, net::apply_observer_gear).chain()).after(SimSet::Receive).before(SimSet::Orders).run_if(in_state(Active)))
+            .add_systems(Update, player::separate_robots.after(player::move_players).before(net::smooth_remote).before(SimSet::Orders).run_if(in_state(Active)))
             .add_systems(Update, (net::detect_warps.run_if(authority), net::sync_observers, net::host_send, net::client_send).chain().in_set(SimSet::Send).run_if(in_state(Active)))
             .add_systems(Update, combat::tick_smoke.run_if(in_state(Active)))
             .add_systems(OnExit(Active), (replay::archive::close, session::cleanup_match).chain());

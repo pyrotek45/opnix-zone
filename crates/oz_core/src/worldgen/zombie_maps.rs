@@ -1409,8 +1409,81 @@ impl World {
         self.windows.clear();
         self.team_spawns = [Vec::new(), Vec::new()];
         self.place_window_spawns(&mut lay);
+        self.free_pistol(&mut lay);
         self.place_curios(&mut lay);
         self.horde = Some(Box::new(lay));
+    }
+
+    /// Every map has a free pistol chalked on a wall of the starting room (so nobody is
+    /// ever left without a gun): on the clear stretch of wall nearest the spawn.
+    fn free_pistol(&self, lay: &mut HordeLayout) {
+        if lay.buys.iter().any(|b| b.zone == 0 && b.weapon as usize == gun::PISTOL) {
+            return;
+        }
+        let Some(start) = lay.zones.first().map(|z| z.rect) else { return };
+        let mut s = crate::collide::StaticWorld::new(self.recipe.half_extent);
+        for b in self.solids() {
+            s.add(b);
+        }
+        let g = lay.ground;
+        let (x0, x1, z0, z1) = start;
+        // Each side of the room: its edge line, the way into the room, and its span.
+        let sides = [
+            (Vec2::new(x0, 0.0), Vec2::Y, Vec2::X, z0, z1),
+            (Vec2::new(x1, 0.0), Vec2::Y, Vec2::NEG_X, z0, z1),
+            (Vec2::new(0.0, z0), Vec2::X, Vec2::Y, x0, x1),
+            (Vec2::new(0.0, z1), Vec2::X, Vec2::NEG_Y, x0, x1),
+        ];
+        let solid = |p: Vec2| s.blocked(p.x, p.y, g + 1.0, 0.9, 0.02);
+        let spawn = self.spawn;
+        let mut best: Option<(f32, Vec2, Vec2)> = None;
+        for (origin, along_edge, n, lo, hi) in sides {
+            let mut u = lo + 1.5;
+            while u <= hi - 1.5 {
+                let base = origin + along_edge * u;
+                u += 0.5;
+                // The wall face: where solid wall gives way to the room, scanning inwards.
+                let mut face = None;
+                let mut was_solid = false;
+                let mut t = -1.0;
+                while t <= 1.5 {
+                    let p = base + n * t;
+                    let here = solid(p);
+                    if was_solid && !here {
+                        face = Some(p);
+                        break;
+                    }
+                    was_solid = here;
+                    t += 0.05;
+                }
+                let Some(face) = face else { continue };
+                let along = Vec2::new(-n.y, n.x);
+                let stand = face + n * 0.9;
+                let behind = face - n * 0.3;
+                let ok = lay.zone_at(stand) == Some(0)
+                    && !s.blocked(stand.x, stand.y, g, 1.7, 0.45)
+                    && s.blocked(behind.x, behind.y, g, 1.7, 0.05)
+                    // The whole chalk frame on solid wall, with a little to spare.
+                    && [(-0.6, -0.6), (-0.6, 0.6), (0.6, -0.6), (0.6, 0.6), (0.0, 0.0)].iter().all(|(a, b)| {
+                        let p = face + along * (a * CHALK_FRAME.x) - n * 0.2;
+                        s.blocked(p.x, p.y, g + 1.45 + b * CHALK_FRAME.y - 0.05, 0.1, 0.02)
+                    })
+                    // Clear of other wall guns, machines, doors and windows.
+                    && lay.buys.iter().all(|b| b.pos.xz().distance(face) > 2.4)
+                    && lay.machines().all(|m| m.pos.xz().distance(stand) > 2.0)
+                    && lay.doors.iter().all(|d| d.aabb.center.xz().distance(face) > 2.5)
+                    && lay.windows.iter().all(|w| w.inside.xz().distance(stand) > 2.5);
+                if ok {
+                    let d = stand.distance(spawn);
+                    if best.is_none_or(|(b, ..)| d < b) {
+                        best = Some((d, face, n));
+                    }
+                }
+            }
+        }
+        if let Some((_, face, n)) = best {
+            Self::wall_buy(lay, face, n, gun::PISTOL, 0, 0);
+        }
     }
 
     /// Hides the map's three curios: each on top of a prop (a crate, shelf, cabinet or table
@@ -2147,6 +2220,7 @@ mod tests {
             assert!(lay.windows.len() >= 30, "{what}: {} windows", lay.windows.len());
             assert!(lay.buys.len() >= 15 && lay.perks.len() == 7 && lay.crates.len() >= 6, "{what}");
             assert!(lay.forge.is_some() && lay.power.is_some(), "{what}");
+            assert!(lay.buys.iter().any(|b| b.zone == 0 && b.weapon as usize == gun::PISTOL && b.price == 0), "{what}: no free pistol in the starting room");
             assert!(lay.traps.len() >= 2 && lay.relays.len() >= 4 && lay.relays.len() <= 8, "{what}");
             // The wonder weapon: three parts in three different rooms, and an altar.
             assert!(lay.parts.len() == 3 && lay.altar.is_some(), "{what}");

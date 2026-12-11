@@ -582,6 +582,22 @@ pub struct HordeBot {
     throw: f32,
     throw_at: Vec3,
     throw_wait: f32,
+    /// Seconds spent at an errand's spot without it being usable from there.
+    fumble: f32,
+    /// The rest (round number) it last bought a door in.
+    door_round: u16,
+}
+
+/// Something for a bot squadmate to go and use: stand at `at`, look along `-face`, and press
+/// (or hold) Use on `want` - with `weapon` in hand, or buying an `enhance` level at the bench.
+#[derive(Clone, Copy, Debug)]
+struct Errand {
+    at: Vec3,
+    face: Vec2,
+    want: Interact,
+    hold: bool,
+    weapon: Option<u8>,
+    enhance: Option<oz_core::weapon_progression::UpgradeTrack>,
 }
 
 /// Where a closed door stands (on every machine), and the boards on a window.
@@ -1036,6 +1052,9 @@ pub fn describe(layout: &HordeLayout, state: &HordeState, catalog: &Catalog, me:
             let up = upgraded(catalog, w);
             if up.is_some_and(|u| arsenal.owns(u)) {
                 (format!("{} AMMO", weapon_name(up.unwrap_or(w))), Some(UPGRADED_AMMO))
+            } else if buy.price == 0 {
+                // The free pistol in the starting room: free to take, and free to refill.
+                (format!("{} {} - FREE", if arsenal.owns(w) { "REFILL" } else { "TAKE" }, weapon_name(w)), None)
             } else if arsenal.owns(w) {
                 (format!("{} AMMO", weapon_name(w)), Some(buy.price / 2))
             } else {
@@ -2981,6 +3000,9 @@ fn swipe_cannot_reach_through_walls_closed_doors_or_between_floors() {
     assert!(!swipe_reaches(here, target, 1.0, 1.2, &Statics(Arc::new(walled)), &[]));
 }
 
+/// Seconds a husk right beside a flashbang stays dazed (heavies half that, the boss a quarter).
+pub const FLASH_DAZE: f32 = 12.0;
+
 /// Flashes leave husks that saw them reeling; blasts throw the ones close by off their feet.
 fn husk_reactions(mut events: EventReader<FxEvent>, statics: Res<Statics>, mut husks: Query<(&Transform, &Enemy, &mut Husk, &Health)>) {
     for event in events.read() {
@@ -2993,8 +3015,10 @@ fn husk_reactions(mut events: EventReader<FxEvent>, statics: Res<Statics>, mut h
                     if !health.alive() || distance > radius * 1.2 || statics.raycast(eye, to / distance.max(1e-3), distance).is_some() {
                         continue;
                     }
-                    let strength = (1.0 - distance / (radius * 1.2)).clamp(0.3, 1.0);
-                    husk.daze = husk.daze.max(seconds * strength * if enemy.kind == kind::JUGGERNAUT { 0.25 } else if kind::heavy(enemy.kind) { 0.5 } else { 0.9 });
+                    // Long enough to really matter: a husk right by the bang reels for
+                    // `FLASH_DAZE` seconds, one at the edge of its reach for half that.
+                    let strength = (1.0 - distance / (radius * 1.2)).clamp(0.5, 1.0);
+                    husk.daze = husk.daze.max(FLASH_DAZE.max(seconds) * strength * if enemy.kind == kind::JUGGERNAUT { 0.25 } else if kind::heavy(enemy.kind) { 0.5 } else { 1.0 });
                 }
             }
             FxEvent::Explosion { at, radius } => {
@@ -3321,6 +3345,41 @@ fn horde_bots(
         }
     }
     let round = state.horde.round;
+    // Teammates who are busy (cranking, boarding up, reviving, at a bench): worth covering.
+    let layout_ref = map.horde.as_deref();
+    let busy: Vec<Vec3> = people
+        .iter()
+        .filter(|(p, _, h)| h.alive() && !state.horde.is_down(p.id))
+        .filter(|(p, t, _)| {
+            horde.holding(p.id)
+                || layout_ref.is_some_and(|l| {
+                    l.bench.iter().chain(l.mod_bench.iter()).chain(l.forge.iter()).chain(l.power.iter()).any(|m| m.pos.xz().distance(t.translation.xz()) < 1.8 && (m.pos.y - t.translation.y).abs() < 1.6)
+                })
+        })
+        .map(|(_, t, _)| t.translation)
+        .collect();
+    // Each bot keeps its own spot round whoever it is with, so they spread out.
+    let mut squad: Vec<u8> = bots.iter().map(|(p, ..)| p.id).collect();
+    squad.sort_unstable();
+    // One bot (the closest) cranks the generator, unless a person already is.
+    let cranker = layout_ref.and_then(|layout| {
+        let power = layout.power.as_ref().filter(|_| !state.horde.power)?;
+        if layout.open_zones(state.horde.doors) & (1 << power.zone) == 0 {
+            return None;
+        }
+        let human_on_it = people.iter().any(|(p, t, h)| h.alive() && !state.horde.is_down(p.id) && t.translation.xz().distance(power.pos.xz()) < 2.0);
+        if human_on_it {
+            return None;
+        }
+        bots.iter()
+            .filter(|(p, _, _, _, h, ..)| h.alive() && !state.horde.is_down(p.id) && !rescue.contains_key(&p.id))
+            .map(|(p, t, ..)| (p.id, t.translation.distance(power.pos)))
+            .filter(|(_, d)| *d < 60.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id)
+    });
+    // What the bots have already set off to do this frame (so two never chase one relay).
+    let mut claimed: Vec<Interact> = Vec::new();
     for (player, transform, mut input, mut arsenal, health, mut brain, stunned) in &mut bots {
         if !health.alive() {
             input.buttons = 0;
@@ -3440,6 +3499,9 @@ fn horde_bots(
             .map(|(_, aim, pose)| {
                 let d = aim.distance(eye);
                 let urgency = if pose & (pose::COIL | pose::LEAP | pose::FRENZY) != 0 { -4.0 } else { 0.0 } + if pose & pose::DAZED != 0 && d > 3.0 { 10.0 } else { 0.0 };
+                // Watching someone's back: whatever is closing on a busy or downed teammate first.
+                let guarding = busy.iter().chain(downed.iter().map(|(_, at)| at)).any(|b| b.distance(*aim) < 7.0);
+                let urgency = urgency + if guarding { -6.0 } else { 0.0 };
                 (d + urgency, d, *aim)
             })
             .filter(|(_, d, _)| *d < 28.0)
@@ -3537,6 +3599,125 @@ fn horde_bots(
                     .min_by(|a, b| a.1.pos.distance(me).total_cmp(&b.1.pos.distance(me)))
                     .map(|(i, m)| (i, m.pos, m.facing))
             });
+            // Jobs round the map: the generator, relays, parts, grates, the reforge and the
+            // gun bench - and, between rounds, a door into more of the map.
+            let points_now = survivor.map_or(0, |s| s.points);
+            let far = if resting { 45.0 } else { 25.0 };
+            let near_squad = |at: Vec3| available(at) && at.distance(me) < far + 10.0 && leader.is_none_or(|l| l.distance(at) < far);
+            let machine = |m: &oz_core::worldgen::HordeMachine, want: Interact| Errand { at: m.pos, face: m.facing, want, hold: false, weapon: None, enhance: None };
+            let errand = map.horde.as_deref().filter(|_| patient.is_none() && calm && !threat && shop.is_none() && perk_stop.is_none()).and_then(|layout| {
+                let open = layout.open_zones(state.horde.doors);
+                let zone_open = |z: u8| open & (1 << z) != 0;
+                let free = |want: &Interact| !claimed.contains(want);
+                // The reforge has our gun ready: fetch it.
+                if let Some(forge) = layout.forge.as_ref()
+                    && state.horde.forge_phase == forge_phase::OFFER
+                    && state.horde.forge_for == player.id
+                {
+                    return Some(machine(forge, Interact::ForgeTake));
+                }
+                if cranker == Some(player.id)
+                    && let Some(power) = layout.power.as_ref()
+                {
+                    return Some(Errand { hold: true, ..machine(power, Interact::Power) });
+                }
+                let nearest = |items: Vec<Errand>| items.into_iter().filter(|e| near_squad(e.at) && free(&e.want)).min_by(|a, b| a.at.distance(me).total_cmp(&b.at.distance(me)));
+                // Parts of the wonder weapon and relays: free, so always worth a detour.
+                let parts = layout.parts.iter().enumerate().filter(|(i, p)| zone_open(p.zone) && state.horde.parts & (1 << i) == 0).map(|(i, p)| machine(p, Interact::Part(i))).collect();
+                if let Some(e) = nearest(parts) {
+                    return Some(e);
+                }
+                let relays = layout.relays.iter().enumerate().filter(|(i, r)| zone_open(r.zone) && !state.horde.relay_on(*i)).map(|(i, r)| machine(r, Interact::Relay(i))).collect();
+                if let Some(e) = nearest(relays) {
+                    return Some(e);
+                }
+                // A pack of husks crossing an arc grate that is ready: throw the switch.
+                if state.horde.power && points_now >= TRAP_PRICE + 1500 {
+                    let traps = layout.traps.iter().enumerate()
+                        .filter(|(i, t)| zone_open(t.zone) && state.horde.trap(*i) == (false, 0.0) && enemies.iter().filter(|(p, _)| t.covers(p.xz())).count() >= 3)
+                        .map(|(i, t)| machine(&t.panel, Interact::Trap(i)))
+                        .filter(|e| e.at.distance(me) < 15.0)
+                        .collect();
+                    if let Some(e) = nearest(traps) {
+                        return Some(e);
+                    }
+                }
+                // Every part found: build the wonder weapon.
+                if let Some(altar) = layout.altar.as_ref()
+                    && content.wonder.is_some()
+                    && zone_open(altar.zone)
+                    && state.horde.parts.count_ones() as usize >= layout.parts.len()
+                    && !owns_wonder(&content, &arsenal)
+                    && points_now >= WONDER_PRICE + 800
+                    && near_squad(altar.pos)
+                {
+                    return Some(machine(altar, Interact::Wonder));
+                }
+                // The guns it carries, best first: one into the reforge, or a level at the bench.
+                let mut carried: Vec<usize> = (0..arsenal.weapons.len()).filter(|i| arsenal.owns(*i) && *i != gun::PISTOL).collect();
+                carried.sort_by(|a, b| tier(*b).total_cmp(&tier(*a)));
+                if let Some(forge) = layout.forge.as_ref()
+                    && state.horde.power
+                    && state.horde.forge_phase == forge_phase::IDLE
+                    && zone_open(forge.zone)
+                    && points_now >= FORGE_PRICE + 1500
+                    && near_squad(forge.pos)
+                    && let Some(&w) = carried.iter().find(|w| upgraded(&content, **w).is_some() && tier(**w) >= tier(gun::SMG))
+                {
+                    return Some(Errand { weapon: Some(w as u8), ..machine(forge, Interact::Forge) });
+                }
+                if let Some(bench) = layout.bench.as_ref()
+                    && zone_open(bench.zone)
+                    && near_squad(bench.pos)
+                    && let Some(&w) = carried.first()
+                {
+                    use oz_core::weapon_progression::UpgradeTrack as Track;
+                    let level = arsenal.weapons[w].progression.unwrap_or_default();
+                    // Damage first, then how fast it fires and how much it holds.
+                    let pick = [Track::Firepower, Track::Cadence, Track::Capacity, Track::Reload]
+                        .into_iter()
+                        .filter_map(|t| level.quote(t, 1).map(|q| (t, q.cost + level.level(t) * 150)))
+                        .min_by_key(|(_, weighed)| *weighed);
+                    if let Some((track, _)) = pick
+                        && level.quote(track, 1).is_some_and(|q| points_now >= q.cost + if resting { 1500 } else { 3000 })
+                    {
+                        return Some(Errand { weapon: Some(w as u8), enhance: Some(track), ..machine(bench, Interact::Bench) });
+                    }
+                }
+                // Between rounds, with plenty to spare: open up a door from where the squad is.
+                if resting && brain.door_round != round {
+                    let doors = layout.doors.iter().enumerate()
+                        .filter(|(i, d)| !state.horde.door_open(*i) && zone_open(d.zones.0) != zone_open(d.zones.1) && points_now >= d.price + 2500)
+                        .filter_map(|(i, d)| {
+                            let c = d.aabb.center;
+                            let normal = if d.along_x { Vec2::Y } else { Vec2::X };
+                            // Stand on the open side, facing the door.
+                            [normal, -normal].into_iter().find_map(|n| {
+                                let stand = c.xz() + n * 1.3;
+                                layout.zone_at(stand).filter(|z| zone_open(*z)).map(|_| Errand { at: Vec3::new(stand.x, me.y, stand.y), face: n, want: Interact::Door(i), hold: false, weapon: None, enhance: None })
+                            })
+                        })
+                        .collect();
+                    if let Some(e) = nearest(doors) {
+                        return Some(e);
+                    }
+                }
+                None
+            });
+            if let Some(e) = errand {
+                claimed.push(e.want);
+            }
+            // Who to stay with: a teammate busy at something (cover them), else the leader.
+            let slot = squad.iter().position(|id| *id == player.id).unwrap_or(0);
+            let spot = |centre: Vec3, radius: f32| {
+                let angle = slot as f32 * std::f32::consts::TAU / squad.len().max(1) as f32 + 0.7;
+                let at = centre + Vec3::new(angle.cos(), 0.0, angle.sin()) * radius;
+                if nav.nav.walkable(at) && nav.nav.line_clear(centre, at) { at } else { centre }
+            };
+            let guard = busy.iter().copied().filter(|b| b.distance(me) < 30.0).min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)));
+            if errand.is_none() {
+                brain.fumble = 0.0;
+            }
             let goal = match (patient, leader) {
                 (Some(at), _) if available(at) => {
                     if at.distance(me) < 1.6 && !threat {
@@ -3584,6 +3765,46 @@ fn horde_bots(
                         Some((at, 0.3))
                     }
                 }
+                _ if errand.is_some() => {
+                    let e = errand.unwrap_or(Errand { at: me, face: Vec2::Y, want: Interact::Crate, hold: false, weapon: None, enhance: None });
+                    if let Some(w) = e.weapon {
+                        input.weapon = w;
+                    }
+                    if e.at.xz().distance(me.xz()) < 0.8 && (e.at.y - me.y).abs() < 1.4 {
+                        // Face it (a machine faces whoever uses it) and use it.
+                        input.yaw = f32::atan2(e.face.x, e.face.y);
+                        input.pitch = 0.0;
+                        let look = Vec3::new(-input.yaw.sin(), 0.0, -input.yaw.cos());
+                        let at_it = map.horde.as_deref().and_then(|layout| interaction(layout, &state.horde, player.id, me, look, &downed));
+                        let in_hand = e.weapon.is_none_or(|w| arsenal.current == w);
+                        if at_it == Some(e.want) && in_hand {
+                            brain.fumble = 0.0;
+                            if e.hold {
+                                horde.hold(player.id);
+                            } else if brain.use_wait <= 0.0 {
+                                brain.use_wait = 0.8;
+                                let command = match e.enhance {
+                                    Some(track) => PlayerCommand::EnhanceWeapon { weapon: arsenal.current, track, count: 1 },
+                                    None => PlayerCommand::Mode(act::USE),
+                                };
+                                if matches!(e.want, Interact::Door(_)) {
+                                    brain.door_round = round;
+                                }
+                                orders.write(CommandEvent { player: player.id, command });
+                            }
+                        } else {
+                            brain.fumble += dt;
+                            if brain.fumble > 3.0 {
+                                // Could not get at it from here: leave it a while.
+                                brain.unreachable = Some((e.at, now + 20.0));
+                                brain.fumble = 0.0;
+                            }
+                        }
+                        None
+                    } else {
+                        Some((e.at, 0.3))
+                    }
+                }
                 _ if repair.is_some() => {
                     let at = repair.unwrap_or(me);
                     if at.distance(me) < 1.3 {
@@ -3593,7 +3814,16 @@ fn horde_bots(
                         Some((at, 0.5))
                     }
                 }
-                (_, Some(at)) if available(at) => Some((at, 4.0)),
+                // Someone busy close by: stand guard beside them, facing out.
+                _ if guard.is_some() => {
+                    let at = guard.unwrap_or(me);
+                    Some((spot(at, 2.4), 0.9))
+                }
+                // With the leader: each at its own spot round them, never in a heap.
+                (_, Some(at)) if available(at) => {
+                    let post = spot(at, 2.8);
+                    Some((post, if post == at { 3.5 } else { 1.2 }))
+                }
                 _ if target.is_none() => {
                     // When the squad has no human to follow, investigate a husk's
                     // approach and hold inside the room where it will emerge.

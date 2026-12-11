@@ -1318,10 +1318,40 @@ pub(super) struct Corpse {
     seed: f32,
     start: Pose,
     life: f32,
-    /// Where the floor is under it, and how fast it is falling (killed mid-leap or on a jump,
-    /// the body drops before it lies still).
-    floor: f32,
+    /// How fast it is falling (killed mid-leap, on a jump, or thrown off a ledge, the body
+    /// drops before it lies still), the height it last came to rest at, and how far it is
+    /// tipped to lie along a slope (a stairway).
     fall: f32,
+    rest: f32,
+    tilt: f32,
+}
+
+/// Where a corpse should lie: how far to tip it so it lies along the floor under it (head
+/// end up a stairway, or down one), and the height for its root. `rest` is the height it
+/// lay at last frame: it can step up a stair, but never onto a table.
+fn settle(map: &oz_core::worldgen::World, statics: &oz_core::collide::StaticWorld, root: &Transform, pose: &Pose, scale: f32, rest: f32) -> (f32, f32) {
+    let origin = root.translation + root.rotation * Vec3::new(pose.lift.x, 0.0, pose.lift.z);
+    let up = root.rotation * pose.body * Vec3::Y;
+    let flat = Vec3::new(up.x, 0.0, up.z);
+    // 0 standing, 1 flat on the floor.
+    let lying = flat.length().clamp(0.0, 1.0);
+    let along = flat.normalize_or_zero();
+    let floor = |at: Vec3, reach: f32| oz_sim::player::ground_under(map, statics, at.x, at.z, rest + 0.35 + reach);
+    let feet_at = origin + along * 0.25 * scale * lying;
+    let head_at = origin + along * 1.25 * scale * lying;
+    let feet = floor(feet_at, 0.0);
+    if lying < 0.3 {
+        return (0.0, feet);
+    }
+    // A stairway climbs about 0.75 m per metre at most.
+    let head = floor(head_at, scale * 0.75);
+    let mid = floor((feet_at + head_at) * 0.5, scale * 0.4);
+    let length = (head_at - feet_at).length().max(0.3);
+    let tilt = ((head - feet) / length).atan().clamp(-0.75, 0.75) * ((lying - 0.3) / 0.5).clamp(0.0, 1.0);
+    // Resting on the highest of the three, so no step edge pokes through it.
+    let middle_line = (feet + head) * 0.5;
+    let lift = (mid - middle_line).max(0.0);
+    (tilt, feet + lift)
 }
 
 /// Pairs each husk death the server announced with the body that just vanished there, and
@@ -1439,8 +1469,9 @@ pub(super) fn raise_corpses(
         let scale = Vec3::splat(kind_scale(body.kind));
         commands.entity(parts.body).insert(Transform { translation: body.pose.lift, rotation: body.pose.body, scale });
         let side = if push.x.abs() > 0.3 { push.x.signum() } else if pick > 0.5 { 1.0 } else { -1.0 };
-        let floor = oz_sim::player::ground_under(&map, &statics, body.at.x, body.at.z, body.at.y + 0.3).min(body.at.y);
-        let corpse = Corpse { parts, kind: body.kind, death, t: 0.0, push, travel, side, seed: body.seed, start: body.pose, life: CORPSE_SECONDS + hash(body.seed) * 2.0, floor, fall: 0.0 };
+        // Killed on its feet: it lies where it stood. Killed in the air: it falls from there.
+        let rest = oz_sim::player::ground_under(&map, &statics, body.at.x, body.at.z, body.at.y + 0.3).min(body.at.y);
+        let corpse = Corpse { parts, kind: body.kind, death, t: 0.0, push, travel, side, seed: body.seed, start: body.pose, life: CORPSE_SECONDS + hash(body.seed) * 2.0, fall: 0.0, rest, tilt: 0.0 };
         commands.entity(root).insert(corpse);
     }
     // Bodies that went without a death (round cleared, a husk turned crawler) are forgotten;
@@ -1453,6 +1484,8 @@ pub(super) fn raise_corpses(
 pub(super) fn animate_corpses(
     mut commands: Commands,
     time: Res<Time>,
+    statics: Res<Statics>,
+    map: Res<Map>,
     mut sounds: EventWriter<PlaySfx>,
     mut corpses: Query<(Entity, &mut Corpse, &mut Transform)>,
     mut joints: Query<&mut Transform, Without<Corpse>>,
@@ -1460,14 +1493,6 @@ pub(super) fn animate_corpses(
 ) {
     let dt = time.delta_secs().clamp(1e-4, 0.05);
     for (entity, mut corpse, mut root) in &mut corpses {
-        // Died in the air: it falls to the floor under it.
-        if root.translation.y > corpse.floor {
-            corpse.fall -= 20.0 * dt;
-            root.translation.y = (root.translation.y + corpse.fall * dt).max(corpse.floor);
-            if root.translation.y <= corpse.floor && corpse.fall < -4.0 {
-                sounds.write(PlaySfx::new(Sfx::BodyFall, Some(root.translation)).quiet(0.8));
-            }
-        }
         let was = corpse.t;
         corpse.t += dt;
         let t = corpse.t;
@@ -1491,7 +1516,42 @@ pub(super) fn animate_corpses(
         }
         // Out of the live pose over the first moments.
         let take = smooth(t / 0.22);
-        let pose = corpse.start.blend(&pose, take);
+        let mut pose = corpse.start.blend(&pose, take);
+        // Settle like a ragdoll on whatever is really under it: the body slides, is thrown
+        // and topples, so the floor is found where it ends up (not where it died), it drops
+        // off ledges and down stairs, steps up onto stairs, and a body lying on a stairway
+        // lies along the steps instead of hanging over them.
+        let sinking = t > corpse.life;
+        let (tilt, target) = settle(&map, &statics, &root, &pose, kind_scale(corpse.kind), corpse.rest);
+        if !sinking {
+            let y = root.translation.y;
+            if y > target + 0.005 {
+                corpse.fall -= 20.0 * dt;
+                root.translation.y = (y + corpse.fall * dt).max(target);
+                if root.translation.y <= target && corpse.fall < -3.0 {
+                    sounds.write(PlaySfx::new(Sfx::BodyFall, Some(root.translation)).quiet(0.7));
+                }
+            } else {
+                // Onto a higher step: eased up, never popped.
+                root.translation.y += (target - y) * (dt * 14.0).min(1.0);
+            }
+            if root.translation.y <= target + 0.005 {
+                corpse.fall = 0.0;
+            }
+            corpse.rest = root.translation.y;
+            // The lean along the slope eases in too.
+            corpse.tilt += (tilt - corpse.tilt) * (dt * 10.0).min(1.0);
+        }
+        if corpse.tilt.abs() > 1e-3 {
+            // Tilt about the body's own pivot (its feet), in world space.
+            let up = root.rotation * pose.body * Vec3::Y;
+            let along = Vec3::new(up.x, 0.0, up.z).normalize_or_zero();
+            let axis = along.cross(Vec3::Y).normalize_or_zero();
+            if axis != Vec3::ZERO {
+                let world = Quat::from_axis_angle(axis, corpse.tilt);
+                pose.body = root.rotation.inverse() * world * root.rotation * pose.body;
+            }
+        }
         let parts = corpse.parts;
         let mut set = |e: Entity, rot: Quat| {
             if let Ok(mut j) = joints.get_mut(e) {
