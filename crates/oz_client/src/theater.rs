@@ -391,7 +391,9 @@ fn present(
                 .is_ok(),
         )
     });
-    for sample in &scene.enemies {
+    for (index, sample) in scene.enemies.iter().enumerate() {
+        // Husk poses and lost limbs, where the replay has them (format 6 on).
+        let look = scene.looks.get(index).copied().unwrap_or_default();
         let next = following_scene
             .as_ref()
             .and_then(|next| {
@@ -418,6 +420,8 @@ fn present(
         {
             enemy.attacks = sample.attacks;
             enemy.melee_progress = sample.melee_progress;
+            enemy.pose = look.pose;
+            enemy.limbs = look.limbs;
             *health = sample.health;
             transform.translation = position;
             transform.rotation = rotation;
@@ -426,6 +430,8 @@ fn present(
                 kind: sample.kind,
                 attacks: sample.attacks,
                 melee_progress: sample.melee_progress,
+                pose: look.pose,
+                limbs: look.limbs,
                 ..default()
             };
             let entity = commands
@@ -697,7 +703,7 @@ pub(crate) fn build(
                     ui::sized_button(
                         row,
                         &mut order,
-                        &format!("SPEED  {}X", SPEEDS[theater.speed]),
+                        format!("SPEED  {}X", SPEEDS[theater.speed]),
                         Act::Theater(TheaterAction::Speed),
                         None,
                         Val::Px(188.0),

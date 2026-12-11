@@ -132,6 +132,8 @@ pub fn deathmatch_rules(seed: u64) -> Rules {
         horde: false,
         team_revives: true,
         lobby_all_modes: false,
+        extract: false,
+        run: Default::default(),
     }
 }
 
@@ -140,6 +142,21 @@ pub fn deathmatch_rules(seed: u64) -> Rules {
 /// Hostiles never respawn; the squad shares a few lives.
 pub fn hunt_rules(seed: u64) -> Rules {
     Rules { team_revives: false, hunt: true, team_size: 1, score_limit: 0, ..deathmatch_rules(seed) }
+}
+
+/// Extraction: the squad (bots for any empty seats) drops into a neon city held by patrolling
+/// hostiles, loots it, and gets out on a helicopter to keep what it found; between rounds it
+/// spends the haul in the shop. Endless, harder every round (see `oz_sim::extraction`).
+pub fn extraction_rules(seed: u64) -> Rules {
+    Rules {
+        team_revives: true,
+        hunt: true,
+        extract: true,
+        team_size: 4,
+        score_limit: 0,
+        recipe: oz_core::worldgen::WorldRecipe::metropolis(seed, oz_core::worldgen::Weather::from_seed(seed)),
+        ..deathmatch_rules(seed)
+    }
 }
 
 /// Ranked team deathmatch: the same fight, for rank points.
@@ -199,7 +216,14 @@ impl Plugin for IronTownPlugin {
                 rules: horde_rules,
                 catalog: zombies::catalog,
             },
+            ModeDef {
+                name: "EXTRACTION",
+                blurb: "Drop into a neon city, loot it and get out on a helicopter to keep what you carry. Patrols hunt you as the alert climbs. Spend the haul between rounds on guns, upgrades, armour and abilities - then go again, harder.",
+                playable: true,
+                rules: extraction_rules,
+                catalog,
+            },
         ]));
-        app.add_plugins(oz_sim::zombies::HordePlugin);
+        app.add_plugins((oz_sim::zombies::HordePlugin, oz_sim::extraction::ExtractionPlugin));
     }
 }

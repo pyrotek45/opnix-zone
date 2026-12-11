@@ -38,6 +38,8 @@ mod comms;
 pub mod cover;
 pub mod debuglog;
 pub mod devshots;
+pub mod dizzy;
+pub mod extraction_hud;
 pub mod frametime;
 pub mod fx;
 pub mod gunsmith;
@@ -47,6 +49,7 @@ pub mod use_action;
 pub mod juice;
 pub mod killcam;
 pub mod launch;
+pub mod lighting;
 pub mod loadout;
 pub mod lobby;
 pub mod menu;
@@ -61,6 +64,7 @@ pub mod reconnect;
 pub mod retro;
 pub mod scene;
 pub mod settings;
+pub mod shop_ui;
 pub mod showroom;
 pub mod spectate;
 pub mod dread;
@@ -120,7 +124,7 @@ impl Plugin for ClientPlugin {
             cover::CoverPlugin,
             (art::ArtPlugin, surfaces::SurfacesPlugin, dread::DreadPlugin, particles::ParticlesPlugin),
             view::ViewPlugin,
-            scene::ScenePlugin,
+            (scene::ScenePlugin, lighting::LightingPlugin),
             actors::ActorsPlugin,
             fx::FxPlugin,
             ui::UiKitPlugin,
@@ -147,6 +151,7 @@ impl Plugin for ClientPlugin {
         ));
         app.add_plugins((devshots::DevShotsPlugin, debuglog::DebugLogPlugin, frametime::FrameTimePlugin));
         app.add_plugins((killcam::KillCamPlugin, bushes::BushesPlugin, career::CareerPlugin, typeface::TypefacePlugin, qol::QolPlugin, naming::NamingPlugin, objectives::ObjectivesPlugin, punch::PunchPlugin));
+        app.add_plugins(dizzy::DizzyPlugin);
         #[cfg(feature = "audio")]
         app.add_plugins((audio::AudioFxPlugin, announcer::AnnouncerPlugin));
     }

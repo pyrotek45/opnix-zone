@@ -10,6 +10,31 @@ struct Retro {
     edge_g: f32,
     edge_b: f32,
     edge_a: f32,
+    shadows: vec3<f32>,
+    saturation: f32,
+    highlights: vec3<f32>,
+    contrast: f32,
+    grain: f32,
+    time: f32,
+    pad: vec2<f32>,
+}
+
+fn hash2(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+}
+
+// The map's colour grade, in perceptual light: shadows and highlights tinted apart,
+// saturation and contrast, then a fine grain that lives mostly in the dark.
+fn graded(linear: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
+    var c = pow(clamp(linear, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+    let l = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    c = c * mix(retro.shadows, retro.highlights, smoothstep(0.0, 0.85, l));
+    let l2 = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    c = mix(vec3<f32>(l2), c, retro.saturation);
+    c = (c - 0.5) * retro.contrast + 0.5;
+    let n = hash2(pixel + vec2<f32>(fract(retro.time * 7.13) * 311.0, fract(retro.time * 3.7) * 173.0)) - 0.5;
+    c = c + n * retro.grain * (1.2 - l);
+    return pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2));
 }
 
 @group(0) @binding(0) var scene: texture_2d<f32>;
@@ -36,6 +61,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let edge = retro.edge_a * smoothstep(0.45, 1.9, reach);
     rgb = mix(rgb, vec3<f32>(retro.edge_r, retro.edge_g, retro.edge_b), clamp(edge, 0.0, 0.85));
     let vignette = 1.0 - (0.14 + 0.25 * retro.aberration) * smoothstep(0.35, 1.75, reach);
+    rgb = graded(rgb, in.position.xy);
     if retro.enabled < 0.5 {
         return vec4<f32>(rgb * vignette, 1.0);
     }

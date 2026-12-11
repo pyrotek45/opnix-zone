@@ -292,7 +292,7 @@ pub fn rules_for_mode(modes: &Modes, mode: u8, current: &Rules, humans: [usize; 
     let def = modes.0.get(mode as usize).filter(|m| m.playable)?;
     let mut rules = (def.rules)(current.recipe.seed);
     rules.mode = mode;
-    if current.pvp && rules.pvp {
+    if current.pvp && rules.pvp && !rules.extract && !current.extract {
         rules.recipe = current.recipe;
         rules.map = current.map;
     }
@@ -343,7 +343,8 @@ impl LobbyModeSettings {
 /// maps get fewer (the indoor ones stack their floors, so they keep the full count).
 pub fn hunt_hostiles(rules: &Rules, squad: u8) -> usize {
     let room = if rules.recipe.layout.is_indoor() { 1.0 } else { (rules.recipe.arena() / 112.0).clamp(0.5, 1.0) };
-    ((14.0 + 6.0 * squad as f32) * rules.difficulty * room).round().clamp(8.0, 50.0) as usize
+    let city = if rules.extract { crate::extraction::hostile_scale(rules) } else { 1.0 };
+    ((14.0 + 6.0 * squad as f32) * rules.difficulty * room * city).round().clamp(8.0, if rules.extract { 64.0 } else { 50.0 }) as usize
 }
 
 /// Terrorist hunt: the squad's base is a safe zone this wide (metres from its first
@@ -596,7 +597,7 @@ pub fn run_versus(
                 }
             }
             LobbyAction::ReturnToLobby if host && (matches!(state.phase, Phase::Live | Phase::Won) || (rules.horde && matches!(state.phase, Phase::Night | Phase::Lost))) => {
-                relaunch.0 = Some(rules.clone());
+                relaunch.0 = Some(lobby_rules(&rules));
             }
             LobbyAction::TeamRevives if host && state.phase == Phase::Lobby && crate::revival::supported(&selected) => {
                 selected.team_revives = !selected.team_revives;
@@ -720,7 +721,7 @@ pub fn run_versus(
             }
             // The host calls it: everyone back to the same lobby (as after the results, but now).
             LobbyAction::EndMatch if host && matches!(state.phase, Phase::Live | Phase::Won) && relaunch.0.is_none() => {
-                relaunch.0 = Some(rules.clone());
+                relaunch.0 = Some(lobby_rules(&rules));
             }
             _ => {}
         }
@@ -841,10 +842,14 @@ pub fn run_versus(
                         transform.translation = bot.post;
                     }
                 }
-                let message = if rules.horde { "SURVIVE THE HORDE" } else if rules.hunt { "CLEAR THE MAP" } else { "FIGHT" };
+                let message = if rules.horde { "SURVIVE THE HORDE" } else if rules.extract { "LOOT THE CITY - GET TO A PICKUP" } else if rules.hunt { "CLEAR THE MAP" } else { "FIGHT" };
                 fx.write(FxEvent::notice(message));
                 fx.write(FxEvent::Sound { sfx: Sfx::Horn, at: None });
             }
+        }
+        Phase::Live if rules.extract => {
+            // Extraction runs its own round (see `extraction`).
+            state.hostiles = players.iter().filter(|(p, h, ..)| p.team == 1 && h.alive()).count() as u16;
         }
         Phase::Live if rules.hunt => {
             let hostiles = players.iter().filter(|(p, h, ..)| p.team == 1 && h.alive()).count();
@@ -924,16 +929,25 @@ pub fn run_versus(
                 }
             }
         }
+        Phase::Won if rules.extract => {}
         Phase::Won => {
             state.timer -= dt;
             if state.timer <= 0.0 && relaunch.0.is_none() {
                 // Back to the lobby: the same rules on a freshly built copy of the map, so
                 // nothing of the last match (scores, streaks, wreckage, loot, bots) carries over.
-                relaunch.0 = Some(rules.clone());
+                relaunch.0 = Some(lobby_rules(&rules));
             }
         }
         _ => {}
     }
+}
+
+/// The rules to go back to the lobby with: the same mode, but an extraction run starts over
+/// (its progress would otherwise carry the next round straight in).
+pub fn lobby_rules(rules: &Rules) -> Rules {
+    let mut lobby = rules.clone();
+    lobby.run = Default::default();
+    lobby
 }
 
 /// Authority, co-op matches: the host takes everyone back to the lobby they left (or a fresh

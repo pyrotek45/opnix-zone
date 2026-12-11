@@ -830,29 +830,6 @@ pub fn bot_streaks(rng: &mut oz_core::rng::Rng) -> [u8; 3] {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rewards_stack_newest_first_and_hold_three() {
-        let mut stack = [0u8; STACK];
-        assert!(next(&stack).is_none());
-        push(&mut stack, reward::UAV);
-        push(&mut stack, reward::AIRSTRIKE);
-        assert_eq!(next(&stack).map(|s| s.id), Some(reward::AIRSTRIKE));
-        push(&mut stack, reward::DRONE);
-        push(&mut stack, reward::ARTILLERY);
-        // Full: the oldest (the UAV) fell off.
-        assert_eq!(stack, [reward::AIRSTRIKE, reward::DRONE, reward::ARTILLERY]);
-        assert_eq!(pop(&mut stack), Some(reward::ARTILLERY));
-        assert_eq!(pop(&mut stack), Some(reward::DRONE));
-        assert_eq!(name(reward::DRONE), "ATTACK DRONE");
-        assert_eq!(chosen([0, 0, 0]), DEFAULT_STREAKS);
-        assert_eq!(chosen([reward::SUPPLY, reward::SUPPLY, 99]), [reward::SUPPLY, 0, 0]);
-    }
-}
-
 /// Authority: rockets and grenades that reach an enemy aircraft hurt it (bullets are handled in
 /// `weapons`), and anything shot down falls out of the sky.
 #[allow(clippy::too_many_arguments)]
@@ -898,5 +875,28 @@ pub fn shoot_down(
             None => {}
         }
         commands.entity(entity).despawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewards_stack_newest_first_and_hold_three() {
+        let mut stack = [0u8; STACK];
+        assert!(next(&stack).is_none());
+        push(&mut stack, reward::UAV);
+        push(&mut stack, reward::AIRSTRIKE);
+        assert_eq!(next(&stack).map(|s| s.id), Some(reward::AIRSTRIKE));
+        push(&mut stack, reward::DRONE);
+        push(&mut stack, reward::ARTILLERY);
+        // Full: the oldest (the UAV) fell off.
+        assert_eq!(stack, [reward::AIRSTRIKE, reward::DRONE, reward::ARTILLERY]);
+        assert_eq!(pop(&mut stack), Some(reward::ARTILLERY));
+        assert_eq!(pop(&mut stack), Some(reward::DRONE));
+        assert_eq!(name(reward::DRONE), "ATTACK DRONE");
+        assert_eq!(chosen([0, 0, 0]), DEFAULT_STREAKS);
+        assert_eq!(chosen([reward::SUPPLY, reward::SUPPLY, 99]), [reward::SUPPLY, 0, 0]);
     }
 }

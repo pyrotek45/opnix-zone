@@ -335,10 +335,12 @@ fn focus_objects(
                 Loot::Armor => "ARMOR",
                 Loot::Supply { uses: 0, .. } => "EMPTY SUPPLY CRATE",
                 Loot::Supply { .. } => "SUPPLY CRATE",
+                Loot::Valuable { kind, .. } => oz_sim::extraction::valuable::NAMES.get(kind as usize).copied().unwrap_or("LOOT"),
             };
             let tint = match pickup.loot {
                 Loot::Weapon { .. } | Loot::Armor => ui::ACCENT,
                 Loot::Gear(_) | Loot::Ammo | Loot::Supply { .. } => ui::GOOD,
+                Loot::Valuable { .. } => ui::WARN,
             };
             Some(FocusCandidate { at: at.translation + Vec3::Y * 0.32, label, tint, reach: 5.5, clearance: 0.25 })
         });
@@ -895,6 +897,41 @@ impl GearAppearance {
     }
 }
 
+/// Extraction's valuables: a data shard, a cash case, a gold ingot, a neural chip, a
+/// prototype core, or a fallen robot's loot bag.
+fn valuable_model(kind: u8) -> BlockModel {
+    use oz_sim::extraction::valuable;
+    let body = BlockModel::new();
+    match kind {
+        valuable::SHARD => body
+            .cube(Paint::Screen, [0.0, 0.08, 0.0], [0.22, 0.04, 0.32])
+            .cube(Paint::Aether, [0.0, 0.105, 0.0], [0.16, 0.012, 0.24])
+            .cube(Paint::Gold, [0.0, 0.08, 0.17], [0.12, 0.03, 0.04]),
+        valuable::CASH => body
+            .cube(Paint::Dark, [0.0, 0.2, 0.0], [0.62, 0.36, 0.16])
+            .cube(Paint::Iron, [0.0, 0.2, 0.0], [0.64, 0.05, 0.17])
+            .cube(Paint::Iron, [0.0, 0.41, 0.0], [0.2, 0.06, 0.05])
+            .cube(Paint::Green, [0.22, 0.28, -0.085], [0.06, 0.04, 0.01]),
+        valuable::GOLD => body
+            .cube(Paint::Gold, [-0.13, 0.07, 0.0], [0.22, 0.12, 0.42])
+            .cube(Paint::Gold, [0.13, 0.07, 0.0], [0.22, 0.12, 0.42])
+            .cube(Paint::Glow, [0.0, 0.19, 0.0], [0.22, 0.12, 0.42]),
+        valuable::CHIP => body
+            .cube(Paint::Dark, [0.0, 0.06, 0.0], [0.3, 0.05, 0.3])
+            .cube(Paint::Violet, [0.0, 0.09, 0.0], [0.18, 0.02, 0.18])
+            .cube(Paint::Gold, [0.0, 0.06, 0.0], [0.36, 0.02, 0.06])
+            .cube(Paint::Gold, [0.0, 0.06, 0.0], [0.06, 0.02, 0.36]),
+        valuable::CORE => body
+            .cylinder(Paint::Steel, [0.0, 0.1, 0.0], [0.42, 0.2, 0.42])
+            .cylinder(Paint::Aether, [0.0, 0.34, 0.0], [0.26, 0.3, 0.26])
+            .cylinder(Paint::Steel, [0.0, 0.52, 0.0], [0.42, 0.08, 0.42]),
+        _ => body
+            .cube(Paint::Navy, [0.0, 0.22, 0.0], [0.56, 0.42, 0.34])
+            .cube(Paint::Dark, [0.0, 0.45, 0.0], [0.3, 0.06, 0.1])
+            .cube(Paint::Glow, [0.0, 0.3, -0.175], [0.2, 0.08, 0.01]),
+    }
+}
+
 /// Models for weapons and gear left on the ground.
 fn dress_loot(
     mut commands: Commands,
@@ -912,6 +949,7 @@ fn dress_loot(
             Loot::Ammo => Some(models.get(GearAppearance::Ammo, &art, &mut meshes).clone()),
             Loot::Armor => Some(models.get(GearAppearance::Armor, &art, &mut meshes).clone()),
             Loot::Gear(index) => content.gear.get(index as usize).map(|gear| models.get(GearAppearance::from(&gear.kind), &art, &mut meshes).clone()),
+            Loot::Valuable { kind, .. } => Some(art.bake(&valuable_model(kind), &mut meshes)),
             Loot::Supply { .. } => {
                 // A banded wooden crate with a medical cross, and a parachute over it while it falls.
                 // An open-topped box (dark inside), a lid that comes off once it is empty, and
@@ -972,6 +1010,7 @@ fn dress_loot(
             Loot::Weapon { .. } => Paint::Glow,
             Loot::Ammo => Paint::Spark,
             Loot::Armor => Paint::Blue,
+            Loot::Valuable { .. } => Paint::Violet,
             _ => Paint::Aether,
         };
         commands.spawn((

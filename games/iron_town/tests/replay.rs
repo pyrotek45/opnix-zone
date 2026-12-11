@@ -66,7 +66,7 @@ fn the_match_archive_preserves_the_beginning_after_the_rolling_history_expires()
     let mut ended = false;
     while let Some(packet) = replay.next_packet().unwrap() {
         match packet {
-            Packet::Frame(frame) | Packet::Scene(SceneFrame { frame, .. }) => {
+            Packet::Frame(frame) | Packet::Scene(SceneFrame { frame, .. }) | Packet::Posed(SceneFrame { frame, .. }, _) => {
                 first_frame.get_or_insert(frame.time);
                 assert!(frame.time >= previous);
                 previous = frame.time;
@@ -110,8 +110,10 @@ fn horde_archives_keep_the_enemies_which_enter_the_match() {
     let expected = loop {
         app.update();
         let world = app.world_mut();
-        if let Some(enemy) = world.query::<(&NetId, &Enemy, &Health)>().iter(world).next() {
-            break (enemy.0.0, enemy.1.kind, enemy.2.max);
+        if let Some((id, mut enemy, health)) = world.query::<(&NetId, &mut Enemy, &Health)>().iter_mut(world).next() {
+            // A lost arm, which the archive must keep (the pose is rewritten by the husk's brain).
+            enemy.limbs = oz_sim::player::limb::LEFT_ARM;
+            break (id.0, enemy.kind, health.max);
         }
         assert!(world.resource::<Time>().elapsed_secs() < 45.0, "no Horde enemy entered the match");
     };
@@ -131,6 +133,8 @@ fn horde_archives_keep_the_enemies_which_enter_the_match() {
     let scene = timeline.frame(timeline.frame_index(last)).unwrap().unwrap();
     let enemy = scene.enemies.iter().find(|enemy| enemy.id == expected.0).expect("the live enemy is recorded");
     assert_eq!((enemy.kind, enemy.health.max), (expected.1, expected.2));
+    let index = scene.enemies.iter().position(|enemy| enemy.id == expected.0).unwrap();
+    assert_eq!(scene.looks[index].limbs, oz_sim::player::limb::LEFT_ARM, "lost limbs are recorded");
     assert!(enemy.position.is_finite() && enemy.rotation.is_finite());
     let stored = scene.pickups.iter().find(|pickup| pickup.id == pickup_id).unwrap();
     assert_eq!((stored.pickup, stored.position), (pickup, pickup_at));

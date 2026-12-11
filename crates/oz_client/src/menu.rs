@@ -417,6 +417,7 @@ fn menu_actions(
                     Setting::PixelSize => settings.pixel_size = (settings.pixel_size as i32 + step as i32 - 1).rem_euclid(6) as u32 + 1,
                     Setting::Dither => settings.dither = !settings.dither,
                     Setting::Shadows => settings.shadows = !settings.shadows,
+                    Setting::Glow => settings.glow = !settings.glow,
                     Setting::Fullscreen => settings.fullscreen = !settings.fullscreen,
                     Setting::Vsync => settings.vsync = !settings.vsync,
                     Setting::Volume => settings.volume = (settings.volume + 0.1 * step).clamp(0.0, 1.0),
@@ -460,8 +461,17 @@ fn menu_actions(
     }
 }
 
-fn apply_settings(settings: Res<Settings>, mut scale: ResMut<UiScale>, mut windows: Query<&mut Window, With<PrimaryWindow>>, mut cameras: Query<&mut crate::retro::Retro>) {
-    if !settings.is_changed() {
+#[allow(clippy::type_complexity)]
+fn apply_settings(
+    mut commands: Commands,
+    settings: Res<Settings>,
+    mut scale: ResMut<UiScale>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut cameras: Query<(&mut crate::retro::Retro, &mut Camera, Option<&bevy::core_pipeline::bloom::Bloom>, Has<bevy::pbr::ScreenSpaceAmbientOcclusion>, Entity)>,
+) {
+    // Also when a world camera is made, so it takes its glow.
+    let fresh = cameras.iter_mut().any(|(retro, ..)| bevy::ecs::change_detection::DetectChanges::is_added(&retro));
+    if !settings.is_changed() && !fresh {
         return;
     }
     if scale.0 != settings.ui_scale {
@@ -477,8 +487,29 @@ fn apply_settings(settings: Res<Settings>, mut scale: ResMut<UiScale>, mut windo
             window.present_mode = present;
         }
     }
-    for mut retro in &mut cameras {
+    for (mut retro, mut camera, bloom, occluded, entity) in &mut cameras {
+        // With shadows on, the world camera also darkens corners and contact points (SSAO).
+        if settings.shadows != occluded {
+            if settings.shadows {
+                commands.entity(entity).insert(crate::lighting::occlusion());
+            } else {
+                commands.entity(entity).remove::<(bevy::pbr::ScreenSpaceAmbientOcclusion, bevy::core_pipeline::prepass::DepthPrepass, bevy::core_pipeline::prepass::NormalPrepass)>();
+            }
+        }
         retro.enabled = settings.dither as u8 as f32;
+        // Glow: an HDR camera with bloom (only the world camera has a retro pass).
+        if camera.hdr != settings.glow {
+            camera.hdr = settings.glow;
+        }
+        match (settings.glow, bloom.is_some()) {
+            (true, false) => {
+                commands.entity(entity).insert(crate::view::glow());
+            }
+            (false, true) => {
+                commands.entity(entity).remove::<bevy::core_pipeline::bloom::Bloom>();
+            }
+            _ => {}
+        }
     }
 }
 
@@ -497,7 +528,7 @@ fn build_menu(
     phase: Res<State<MatchPhase>>,
     spectate: Res<crate::spectate::Spectate>,
     reconnect: Res<crate::reconnect::Reconnect>,
-    (rules, killcam, lobby_first): (Option<Res<Rules>>, Res<crate::killcam::KillCam>, Option<Res<LobbyFirstMenu>>),
+    (rules, killcam, lobby_first, content, local, shop_tab): (Option<Res<Rules>>, Res<crate::killcam::KillCam>, Option<Res<LobbyFirstMenu>>, Option<Res<oz_sim::session::Content>>, Query<&Player, With<LocalPlayer>>, Option<Res<crate::extraction_hud::ShopTab>>),
 ) {
     if !dirty.0 {
         return;
@@ -655,6 +686,7 @@ fn build_menu(
                     (format!("PIXEL SIZE  {}", settings.pixel_size), Setting::PixelSize),
                     (format!("RETRO DITHER  {}", on_off(settings.dither)), Setting::Dither),
                     (format!("SHADOWS  {}", on_off(settings.shadows)), Setting::Shadows),
+                    (format!("GLOW  {}", on_off(settings.glow)), Setting::Glow),
                     (format!("EFFECTS  {}", if settings.full_effects { "FULL" } else { "REDUCED" }), Setting::Effects),
                     (format!("FULLSCREEN  {}", on_off(settings.fullscreen)), Setting::Fullscreen),
                     (format!("VSYNC  {}", on_off(settings.vsync)), Setting::Vsync),
@@ -761,6 +793,14 @@ fn build_menu(
                     ui::label(panel, net, 13.0, ui::DIM);
                 });
             });
+        }
+        Screen::GameOver if rules.as_deref().is_some_and(|r| r.extract) && state.as_deref().is_some_and(|s| s.extract.started) => {
+            let state = state.as_deref().expect("extraction");
+            let host = !matches!(&*link, NetLink::Client(_));
+            let me = local.single().ok().map(|p| p.id);
+            if let Some(content) = content.as_deref() {
+                crate::extraction_hud::shop_screen(&mut commands, order, state, content, me, host, shop_tab.map_or(0, |t| t.0));
+            }
         }
         Screen::GameOver => {
             let hunt = rules.as_deref().is_some_and(|r| r.hunt);

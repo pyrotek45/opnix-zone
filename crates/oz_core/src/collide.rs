@@ -256,6 +256,14 @@ impl StaticWorld {
         let step = self.cell * 0.5;
         let steps = (max / step).ceil() as usize;
         let mut last = (usize::MAX, usize::MAX);
+        // The 3 x 3 window slides along the ray, so most of its cells were searched a step
+        // ago; a cell leaves the window for good once passed, so the recent ones suffice.
+        let mut seen = [usize::MAX; 32];
+        let mut seen_at = 0usize;
+        // A box spans every cell it overlaps: test each once (a long floor would otherwise be
+        // tested in every cell the ray crosses). A repeat beyond the ring is only re-tested.
+        let mut tested = [u32::MAX; 64];
+        let mut tested_at = 0usize;
         for i in 0..=steps {
             let travelled = (i as f32 * step).min(max);
             // Nothing later along the ray can beat a hit we already have.
@@ -270,10 +278,18 @@ impl StaticWorld {
             last = (cx, cz);
             for z in cz.saturating_sub(1)..=(cz + 1).min(self.side - 1) {
                 for x in cx.saturating_sub(1)..=(cx + 1).min(self.side - 1) {
-                    for &index in &self.cells[z * self.side + x] {
-                        if Some(index as usize) == excluded {
+                    let cell = z * self.side + x;
+                    if seen.contains(&cell) {
+                        continue;
+                    }
+                    seen[seen_at % seen.len()] = cell;
+                    seen_at += 1;
+                    for &index in &self.cells[cell] {
+                        if Some(index as usize) == excluded || tested.contains(&index) {
                             continue;
                         }
+                        tested[tested_at % tested.len()] = index;
+                        tested_at += 1;
                         if let Some((enter, _)) = self.boxes[index as usize].ray(origin, dir, max)
                             && best.is_none_or(|(d, _)| enter < d) {
                                 best = Some((enter, index as usize));

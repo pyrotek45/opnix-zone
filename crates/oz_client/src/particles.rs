@@ -93,17 +93,31 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
 }
 
 /// Moves the pool on and rebuilds both meshes facing the camera.
-fn draw(time: Res<Time>, mut sparks: ResMut<Sparks>, camera: Query<&Transform, With<WorldCamera>>, batches: Query<(&Batch, &Mesh3d)>, mut meshes: ResMut<Assets<Mesh>>) {
+fn draw(
+    time: Res<Time>,
+    mut sparks: ResMut<Sparks>,
+    camera: Query<&Transform, With<WorldCamera>>,
+    batches: Query<(&Batch, &Mesh3d)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut was_empty: Local<[bool; 2]>,
+) {
     let dt = time.delta_secs().min(0.1);
     sparks.0.step(dt);
     let Ok(camera) = camera.single() else { return };
     let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
     for (batch, mesh) in &batches {
+        let count = sparks.0.live.iter().filter(|p| p.blend == batch.0).count();
+        // An empty batch that was already empty needs no new mesh (and no upload).
+        let slot = usize::from(batch.0 == Blend::Glow);
+        if count == 0 && was_empty[slot] {
+            continue;
+        }
+        was_empty[slot] = count == 0;
         let Some(mesh) = meshes.get_mut(&mesh.0) else { continue };
-        let mut positions = Vec::new();
-        let mut uvs = Vec::new();
-        let mut colors = Vec::new();
-        let mut indices = Vec::new();
+        let mut positions = Vec::with_capacity(count * 4);
+        let mut uvs = Vec::with_capacity(count * 4);
+        let mut colors = Vec::with_capacity(count * 4);
+        let mut indices = Vec::with_capacity(count * 6);
         for p in sparks.0.live.iter().filter(|p| p.blend == batch.0) {
             let half = p.size_now() * 0.5;
             // A little spin so a cloud of dots never lines up.
@@ -131,13 +145,14 @@ fn draw(time: Res<Time>, mut sparks: ResMut<Sparks>, camera: Query<&Transform, W
 }
 
 /// The emitter that suits a tracer colour (for impacts and beams).
-fn tinted(base: Emitter, paint: Paint) -> Emitter {
+pub(crate) fn tinted(base: Emitter, paint: Paint) -> Emitter {
     let tint = match paint {
         Paint::Red | Paint::Coral => [6.0, 0.9, 0.5],
         Paint::Green | Paint::LeafLight => [1.0, 5.0, 0.8],
         Paint::Blue | Paint::Teal | Paint::Aether => [1.0, 3.0, 6.0],
         Paint::Violet | Paint::Purple => [3.5, 1.0, 6.0],
         Paint::Gold | Paint::Glow | Paint::Spark => [6.0, 4.0, 1.2],
+        Paint::White => [5.0, 5.0, 5.5],
         _ => return base,
     };
     let (mut born, mut dies) = base.color;
@@ -146,7 +161,7 @@ fn tinted(base: Emitter, paint: Paint) -> Emitter {
     Emitter { color: (born, dies), ..base }
 }
 
-fn from_events(mut events: EventReader<FxEvent>, mut sparks: ResMut<Sparks>, map: Res<Map>, camera: Query<&Transform, With<WorldCamera>>) {
+fn from_events(mut events: EventReader<FxEvent>, mut sparks: ResMut<Sparks>, map: Res<Map>, camera: Query<&Transform, With<WorldCamera>>, recent: Res<crate::actors::RecentBolts>) {
     let eye = camera.single().map_or(Vec3::ZERO, |c| c.translation);
     let floor = |at: Vec3| Some(map.height(at.x, at.z).max(map.horde.as_ref().map_or(f32::MIN, |l| l.ground)).min(at.y));
     let p = &mut sparks.0;
@@ -154,6 +169,18 @@ fn from_events(mut events: EventReader<FxEvent>, mut sparks: ResMut<Sparks>, map
         match event {
             FxEvent::Explosion { at, radius } => {
                 let scale = (radius / 4.0).clamp(0.4, 2.5);
+                if let Some(tint) = recent.tint_at(*at) {
+                    // A plasma bolt's burst: a spray of sparks and motes in its colour. No fireball:
+                    // its big sprites wash out to a pale globe in the fog.
+                    let dim = |e: Emitter, k: f32, count: (u16, u16)| {
+                        let e = tinted(e, tint);
+                        let f = |c: [f32; 4]| [c[0] * k, c[1] * k, c[2] * k, c[3]];
+                        Emitter { count, color: (f(e.color.0), f(e.color.1)), ..e }
+                    };
+                    p.burst(&dim(preset::SPARKS, 0.9, (16, 24)), *at, Vec3::Y, scale * 1.3, floor(*at));
+                    p.burst(&dim(preset::PLASMA, 0.4, (8, 12)), *at, Vec3::Y, scale * 1.6, None);
+                    continue;
+                }
                 p.burst(&preset::FIREBALL, *at, Vec3::Y, scale, None);
                 p.burst(&preset::EMBERS, *at, Vec3::Y, scale, floor(*at));
                 p.burst(&preset::SMOKE, *at + Vec3::Y * 0.5, Vec3::Y, scale, None);
@@ -193,13 +220,13 @@ fn from_events(mut events: EventReader<FxEvent>, mut sparks: ResMut<Sparks>, map
 }
 
 /// Trails behind things in flight: rockets smoke, acid drips, bolts and plasma glow.
-fn trails(time: Res<Time>, mut sparks: ResMut<Sparks>, shots: Query<(&Transform, &Projectile)>, mut carry: Local<f32>) {
+fn trails(time: Res<Time>, mut sparks: ResMut<Sparks>, shots: Query<(&Transform, &Projectile, Option<&crate::actors::BoltTint>)>, mut carry: Local<f32>) {
     *carry += time.delta_secs();
     if *carry < 1.0 / 40.0 {
         return;
     }
     *carry = 0.0;
-    for (transform, shot) in &shots {
+    for (transform, shot, tint) in &shots {
         let at = transform.translation;
         let back = -shot.velocity.normalize_or(Vec3::NEG_Z);
         match shot.look {
@@ -208,7 +235,11 @@ fn trails(time: Res<Time>, mut sparks: ResMut<Sparks>, shots: Query<(&Transform,
                 sparks.0.burst(&Emitter { count: (1, 1), life: (0.6, 1.2), ..preset::SMOKE }, at, back, 0.35, None);
             }
             ShotLook::Acid => sparks.0.burst(&Emitter { count: (1, 2), ..preset::ACID }, at, back, 0.5, None),
-            ShotLook::Bolt => sparks.0.burst(&Emitter { count: (1, 2), ..preset::PLASMA }, at, back, 0.4, None),
+            ShotLook::Bolt => match tint {
+                // A tinted bolt leaves a thicker comet tail in its gun's colour.
+                Some(tint) => sparks.0.burst(&Emitter { count: (2, 3), ..tinted(preset::PLASMA, tint.0) }, at, back, 0.5, None),
+                None => sparks.0.burst(&Emitter { count: (1, 2), ..preset::PLASMA }, at, back, 0.4, None),
+            },
             _ => {}
         }
     }

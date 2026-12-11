@@ -318,7 +318,7 @@ pub(crate) fn record(
     if let Some(capture) = &mut archive
         && capture.writing()
     {
-        let mut enemies: Vec<_> = enemies.iter().map(|(id, enemy, transform, health)| archive::EnemyFrame {
+        let mut enemies: Vec<_> = enemies.iter().map(|(id, enemy, transform, health)| (archive::EnemyFrame {
             id: id.0,
             kind: enemy.kind,
             position: transform.translation,
@@ -326,13 +326,14 @@ pub(crate) fn record(
             health: *health,
             attacks: enemy.attacks,
             melee_progress: enemy.melee_progress,
-        }).collect();
-        enemies.sort_unstable_by_key(|enemy| enemy.id);
+        }, archive::EnemyLook { pose: enemy.pose, limbs: enemy.limbs })).collect();
+        enemies.sort_unstable_by_key(|(enemy, _)| enemy.id);
+        let (enemies, looks): (Vec<_>, Vec<_>) = enemies.into_iter().unzip();
         let mut pickups: Vec<_> = pickups.iter().map(|(id, pickup, transform)| archive::PickupFrame {
             id: id.0, position: transform.translation, rotation: transform.rotation, pickup: *pickup,
         }).collect();
         pickups.sort_unstable_by_key(|pickup| pickup.id);
-        capture.send(archive::Packet::Scene(archive::SceneFrame { frame: frame.clone(), enemies, pickups }));
+        capture.send(archive::Packet::Posed(archive::SceneFrame { frame: frame.clone(), enemies, pickups, looks: Vec::new() }, looks));
         if closing {
             capture.end(state.phase);
         }

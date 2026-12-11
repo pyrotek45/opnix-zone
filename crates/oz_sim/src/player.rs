@@ -150,7 +150,7 @@ pub struct Perches {
 impl Perches {
     /// The highest a robot may stand at `p`.
     pub fn limit(&self, p: Vec3) -> f32 {
-        self.reach.highest_near(p.xz(), 0.75).max(self.ground) + PERCH
+        self.reach.highest_below(p, 0.75).max(self.ground) + PERCH
     }
 
     pub fn allows(&self, p: Vec3) -> bool {
@@ -219,6 +219,17 @@ pub fn vault_target(map: &GameMap, statics: &StaticWorld, feet: Vec3, dir: Vec3)
     if statics.blocked(probe.x, probe.z, top + 0.05, 0.85, 0.22) {
         return None;
     }
+    // The body goes from the feet to the landing in a straight line over the top: that
+    // whole line has to be clear at the top's height, not just the way it faces (a sharp
+    // diagonal through a window would otherwise carry it through the jamb beside it).
+    let path_clear = |to: Vec3| {
+        let span = (to - feet).xz();
+        let steps = (span.length() / 0.12).ceil().max(1.0) as usize;
+        (1..=steps).all(|i| {
+            let p = feet.xz() + span * (i as f32 / steps as f32);
+            !statics.blocked(p.x, p.y, top + 0.05, 0.85, 0.22)
+        })
+    };
     // Land on the far side as soon as there is somewhere to stand; failing that, on top.
     let mut onto: Option<Vec3> = None;
     let mut k = d + 0.25;
@@ -230,9 +241,10 @@ pub fn vault_target(map: &GameMap, statics: &StaticWorld, feet: Vec3, dir: Vec3)
         let ground = ground_under(map, statics, q.x, q.z, top + 0.1);
         let clear = map.in_bounds(q.x, q.z) && !statics.blocked(q.x, q.z, ground, stance::height(stance::CROUCH), BODY_RADIUS);
         if clear && ground < top - 0.3 && ground > feet.y - 3.0 {
-            return Some((Vec3::new(q.x, ground, q.z), top));
+            let at = Vec3::new(q.x, ground, q.z);
+            return path_clear(at).then_some((at, top));
         }
-        if clear && (ground - top).abs() < 0.08 && k > d + 0.4 && onto.is_none() {
+        if clear && (ground - top).abs() < 0.08 && k > d + 0.4 && onto.is_none() && path_clear(Vec3::new(q.x, ground, q.z)) {
             onto = Some(Vec3::new(q.x, ground, q.z));
         }
         k += 0.15;
@@ -741,7 +753,7 @@ pub const KILLCAM_HOLD: f32 = 8.0;
 
 /// The facing (yaw) of a body with its back to the wall, from [`PlayerInput::cover`].
 pub fn cover_yaw(code: u8) -> Option<f32> {
-    (code & 1 != 0).then(|| ((code >> 1) & 7) as f32 * std::f32::consts::FRAC_PI_4)
+    (code & 1 != 0).then_some(((code >> 1) & 7) as f32 * std::f32::consts::FRAC_PI_4)
 }
 
 /// [`PlayerInput::cover`] for a wall whose face points along `normal` (horizontal).
@@ -1019,6 +1031,60 @@ pub fn enforce_headroom(statics: Res<Statics>, mut players: Query<(&Transform, &
     }
 }
 
+/// How close two robots' middles may come (a little more than two bodies, so they never
+/// stand inside each other).
+pub const BODY_GAP: f32 = BODY_RADIUS * 2.0 + 0.06;
+
+/// Robots are solid to one another: the ones this machine moves are eased apart from every
+/// other standing robot they overlap (never into a wall), so squadmates no longer walk into,
+/// through or on top of each other. Bots give way fully; a player is only nudged.
+pub fn separate_robots(
+    time: Res<Time>,
+    map: Res<Map>,
+    statics: Res<Statics>,
+    mut robots: Query<(Entity, &mut Transform, &Health, Option<&Mover>, Has<crate::bots::Bot>, Has<LocalPlayer>), With<Player>>,
+    mut bodies: Local<Vec<(Entity, Vec3)>>,
+) {
+    let dt = sim_dt(&time);
+    if dt <= 0.0 {
+        return;
+    }
+    bodies.clear();
+    bodies.extend(robots.iter().filter(|(_, _, h, ..)| h.alive()).map(|(e, t, ..)| (e, t.translation)));
+    for (entity, mut transform, health, mover, bot, local) in &mut robots {
+        if !(bot || local) || !health.alive() || mover.is_none_or(|m| m.vault.is_some() || m.climbing) {
+            continue;
+        }
+        let me = transform.translation;
+        let mut push = Vec2::ZERO;
+        for &(other, at) in bodies.iter() {
+            if other == entity || (at.y - me.y).abs() > 1.6 {
+                continue;
+            }
+            let apart = (me - at).xz();
+            let distance = apart.length();
+            if distance >= BODY_GAP {
+                continue;
+            }
+            // Exactly on top of each other: split them by who is who.
+            let away = if distance > 1e-3 { apart / distance } else { Vec2::from_angle(entity.index() as f32 * 2.399) };
+            push += away * (BODY_GAP - distance);
+        }
+        if push == Vec2::ZERO {
+            continue;
+        }
+        let rate = if bot { 12.0 } else { 6.0 };
+        let step = push.clamp_length_max(0.5) * (dt * rate).min(1.0);
+        // Along each axis on its own, so a body against a wall slides along it.
+        for axis in [Vec2::new(step.x, 0.0), Vec2::new(0.0, step.y)] {
+            let to = transform.translation + Vec3::new(axis.x, 0.0, axis.y);
+            if map.in_bounds(to.x, to.z) && !statics.blocked(to.x, to.z, to.y, 1.0, BODY_RADIUS * 0.9) {
+                transform.translation = to;
+            }
+        }
+    }
+}
+
 pub fn move_players(
     time: Res<Time>,
     map: Res<Map>,
@@ -1034,7 +1100,7 @@ pub fn move_players(
     // Horde: a vault may only land in an area that is open (no hopping the fence out of the
     // map, or past a door nobody has paid for).
     let open = map.horde.as_ref().map(|layout| (layout, layout.open_zones(state.horde.doors)));
-    let allowed = |to: Vec3| open.is_none_or(|(layout, open)| layout.zone_at(to.xz()).is_some_and(|z| open & (1 << z) != 0)) && perches.is_none_or(|p| p.allows(to));
+    let allowed = |to: Vec3| open.is_none_or(|(layout, open)| layout.zone_of(to).is_some_and(|z| open & (1 << z) != 0)) && perches.is_none_or(|p| p.allows(to));
     for (mut transform, mut input, mut mover, health, player, arsenal) in &mut players {
         // Legless robots crawl; one leg short, they cannot stand.
         if player.lost & limb::LEGS == limb::LEGS {
@@ -1045,6 +1111,19 @@ pub fn move_players(
         if !health.alive() {
             mover.speed = 0.0;
             mover.vault = None;
+            mover.climbing = false;
+            // A body never hangs in the air: killed mid-jump, mid-vault or on a ladder, it
+            // drops to the floor under it (a step or a deck, not the ground below them).
+            let pos = transform.translation;
+            let ground = ground_under(&map, &statics, pos.x, pos.z, pos.y);
+            if pos.y > ground + 1e-3 {
+                mover.grounded = false;
+                mover.vertical = (mover.vertical - GRAVITY * dt).max(-30.0);
+                transform.translation.y = (pos.y + mover.vertical * dt).max(ground);
+            } else {
+                mover.vertical = 0.0;
+                mover.grounded = true;
+            }
             continue;
         }
         // Mid-vault: follow the arc over the obstacle, nothing else.

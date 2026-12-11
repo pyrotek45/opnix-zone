@@ -22,6 +22,7 @@
 //! * [`net`] - host/client replication on top of `oz_net`.
 //! * [`session`] - starting and tearing down a match.
 //! * [`zombies`] - the horde mode: rounds of husks, points, perks, doors, downs and revives.
+//! * [`extraction`] - loot a neon city and get out by helicopter, round after round.
 //!
 //! A game mode is "a catalog + rules + a director plugin" (see `games/ember_atoll`).
 
@@ -30,6 +31,7 @@ pub mod breakables;
 pub mod combat;
 pub mod comms;
 pub mod enemy;
+pub mod extraction;
 pub mod fire;
 pub mod killstreak;
 pub mod lagcomp;
@@ -178,6 +180,7 @@ impl Plugin for SimPlugin {
             .add_systems(Update, replay::record.in_set(SimSet::Resolve).after(versus::update_roster))
             .add_systems(Update, spawning::mark_blasts.in_set(SimSet::Resolve).after(combat::resolve_hits))
             .add_systems(Update, (player::move_players, (net::smooth_remote, net::apply_observer_gear).chain()).after(SimSet::Receive).before(SimSet::Orders).run_if(in_state(Active)))
+            .add_systems(Update, player::separate_robots.after(player::move_players).before(net::smooth_remote).before(SimSet::Orders).run_if(in_state(Active)))
             .add_systems(Update, (net::detect_warps.run_if(authority), net::sync_observers, net::host_send, net::client_send).chain().in_set(SimSet::Send).run_if(in_state(Active)))
             .add_systems(Update, combat::tick_smoke.run_if(in_state(Active)))
             .add_systems(OnExit(Active), (replay::archive::close, session::cleanup_match).chain());

@@ -85,7 +85,7 @@ impl World {
         for x in [-4.2, 0.0, 4.2] {
             let at = Vec3::new(x, g + 2.85, Z0 - 1.6);
             self.decor(Aabb::new(at, Vec3::new(0.95, 0.04, 0.17)), Paint::Spark);
-            self.lights.push(super::MapLight { at: at - Vec3::Y * 0.15, paint: Paint::Spark, intensity: 76_000.0, range: 8.0 });
+            self.lights.push(super::MapLight { at: at - Vec3::Y * 0.15, paint: Paint::Spark, intensity: 76_000.0, range: 8.0, ..Default::default() });
         }
 
         // Stairs, and the floors with their holes.

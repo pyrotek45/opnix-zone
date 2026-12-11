@@ -41,35 +41,45 @@ pub struct Nav {
     /// goal no region it can reach holds (a rooftop with no way up) fails at once instead
     /// of flooding the whole grid, which bots chasing someone up there did every frame.
     region: Vec<u32>,
+    /// Nodes a ladder leaves from (its foot, or the roof of one you can drop back off), so
+    /// a search only looks through the ladders where there is one.
+    linked: Vec<bool>,
+    /// For each region a ladder leaves from, every region a search could get to from it,
+    /// sorted. Any other region reaches only itself.
+    reach: std::collections::HashMap<u32, Vec<u32>>,
 }
 
-/// The highest walkable floor reachable in each half-metre column (see [`Nav::reach_floors`]).
+/// Every walkable floor reachable in each half-metre column (see [`Nav::reach_floors`]): the
+/// ground, and on maps with storeys, each floor above it.
 #[derive(Clone, Debug, Default)]
 pub struct ReachGrid {
     half: f32,
     side: usize,
-    tops: Vec<f32>,
+    /// Floors of column `c` are `floors[start[c]..start[c + 1]]`, lowest first.
+    start: Vec<u32>,
+    floors: Vec<f32>,
 }
 
 impl ReachGrid {
-    /// The highest reachable floor within `radius` metres of `p` (`NEG_INFINITY` if none).
-    pub fn highest_near(&self, p: Vec2, radius: f32) -> f32 {
-        if self.side == 0 {
-            return f32::NEG_INFINITY;
-        }
-        let r = (radius / CELL).ceil() as i32;
+    fn columns_near(&self, p: Vec2, radius: f32) -> impl Iterator<Item = &[f32]> + '_ {
+        let r = if self.side == 0 { -1 } else { (radius / CELL).ceil() as i32 };
         let cx = ((p.x + self.half) / CELL).floor() as i32;
         let cz = ((p.y + self.half) / CELL).floor() as i32;
-        let mut best = f32::NEG_INFINITY;
-        for dz in -r..=r {
-            for dx in -r..=r {
-                let (x, z) = (cx + dx, cz + dz);
-                if x >= 0 && z >= 0 && (x as usize) < self.side && (z as usize) < self.side {
-                    best = best.max(self.tops[z as usize * self.side + x as usize]);
-                }
-            }
-        }
-        best
+        (-r..=r).flat_map(move |dz| (-r..=r).map(move |dx| (cx + dx, cz + dz))).filter(|&(x, z)| x >= 0 && z >= 0 && (x as usize) < self.side && (z as usize) < self.side).map(|(x, z)| {
+                let c = z as usize * self.side + x as usize;
+                &self.floors[self.start[c] as usize..self.start[c + 1] as usize]
+            })
+    }
+
+    /// The highest reachable floor within `radius` metres of `p` (`NEG_INFINITY` if none).
+    pub fn highest_near(&self, p: Vec2, radius: f32) -> f32 {
+        self.columns_near(p, radius).filter_map(|f| f.last().copied()).fold(f32::NEG_INFINITY, f32::max)
+    }
+
+    /// The highest reachable floor within `radius` metres of `p` that is no higher than `p`
+    /// itself (`NEG_INFINITY` if none): the storey someone standing at `p` is on.
+    pub fn highest_below(&self, p: Vec3, radius: f32) -> f32 {
+        self.columns_near(p.xz(), radius).flat_map(|f| f.iter().copied().filter(|y| *y <= p.y + 0.05)).fold(f32::NEG_INFINITY, f32::max)
     }
 }
 
@@ -138,7 +148,7 @@ impl Nav {
             }
         }
         start.push(floor.len() as u32);
-        let mut nav = Nav { half, side, start, floor, column, links: Vec::new(), region: Vec::new() };
+        let mut nav = Nav { half, side, start, floor, column, links: Vec::new(), region: Vec::new(), linked: Vec::new(), reach: Default::default() };
         nav.region = nav.regions();
         for ladder in &map.ladders {
             let out = Vec3::new(ladder.out.x, 0.0, ladder.out.y);
@@ -153,6 +163,21 @@ impl Nav {
                 // Dropping back down is only sensible off a low roof.
                 let drop = ladder.top - foot.y < 4.5;
                 nav.links.push((bottom as u32, top as u32, climb, drop));
+            }
+        }
+        nav.linked = vec![false; nav.floor.len()];
+        for &(bottom, top, _, drop) in &nav.links {
+            nav.linked[bottom as usize] = true;
+            if drop {
+                nav.linked[top as usize] = true;
+            }
+        }
+        let sources: Vec<u32> = nav.links.iter().flat_map(|&(b, t, _, drop)| [Some(nav.region[b as usize]), drop.then_some(nav.region[t as usize])]).flatten().collect();
+        for region in sources {
+            if !nav.reach.contains_key(&region) {
+                let mut set = nav.flood_regions(region);
+                set.sort_unstable();
+                nav.reach.insert(region, set);
             }
         }
         nav
@@ -194,12 +219,14 @@ impl Nav {
     /// Could a search get from region `from` to region `to`, walking and taking ladders
     /// (up any, back down the short ones)?
     fn reachable(&self, from: u32, to: u32) -> bool {
+        from == to || self.reach.get(&from).is_some_and(|set| set.binary_search(&to).is_ok())
+    }
+
+    /// Every region a search could get to from `from` by walking and ladders.
+    fn flood_regions(&self, from: u32) -> Vec<u32> {
         let mut seen = vec![from];
         let mut i = 0;
         while let Some(&at) = seen.get(i) {
-            if at == to {
-                return true;
-            }
             for &(bottom, top, _, drop) in &self.links {
                 let (low, high) = (self.region[bottom as usize], self.region[top as usize]);
                 for next in [(low == at).then_some(high), (drop && high == at).then_some(low)].into_iter().flatten() {
@@ -210,25 +237,28 @@ impl Nav {
             }
             i += 1;
         }
-        false
+        seen
     }
 
-    /// For every column, the highest floor anyone standing at `from` can walk to there (or
-    /// `NEG_INFINITY`): the floors a crowd on foot can reach. Horde uses it to keep players off
+    /// For every column, every floor anyone standing at `from` can walk to there: the floors a
+    /// crowd on foot can reach. Horde uses it to keep players off
     /// perches nothing could ever climb up to.
     pub fn reach_floors(&self, from: Vec3) -> ReachGrid {
-        let mut tops = vec![f32::NEG_INFINITY; self.side * self.side];
-        if let Some(start) = self.nearest(from) {
-            let home = self.region[start];
-            for node in 0..self.floor.len() {
-                if self.reachable(home, self.region[node]) {
-                    let c = self.column[node] as usize;
-                    tops[c] = tops[c].max(self.floor[node]);
-                }
+        let columns = self.side * self.side;
+        let mut start = vec![0u32; columns + 1];
+        let mut floors = Vec::new();
+        let home = self.nearest(from).map(|n| self.region[n]);
+        for c in 0..columns {
+            start[c] = floors.len() as u32;
+            if let Some(home) = home {
+                // Nodes of a column are lowest first already.
+                floors.extend(self.nodes(c).filter(|n| self.reachable(home, self.region[*n])).map(|n| self.floor[n]));
             }
         }
-        ReachGrid { half: self.half, side: self.side, tops }
+        start[columns] = floors.len() as u32;
+        ReachGrid { half: self.half, side: self.side, start, floors }
     }
+
 
     pub fn walkable_cells(&self) -> usize {
         self.floor.len()
@@ -329,6 +359,40 @@ impl Nav {
         (self.floor[node] - b.y).abs() < 1.2
     }
 
+    /// A path to `to`, or when nothing walks right up to it (someone up on a crate or a
+    /// machine with no way onto it), to the floor beside it that `from` can get to: as close
+    /// as possible, and no more than `climb` below it if there is such a floor.
+    pub fn path_toward(&self, scratch: &mut NavScratch, from: Vec3, to: Vec3, climb: f32) -> Option<Vec<Vec3>> {
+        if let Some(path) = self.path(scratch, from, to) {
+            return Some(path);
+        }
+        let start = self.nearest(from)?;
+        let home = self.region[start];
+        let c = self.column_at(to.xz())?;
+        let (cx, cz) = ((c % self.side) as i32, (c / self.side) as i32);
+        let mut best: Option<(f32, usize)> = None;
+        for dz in -6..=6i32 {
+            for dx in -6..=6i32 {
+                let (x, z) = (cx + dx, cz + dz);
+                if x < 0 || z < 0 || x >= self.side as i32 || z >= self.side as i32 {
+                    continue;
+                }
+                for n in self.nodes(z as usize * self.side + x as usize) {
+                    let gap = to.y - self.floor[n];
+                    if gap < -0.3 || !self.reachable(home, self.region[n]) {
+                        continue;
+                    }
+                    let score = self.center(n).xz().distance(to.xz()) + if gap > climb { 10.0 + gap } else { 0.0 };
+                    if best.is_none_or(|(s, _)| score < s) {
+                        best = Some((score, n));
+                    }
+                }
+            }
+        }
+        let (_, node) = best?;
+        self.path(scratch, from, self.center(node))
+    }
+
     /// A* from `from` to `to`, then smoothed to as few straight legs as possible.
     pub fn path(&self, scratch: &mut NavScratch, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
         let (start, goal) = (self.nearest(from)?, self.nearest(to)?);
@@ -410,7 +474,8 @@ impl Nav {
                 }
             }
             // Up a ladder (or back down a short one).
-            for &(bottom, top, climb, drop) in &self.links {
+            let ladders: &[(u32, u32, u32, bool)] = if self.linked[current] { &self.links } else { &[] };
+            for &(bottom, top, climb, drop) in ladders {
                 let next = if bottom as usize == current {
                     top as usize
                 } else if drop && top as usize == current {

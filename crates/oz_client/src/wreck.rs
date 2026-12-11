@@ -80,7 +80,7 @@ impl Plugin for WreckPlugin {
 }
 
 /// One part to throw: which mesh, from which joint, and how hard.
-fn throw(commands: &mut Commands, art: &Art, baked: &Baked, from: &GlobalTransform, velocity: Vec3, seed: u32, reduced: bool) {
+pub(crate) fn throw(commands: &mut Commands, art: &Art, baked: &Baked, from: &GlobalTransform, velocity: Vec3, seed: u32, reduced: bool) {
     let mut transform = from.compute_transform();
     transform.scale = Vec3::ONE;
     let r = |k: u32| (((seed.wrapping_mul(2654435761).wrapping_add(k * 40503)) >> 8) % 1000) as f32 / 500.0 - 1.0;
@@ -167,6 +167,14 @@ fn break_apart(
                 crate::avatar::death::SLUMP
             } else if knockback {
                 crate::avatar::death::KNOCKBACK
+            } else if rig.prone > 0.4 {
+                crate::avatar::death::PRONE
+            } else if rig.fall.x.abs() > 0.6 {
+                // Hit from the side: spun round.
+                crate::avatar::death::SPIN
+            } else if rig.fall.z > 0.5 && seed.is_multiple_of(2) {
+                // Hit square in the chest: knocked back off balance.
+                crate::avatar::death::STAGGER
             } else {
                 crate::avatar::death::CRUMPLE
             };

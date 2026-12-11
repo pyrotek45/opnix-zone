@@ -226,7 +226,14 @@ pub fn relaunch(
     observer: Option<Res<LocalObserver>>,
 ) {
     let Some(rules) = request.0.take() else { return };
-    let countdown = if rules.pvp && rules.lobby_all_modes && state.phase == Phase::Lobby { state.countdown } else { 0.0 };
+    let countdown = if rules.extract && rules.run.round > 1 {
+        // The next round of an extraction run goes in by itself.
+        4.0
+    } else if rules.pvp && rules.lobby_all_modes && state.phase == Phase::Lobby {
+        state.countdown
+    } else {
+        0.0
+    };
     // Back from a co-op match to the lobby it started from: the same teams and the same pick.
     let saved = if !old.pvp && rules.pvp { back.0.take().filter(|saved| saved.rules == rules) } else { None };
     // (id, name, team, this machine's player)

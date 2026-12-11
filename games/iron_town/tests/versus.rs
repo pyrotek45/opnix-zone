@@ -1371,8 +1371,8 @@ fn the_host_switches_mode_and_map_from_the_lobby() {
     assert_eq!(teams(&mut app), [(1, 1), (0, 2)]);
 
     // Terrorist hunt, back from team deathmatch: the same town, held by hostiles.
-    // Horde (co-op, last in the list), search and destroy and domination sit between.
-    step_mode(&mut app, -4);
+    // Horde (co-op, last in the list), extraction, search and destroy and domination sit between.
+    step_mode(&mut app, -5);
     assert_eq!(app.world().resource::<MatchState>().next_mode, 3, "the pick shows at once");
     assert_eq!(rules_of(&app).mode, 0, "and applies once it settles");
     run_for(&mut app, 3.0);
@@ -1400,8 +1400,8 @@ fn the_host_switches_mode_and_map_from_the_lobby() {
     assert!(tower.hunt, "changing the map keeps the mode");
 
     // Back to team deathmatch in the suburbs (large): the hostiles are gone, bots fill two
-    // teams again. Domination, search and destroy and horde sit between.
-    step_mode(&mut app, 4);
+    // teams again. Domination, search and destroy, horde and extraction sit between.
+    step_mode(&mut app, 5);
     // A set map has no size to change: back to a random town first, then large, then a theme.
     lobby(&mut app, LobbyAction::MapSize(1));
     assert_eq!(oz_sim::versus::choice_layout(app.world().resource::<MatchState>().next_map), Layout::OfficeTower);
@@ -1600,7 +1600,7 @@ fn lobby_bots_follow_the_picked_mode_and_team_size() {
     let selected = |app: &App| app.world().resource::<MatchState>().selected_rules(app.world().resource::<Rules>()).clone();
 
     // Terrorist hunt: the hostiles show at once, though the world is only rebuilt at kickoff.
-    step_mode(&mut app, -4);
+    step_mode(&mut app, -5);
     run_for(&mut app, 1.0);
     let hunt = selected(&app);
     assert!(hunt.hunt, "{hunt:?}");
@@ -1634,7 +1634,7 @@ fn town_size_is_preserved_during_lobby_edits_and_applied_at_kickoff() {
     rules.no_bots = true;
     start(&mut app, MatchSetup::offline(rules, "TEST"));
     let previous = app.world().resource::<Map>().0.clone();
-    let choice = |app: &App| app.world().resource::<MatchState>().selected_rules(app.world().resource::<Rules>()).recipe.clone();
+    let choice = |app: &App| app.world().resource::<MatchState>().selected_rules(app.world().resource::<Rules>()).recipe;
 
     lobby(&mut app, LobbyAction::MapSize(1));
     assert_eq!(choice(&app).layout, Layout::SmallTown);
@@ -2277,7 +2277,7 @@ fn host_and_guest_play_match_after_match_and_always_come_back_to_the_same_lobby(
     assert_eq!(human_teams(&host), vec![(0, 0), (guest, 1)]);
 
     // And a fourth: a different mode again (terrorist hunt), started straight away.
-    step_mode(&mut host, -4);
+    step_mode(&mut host, -5);
     pump(&mut host, &mut client, "both reload on the hunt", |host, client| rules_of(host).hunt && together_in_the_lobby(host, client));
     lobby(&mut host, LobbyAction::Start);
     pump(&mut host, &mut client, "the hunt starts for both", |host, client| phase(host) == Phase::Live && phase(client) == Phase::Live);
@@ -2439,7 +2439,7 @@ fn host_and_guest_change_maps_modes_and_names_together() {
     // Terrorist hunt: everyone keeps their seat while the game reuses the same map.
     let host_map = host.world().resource::<Map>().0.clone();
     let client_map = client.world().resource::<Map>().0.clone();
-    step_mode(&mut host, -4);
+    step_mode(&mut host, -5);
     pump(&mut host, &mut client, "both switch to the hunt", |host, client| {
         rules_of(host).hunt && rules_of(client) == rules_of(host) && client.world().resource::<Map>().recipe == host.world().resource::<Map>().recipe && local_player(client).2 == 0
     });

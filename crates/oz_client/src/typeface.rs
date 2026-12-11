@@ -171,7 +171,7 @@ pub fn build() -> Vec<u8> {
             put_i16(&mut glyf, y - last);
             last = *y;
         }
-        while glyf.len() % 4 != 0 {
+        while !glyf.len().is_multiple_of(4) {
             glyf.push(0);
         }
     }
@@ -398,7 +398,7 @@ impl Plugin for TypefacePlugin {
 /// Puts the typeface where Bevy looks for its default font.
 fn install(mut fonts: ResMut<Assets<Font>>) {
     if let Ok(font) = Font::try_from_bytes(build()) {
-        let _ = fonts.insert(Handle::<Font>::default().id(), font);
+        fonts.insert(Handle::<Font>::default().id(), font);
     }
 }
 

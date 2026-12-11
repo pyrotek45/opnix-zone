@@ -33,7 +33,7 @@ fn main() {
         app.add_systems(Startup, launch_from_args);
     }
     app.insert_resource(LobbyFirstMenu)
-        .add_plugins((ClientPlugin { title: "IRON TOWN".into() }, SimPlugin, IronTownPlugin, oz_client::zombies_hud::HordeHudPlugin))
+        .add_plugins((ClientPlugin { title: "IRON TOWN".into() }, SimPlugin, IronTownPlugin, oz_client::zombies_hud::HordeHudPlugin, oz_client::extraction_hud::ExtractionHudPlugin))
         .add_plugins(TheaterPlugin)
         .run();
 }
@@ -46,7 +46,7 @@ fn replay_info(path: &Path) -> io::Result<()> {
     let mut events = 0;
     while let Some(packet) = replay.next_packet()? {
         match packet {
-            Packet::Frame(frame) | Packet::Scene(oz_sim::replay::archive::SceneFrame { frame, .. }) => {
+            Packet::Frame(frame) | Packet::Scene(oz_sim::replay::archive::SceneFrame { frame, .. }) | Packet::Posed(oz_sim::replay::archive::SceneFrame { frame, .. }, _) => {
                 frames += 1;
                 latest = latest.max(frame.time);
             }

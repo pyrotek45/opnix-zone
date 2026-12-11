@@ -16,6 +16,7 @@
 //! `office`, `station` and `mountain` (the big fixed maps).
 
 mod audit;
+mod city;
 mod details;
 mod interiors;
 mod mountain;
@@ -31,7 +32,7 @@ mod zombie_maps;
 pub use audit::Finding;
 pub use paving::Lane;
 pub use themes::Theme;
-pub use zombie_maps::{CHALK_FRAME, SILL as HORDE_SILL, HordeDoor, HordeLayout, HordeMachine, HordeTrap, HordeWindow, HordeZone, WallBuy, chalk_fit, perk_id};
+pub use zombie_maps::{CHALK_FRAME, SILL as HORDE_SILL, HordeDoor, HordeLayout, HordeMachine, HordeTrap, HordeWindow, HordeZone, WallBuy, chalk_fit, perk_id, EVERY_LEVEL};
 use shapes::{Furnish, Plan, Roof};
 
 use crate::{collide::{Aabb, Ramp, StaticWorld}, economy::Ore, material::Material, model::{Hull, Paint, Part}, noise, rng::Rng};
@@ -186,6 +187,16 @@ pub enum Layout {
     /// colonnades and tomb halls round it, terraces climbing its faces and the burial chamber
     /// inside (see `zombie_maps`).
     Necropolis,
+    /// Horde map: a derelict three-storey hospital on a fog-bound hill (see
+    /// `zombie_maps::hospital`).
+    Hospital,
+    /// Horde map: a big, fog-bound pirate island - a walled harbour town, a beached ghost
+    /// galleon, a fort, a manor, a lighthouse and a cavern (see `zombie_maps::island`).
+    Isle,
+    /// Extraction: a random neon city of skyscrapers on a street grid, with a few towers you
+    /// can climb, landing pads for the pickups and an insertion point (see `themes`).
+    /// Different every seed.
+    Metropolis,
 }
 
 /// How big a versus map is: the lobby's MAP SIZE setting picks from the maps of one size.
@@ -214,14 +225,14 @@ impl MapSize {
 impl Layout {
     /// Built as a town (flat ground, streets, team bases).
     pub fn is_town(self) -> bool {
-        !matches!(self, Layout::Archipelago | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis)
+        !matches!(self, Layout::Archipelago | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital | Layout::Isle)
     }
 
     /// Horde (round survival) maps.
-    pub const HORDE: [Layout; 3] = [Layout::CinderWorks, Layout::Blackfen, Layout::Necropolis];
+    pub const HORDE: [Layout; 5] = [Layout::CinderWorks, Layout::Blackfen, Layout::Necropolis, Layout::Hospital, Layout::Isle];
 
     pub fn is_horde(self) -> bool {
-        matches!(self, Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis)
+        matches!(self, Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital | Layout::Isle)
     }
 
     /// Versus map choices: the random town, then the fixed maps, then the smaller random towns.
@@ -248,9 +259,9 @@ impl Layout {
     /// Which size class the map belongs to.
     pub fn size(self) -> MapSize {
         match self {
-            Layout::SmallTown | Layout::Crossroads | Layout::Dockyard | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::ShipyardSmall | Layout::TrainStationSmall => MapSize::Small,
+            Layout::SmallTown | Layout::Crossroads | Layout::Dockyard | Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital | Layout::Isle | Layout::ShipyardSmall | Layout::TrainStationSmall => MapSize::Small,
             Layout::MediumTown | Layout::OfficeTower | Layout::SpaceStation | Layout::Shipyard | Layout::TrainStation => MapSize::Medium,
-            Layout::Town | Layout::Mountainside | Layout::Archipelago | Layout::ShipyardLarge | Layout::TrainStationLarge => MapSize::Large,
+            Layout::Town | Layout::Mountainside | Layout::Archipelago | Layout::ShipyardLarge | Layout::TrainStationLarge | Layout::Metropolis => MapSize::Large,
         }
     }
 
@@ -266,6 +277,9 @@ impl Layout {
             Layout::CinderWorks => "CINDER WORKS",
             Layout::Blackfen => "BLACKFEN STATION",
             Layout::Necropolis => "DUSKFALL PYRAMID",
+            Layout::Hospital => "HOLLOWMERE HOSPITAL",
+            Layout::Isle => "WRAITHWATER ISLE",
+            Layout::Metropolis => "NEON CITY",
             Layout::SmallTown => "SMALL TOWN",
             Layout::MediumTown => "MEDIUM TOWN",
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => "SHIPYARD",
@@ -332,6 +346,11 @@ impl WorldRecipe {
         Self { seed, biome, half_extent: 150.0, cell: 2.0, main_radius: 128.0, islets: 0, layout: Layout::Town, weather: Weather::from_seed(seed) }
     }
 
+    /// Extraction's neon city: new streets and towers every seed.
+    pub fn metropolis(seed: u64, weather: Weather) -> Self {
+        Self { layout: Layout::Metropolis, weather, ..Self::town(seed, Biome::IronShoals) }
+    }
+
     /// The random town with a chosen theme: the first seed from `seed` on that rolls it.
     pub fn themed(seed: u64, biome: Biome, theme: Theme) -> Self {
         let seed = (seed..).find(|s| Theme::from_seed(*s) == theme).unwrap_or(seed);
@@ -355,7 +374,8 @@ impl WorldRecipe {
             Layout::SpaceStation => 86.0,
             Layout::Shipyard | Layout::TrainStation => 74.0,
             Layout::ShipyardSmall | Layout::TrainStationSmall => 60.0,
-            Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis => 70.0,
+            Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital => 70.0,
+            Layout::Isle => 100.0,
             _ => 112.0,
         }
     }
@@ -365,6 +385,8 @@ impl WorldRecipe {
         match layout {
             Layout::Blackfen => Self::preset(layout, Biome::SunkenReach, Weather::Fog),
             Layout::Necropolis => Self::preset(layout, Biome::EmberAtoll, Weather::Clear),
+            Layout::Hospital => Self::preset(layout, Biome::IronShoals, Weather::Fog),
+            Layout::Isle => Self::preset(layout, Biome::BlackwaterCaldera, Weather::Fog),
             _ => Self::preset(Layout::CinderWorks, Biome::BlackwaterCaldera, Weather::Overcast),
         }
     }
@@ -380,6 +402,8 @@ impl WorldRecipe {
             Layout::CinderWorks => 0xC1D3_0005,
             Layout::Blackfen => 0xB1AC_F3E0,
             Layout::Necropolis => 0xD05C_FA11,
+            Layout::Hospital => 0x4057_1DAE,
+            Layout::Isle => 0x151E_DEAD,
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => 0x5A17_7A2D,
             Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => 0x7AA1_610C,
             _ => 7,
@@ -397,6 +421,8 @@ impl WorldRecipe {
             Layout::CinderWorks => (96.0, 80.0),
             Layout::Blackfen => (80.0, 70.0),
             Layout::Necropolis => (92.0, 80.0),
+            Layout::Hospital => (92.0, 80.0),
+            Layout::Isle => (124.0, 100.0),
             _ => (150.0, 128.0),
         };
         Self { layout, weather, half_extent, main_radius, ..Self::town(seed, biome) }
@@ -640,6 +666,18 @@ pub struct MapLight {
     pub paint: Paint,
     pub intensity: f32,
     pub range: f32,
+    /// What it does over time; a steady light takes the map's [`crate::lighting::mood`].
+    pub flicker: crate::lighting::Flicker,
+    /// Whether it may cast shadows when it is one of the nearest (key lights only).
+    pub key: bool,
+    /// A street lamp: it comes on at dusk and is dark by day.
+    pub dusk: bool,
+}
+
+impl Default for MapLight {
+    fn default() -> Self {
+        Self { at: Vec3::ZERO, paint: Paint::Spark, intensity: 60_000.0, range: 10.0, flicker: crate::lighting::Flicker::Steady, key: false, dusk: false }
+    }
 }
 
 /// Flat vertex data for one terrain chunk (non-indexed triangle list, linear RGB colours).
@@ -728,6 +766,9 @@ pub struct World {
     pub waypoints: Vec<Vec3>,
     /// The random town's theme (`None` on every other layout).
     pub theme: Option<Theme>,
+    /// Extraction: where the helicopters set down, in the order they come (the early pickup,
+    /// the main one, the last chance). Empty on every other layout.
+    pub landing_zones: Vec<Vec3>,
     /// Open ground with a purpose - squares, car parks, driveways, forecourts, stair landings,
     /// base pads: where a road may end, where cars may park (car parks and driveways), and
     /// what street furniture keeps off (landings, driveways).
@@ -828,7 +869,12 @@ impl World {
             flags: Vec::new(),
             clutter: Vec::new(),
             waypoints: Vec::new(),
-            theme: (recipe.layout == Layout::Town).then(|| Theme::from_seed(recipe.seed)),
+            theme: match recipe.layout {
+                Layout::Town => Some(Theme::from_seed(recipe.seed)),
+                Layout::Metropolis => Some(Theme::Metropolis),
+                _ => None,
+            },
+            landing_zones: Vec::new(),
             areas: Vec::new(),
             street_items: Vec::new(),
             arena: recipe.arena(),
@@ -870,18 +916,43 @@ impl World {
         world.settle_street_furniture();
         world.clear_doorways();
         world.check_access();
+        world.clear_pads();
         world.glaze_cars();
         if world.recipe.layout.is_horde() {
             for lamp in world.props.iter().filter(|prop| prop.kind == PropKind::Lamp) {
                 let paint = match world.recipe.layout {
                     Layout::Blackfen => Paint::Aether,
                     Layout::Necropolis => Paint::Glow,
+                    Layout::Hospital => Paint::White,
+                    Layout::Isle => Paint::Green,
                     _ => Paint::Spark,
                 };
-                world.lights.push(MapLight { at: lamp.pos + Vec3::Y * 2.8 * lamp.scale, paint, intensity: 85_000.0, range: 11.0 });
+                world.lights.push(MapLight { at: lamp.pos + Vec3::Y * 2.8 * lamp.scale, paint, intensity: 85_000.0, range: 11.0, ..Default::default() });
+            }
+        } else {
+            // Street lamps everywhere else light their pools once the sun is down.
+            let lamps: Vec<_> = world.props.iter().filter(|prop| prop.kind == PropKind::Lamp).map(|p| (p.pos, p.scale)).collect();
+            for (pos, scale) in lamps {
+                world.lights.push(MapLight { at: pos + Vec3::Y * 2.8 * scale, paint: Paint::Spark, intensity: 70_000.0, range: 12.0, dusk: true, ..Default::default() });
             }
         }
+        world.settle_lights(&mut rng.fork());
         world
+    }
+
+    /// Gives every light its behaviour: the steady ones take the map's mood, a few street
+    /// lamps and office tubes are on their way out, and the strong ones are key lights.
+    fn settle_lights(&mut self, rng: &mut Rng) {
+        let mood = crate::lighting::mood(self.recipe.layout);
+        for light in &mut self.lights {
+            if light.flicker == crate::lighting::Flicker::Steady {
+                light.flicker = mood;
+                if mood == crate::lighting::Flicker::Steady && rng.chance(0.08) {
+                    light.flicker = crate::lighting::Flicker::Failing;
+                }
+            }
+            light.key |= light.intensity >= 60_000.0 && light.range >= 8.0;
+        }
     }
 
     /// Every parked car gets its windows: panes like any window's, that shots and blasts shatter.
@@ -904,11 +975,11 @@ impl World {
         let seed = self.recipe.seed;
         let p = Vec2::new(x, z);
         match self.recipe.layout {
-            Layout::Town => return self.themed_height(x, z),
+            Layout::Town | Layout::Metropolis => return self.themed_height(x, z),
             Layout::Mountainside => return self.mountain_height(x, z),
             Layout::OfficeTower | Layout::SpaceStation | Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => return self.square_land(x, z),
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => return self.shipyard_height(x, z),
-            Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis => return self.horde_height(x, z),
+            Layout::CinderWorks | Layout::Blackfen | Layout::Necropolis | Layout::Hospital | Layout::Isle => return self.horde_height(x, z),
             _ => {}
         }
         let mut best = SEABED + 0.25 * noise::fbm(seed ^ 0xbed, x * 0.03, z * 0.03, 2);
@@ -1127,6 +1198,8 @@ impl World {
             Layout::CinderWorks => return self.cinder_works(rng),
             Layout::Blackfen => return self.blackfen(rng),
             Layout::Necropolis => return self.necropolis(rng),
+            Layout::Hospital => return self.hospital(rng),
+            Layout::Isle => return self.isle(rng),
             Layout::Shipyard | Layout::ShipyardSmall | Layout::ShipyardLarge => return self.shipyard(rng),
             Layout::TrainStation | Layout::TrainStationSmall | Layout::TrainStationLarge => return self.train_station(rng),
             _ => return self.themed_town(rng),
@@ -1248,7 +1321,7 @@ impl World {
             let g = self.height(x, 12.0);
             self.decor(Aabb::new(Vec3::new(x, g + 1.4, 12.0), Vec3::new(0.09, 1.4, 0.09)), Paint::Steel);
             self.decor(Aabb::new(Vec3::new(x, g + 2.9, 12.0), Vec3::new(0.42, 0.13, 0.18)), Paint::Glow);
-            self.lights.push(MapLight { at: Vec3::new(x, g + 2.7, 12.0), paint: Paint::Spark, intensity: 92_000.0, range: 10.0 });
+            self.lights.push(MapLight { at: Vec3::new(x, g + 2.7, 12.0), paint: Paint::Spark, intensity: 92_000.0, range: 10.0, ..Default::default() });
         }
         for (x, z) in [(-46.0, -49.0), (-26.0, 46.0), (28.0, -47.0), (46.0, 49.0)] {
             self.freight_pallet(x, z, Paint::Rust);
@@ -3020,5 +3093,30 @@ mod tests {
             total += found.len();
         }
         assert_eq!(total, 0, "{total} misplaced things");
+    }
+
+    /// The neon city: three clear landing pads far from the insertion point, real skyscrapers,
+    /// a tower or more to climb, and clear spawns, on every seed.
+    #[test]
+    fn metropolis_has_pads_towers_and_clear_spawns() {
+        for seed in 1..7 {
+            let w = World::generate(WorldRecipe::metropolis(seed, Weather::Clear));
+            let what = format!("metropolis {seed}");
+            assert_eq!(w.theme, Some(Theme::Metropolis), "{what}");
+            spawns_are_clear(&w, &what);
+            assert_eq!(w.landing_zones.len(), 3, "{what}");
+            let solids: Vec<Aabb> = w.solids().collect();
+            let insertion = w.team_spawns[0][0];
+            for (i, pad) in w.landing_zones.iter().enumerate() {
+                let blocked = solids.iter().filter(|b| b.touches(pad.x, pad.z, 6.0) && b.top() > pad.y + 0.4 && b.bottom() < pad.y + 6.0).count();
+                let first = solids.iter().find(|b| b.touches(pad.x, pad.z, 6.0) && b.top() > pad.y + 0.4 && b.bottom() < pad.y + 6.0);
+                assert_eq!(blocked, 0, "{what}: pad {i} at {pad:?} is blocked by {first:?}");
+                assert!(Vec2::new(pad.x, pad.z).distance(insertion) > 90.0, "{what}: pad {i} is too close to the insertion");
+            }
+            let towers = solids.iter().filter(|b| b.top() > 30.0 && b.top() - b.bottom() > 8.0).count();
+            assert!(towers >= 8, "{what}: only {towers} skyscrapers");
+            let floors = w.waypoints.iter().filter(|p| p.y > 9.0).count() + solids.iter().filter(|b| b.top() > 14.0 && b.top() < 26.0 && b.top() - b.bottom() < 0.6).count();
+            assert!(floors > 0, "{what}: no tower to climb");
+        }
     }
 }

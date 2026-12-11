@@ -281,7 +281,7 @@ fn armory_actions(
             let mut loadout = class.current();
             // Ranked plays with what you have unlocked; everything else, with anything.
             if ranked {
-                career.enforce(&mut loadout, &content);
+                career.enforce(&mut loadout, content);
             }
             orders.write(CommandEvent { player: player.id, command: PlayerCommand::Loadout(loadout) });
             input.weapon = loadout.primary;
@@ -308,12 +308,12 @@ fn armory_actions(
             }
             Act::ArmoryTab(tab) if edit => {
                 class.tab = (*tab).min(TABS.len() as u8 - 1);
-                open_tab(&mut class, &content, &mut request);
+                open_tab(&mut class, content, &mut request);
                 dirty.0 = true;
             }
             Act::Tab(step) if edit && matches!(class.page, Page::Kind | Page::Pick | Page::Parts) => {
                 class.tab = (class.tab as i32 + step).rem_euclid(TABS.len() as i32) as u8;
-                open_tab(&mut class, &content, &mut request);
+                open_tab(&mut class, content, &mut request);
                 dirty.0 = true;
             }
             Act::ArmoryKind(kind) if edit => {
@@ -330,11 +330,11 @@ fn armory_actions(
                 let slot = &mut class.slots[active];
                 let mut parts = slot.parts.unwrap_or_default();
                 match tab {
-                    0 | 1 if is_gun(&content, *item) && rules.ranked && !career.gun_unlocked(*item) => {
+                    0 | 1 if is_gun(content, *item) && rules.ranked && !career.gun_unlocked(*item) => {
                         sounds.write(crate::fx::PlaySfx::ui(Sfx::UiDeny));
                         continue;
                     }
-                    0 | 1 if is_gun(&content, *item) => {
+                    0 | 1 if is_gun(content, *item) => {
                         let (mine, other) = if tab == 0 { (slot.primary, slot.secondary) } else { (slot.secondary, slot.primary) };
                         let side = tab as usize;
                         if *item == other {
@@ -395,7 +395,7 @@ fn armory_actions(
                     continue;
                 };
                 // Only what this gun's kills have unlocked.
-                let choices: Vec<_> = options(def, &content.attachments, *part as usize).into_iter().filter(|(i, ..)| !rules.ranked || career.part_unlocked(def, &content, weapon, *part as usize, *i as u8)).collect();
+                let choices: Vec<_> = options(def, &content.attachments, *part as usize).into_iter().filter(|(i, ..)| !rules.ranked || career.part_unlocked(def, content, weapon, *part as usize, *i as u8)).collect();
                 if choices.len() > 1 {
                     let at = choices.iter().position(|(i, ..)| *i == parts[*part as usize] as usize).unwrap_or(0) as i32;
                     parts[*part as usize] = choices[(at + step).rem_euclid(choices.len() as i32) as usize].0 as u8;
@@ -675,7 +675,7 @@ pub(crate) fn build_loadout(mut commands: Commands, dirty: Res<UiDirty>, screen:
                 Page::Class => {
                     heading(panel, CLASS_NAMES[class.active]);
                     for (t, name) in TABS.iter().enumerate() {
-                        ui::slim(panel, order, format!("{name:<11}{}", slot_value(&content, &c, t as u8)), Act::ArmoryTab(t as u8), None, false, Val::Percent(100.0));
+                        ui::slim(panel, order, format!("{name:<11}{}", slot_value(content, &c, t as u8)), Act::ArmoryTab(t as u8), None, false, Val::Percent(100.0));
                     }
                 }
                 Page::Kind => {
@@ -737,7 +737,7 @@ pub(crate) fn build_loadout(mut commands: Commands, dirty: Res<UiDirty>, screen:
                         for (s, name) in SLOTS.iter().enumerate() {
                             let choices = options(def, &content.attachments, s);
                             let fitted = choices.iter().find(|(i, ..)| *i == parts[s] as usize).map_or("-", |(_, n, ..)| n);
-                            let open = choices.iter().filter(|(i, ..)| career.part_unlocked(def, &content, weapon, s, *i as u8)).count();
+                            let open = choices.iter().filter(|(i, ..)| career.part_unlocked(def, content, weapon, s, *i as u8)).count();
                             if choices.len() > 1 {
                                 let count = if open < choices.len() { format!("  {open}/{} UNLOCKED", choices.len()) } else { String::new() };
                                 ui::slim(panel, order, format!("{name:<12}{fitted}{count}"), Act::ArmoryPart(s as u8, 1), Some(Act::ArmoryPart(s as u8, -1)), false, Val::Percent(100.0));
@@ -924,14 +924,14 @@ fn preview(
                     3 => content.gear.get(c.gear as usize).map_or(String::new(), |g| format!("{}\n{}", g.blurb, gear_effect(g))),
                     _ => c.streaks.iter().filter_map(|id| oz_sim::killstreak::def(*id)).map(|d| format!("{:>2} KILLS  {}", d.kills, d.name)).collect::<Vec<_>>().join("\n"),
                 };
-                (format!("{}: {}", TABS[*t as usize], slot_value(&content, &c, *t)), format!("{text}\n{}", load_line(&content, &c)))
+                (format!("{}: {}", TABS[*t as usize], slot_value(content, &c, *t)), format!("{text}\n{}", load_line(content, &c)))
             }
             _ => {
-                let mut lines: Vec<String> = (0..TABS.len() as u8).map(|t| format!("{:<10} {}", TABS[t as usize], slot_value(&content, &c, t))).collect();
+                let mut lines: Vec<String> = (0..TABS.len() as u8).map(|t| format!("{:<10} {}", TABS[t as usize], slot_value(content, &c, t))).collect();
                 if let Some(perk) = content.perks.get(c.perk as usize) {
                     lines.push(format!("\n{}", perk.blurb));
                 }
-                lines.push(load_line(&content, &c));
+                lines.push(load_line(content, &c));
                 (format!("{}  {}", index + 1, CLASS_NAMES[index]), lines.join("\n"))
             }
         };
@@ -951,11 +951,11 @@ fn preview(
         let (head, body) = match (item, class.tab) {
             (Act::ArmoryItem(i), 3) => content.gear.get(*i as usize).map_or((String::new(), String::new()), |g| {
                 let with = Loadout { gear: *i, ..class.slots[class.active] };
-                (format!("{}  x{}", g.name, g.count), format!("{}\n{}\n{:.1} KG OF GEAR  |  {}", g.blurb, gear_effect(g), g.weight * g.count as f32, load_line(&content, &with)))
+                (format!("{}  x{}", g.name, g.count), format!("{}\n{}\n{:.1} KG OF GEAR  |  {}", g.blurb, gear_effect(g), g.weight * g.count as f32, load_line(content, &with)))
             }),
             (Act::ArmoryItem(i), 2) => content.perks.get(*i as usize).map_or((String::new(), String::new()), |p| {
                 let with = Loadout { perk: *i, ..class.slots[class.active] };
-                (p.name.to_string(), format!("{}\n{}", p.blurb, load_line(&content, &with)))
+                (p.name.to_string(), format!("{}\n{}", p.blurb, load_line(content, &with)))
             }),
             (Act::ArmoryItem(i), _) => oz_sim::killstreak::def(*i).map_or((String::new(), String::new()), |d| {
                 let equipped = &class.slots[class.active].streaks;
@@ -978,7 +978,7 @@ fn preview(
     .min(1);
     let (current, current_parts) = class.weapon(side);
     let (weapon, parts, description) = match &focused.0 {
-        Some(Act::ArmoryItem(i)) if is_gun(&content, *i) => {
+        Some(Act::ArmoryItem(i)) if is_gun(content, *i) => {
             let def = &content.weapons[*i as usize];
             let parts = if *i == current { current_parts } else { def.defaults };
             (*i, parts, format!("{}  -  {}", def.class.name(), def.blurb))
@@ -1023,7 +1023,7 @@ fn preview(
         both[1] = parts;
     }
     with.parts = Some(both);
-    set_text(&mut blurb, format!("{description}\n\nRELOAD {:.2} S\nCLASS {}", stats.reload, load_line(&content, &with)));
+    set_text(&mut blurb, format!("{description}\n\nRELOAD {:.2} S\nCLASS {}", stats.reload, load_line(content, &with)));
     let bar_values = crate::gunsmith::bars(&stats);
     for (value, mut text) in &mut values {
         let label = match value.0 {
@@ -1040,7 +1040,7 @@ fn preview(
             text.0 = label;
         }
     }
-    show_bars(&content, current, current_parts, weapon, parts, &mut fills, &mut deltas);
+    show_bars(content, current, current_parts, weapon, parts, &mut fills, &mut deltas);
 }
 
 /// Stat bars for `then`, with the difference from `now` in green (better) or red (worse).

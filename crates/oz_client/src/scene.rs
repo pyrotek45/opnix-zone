@@ -8,7 +8,7 @@ use crate::{
     ClientSet,
     art::{Art, MeshBuilder},
     settings::Settings,
-    view::{Flashlight, WorldCamera, spawn_camera},
+    view::{WorldCamera, spawn_camera},
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -174,7 +174,7 @@ fn build_scene(
             if chunk.positions.is_empty() {
                 continue;
             }
-            let uvs = vec![crate::surfaces::ground_uv(); chunk.positions.len()];
+            let uvs = vec![crate::surfaces::ground_uv(rules.recipe.layout); chunk.positions.len()];
             let mesh = Mesh::new(PrimitiveTopology::TriangleList, crate::art::KEEP_FOR_BOUNDS)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, chunk.positions)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, chunk.normals)
@@ -292,20 +292,7 @@ fn build_scene(
         water_material,
     });
     commands.insert_resource(AmbientLight { color: Color::srgb(0.71, 0.82, 1.0), brightness: 420.0, ..default() });
-    for fixture in &map.lights {
-        let [r, g, b] = fixture.paint.rgb();
-        commands.spawn((
-            MatchEntity,
-            PointLight {
-                color: Color::srgb(r, g, b),
-                intensity: fixture.intensity,
-                range: fixture.range,
-                shadows_enabled: false,
-                ..default()
-            },
-            Transform::from_translation(fixture.at),
-        ));
-    }
+    crate::lighting::spawn_lamps(&mut commands, &map.lights);
     commands.spawn((
         MatchEntity,
         Sun,
@@ -326,66 +313,46 @@ fn day_night(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut suns: Query<&mut DirectionalLight, With<Sun>>,
     mut cameras: Query<(&mut Skybox, &mut DistanceFog), With<WorldCamera>>,
-    mut lamps: Query<&mut SpotLight, With<Flashlight>>,
     mut last: Local<(f32, Option<oz_core::worldgen::Weather>)>,
     lamp: Res<crate::tactical::Lamp>,
 ) {
     let last = &mut *last;
     let last = (&mut last.0, &mut last.1);
     let day = state.daylight.clamp(0.0, 1.0);
-    // Weather: grey skies dim the sun and lift the ambient; fog closes in.
-    let weather = state.weather;
-    let station = rules.recipe.layout == oz_core::worldgen::Layout::SpaceStation;
-    let (sun_scale, fog_scale) = match weather {
-        oz_core::worldgen::Weather::Clear => (1.0, 1.0),
-        oz_core::worldgen::Weather::Overcast => (0.3, 0.75),
-        oz_core::worldgen::Weather::Rain => (0.12, 0.5),
-        oz_core::worldgen::Weather::Fog => (0.35, 0.28),
-    };
     if (day - *last.0).abs() < 0.002 && *last.1 == Some(state.weather) && !settings.is_changed() && !sky.is_added() && !lamp.is_changed() {
         return;
     }
     *last.0 = day;
     *last.1 = Some(state.weather);
     let mix = |night: Vec3, noon: Vec3| night.lerp(noon, day);
-
+    // The sky light comes from the core lighting rig: sun or moon, fill, fog and sky.
+    let layout = rules.recipe.layout;
+    let rig = oz_core::lighting::rig(layout, day, state.weather, sky.fog.to_array());
     if let Ok(mut sun) = suns.single_mut() {
-        let color = mix(Vec3::new(0.45, 0.58, 1.0), Vec3::new(1.0, 0.76, 0.54));
-        sun.color = Color::srgb(color.x, color.y, color.z);
-        sun.illuminance = if station { 0.0 } else { (500.0 + 6000.0 * day) * sun_scale };
-        sun.shadows_enabled = settings.shadows && !station;
+        sun.color = Color::srgb(rig.sun[0], rig.sun[1], rig.sun[2]);
+        sun.illuminance = rig.sun_lux;
+        sun.shadows_enabled = settings.shadows && rig.sun_shadows;
     }
-    let ambient_color = mix(Vec3::new(0.35, 0.45, 0.85), if sun_scale < 1.0 { Vec3::new(0.72, 0.76, 0.82) } else { Vec3::new(0.71, 0.82, 1.0) });
-    ambient.color = Color::srgb(ambient_color.x, ambient_color.y, ambient_color.z);
-    ambient.brightness = if station { 580.0 } else { (110.0 + 310.0 * day) * (0.75 + sun_scale * 0.25) };
-
+    ambient.color = Color::srgb(rig.ambient[0], rig.ambient[1], rig.ambient[2]);
+    ambient.brightness = rig.ambient_brightness;
     if let Ok((mut skybox, mut fog)) = cameras.single_mut() {
         // Cross-fade through black: dim the day sky, swap, brighten the night sky.
-        let (image, brightness) = if day >= 0.5 { (&sky.day, 1000.0 * (day - 0.5) * 2.0) } else { (&sky.night, 900.0 * (0.5 - day) * 2.0) };
+        let image = if rig.night_sky { &sky.night } else { &sky.day };
         if skybox.image != *image {
             skybox.image = image.clone();
         }
-        skybox.brightness = brightness.max(30.0) * (0.35 + 0.65 * sun_scale);
-        // Grey weather greys the haze.
-        let haze = if sun_scale < 1.0 { sky.fog.lerp(Vec3::new(0.52, 0.55, 0.58), 0.7) } else { sky.fog };
-        let fog_color = mix(Vec3::new(0.02, 0.035, 0.07), haze * (0.6 + 0.4 * sun_scale));
-        fog.color = Color::srgb(fog_color.x, fog_color.y, fog_color.z);
-        fog.falloff = FogFalloff::Linear { start: (35.0 + 25.0 * day) * fog_scale, end: (120.0 + 110.0 * day) * fog_scale.max(0.4) };
-        // The horde maps close in: their own murk, much nearer.
-        if rules.recipe.layout.is_horde() {
-            let (color, start, end) = crate::dread::fog(rules.recipe.layout);
-            let color = color * (1.0 + 1.5 * day);
-            fog.color = Color::linear_rgb(color.x, color.y, color.z);
-            fog.falloff = FogFalloff::Linear { start, end };
-        }
+        skybox.brightness = rig.sky_brightness;
+        let [r, g, b] = rig.fog;
+        // The horde murk is given in linear light, the open maps' haze in sRGB.
+        fog.color = if oz_core::lighting::murk(layout).is_some() { Color::linear_rgb(r, g, b) } else { Color::srgb(r, g, b) };
+        fog.falloff = FogFalloff::Linear { start: rig.fog_start, end: rig.fog_end };
+        // The haze brightens toward the sun (or the moon through the murk).
+        let [r, g, b] = rig.glare;
+        fog.directional_light_color = Color::linear_rgb(r, g, b);
+        fog.directional_light_exponent = 14.0;
     }
     if let Some(material) = materials.get_mut(&sky.water_material) {
         let water = mix(Vec3::new(0.02, 0.06, 0.10), sky.water);
         material.base_color = Color::srgb(water.x, water.y, water.z);
-    }
-    let lamp_on = lamp.on;
-    if let Ok(mut lamp) = lamps.single_mut() {
-        // Switched with the d-pad (hold down) / H; when on it also lights dark rooms by day.
-        lamp.intensity = if lamp_on { 1_800_000.0 * (1.0 - day) } else { 0.0 };
     }
 }

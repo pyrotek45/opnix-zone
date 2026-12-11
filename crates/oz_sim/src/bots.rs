@@ -107,6 +107,10 @@ pub struct Bot {
     pub objective: Option<(u8, bool)>,
     /// Holding Use (planting or defusing).
     pub hold_use: bool,
+    /// Extraction: a squadmate makes for this point (a pickup) when it has nobody to fight.
+    pub rally: Option<Vec3>,
+    /// Extraction: no room left in its bag, so valuables are not worth going for.
+    pub bag_full: bool,
     /// Cover for the fight in hand, re-chosen whenever `cover_time` runs out.
     cover: Option<Cover>,
     cover_time: f32,
@@ -267,7 +271,7 @@ fn route_round(bot: &mut Bot, feet: Vec3, at: Vec3, now: f32, ground: impl Fn(f3
     if off_line(danger, feet, at) > 14.0 || danger.xz().distance(feet.xz()) < 8.0 {
         return at;
     }
-    let side = if (deaths + bot.shifts as usize) % 2 == 0 { 1.0 } else { -1.0 };
+    let side = if (deaths + bot.shifts as usize).is_multiple_of(2) { 1.0 } else { -1.0 };
     let across = (danger - feet).xz().normalize_or(Vec2::X).perp() * side * 22.0;
     let halfway = feet.lerp(danger, 0.6);
     let (x, z) = (halfway.x + across.x, halfway.z + across.y);
@@ -348,6 +352,7 @@ pub fn loot_wish(content: &Content, player: &Player, health: &Health, arsenal: &
                 }
                 Loot::Armor if health.max < crate::loot::ARMORED => (if health.hp < health.max * 0.6 { 2.6 } else { 1.8 }, false),
                 Loot::Gear(_) if player.gear_left == 0 => (1.0, false),
+                Loot::Valuable { value, .. } => (1.4 + value as f32 / 500.0, false),
                 _ => return None,
             };
             let score = value - distance / 14.0;
@@ -358,7 +363,7 @@ pub fn loot_wish(content: &Content, player: &Player, health: &Health, arsenal: &
 
 /// Pitch to lob a thrown grenade `range` metres (they leave the hand at about 19 m/s, a
 /// little upward).
-fn lob_pitch(range: f32) -> f32 {
+pub(crate) fn lob_pitch(range: f32) -> f32 {
     ((range - 13.0) / 50.0).clamp(-0.25, 0.55)
 }
 
@@ -1020,7 +1025,7 @@ fn plan_versus(bot: &mut Bot, me: &Player, feet: Vec3, hurt: bool, long: bool, m
     let watch = |from: Vec3, at: Vec3| yaw_to((at - from).xz());
     let flank = |bot: &mut Bot, at: Vec3| {
         // Out to one side of the line between us, then in.
-        let side = if me.id % 2 == 0 { 1.0 } else { -1.0 };
+        let side = if me.id.is_multiple_of(2) { 1.0 } else { -1.0 };
         let across = (at - feet).xz().normalize_or_zero().perp() * side * 14.0;
         let wide = at + Vec3::new(across.x, 0.0, across.y);
         bot.plan = Plan::Flank;
@@ -1341,7 +1346,7 @@ pub(crate) fn drive_bots(
     for (entity, bot, player, transform, input, health, ..) in &players {
         let at = transform.translation;
         player_spots[usize::from(player.id)] = Some((player.team, at));
-        if !health.alive() {
+        if !health.alive() || rules.extract && state.extract.hidden(player.id) {
             continue;
         }
         fighters.push((entity, player.team, at, input.stance));
@@ -1354,7 +1359,7 @@ pub(crate) fn drive_bots(
         }
         let committed = input.held(buttons::FIRE) || bot.is_none() && input.held(buttons::AIM);
         if committed && !state.is_downed(player.id)
-            && let Some(lane) = AimLane::new(player.team, player.id, crate::player::eye_point(&statics, at, &input), input.aim_dir())
+            && let Some(lane) = AimLane::new(player.team, player.id, crate::player::eye_point(&statics, at, input), input.aim_dir())
         {
             aim_lanes.push(lane);
         }
@@ -1735,13 +1740,19 @@ pub(crate) fn drive_bots(
             {
                 bot.loot_skip.push((at, now + 60.0));
             }
-            let reachable: Vec<(Vec3, crate::loot::Loot)> = loot.iter().copied().filter(|(at, _)| !bot.loot_skip.iter().any(|(s, _)| s.distance(*at) < 0.5)).collect();
+            let reachable: Vec<(Vec3, crate::loot::Loot)> = loot
+                .iter()
+                .copied()
+                .filter(|(at, _)| !bot.loot_skip.iter().any(|(s, _)| s.distance(*at) < 0.5))
+                .filter(|(_, l)| !(bot.bag_full && matches!(l, crate::loot::Loot::Valuable { .. })))
+                .collect();
             let wish_loot = if bot.sentry || bot.target.is_some() || on_bomb_duty || carrying || bot.hold_use {
                 None
             } else {
                 loot_wish(&content, me, health, arsenal, feet, &reachable, if rules.loot { 60.0 } else { 35.0 })
                     .filter(|(at, score, _)| rules.loot || *score > 1.2 || at.distance(feet) < 12.0)
                     .filter(|(at, ..)| !squad || leader.is_none_or(|l| l.distance(*at) < 20.0))
+                    .filter(|(at, ..)| bot.rally.is_none() || at.distance(feet) < 8.0)
             };
             // Fighting with only a sidearm and a real gun lies a few steps off: go and grab it.
             bot.grab = if bot.target.is_some() && sidearm_only && !carrying {
@@ -1864,8 +1875,13 @@ pub(crate) fn drive_bots(
                     bot.stuck = 0.0;
                 }
             } else if rules.hunt && me.team == 0 && bot.target.is_none() {
-                // Squadmates stay with the humans.
-                if let Some((_, lead)) = humans.iter().filter(|(team, _)| *team == me.team).min_by(|a, b| a.1.distance_squared(feet).total_cmp(&b.1.distance_squared(feet))) {
+                // Squadmates stay with the humans (or make for the pickup).
+                if let Some(rally) = bot.rally {
+                    if rally.distance(feet) > 2.0 && (bot.goal.distance(rally) > 2.0 || bot.path.is_empty()) {
+                        bot.goal = rally;
+                        bot.path.clear();
+                    }
+                } else if let Some((_, lead)) = humans.iter().filter(|(team, _)| *team == me.team).min_by(|a, b| a.1.distance_squared(feet).total_cmp(&b.1.distance_squared(feet))) {
                     if lead.distance(feet) > 5.0 && (bot.goal.distance(*lead) > 3.0 || bot.path.is_empty()) {
                         bot.goal = *lead;
                         bot.path.clear();
@@ -2420,7 +2436,7 @@ mod tests {
         assert!(aside.dot(wish).abs() < 0.3 && aside.length() > 0.9, "{aside}");
         assert!(unstick(wish, UNSTICK_SIDESTEP + 0.1, -1.0).dot(aside) < 0.0, "the other side");
         assert_eq!(unstick(wish, UNSTICK_BACK_OFF + 0.1, 1.0), -wish);
-        assert!(UNSTICK_SIDESTEP < UNSTICK_BACK_OFF && UNSTICK_BACK_OFF < UNSTICK_GIVE_UP);
+        const { assert!(UNSTICK_SIDESTEP < UNSTICK_BACK_OFF && UNSTICK_BACK_OFF < UNSTICK_GIVE_UP) };
     }
     use crate::player::EYE;
     use oz_core::{collide::Aabb, worldgen::COVER_HEIGHT};

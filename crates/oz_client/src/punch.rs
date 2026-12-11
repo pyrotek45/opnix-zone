@@ -41,7 +41,7 @@ use oz_sim::prelude::*;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// Particle caps for FULL and REDUCED effects (on top of `fx`'s own).
-const MAX_BITS: [usize; 2] = [900, 260];
+const MAX_BITS: [usize; 2] = [650, 260];
 /// Short-lived point lights (blasts, muzzles) alive at once.
 const MAX_FLARES: usize = 6;
 /// Floating damage numbers on screen at once.
@@ -241,6 +241,8 @@ struct Flare {
     life: f32,
     initial: f32,
     intensity: f32,
+    /// How hard it shivers, and where in its shiver it started.
+    shiver: f32,
     flicker: f32,
 }
 
@@ -352,16 +354,21 @@ impl Kit<'_, '_, '_> {
         self.spawn(Shape::Shard, Paint::Spark, at, Bit::new(Vec3::ZERO, life, Vec3::splat(size)).grow(0.6, 1.6).ramp(Ramp::Fire));
     }
 
-    /// A short real light; skipped when too many are already burning.
-    fn light(&mut self, at: Vec3, color: Color, intensity: f32, range: f32, life: f32, flares: usize) {
+    /// A short real light shaped by the core's flare of that kind (its own colour unless
+    /// given one); skipped when too many are already burning.
+    fn light(&mut self, at: Vec3, kind: oz_core::lighting::Flare, scale: f32, color: Option<Color>, flares: usize) {
         if flares >= MAX_FLARES {
             return;
         }
+        let spec = kind.spec(scale);
+        let [r, g, b] = spec.colour;
+        let color = color.unwrap_or(Color::srgb(r, g, b));
+        let (intensity, life) = (spec.intensity, spec.life);
         self.commands.spawn((
             MatchEntity,
-            PointLight { color, intensity, range, shadows_enabled: false, ..default() },
+            PointLight { color, intensity, range: spec.range, shadows_enabled: false, ..default() },
             Transform::from_translation(at),
-            Flare { life, initial: life, intensity, flicker: self.rng.range(0.0, TAU) },
+            Flare { life, initial: life, intensity, shiver: spec.flicker, flicker: self.rng.range(0.0, TAU) },
         ));
     }
 }
@@ -378,7 +385,7 @@ fn react(
     mut commands: Commands,
     art: Res<Art>,
     mats: Option<Res<Mats>>,
-    (settings, map, role): (Res<Settings>, Res<Map>, Res<NetRole>),
+    (settings, map, role, recent): (Res<Settings>, Res<Map>, Res<NetRole>, Res<crate::actors::RecentBolts>),
     (mut punch, mut popups): (ResMut<Punch>, ResMut<Popups>),
     mut view: ResMut<ViewState>,
     mut sounds: EventWriter<PlaySfx>,
@@ -400,6 +407,7 @@ fn react(
     let cap = MAX_BITS[(!full) as usize];
     let mut kit = Kit { commands: &mut commands, art: &art, mats: &mats, rng, budget: cap.saturating_sub(bits.iter().len()), scale: if full { 1.0 } else { 0.35 } };
     let mut flare_count = flares.iter().len();
+    let mut blasts_drawn: Vec<(Vec3, f32)> = Vec::new();
     let calm = if full { 1.0 } else { 0.45 };
     punch.since_hit += dt;
     punch.since_kill += dt;
@@ -445,7 +453,7 @@ fn react(
                     }
                     kit.flash(muzzle + dir * size, size * 1.3, 0.05);
                     if !mine && full && camera.translation.distance(muzzle) < 35.0 {
-                        kit.light(muzzle, Color::srgb(1.0, 0.75, 0.4), 120_000.0 * intensity.powi(2), 7.0 * intensity.sqrt(), 0.05, flare_count);
+                        kit.light(muzzle, oz_core::lighting::Flare::Muzzle, intensity, None, flare_count);
                         flare_count += 1;
                     }
                     if !mine && let Some((rig, _)) = rigs.iter().find(|(_, p)| p.id == *by)
@@ -461,7 +469,9 @@ fn react(
                 // Soft dust off whatever the round hit (robots spark in `fx` instead).
                 let robot = body_near(&people, *to, 0.9).is_some();
                 let ground = to.y - map.height(to.x, to.z) < 0.2;
-                if !robot && full && camera.translation.distance(*to) < 45.0 {
+                // (A launcher's flash is a shot that stops just past the muzzle: no dust there.)
+                let launch = launch_flash(*from, *to);
+                if !robot && !launch && full && camera.translation.distance(*to) < 45.0 {
                     let out = -dir * 0.9 + Vec3::Y * 0.3;
                     for _ in 0..2 {
                         let drift = out * kit.rng.range(0.5, 1.2) + Vec3::new(kit.rng.range(-0.3, 0.3), kit.rng.range(0.1, 0.4), kit.rng.range(-0.3, 0.3));
@@ -592,7 +602,7 @@ fn react(
                 punch.xp_age = 0.0;
                 punch.xp_target += 100.0 + if *head { 50.0 } else { 0.0 } + if *blast { 25.0 } else { 0.0 };
                 if full && near {
-                    kit.light(chest, Color::srgb(1.0, 0.7, 0.4), 400_000.0, 9.0, 0.18, flare_count);
+                    kit.light(chest, oz_core::lighting::Flare::Spark, 1.0, None, flare_count);
                     flare_count += 1;
                 }
             }
@@ -613,15 +623,25 @@ fn react(
             }
             FxEvent::Explosion { at, radius } => {
                 let distance = camera.translation.distance(*at);
-                explode(&mut kit, *at, *radius, &map, distance, flare_count);
-                flare_count += 1;
+                let tint = recent.tint_at(*at);
+                // Blasts on top of one another in one frame (a pair of grenades, a chain of
+                // volt husks) are drawn once: the rest only shake and sound.
+                let repeat = blasts_drawn.iter().any(|(p, r)| p.distance(*at) < r.max(*radius) * 0.6);
+                if !repeat {
+                    blasts_drawn.push((*at, *radius));
+                    match tint {
+                        Some(tint) => plasma_burst(&mut kit, *at, *radius, &map, tint, flare_count),
+                        None => explode(&mut kit, *at, *radius, &map, distance, flare_count),
+                    }
+                    flare_count += 1;
+                }
                 // Up close the whole screen takes it: shake, fringing, an orange wash.
                 let close = (1.0 - distance / (radius * 6.0 + 10.0)).clamp(0.0, 1.0);
                 view.shake += close * radius * 0.25 * calm;
                 if full {
                     punch.aberration = punch.aberration.max(close * 0.9);
                 }
-                punch.edge = Vec3::new(1.0, 0.55, 0.2);
+                punch.edge = tint.map_or(Vec3::new(1.0, 0.55, 0.2), |t| tint_rgb(t).to_srgba().to_vec3());
                 punch.edge_a = punch.edge_a.max(close * 0.35 * calm);
                 // Sound travels: far blasts are seen before they are heard.
                 let delay = (distance / 340.0).min(0.5);
@@ -635,13 +655,54 @@ fn react(
     }
 }
 
+/// A shot event that is only a launcher's flash: it stops a couple of metres past the muzzle.
+fn launch_flash(from: Vec3, to: Vec3) -> bool {
+    from.distance(to) < 2.6
+}
+
+/// The light a plasma colour throws.
+fn tint_rgb(paint: Paint) -> Color {
+    match paint {
+        Paint::Red | Paint::Coral => Color::srgb(1.0, 0.18, 0.12),
+        Paint::Green | Paint::LeafLight => Color::srgb(0.3, 1.0, 0.35),
+        Paint::Blue | Paint::Teal | Paint::Aether => Color::srgb(0.25, 0.8, 1.0),
+        Paint::Violet | Paint::Purple => Color::srgb(0.7, 0.3, 1.0),
+        Paint::White => Color::srgb(0.9, 0.95, 1.0),
+        _ => Color::srgb(1.0, 0.75, 0.3),
+    }
+}
+
+/// A plasma bolt bursting: a coloured flash of light, a small hot core, a sphere of glowing
+/// shards in the gun's colour flung out and fading, crackling sparks and a bright ring on
+/// the ground. No smoke and no debris: energy, not fire.
+fn plasma_burst(kit: &mut Kit, at: Vec3, radius: f32, map: &Map, tint: Paint, flares: usize) {
+    let r = radius.clamp(1.0, 8.0);
+    kit.light(at + Vec3::Y * 0.5, oz_core::lighting::Flare::Plasma, r / 4.0, Some(tint_rgb(tint)), flares);
+    kit.spawn(Shape::Shard, Paint::White, at, Bit::new(Vec3::ZERO, 0.1, Vec3::splat(r * 0.14)).grow(0.6, 1.6));
+    kit.spawn(Shape::Shard, tint, at, Bit::new(Vec3::ZERO, 0.22, Vec3::splat(r * 0.22)).grow(0.5, 1.5));
+    // The shell of the burst: glowing shards flung evenly outward, slowing as they fade.
+    for _ in 0..kit.count(16) {
+        let out = kit.dir((-0.6, 1.0));
+        let velocity = out * r * kit.rng.range(2.2, 3.4);
+        let size = Vec3::splat(r * kit.rng.range(0.05, 0.1));
+        let paint = if kit.rng.chance(0.25) { Paint::White } else { tint };
+        let life = kit.rng.range(0.3, 0.55);
+        kit.spawn(Shape::Shard, paint, at + out * r * 0.1, Bit::new(velocity, life, size).drag(5.0).grow(1.0, 0.2));
+    }
+    kit.sparks(at, 18, &[tint, Paint::White, tint], r * 4.5, (-0.4, 1.2), Vec3::ZERO);
+    let floor = map.height(at.x, at.z);
+    if at.y - floor < r * 0.6 {
+        kit.ring(Vec3::new(at.x, floor + 0.08, at.z), r * 1.8, Ramp::Fire, 0.2);
+    }
+}
+
 /// The layered blast.
 fn explode(kit: &mut Kit, at: Vec3, radius: f32, map: &Map, distance: f32, flares: usize) {
     let r = radius.clamp(1.5, 8.0);
     let floor = map.height(at.x, at.z);
     let grounded = at.y - floor < r * 0.6;
     // Light first: a blinding flicker that lights the street.
-    kit.light(at + Vec3::Y * 0.8, Color::srgb(1.0, 0.62, 0.28), 6_000_000.0 * (r / 4.0), r * 7.0, 0.42, flares);
+    kit.light(at + Vec3::Y * 0.8, oz_core::lighting::Flare::Blast, r / 4.0, None, flares);
     // White-hot core.
     kit.flash(at + Vec3::Y * 0.3, r * 0.32, 0.16);
     // Fire lobes rolling out and up, cooling as they go.
@@ -672,7 +733,9 @@ fn explode(kit: &mut Kit, at: Vec3, radius: f32, map: &Map, distance: f32, flare
         let spin = Vec3::new(kit.rng.range(-12.0, 12.0), kit.rng.range(-12.0, 12.0), kit.rng.range(-12.0, 12.0));
         let paint = [Paint::Dark, Paint::Rust, Paint::Steel, Paint::Concrete][i % 4];
         let bit = Bit::new(velocity, kit.rng.range(1.6, 2.6), Vec3::new(s, s * 0.7, s * 1.2)).gravity(13.0).drag(0.15).spin(spin).bouncy().grow(1.0, 0.7);
-        kit.spawn(Shape::Cube, paint, at + Vec3::Y * 0.3, if i % 3 == 0 { bit } else { bit.trail(0.05) });
+        // Every other chunk trails smoke, a puff each eighth of a second (each puff is a
+        // body of its own, and a grenade's worth at 20 a second was hundreds).
+        kit.spawn(Shape::Cube, paint, at + Vec3::Y * 0.3, if i % 2 == 0 { bit } else { bit.trail(0.12) });
     }
     // Sparks everywhere.
     kit.sparks(at + Vec3::Y * 0.3, 22, &[Paint::Spark, Paint::Glow, Paint::White], r * 4.0, (-0.1, 1.2), Vec3::ZERO);
@@ -792,9 +855,7 @@ fn tick_flares(time: Res<Time>, mut commands: Commands, mut flares: Query<(Entit
             commands.entity(entity).despawn();
             continue;
         }
-        let k = flare.life / flare.initial;
-        let flicker = 0.75 + 0.25 * (t * 47.0 + flare.flicker).sin() * (t * 31.0 + flare.flicker * 2.0).cos();
-        light.intensity = flare.intensity * k * k * flicker;
+        light.intensity = flare.intensity * oz_core::lighting::flare_level(flare.life, flare.initial, flare.shiver, t, flare.flicker);
     }
 }
 

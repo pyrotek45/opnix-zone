@@ -29,6 +29,26 @@ const SHOULDER_POS: Vec3 = Vec3::new(0.31, -0.13, -0.34);
 /// The viewmodel is drawn smaller than life so it frames the view instead of filling it.
 pub(crate) const GUN_SCALE: f32 = 0.62;
 
+/// The colour an energy gun glows in, when it has one (its accent): its muzzle flash, bolts and
+/// beams burn in it.
+pub(crate) fn energy_glow(def: &oz_core::arsenal::WeaponDef) -> Option<Paint> {
+    def.frame.map(|frame| frame.accent).filter(|paint| def.caliber == oz_core::arsenal::Caliber::Energy && paint.unlit())
+}
+
+/// Bloom for the world camera: only what is really bright (lamps, beams, screens, plasma,
+/// muzzle flashes) glows, softly, into the dark and the fog around it.
+pub(crate) fn glow() -> bevy::core_pipeline::bloom::Bloom {
+    use bevy::core_pipeline::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
+    Bloom {
+        intensity: 0.22,
+        low_frequency_boost: 0.5,
+        high_pass_frequency: 0.8,
+        prefilter: BloomPrefilter { threshold: 1.3, threshold_softness: 0.4 },
+        composite_mode: BloomCompositeMode::Additive,
+        ..Bloom::NATURAL
+    }
+}
+
 pub(crate) fn muzzle_flash_pose(gun: &Transform, length: f32, flash: f32, strength: f32, shot: u32) -> Transform {
     let size = 0.8 + flash * 18.0 * (1.0 + 0.3 * (shot as f32 * 1.7).sin());
     Transform {
@@ -79,6 +99,8 @@ pub struct ViewState {
     pub recoil: f32,
     pub flash: f32,
     flash_strength: f32,
+    /// An energy gun's own colour for its muzzle flash (`None`: a plain powder flash).
+    pub(crate) flash_paint: Option<Paint>,
     pub bob: f32,
     pub hurt: f32,
     pub(crate) hurt_sound: f32,
@@ -88,6 +110,9 @@ pub struct ViewState {
     pub kill: bool,
     /// Camera shake energy; explosions, hits and recoil add to it.
     pub shake: f32,
+    /// The head rocked by hits and blasts: pitch (up is positive) and roll, on springs.
+    pub(crate) rock_pitch: crate::dizzy::Jolt,
+    pub(crate) rock_roll: crate::dizzy::Jolt,
     /// Weapon lag behind the look direction.
     sway: Vec2,
     land: f32,
@@ -292,7 +317,7 @@ pub fn spawn_camera(mut commands: Commands, target: Res<WorldTarget>, sky: Res<S
             MatchEntity,
             WorldCamera,
             Camera3d::default(),
-            Camera { target: RenderTarget::Image(target.0.clone().into()), order: 0, ..default() },
+            Camera { target: RenderTarget::Image(target.0.clone().into()), order: 0, hdr: settings.glow, ..default() },
             Projection::Perspective(PerspectiveProjection { fov: BASE_FOV.to_radians(), near: 0.1, far: 600.0, ..default() }),
             Msaa::Off,
             Tonemapping::Reinhard,
@@ -424,6 +449,7 @@ fn follow_player(
             let recoil = oz_core::arsenal::shot_kick(def.class, stats.recoil, stance::recoil(input.stance), input.held(buttons::AIM));
             view.recoil = (view.recoil + recoil).min(oz_core::arsenal::MAX_KICK);
             view.flash_strength = f32::from(stats.muzzle_flash) * 0.01;
+            view.flash_paint = energy_glow(def);
             view.flash = if view.flash_strength > 0.0 { 0.05 } else { 0.0 };
             view.shake += recoil * 0.1;
             view.kick = (view.kick + recoil * 0.9).min(3.5);
@@ -498,6 +524,9 @@ fn follow_player(
     view.sprint += (sprinting as u8 as f32 - view.sprint) * (1.0 - (-dt * 8.0).exp());
     if let Ok(mut light) = lights.single_mut() {
         light.intensity = if view.flash > 0.0 && health.alive() { 90_000.0 * view.flash_strength.powi(2) } else { 0.0 };
+        // Powder burns warm; energy guns light the hands in their own colour.
+        let [r, g, b] = view.flash_paint.map_or(oz_core::lighting::Flare::Muzzle.spec(1.0).colour, oz_core::lighting::light_colour);
+        light.color = Color::srgb(r, g, b);
     }
     view.hurt = (view.hurt - dt * 5.5).max(0.0);
     view.hurt_sound = (view.hurt_sound - dt).max(0.0);
@@ -576,7 +605,18 @@ fn follow_player(
     let head = player.translation + Vec3::Y * (eye - view.land * 0.13 + view.stair) + bob + view.lean;
     // Recoil already moves PlayerInput. Keep the settled sight on that actual aim.
     let hit_pitch = -0.012 * view.hurt * settings.camera_shake;
-    camera.rotation = Quat::from_euler(EulerRot::YXZ, input.yaw + shake.x, input.pitch + shake.y + (view.recoil * 0.012 + hit_pitch) * hip_view, roll * hip_view + shake.z);
+    // Rocked by hits and blasts; and once a flash's whiteout has faded, still woozy for a
+    // while, the view drifting in slow circles.
+    let rock_pitch = view.rock_pitch.update(70.0, 7.0, dt).clamp(-0.15, 0.15) * settings.camera_shake;
+    let rock_roll = view.rock_roll.update(55.0, 6.0, dt).clamp(-0.15, 0.15) * settings.camera_shake;
+    let woozy = (view.blind * 0.5).min(1.0) * settings.camera_shake;
+    let wobble = Vec2::new((t * 1.7).sin(), (t * 2.3).cos()) * 0.025 * woozy;
+    camera.rotation = Quat::from_euler(
+        EulerRot::YXZ,
+        input.yaw + shake.x + wobble.x,
+        input.pitch + shake.y + wobble.y + (view.recoil * 0.012 + hit_pitch) * hip_view + rock_pitch,
+        roll * hip_view + shake.z + rock_roll + (t * 1.3).sin() * 0.03 * woozy,
+    );
     // In cover the camera pulls back over a shoulder, stopping short of walls. Which
     // shoulder follows where you look along the wall, and at the wall's end it swings out
     // past the corner so you see round it instead of into the wall.
@@ -873,7 +913,7 @@ fn viewmodel(
     (players, subject): (Query<(&Arsenal, &Health, &Mover, &PlayerInput, Has<LocalPlayer>)>, Res<ViewSubject>),
     mut gun: Query<(Entity, &mut Transform, &mut Visibility), (With<GunRoot>, Without<MuzzleFlash>, Without<GunGroup>)>,
     mut groups: Query<(&GunGroup, &mut Transform, &mut Visibility), (Without<GunRoot>, Without<MuzzleFlash>)>,
-    mut flash: Query<(&mut Transform, &mut Visibility), (With<MuzzleFlash>, Without<GunRoot>, Without<GunGroup>)>,
+    mut flash: Query<(&mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>), (With<MuzzleFlash>, Without<GunRoot>, Without<GunGroup>)>,
     spectate: Res<crate::spectate::Spectate>,
     mut sounds: EventWriter<crate::fx::PlaySfx>,
     (hands, mut arm, mut nade): (
@@ -1040,7 +1080,11 @@ fn viewmodel(
         }
     }
 
-    if let Ok((mut flash_transform, mut flash_visibility)) = flash.single_mut() {
+    if let Ok((mut flash_transform, mut flash_visibility, mut flash_material)) = flash.single_mut() {
+        let paint = art.paint(view.flash_paint.unwrap_or(Paint::Spark));
+        if flash_material.0 != paint {
+            flash_material.0 = paint;
+        }
         let lit = view.flash > 0.0 && health.alive() && view.scoped < 0.5 && (!spectate.enabled || replay.is_some());
         *flash_visibility = if lit { Visibility::Inherited } else { Visibility::Hidden };
         *flash_transform = muzzle_flash_pose(&transform, stats.length, view.flash, view.flash_strength, view.shot_count);

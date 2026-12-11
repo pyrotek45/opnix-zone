@@ -266,6 +266,9 @@ impl JoinRole {
     }
 }
 
+// Snapshots dominate traffic and are already small; the big variants (the welcome with its
+// rules) go once per join, so boxing them would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Serialize, Deserialize, Debug)]
 pub enum S2C {
     /// `epoch` counts the host's relaunches; snapshots from any other epoch are stale.
@@ -1277,8 +1280,8 @@ pub fn host_send(
             pitch: 0,
             hp: fraction(health),
             aux: enemy.attacks,
-            flags: 0,
-            limbs: 0,
+            flags: enemy.pose,
+            limbs: enemy.limbs,
             extra: enemy.melee_progress,
         });
     }
@@ -1525,6 +1528,8 @@ pub fn client_receive(
                         if let Some(mut enemy) = enemy {
                             enemy.attacks = e.aux;
                             enemy.melee_progress = e.extra;
+                            enemy.pose = e.flags;
+                            enemy.limbs = e.limbs;
                         }
                         if let Some(mut structure) = structure {
                             structure.shots = e.aux;
@@ -1566,7 +1571,7 @@ pub fn client_receive(
                             let Some(def) = content.enemies.get(e.sub as usize) else {
                                 continue;
                             };
-                            commands.spawn((base, Enemy { kind: e.sub as u16, attacks: e.aux, melee_progress: e.extra, ..default() }, Health { hp: def.hp * hp, max: def.hp })).id()
+                            commands.spawn((base, Enemy { kind: e.sub as u16, attacks: e.aux, melee_progress: e.extra, pose: e.flags, limbs: e.limbs, ..default() }, Health { hp: def.hp * hp, max: def.hp })).id()
                         }
                         kind::PROJECTILE => {
                             let shot = Projectile {

@@ -544,3 +544,30 @@ fn the_match_pauses_only_when_everyone_has_paused() {
     }
     assert!(!paused(&game.host));
 }
+
+/// What a husk looks like on the host (a torn-off arm, dazed by a flash) shows on the
+/// guest too: its limbs and pose ride along in every snapshot.
+#[test]
+fn horde_husk_wounds_and_daze_reach_the_guest() {
+    use oz_sim::{enemy::pose, player::limb, zombies::Husk};
+    let mut rules = horde_rules(1);
+    rules.team_size = 2;
+    let mut game = Game::with(rules);
+    let started = Instant::now();
+    loop {
+        {
+            let world = game.host.world_mut();
+            for (mut enemy, mut husk) in world.query::<(&mut Enemy, &mut Husk)>().iter_mut(world) {
+                enemy.limbs |= limb::LEFT_ARM;
+                husk.daze = 5.0;
+            }
+        }
+        game.frame();
+        let world = game.guest.world_mut();
+        let looks: Vec<(u8, u8)> = world.query::<&Enemy>().iter(world).map(|e| (e.limbs, e.pose)).collect();
+        if looks.len() >= 2 && looks.iter().all(|(limbs, pose)| limbs & limb::LEFT_ARM != 0 && pose & pose::DAZED != 0) {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "the guest's husks never showed the wounds and daze: {looks:?}");
+    }
+}

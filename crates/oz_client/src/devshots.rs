@@ -9,9 +9,13 @@
 //!   the first kill cam.
 //! * `OPNIX_ADS=weapon[:o,m,b,u,g,s,a]` holds the local player down the sights of that catalog
 //!   weapon, fitted with those parts (slot variants), looking level (`OPNIX_ADS_PITCH` radians),
-//!   to photograph the sight picture with `OPNIX_SHOTS` (`OPNIX_ADS_HIP=1`: held at rest).
+//!   to photograph the sight picture with `OPNIX_SHOTS` (`OPNIX_ADS_HIP=1`: held at rest;
+//!   `OPNIX_ADS_FIRE=1`: trigger held).
 //! * `OPNIX_SHATTER_CARS=secs`: (offline host) every car's windows shatter that many seconds
 //!   into the live match, for photographing the glass going.
+//! * `OPNIX_DOWN_TEST=1`: (offline host, a mode with revives) the nearest other robot is
+//!   brought 5 m in front of you, shot down at 4 s and finished off at 7 s, for checking that
+//!   a robot already down dies where it lies.
 
 use crate::{
     avatar::PlayerRobot,
@@ -35,11 +39,17 @@ pub struct DevShotsPlugin;
 impl Plugin for DevShotsPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Update, autostart.run_if(in_state(MatchPhase::Active)));
+        if std::env::var("OPNIX_DOWN_TEST").is_ok() {
+            app.add_systems(Update, down_test.run_if(in_state(MatchPhase::Active)));
+        }
         if std::env::var("OPNIX_UI_SHOT").is_ok() {
             app.add_systems(Update, ui_shot);
         }
         if std::env::var("OPNIX_SHATTER_CARS").is_ok() {
             app.add_systems(Update, shatter_cars.run_if(in_state(MatchPhase::Active)));
+        }
+        if std::env::var("OPNIX_FACE_HUSK").is_ok() {
+            app.add_systems(Update, face_husk.in_set(crate::ClientSet::Input).after(crate::input::DrivePlayer).run_if(in_state(MatchPhase::Active)));
         }
         if std::env::var("OPNIX_POSE_CAM").is_ok() {
             app.add_systems(Update, pose_cam.after(crate::avatar::AnimateRigs).run_if(in_state(MatchPhase::Active)));
@@ -368,7 +378,7 @@ fn pose_cam(
 }
 
 /// `OPNIX_ADS=weapon[:parts]`: aim down the sights of the given gun, kitted as asked.
-fn hold_sights(mut controls: ResMut<crate::input::Controls>, mut players: Query<(&mut PlayerInput, &mut Arsenal), With<LocalPlayer>>) {
+fn hold_sights(mut controls: ResMut<crate::input::Controls>, mut players: Query<(&mut PlayerInput, &mut Arsenal), With<LocalPlayer>>, mut pulse: Local<u32>) {
     let Ok(spec) = std::env::var("OPNIX_ADS") else { return };
     let Ok((mut input, mut arsenal)) = players.single_mut() else { return };
     let mut halves = spec.splitn(2, ':');
@@ -395,7 +405,21 @@ fn hold_sights(mut controls: ResMut<crate::input::Controls>, mut players: Query<
     arsenal.current = weapon as u8;
     input.weapon = weapon as u8;
     input.pitch = std::env::var("OPNIX_ADS_PITCH").ok().and_then(|p| p.parse().ok()).unwrap_or(0.0);
-    input.buttons &= !buttons::FIRE;
+    // `OPNIX_ADS_FIRE=1`: holding the trigger, to photograph bolts and beams in flight.
+    if std::env::var("OPNIX_ADS_FIRE").is_ok() {
+        let state = &mut arsenal.weapons[weapon];
+        state.ammo = state.ammo.max(60);
+        state.reserve = state.reserve.max(300);
+        // Pulsed, so semi-automatics fire too.
+        *pulse += 1;
+        if *pulse % 6 < 3 {
+            input.buttons |= buttons::FIRE;
+        } else {
+            input.buttons &= !buttons::FIRE;
+        }
+    } else {
+        input.buttons &= !buttons::FIRE;
+    }
     // `OPNIX_ADS_HIP=1`: the same gun, held at rest instead of down the sights.
     let aim = std::env::var("OPNIX_ADS_HIP").is_err();
     if aim {
@@ -404,4 +428,55 @@ fn hold_sights(mut controls: ResMut<crate::input::Controls>, mut players: Query<
         input.buttons &= !buttons::AIM;
     }
     controls.aim = aim;
+}
+
+/// `OPNIX_FACE_HUSK=1`: keeps the local player looking at the nearest husk, so screenshots
+/// catch them as they come.
+fn face_husk(mut me: Query<(&Transform, &mut PlayerInput), With<LocalPlayer>>, husks: Query<&Transform, (With<Enemy>, Without<LocalPlayer>)>) {
+    let Ok((at, mut input)) = me.single_mut() else { return };
+    let eye = at.translation + Vec3::Y * 1.6;
+    let Some(husk) = husks.iter().map(|t| t.translation + Vec3::Y * 1.0).min_by(|a, b| a.distance(eye).total_cmp(&b.distance(eye))) else { return };
+    let dir = (husk - eye).normalize_or(Vec3::NEG_Z);
+    input.yaw = f32::atan2(-dir.x, -dir.z);
+    input.pitch = dir.y.clamp(-1.0, 1.0).asin();
+}
+
+fn down_test(
+    time: Res<Time>,
+    mut clock: Local<f32>,
+    mut victim: Local<Option<Entity>>,
+    mut state: ResMut<MatchState>,
+    mut me: Query<(&Player, &Transform, &PlayerInput, &mut Health), With<LocalPlayer>>,
+    mut others: Query<(Entity, &mut Player, &mut Transform, &mut Health), Without<LocalPlayer>>,
+    mut fx: EventWriter<FxEvent>,
+) {
+    if state.phase != Phase::Live {
+        return;
+    }
+    state.team_revives = true;
+    let Ok((my, mine, input, mut my_health)) = me.single_mut() else { return };
+    // The camera has to live through it.
+    my_health.hp = my_health.max;
+    let (name, team, id) = (my.name.clone(), my.team, my.id);
+    let before = *clock;
+    *clock += time.delta_secs();
+    let ahead = mine.translation + Vec3::new(-input.yaw.sin(), 0.0, -input.yaw.cos()) * 5.0;
+    let facing = Quat::from_rotation_y(input.yaw + std::f32::consts::PI);
+    if victim.is_none() {
+        *victim = others.iter().filter(|(_, p, _, h)| p.team != team && h.alive()).map(|(e, ..)| e).next();
+    }
+    let Some(target) = *victim else { return };
+    let Ok((_, mut player, mut transform, mut health)) = others.get_mut(target) else { return };
+    // Held in front of the camera until it is shot down; after that it lies where it fell.
+    if *clock < 4.0 && health.alive() {
+        transform.translation = ahead;
+        transform.rotation = facing;
+    }
+    for at in [4.0, 7.0] {
+        if before < at && *clock >= at {
+            let amount = health.hp + 50.0;
+            oz_sim::player::damage_player(&mut health, &mut player, amount, Some((&name, team, id)), &mut state, &mut fx);
+            info!("down test at {at} s: downed {} alive {}", state.is_downed(player.id), health.alive());
+        }
+    }
 }
