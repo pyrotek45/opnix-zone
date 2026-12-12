@@ -957,6 +957,9 @@ fn update_shapes(
             let downed = friend && (state.is_downed(player.id) || rules.horde && state.horde.is_down(player.id));
             let color = if downed {
                 if settings.blue_gold_markers { Color::WHITE } else { AMBER }
+            } else if rules.extract && state.extract.peaceful(player.id) {
+                // Extraction: passers-by and police not after the squad show grey.
+                Color::srgb(0.62, 0.64, 0.68)
             } else {
                 palette[usize::from(player.team.min(1))]
             };

@@ -137,6 +137,8 @@ pub struct Controls {
     pub cover: bool,
     /// Call in a killstreak reward this frame.
     pub killstreak: bool,
+    /// Extraction: put your bag down.
+    pub drop_bag: bool,
     pub comms_pressed: bool,
     pub comms_held: bool,
     pub weapon_step: i32,
@@ -245,6 +247,7 @@ fn read_devices(
     c.chat = hit(Action::Chat);
     c.cover = hit(Action::Cover);
     c.killstreak = hit(Action::Killstreak);
+    c.drop_bag = hit(Action::DropBag);
     c.comms_pressed = hit(Action::TeamComms);
     c.comms_held = down(Action::TeamComms);
     c.pause = tap(KeyCode::Escape);

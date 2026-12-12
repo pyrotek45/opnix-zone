@@ -187,10 +187,12 @@ pub enum Action {
     Suppressor,
     Flashlight,
     ScopeZoom,
+    /// Extraction: put your bag down for a teammate.
+    DropBag,
 }
 
 impl Action {
-    pub const ALL: [Action; 24] = [
+    pub const ALL: [Action; 25] = [
         Action::Forward,
         Action::Back,
         Action::Left,
@@ -215,6 +217,7 @@ impl Action {
         Action::Suppressor,
         Action::Flashlight,
         Action::ScopeZoom,
+        Action::DropBag,
     ];
 
     /// Shown on the controls screen.
@@ -244,6 +247,7 @@ impl Action {
             Action::Loadout => "CHANGE CLASS",
             Action::Scoreboard => "SCOREBOARD",
             Action::Chat => "CHAT",
+            Action::DropBag => "DROP BAG (EXTRACTION)",
         }
     }
 
@@ -274,6 +278,7 @@ impl Action {
             Action::Loadout => "loadout",
             Action::Scoreboard => "scoreboard",
             Action::Chat => "chat",
+            Action::DropBag => "drop_bag",
         }
     }
 
@@ -304,6 +309,7 @@ impl Action {
             Action::Flashlight => Bind::Key(K::KeyH),
             Action::TeamComms => Bind::Key(K::KeyN),
             Action::ScopeZoom => Bind::Key(K::KeyX),
+            Action::DropBag => Bind::Key(K::KeyB),
         }
     }
 }

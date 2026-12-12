@@ -42,9 +42,31 @@ pub mod face {
     pub const COUNT: usize = 6;
 }
 
-/// Team colours for the robot's casing and plates; 2 = neutral (menus).
+/// Robot skins: the two teams, neutral (menus), then extraction's city folk - four looks of
+/// passer-by, police, tower security, armoured units and bosses (see [`skin`]).
+pub const SKINS: u8 = 11;
+
+/// Team colours for the robot's casing and plates; 2 = neutral (menus), 3 and up the city's
+/// own in extraction (see [`skin`]).
 pub fn team_paint(team: u8) -> Paint {
-    [Paint::Teal, Paint::Coral, Paint::Bone][(team as usize).min(2)]
+    [
+        Paint::Teal, Paint::Coral, Paint::Bone,
+        Paint::Mustard, Paint::Purple, Paint::Cream, Paint::Copper,
+        Paint::Navy, Paint::Iron, Paint::Dark, Paint::Gold,
+    ][(team as usize).min(SKINS as usize - 1)]
+}
+
+/// The skin a robot wears: its team's, or in extraction the look of who it is in the city.
+pub fn skin(team: u8, role: u8, id: u8) -> u8 {
+    use oz_sim::extraction::role;
+    match role {
+        role::CIVILIAN => 3 + id % 4,
+        role::POLICE => 7,
+        role::GUARD => 8,
+        role::ARMOURED => 9,
+        role::BOSS => 10,
+        _ => team.min(2),
+    }
 }
 
 /// Everything a robot looks like, for one team colour.
@@ -196,7 +218,7 @@ impl Plugin for AvatarPlugin {
             .add_systems(OnEnter(MatchPhase::Active), |mut cache: ResMut<GunCache>| cache.clear())
             .add_systems(
                 Update,
-                ((attach_to_players, pose_players, react_to_shots, daze_robots, hold_weapons, hide_viewer_body, shine_torches).run_if(in_state(MatchPhase::Active)), animate_rigs.in_set(AnimateRigs)).chain().in_set(ClientSet::Present),
+                ((attach_to_players, pose_players, react_to_shots, daze_robots, hold_weapons, dress_city, hide_viewer_body, shine_torches).run_if(in_state(MatchPhase::Active)), animate_rigs.in_set(AnimateRigs)).chain().in_set(ClientSet::Present),
             );
     }
 }
@@ -286,7 +308,8 @@ fn face_model(expression: usize) -> BlockModel {
 pub fn team_light(team: u8) -> Paint {
     match team {
         0 => Paint::Aether,
-        1 => Paint::Red,
+        1 | 8 | 9 | 10 => Paint::Red,
+        7 => Paint::Blue,
         _ => Paint::Glow,
     }
 }
@@ -349,7 +372,7 @@ fn shin_model(light: Paint) -> BlockModel {
 }
 
 fn bake_robots(mut commands: Commands, art: Res<Art>, mut meshes: ResMut<Assets<Mesh>>) {
-    let teams = (0..3u8)
+    let teams = (0..SKINS)
         .map(|team| {
             let paint = team_paint(team);
             let light = team_light(team);
@@ -394,7 +417,7 @@ fn joint(commands: &mut Commands, art: &Art, parent: Entity, at: Vec3, baked: Op
 
 /// Builds a robot under `root` and returns its rig. `gun` is placed in its hands.
 pub fn spawn_robot(commands: &mut Commands, art: &Art, parts: &RobotParts, root: Entity, team: u8, gun: Option<&Baked>) -> Rig {
-    let m = &parts.teams[(team as usize).min(2)];
+    let m = &parts.teams[(team as usize).min(parts.teams.len() - 1)];
     commands.entity(root).insert(Visibility::Inherited);
     let body = joint(commands, art, root, Vec3::ZERO, None);
     let hips = joint(commands, art, body, Vec3::Y * HIP, Some(&m.hips));
@@ -500,6 +523,54 @@ fn attach_to_players(
     }
 }
 
+/// Extraction: the city's own robots wear the look of who they are (passers-by in plain
+/// colours, police in navy, security in iron, armoured units in black, bosses in gold), once
+/// the round has told everyone who is who.
+fn dress_city(
+    state: Res<MatchState>,
+    rules: Option<Res<oz_sim::state::Rules>>,
+    art: Res<Art>,
+    parts: Res<RobotParts>,
+    mut robots: Query<(&mut Rig, &Player), With<PlayerRobot>>,
+    children: Query<&Children>,
+    mut meshes: Query<&mut Mesh3d>,
+) {
+    let extract = rules.is_some_and(|r| r.extract);
+    for (mut rig, player) in &mut robots {
+        let role = if extract { state.extract.role(player.id) } else { oz_sim::extraction::role::NONE };
+        let want = skin(player.team, role, player.id);
+        if rig.team == want {
+            continue;
+        }
+        rig.team = want;
+        let m = &parts.teams[(want as usize).min(parts.teams.len() - 1)];
+        let swaps = [
+            (rig.hips, &m.hips),
+            (rig.thighs[0], &m.thigh),
+            (rig.thighs[1], &m.thigh),
+            (rig.shins[0], &m.shin),
+            (rig.shins[1], &m.shin),
+            (rig.torso, &m.torso),
+            (rig.head, &m.head),
+            (rig.arms[0], &m.arms[0]),
+            (rig.arms[1], &m.arms[1]),
+        ];
+        for (joint, baked) in swaps {
+            let fresh: Vec<Handle<Mesh>> = meshes_of(&art, baked).into_iter().map(|(mesh, ..)| mesh).collect();
+            let Ok(kids) = children.get(joint) else { continue };
+            let mut i = 0;
+            for kid in kids.iter() {
+                if let Ok(mut mesh) = meshes.get_mut(kid) {
+                    if let Some(f) = fresh.get(i) {
+                        mesh.0 = f.clone();
+                    }
+                    i += 1;
+                }
+            }
+        }
+    }
+}
+
 /// Whoever the camera is inside of stays hidden: your own body in first person (it shows
 /// over the shoulder in cover), and the player you spectate through their own eyes.
 /// Everyone else shows. A kill cam hides the live robots itself while it plays.
@@ -586,6 +657,11 @@ fn hold_weapons(
     state: Res<MatchState>,
 ) {
     for (mut rig, input, player, arsenal) in &mut robots {
+        // Extraction's passers-by carry nothing.
+        if state.extract.role(player.id) == oz_sim::extraction::role::CIVILIAN {
+            equip_rig(&mut commands, &art, &content, &mut cache, &mut meshes, &mut rig, (u8::MAX, [0; SLOT_COUNT], 0, [None; oz_core::arsenal::MOD_SLOTS]));
+            continue;
+        }
         let weapon = arsenal.map_or(input.weapon, |arsenal| arsenal.current);
         // The host knows real attachments; clients learn them from the roster.
         let roster = state.roster.iter().find(|r| r.id == player.id && r.weapon == weapon);

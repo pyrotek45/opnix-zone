@@ -40,10 +40,13 @@ const ALERT_TINTS: [Color; 4] = [Color::srgb(0.35, 0.95, 0.55), Color::srgb(1.0,
 
 fn send_ability(controls: Res<Controls>, screen: Res<Screen>, state: Res<MatchState>, me: Query<&Player, With<LocalPlayer>>, mut orders: EventWriter<CommandEvent>) {
     let Ok(me) = me.single() else { return };
-    if *screen != Screen::None || state.over() || !controls.killstreak {
+    if *screen != Screen::None || state.over() {
         return;
     }
-    if state.extract.run.kit(me.id).is_some_and(|kit| kit.ability != ability::NONE) {
+    if controls.drop_bag && state.extract.bag(me.id).value > 0 {
+        orders.write(CommandEvent { player: me.id, command: PlayerCommand::Mode(act::DROP_BAG) });
+    }
+    if controls.killstreak && state.extract.run.kit(me.id).is_some_and(|kit| kit.ability != ability::NONE) {
         orders.write(CommandEvent { player: me.id, command: PlayerCommand::Mode(act::ABILITY) });
     }
 }
@@ -204,7 +207,7 @@ fn update_hud(
     let level = x.level();
     let tint = ALERT_TINTS[level];
     if let Ok((mut text, mut color)) = texts.p2().single_mut() {
-        set(&mut text, format!("CITY ALERT: {}", alert::NAMES[level]));
+        set(&mut text, format!("HEAT: {}", alert::NAMES[level]));
         color.0 = tint;
     }
     if let Ok((mut node, mut back)) = fill.single_mut() {
@@ -216,7 +219,8 @@ fn update_hud(
     let kit = x.run.kit(me.id).cloned().unwrap_or_else(|| Kit::new(me.id));
     let bag = x.bag(me.id);
     if let Ok(mut text) = texts.p3().single_mut() {
-        set(&mut text, format!("BAG ${}\n{}/{} SLOTS", bag.value, bag.used, kit.slots().max(BAG_SLOTS[0])));
+        let drop = if bag.value > 0 { "  -  B: DROP FOR A TEAMMATE" } else { "" };
+        set(&mut text, format!("BAG ${}\n{}/{} SLOTS{drop}", bag.value, bag.used, kit.slots().max(BAG_SLOTS[0])));
     }
     let charge = x.charge(me.id);
     if let Ok((mut text, mut color)) = texts.p4().single_mut() {

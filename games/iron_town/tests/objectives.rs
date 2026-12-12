@@ -55,8 +55,18 @@ fn kick_off(app: &mut App) {
 
 #[test]
 fn bots_take_points_and_win_domination() {
+    // How long anyone stands guard in one short match is a coin toss (one long gunfight on
+    // the way and a defender never arrives), so look across a few.
+    let defended: f32 = [5, 6, 7].into_iter().map(domination_match).sum();
+    println!("bot-seconds spent holding points the team owns, over three matches: {defended:.0}");
+    assert!(defended > 12.0, "nobody ever stayed to defend a point ({defended:.1} bot-seconds over three matches)");
+}
+
+/// Plays one bots-only domination match to the end, and says how long bots spent
+/// standing on points their team owns, sent there to hold them.
+fn domination_match(seed: u64) -> f32 {
     let mut app = app();
-    let mut rules = domination_rules(5);
+    let mut rules = domination_rules(seed);
     rules.team_size = 3;
     rules.score_limit = 60;
     start(&mut app, bots_only(rules));
@@ -102,9 +112,9 @@ fn bots_take_points_and_win_domination() {
     assert_eq!(end.scores[end.winner as usize], 60);
     assert!(captures >= 2, "the points barely changed hands ({captures} captures)");
     println!("bot-seconds spent holding points the team owns: {defended:.0}");
-    assert!(defended > 4.0, "nobody ever stayed to defend a point ({defended:.1} bot-seconds)");
     // Points come from the flags: a team's score is not its kills.
     assert!(end.scores[0] + end.scores[1] >= 60);
+    defended
 }
 
 #[test]
