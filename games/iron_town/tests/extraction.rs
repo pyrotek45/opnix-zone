@@ -254,6 +254,12 @@ fn the_dead_drop_their_bag_and_a_teammate_carries_it_out() {
         let world = app.world_mut();
         world.query::<(&Transform, &Pickup)>().iter(world).find(|(_, p)| matches!(p.loot, Loot::Valuable { kind: valuable::BAG, .. })).map(|(t, p)| (t.translation, p.loot))
     };
+    // (A squadmate standing by may have scooped it up already: then it is carried on.)
+    if bag.is_none() {
+        let carried = state(&app).extract.bags.iter().any(|b| b.id != mate_id && b.value == worth);
+        assert!(carried, "the fallen dropped their bag, and nobody has it: {:?}", state(&app).extract.bags);
+        return;
+    }
     let (bag_at, Loot::Valuable { value, .. }) = bag.expect("the fallen dropped their bag") else { unreachable!() };
     assert!(bag_at.distance(at) < 3.0);
     assert_eq!(value as u32, worth);
@@ -263,4 +269,155 @@ fn the_dead_drop_their_bag_and_a_teammate_carries_it_out() {
         put(app, me, bag_at);
     });
     assert_eq!(state(&app).extract.bag(0).value, worth, "carried on");
+}
+
+fn roles(app: &App) -> Vec<(u8, u8)> {
+    state(app).extract.npcs.clone()
+}
+
+fn npc(app: &mut App, id: u8) -> Entity {
+    let world = app.world_mut();
+    world.query::<(Entity, &Player)>().iter(world).find(|(_, p)| p.id == id).map(|(e, _)| e).unwrap()
+}
+
+#[test]
+fn the_city_lives_passers_by_police_and_tower_security_with_bosses() {
+    use extraction::role;
+    let mut app = app();
+    start(&mut app, extraction_rules(11));
+    run(&mut app, 1.0, shielded);
+    let npcs = roles(&app);
+    let count = |r: u8| npcs.iter().filter(|(_, w)| *w == r).count();
+    assert!(count(role::CIVILIAN) >= 10, "{npcs:?}");
+    assert!(count(role::POLICE) >= 4, "{npcs:?}");
+    assert!(count(role::GUARD) >= 10, "{npcs:?}");
+    assert!(count(role::BOSS) >= 1, "{npcs:?}");
+    let map = app.world().resource::<oz_sim::session::Map>().clone();
+    let catalog = app.world().resource::<Content>().clone();
+    for (id, who) in npcs.clone() {
+        let e = npc(&mut app, id);
+        let at = app.world().get::<Transform>(e).unwrap().translation;
+        let arsenal = app.world().get::<Arsenal>(e).unwrap();
+        let armed: Vec<usize> = arsenal.weapons.iter().enumerate().filter(|(_, w)| w.owned).map(|(i, _)| i).collect();
+        match who {
+            // Passers-by carry nothing at all, and nobody of the city carries a sniper rifle.
+            role::CIVILIAN => assert!(armed.is_empty(), "civilian {id} is armed: {armed:?}"),
+            _ => {
+                assert_eq!(armed.len(), 1, "{id} ({who}) carries {armed:?}");
+                assert_ne!(catalog.weapons[armed[0]].class, oz_core::arsenal::GunClass::Sniper, "{id} has a sniper rifle");
+            }
+        }
+        let tower = map.towers.iter().find(|t| t.contains(at));
+        match who {
+            role::GUARD => assert!(tower.is_some(), "guard {id} at {at:?} is not in a tower"),
+            role::BOSS => {
+                let t = tower.unwrap_or_else(|| panic!("boss {id} at {at:?} is not in a tower"));
+                assert!(t.floors >= 8 && t.storey(at.y) + 2 >= t.floors, "boss {id} is on storey {} of {}", t.storey(at.y), t.floors);
+            }
+            role::CIVILIAN | role::POLICE => assert!(tower.is_none(), "{id} ({who}) is in a tower"),
+            _ => {}
+        }
+    }
+    // Higher floors hold better loot.
+    let world = app.world_mut();
+    let mut low = (0.0, 0);
+    let mut high = (0.0, 0);
+    for (t, p) in world.query::<(&Transform, &Pickup)>().iter(world) {
+        let Loot::Valuable { value, .. } = p.loot else { continue };
+        if let Some(tower) = map.towers.iter().find(|tw| tw.contains(t.translation)) {
+            let frac = tower.storey(t.translation.y) as f32 / (tower.floors - 1) as f32;
+            let bucket = if frac > 0.7 { &mut high } else if frac < 0.4 { &mut low } else { continue };
+            bucket.0 += value as f32;
+            bucket.1 += 1;
+        }
+    }
+    assert!(low.1 > 0 && high.1 > 0, "tower loot: {low:?} {high:?}");
+    assert!(high.0 / high.1 as f32 > 1.5 * low.0 / low.1 as f32, "the top floors are not richer: {low:?} {high:?}");
+}
+
+#[test]
+fn a_clean_squad_is_left_alone_until_it_hurts_a_passer_by() {
+    use extraction::role;
+    let mut app = app();
+    start(&mut app, extraction_rules(12));
+    run(&mut app, 25.0, shielded);
+    assert_eq!(state(&app).extract.level(), 0, "the squad did nothing wrong (alert {})", state(&app).extract.alert);
+    // The squad's bots leave the passers-by and the police be.
+    for (id, who) in roles(&app) {
+        if who == role::CIVILIAN || who == role::POLICE {
+            let e = npc(&mut app, id);
+            let health = app.world().get::<Health>(e).unwrap();
+            assert!(health.hp >= health.max - 0.01, "{id} ({who}) was hurt by a clean squad");
+            assert!(state(&app).extract.peaceful(id));
+        }
+    }
+    // A passer-by is hurt: the squad is wanted, and the police no longer peaceful.
+    let civilian = roles(&app).into_iter().find(|(_, w)| *w == role::CIVILIAN).unwrap().0;
+    let e = npc(&mut app, civilian);
+    app.world_mut().get_mut::<Health>(e).unwrap().hp -= 20.0;
+    run(&mut app, 0.5, shielded);
+    assert!(state(&app).extract.level() >= 1, "wanted after hurting a passer-by");
+    let police = roles(&app).into_iter().find(|(_, w)| *w == role::POLICE).unwrap().0;
+    assert!(!state(&app).extract.peaceful(police));
+    assert!(state(&app).extract.peaceful(civilian), "passers-by never fight");
+}
+
+#[test]
+fn robbing_a_shop_sets_off_its_alarm() {
+    let mut app = app();
+    start(&mut app, extraction_rules(13));
+    run(&mut app, 1.0, shielded);
+    let tills = state(&app).extract.tills.clone();
+    assert!(!tills.is_empty(), "the shops have tills");
+    assert_eq!(state(&app).extract.level(), 0, "clean before the robbery");
+    let me = local(&mut app);
+    run(&mut app, 0.5, |app| {
+        shielded(app);
+        put(app, me, tills[0].0);
+    });
+    assert!(state(&app).extract.bag(0).value > 0, "took the till's cash");
+    assert!(state(&app).extract.level() >= 1, "the shop's alarm made the squad wanted");
+    assert_eq!(state(&app).extract.tills.len(), tills.len() - 1);
+}
+
+#[test]
+fn a_bag_can_be_dropped_for_a_teammate_and_a_boss_drops_great_loot() {
+    use extraction::role;
+    let mut app = app();
+    start(&mut app, extraction_rules(14));
+    run(&mut app, 1.0, shielded);
+    let me = local(&mut app);
+    app.world_mut().resource_mut::<MatchState>().extract.stash(0, valuable::GOLD, 450, 2).unwrap();
+    app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::Mode(extraction::act::DROP_BAG) });
+    run(&mut app, 0.2, shielded);
+    assert_eq!(state(&app).extract.bag(0).value, 0, "the bag is on the ground");
+    let bag = {
+        let world = app.world_mut();
+        world.query::<(&Transform, &Pickup)>().iter(world).find(|(_, p)| matches!(p.loot, Loot::Valuable { kind: valuable::BAG, value: 450, .. })).map(|(t, _)| t.translation)
+    };
+    // On the ground - or already carried by a squadmate who was standing by.
+    let mate = *squad(&mut app).iter().find(|e| **e != me).unwrap();
+    let mate_id = app.world().get::<Player>(mate).unwrap().id;
+    match bag {
+        Some(bag) => {
+            let mine = app.world().get::<Transform>(me).unwrap().translation;
+            assert!(bag.distance(mine) < 2.0);
+            // A teammate picks it up.
+            run(&mut app, 0.5, |app| {
+                shielded(app);
+                put(app, mate, bag);
+            });
+            assert_eq!(state(&app).extract.bag(mate_id).value, 450, "the teammate carries it");
+        }
+        None => assert!(state(&app).extract.bags.iter().any(|b| b.id != 0 && b.value == 450), "nobody has the bag: {:?}", state(&app).extract.bags),
+    }
+    // The boss goes down: its loot is on the floor.
+    let boss = roles(&app).into_iter().find(|(_, w)| *w == role::BOSS).unwrap().0;
+    let e = npc(&mut app, boss);
+    let at = app.world().get::<Transform>(e).unwrap().translation;
+    app.world_mut().get_mut::<Health>(e).unwrap().hp = 0.0;
+    run(&mut app, 0.3, shielded);
+    let world = app.world_mut();
+    let drops = world.query::<(&Transform, &Pickup)>().iter(world).filter(|(t, p)| matches!(p.loot, Loot::Valuable { .. }) && t.translation.distance(at) < 2.0).count();
+    assert!(drops >= 4, "the boss dropped {drops} valuables");
 }

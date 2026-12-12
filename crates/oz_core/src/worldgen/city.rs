@@ -1,13 +1,14 @@
-//! Extraction's neon city ([`super::Layout::Metropolis`]): a street grid of skyscrapers on
-//! plinths, glass and steel with neon running up their corners, a few towers you can climb
-//! floor by floor to the roof, mid-rise blocks and shops at street level, pocket plazas,
-//! car parks and three landing pads for the pickups.
+//! Extraction's neon city ([`super::Layout::Metropolis`]): a street grid of towers with neon
+//! running up their corners, every one of them open inside and climbable floor by floor,
+//! mid-rise blocks, shops to rob at street level, parks, pocket plazas, car parks and three
+//! landing pads for the pickups. Every building can be walked into.
 //!
 //! The squad is set down at the west end (team 0's base at x = -104); the pads are on the
 //! far side of the city from there: the early pickup about halfway across, the main one in a
 //! far corner, the last chance on the east end's open apron.
 
-use super::{Area, AreaKind, MapLight, World};
+use super::{Area, AreaKind, Clutter, ClutterKind, MapLight, Prop, PropKind, World, shapes::{Furnish, Plan, Roof}};
+use std::f32::consts::TAU;
 use crate::{collide::Aabb, model::Paint, rng::Rng};
 use glam::{Vec2, Vec3};
 
@@ -35,7 +36,10 @@ impl World {
         let early = (rng.below(2) as i32, 3 * s as i32);
         let main = (3, -2 * s as i32 - if rng.chance(0.5) { s as i32 } else { 0 });
         let pads = [early, main];
-        let mut climbable = 0;
+        // Every building in the city can be walked into: the towers floor by floor to the top,
+        // the mid-rise blocks, the shops. The middle crowds with the tallest towers; the edges
+        // thin out to blocks, shops, parks and plazas.
+        let (mut tall, mut climbable, mut parks) = (0, 0, 0);
         for gx in -3i32..=3 {
             for gz in -3i32..=3 {
                 let c = Vec2::new(gx as f32 * PITCH, gz as f32 * PITCH);
@@ -51,34 +55,34 @@ impl World {
                 if !self.base_clear(c, 10.0) {
                     continue;
                 }
-                // Skyscrapers crowd the middle; the edges thin out to blocks and plazas.
                 let middle = 1.0 - (gx.abs().max(gz.abs()) as f32 / 3.0) * 0.45;
                 let roll = rng.unit();
-                if roll < 0.46 * middle + 0.08 {
-                    self.skyscraper(rng, c);
-                } else if roll < 0.62 && climbable < 4 || climbable == 0 && gx.abs() <= 1 && gz.abs() <= 1 {
-                    // A tower open inside, stairs up every floor to the roof: the sniper's nest
-                    // and the best loot.
+                if roll < 0.3 * middle + 0.06 && tall < 7 {
+                    tall += 1;
+                    self.tower(rng, c, true);
+                } else if roll < 0.44 && climbable < 6 || climbable == 0 && gx.abs() <= 1 && gz.abs() <= 1 {
                     climbable += 1;
-                    let half = Vec2::new(rng.range(6.6, 7.6), rng.range(6.0, 7.0));
-                    let floors = 5 + rng.below(3) as u32;
-                    self.building(rng, c, half, floors);
-                    self.neon_trim(rng, c, half, floors as f32 * super::STOREY + 0.6);
-                } else if roll < 0.76 {
+                    self.tower(rng, c, false);
+                } else if roll < 0.58 {
                     let half = Vec2::new(rng.range(5.0, 7.2), rng.range(4.8, 7.0));
                     let floors = 2 + rng.below(2) as u32;
                     let at = c + Vec2::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0));
                     self.building(rng, at, half, floors);
                     self.neon_trim(rng, at, half, floors as f32 * super::STOREY + 0.6);
-                } else if roll < 0.84 {
-                    // Two shops with a lane between them.
+                } else if roll < 0.74 {
+                    // Two shops with a lane between them: tills to rob.
                     for side in [-1.0, 1.0] {
                         let half = Vec2::new(rng.range(4.0, 6.0), rng.range(2.9, 3.4));
                         let at = c + Vec2::new(rng.range(-0.8, 0.8), side * 4.6);
-                        self.building(rng, at, half, 1);
+                        let plan = Plan { furnish: Furnish::Plain, ladder: false, ..Plan::default() };
+                        let (floor, _) = self.building_plan(rng, at, half, 1, &plan);
                         self.neon_trim(rng, at, half, super::STOREY + 0.6);
+                        self.shops.push(super::Shop { lo: at - half, hi: at + half, floor });
                     }
-                } else if roll < 0.92 {
+                } else if roll < 0.86 || parks < 2 && gx.abs() + gz.abs() >= 2 {
+                    parks += 1;
+                    self.city_park(rng, c);
+                } else if roll < 0.93 {
                     self.pocket_plaza(rng, c);
                 } else {
                     self.car_park(rng, c);
@@ -104,71 +108,90 @@ impl World {
         self.street_items.retain(|(_, p, r)| !on_pad(*p, *r + 1.0));
     }
 
-    /// A skyscraper: a plinth with a lit band, then two or three set-back tiers of glass
-    /// between steel fins, neon up the corners, a few lit windows, and a mast on the roof.
-    fn skyscraper(&mut self, rng: &mut Rng, c: Vec2) {
-        let c = c + Vec2::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0));
-        let half = Vec2::new(rng.range(7.6, 9.6), rng.range(7.6, 9.6));
-        let g = self.lowest(c, half) - 0.2;
-        let height = rng.range(34.0, 78.0);
-        let wall = *rng.pick(&[Paint::Steel, Paint::Slate, Paint::Concrete, Paint::Dark, Paint::Iron, Paint::Navy]).unwrap_or(&Paint::Steel);
+    /// A tower you can climb: a building with a floor every storey, stairs up through them all,
+    /// offices and stores on every floor, glass and neon outside. `tall` ones are the city's
+    /// skyscrapers (eight to eleven floors, a mast on the roof); the rest five to seven.
+    fn tower(&mut self, rng: &mut Rng, c: Vec2, tall: bool) {
+        let c = c + Vec2::new(rng.range(-0.8, 0.8), rng.range(-0.8, 0.8));
+        let half = if tall { Vec2::new(rng.range(7.6, 8.6), rng.range(7.2, 8.4)) } else { Vec2::new(rng.range(6.6, 7.6), rng.range(6.0, 7.0)) };
+        let floors = if tall { 8 + rng.below(4) as u32 } else { 5 + rng.below(3) as u32 };
+        let wall = *rng.pick(&[Paint::Steel, Paint::Slate, Paint::Concrete, Paint::Navy, Paint::Iron]).unwrap_or(&Paint::Steel);
+        let plan = Plan { walls: Some(wall), roof: Roof::Flat, ladder: false, furnish: Furnish::Plain, ..Plan::default() };
+        let (g, roof) = self.building_plan(rng, c, half, floors, &plan);
         let neon = NEON[rng.below(NEON.len())];
-        // The plinth: a street-level podium, with a lit band and a lobby's glass front.
-        let plinth = 4.4;
-        self.solid(Aabb::span(Vec3::new(c.x - half.x, g, c.y - half.y), Vec3::new(c.x + half.x, g + plinth, c.y + half.y)), wall);
+        // Neon up the four corners, and a lit band over the lobby.
+        for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            let p = c + Vec2::new(sx * (half.x + 0.08), sz * (half.y + 0.08));
+            self.decor(Aabb::span(Vec3::new(p.x - 0.12, g, p.y - 0.12), Vec3::new(p.x + 0.12, roof, p.y + 0.12)), neon);
+        }
+        self.neon_trim(rng, c, half, floors as f32 * super::STOREY + 0.6);
         for (along_x, side) in [(true, -1.0), (true, 1.0), (false, -1.0), (false, 1.0)] {
-            let (lo, hi) = face(c, half, along_x, side, 0.04, 0.4);
-            self.decor(Aabb::span(Vec3::new(lo.x, g + 0.4, lo.y), Vec3::new(hi.x, g + 3.0, hi.y)), Paint::Screen);
-            self.decor(Aabb::span(Vec3::new(lo.x, g + plinth - 0.5, lo.y), Vec3::new(hi.x, g + plinth - 0.25, hi.y)), neon);
+            let (lo, hi) = face(c, half, along_x, side, 0.06, 0.4);
+            let y = g + super::STOREY - 0.45;
+            self.decor(Aabb::span(Vec3::new(lo.x, y, lo.y), Vec3::new(hi.x, y + 0.2, hi.y)), neon);
         }
-        // The tiers, each narrower and set back.
-        let tiers = if height > 56.0 { 3 } else { 2 };
-        let mut bottom = g + plinth;
-        let mut tier_half = half - Vec2::splat(0.6);
-        for t in 0..tiers {
-            let top = if t + 1 == tiers { g + height } else { bottom + (g + height - bottom) * rng.range(0.5, 0.65) };
-            self.solid(Aabb::span(Vec3::new(c.x - tier_half.x, bottom, c.y - tier_half.y), Vec3::new(c.x + tier_half.x, top, c.y + tier_half.y)), wall);
-            for (along_x, side) in [(true, -1.0), (true, 1.0), (false, -1.0), (false, 1.0)] {
-                // Glass on every face, with steel fins down it every few metres.
-                let (lo, hi) = face(c, tier_half, along_x, side, 0.03, 0.7);
-                self.decor(Aabb::span(Vec3::new(lo.x, bottom + 0.6, lo.y), Vec3::new(hi.x, top - 0.6, hi.y)), Paint::Screen);
-                let span = if along_x { tier_half.x } else { tier_half.y };
-                let fins = ((span * 2.0) / 3.2).floor() as i32;
-                for f in 1..fins {
-                    let at = -span + f as f32 * (span * 2.0 / fins as f32);
-                    let (p, q) = fin(c, tier_half, along_x, side, at);
-                    self.decor(Aabb::span(Vec3::new(p.x, bottom, p.y), Vec3::new(q.x, top, q.y)), wall);
-                }
-                // A scatter of windows still lit.
-                for _ in 0..3 {
-                    if rng.chance(0.6) {
-                        let along = rng.range(-span + 1.0, span - 1.0);
-                        let y = rng.range(bottom + 2.0, top - 2.0);
-                        let (p, q) = window(c, tier_half, along_x, side, along);
-                        self.decor(Aabb::span(Vec3::new(p.x, y, p.y), Vec3::new(q.x, y + 1.2, q.y)), Paint::Glow);
-                    }
-                }
-            }
-            // Neon up the four corners.
-            for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let p = c + Vec2::new(sx * tier_half.x, sz * tier_half.y);
-                self.decor(Aabb::span(Vec3::new(p.x - 0.12, bottom, p.y - 0.12), Vec3::new(p.x + 0.12, top, p.y + 0.12)), neon);
-            }
-            // A ledge at the set-back.
-            self.decor(Aabb::span(Vec3::new(c.x - tier_half.x - 0.2, top - 0.3, c.y - tier_half.y - 0.2), Vec3::new(c.x + tier_half.x + 0.2, top, c.y + tier_half.y + 0.2)), Paint::Iron);
-            bottom = top;
-            tier_half *= rng.range(0.72, 0.84);
-            tier_half = tier_half.max(Vec2::splat(3.0));
+        if tall {
+            // A plant room and a mast with a red light on the roof.
+            self.decor(Aabb::span(Vec3::new(c.x - 1.6, roof, c.y - 1.2), Vec3::new(c.x + 1.6, roof + 2.4, c.y + 1.2)), Paint::Iron);
+            let mast = rng.range(6.0, 14.0);
+            self.decor(Aabb::span(Vec3::new(c.x - 0.12, roof + 2.4, c.y - 0.12), Vec3::new(c.x + 0.12, roof + 2.4 + mast, c.y + 0.12)), Paint::Metal);
+            self.decor(Aabb::span(Vec3::new(c.x - 0.25, roof + 2.4 + mast, c.y - 0.25), Vec3::new(c.x + 0.25, roof + 2.9 + mast, c.y + 0.25)), Paint::Red);
         }
-        // The roof: a plant room and a mast with a red light.
-        let top = g + height;
-        self.decor(Aabb::span(Vec3::new(c.x - 1.6, top, c.y - 1.2), Vec3::new(c.x + 1.6, top + 2.4, c.y + 1.2)), Paint::Iron);
-        let mast = rng.range(6.0, 14.0);
-        self.decor(Aabb::span(Vec3::new(c.x - 0.12, top + 2.4, c.y - 0.12), Vec3::new(c.x + 0.12, top + 2.4 + mast, c.y + 0.12)), Paint::Metal);
-        self.decor(Aabb::span(Vec3::new(c.x - 0.25, top + 2.4 + mast, c.y - 0.25), Vec3::new(c.x + 0.25, top + 2.9 + mast, c.y + 0.25)), Paint::Red);
-        // Street-level glow from the neon at night.
         let corner = c + Vec2::new(half.x + 0.8, half.y + 0.8) * if rng.chance(0.5) { 1.0 } else { -1.0 };
         self.lights.push(MapLight { at: Vec3::new(corner.x, g + 3.6, corner.y), paint: neon, intensity: 60_000.0, range: 13.0, dusk: true, ..Default::default() });
+        self.towers.push(super::Tower { lo: c - half, hi: c + half, floor: g, floors });
+    }
+
+    /// A park: a lawn crossed by paths, trees, hedges, benches along the paths, a pond.
+    fn city_park(&mut self, rng: &mut Rng, c: Vec2) {
+        const R: f32 = 11.0;
+        self.ground_paint(c.x - R, c.x + R, c.y - R, c.y + R, Paint::LeafLight);
+        self.areas.push(Area { lo: c - Vec2::splat(R), hi: c + Vec2::splat(R), kind: AreaKind::Plaza });
+        // Two paths crossing in the middle.
+        self.ground_paint(c.x - R, c.x + R, c.y - 1.1, c.y + 1.1, Paint::Sand);
+        self.ground_paint(c.x - 1.1, c.x + 1.1, c.y - R, c.y + R, Paint::Sand);
+        let g = self.ground_at(c);
+        // A pond in one quarter, with a low kerb round it.
+        let q = Vec2::new(if rng.chance(0.5) { 1.0 } else { -1.0 }, if rng.chance(0.5) { 1.0 } else { -1.0 });
+        let pond = c + q * 5.6;
+        self.ground_paint(pond.x - 2.6, pond.x + 2.6, pond.y - 2.6, pond.y + 2.6, Paint::Blue);
+        for (lo, hi) in [(Vec2::new(-2.8, -2.8), Vec2::new(2.8, -2.6)), (Vec2::new(-2.8, 2.6), Vec2::new(2.8, 2.8)), (Vec2::new(-2.8, -2.6), Vec2::new(-2.6, 2.6)), (Vec2::new(2.6, -2.6), Vec2::new(2.8, 2.6))] {
+            self.decor(Aabb::span(Vec3::new(pond.x + lo.x, g - 0.1, pond.y + lo.y), Vec3::new(pond.x + hi.x, g + 0.3, pond.y + hi.y)), Paint::Concrete);
+        }
+        // Trees in the other quarters, off the paths.
+        for _ in 0..9 {
+            let p = c + Vec2::new(rng.range(-R + 1.5, R - 1.5), rng.range(-R + 1.5, R - 1.5));
+            let rel = p - c;
+            if rel.x.abs() < 2.4 || rel.y.abs() < 2.4 || p.distance(pond) < 4.0 || self.occupied(p, 2.0) {
+                continue;
+            }
+            self.props.push(Prop { kind: PropKind::Tree, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), yaw: rng.range(0.0, TAU), scale: rng.range(3.4, 5.0) });
+        }
+        // Benches facing the paths, and a few bushes.
+        for (dx, dz, turned) in [(-6.0, 1.9, false), (6.0, -1.9, false), (1.9, -6.0, true), (-1.9, 6.0, true)] {
+            let p = c + Vec2::new(dx, dz);
+            if p.distance(pond) > 3.4 && !self.occupied(p, 1.0) {
+                self.clutter.push(Clutter { kind: ClutterKind::Bench, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned });
+            }
+        }
+        for _ in 0..5 {
+            let p = c + Vec2::new(rng.range(-R + 1.0, R - 1.0), rng.range(-R + 1.0, R - 1.0));
+            let rel = p - c;
+            if rel.x.abs() < 2.0 || rel.y.abs() < 2.0 || p.distance(pond) < 3.6 || self.occupied(p, 1.2) {
+                continue;
+            }
+            self.props.push(Prop { kind: PropKind::Bush, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), yaw: rng.range(0.0, TAU), scale: rng.range(0.9, 1.3) });
+        }
+        for _ in 0..140 {
+            let p = c + Vec2::new(rng.range(-R, R), rng.range(-R, R));
+            let rel = p - c;
+            if rel.x.abs() < 1.3 || rel.y.abs() < 1.3 || p.distance(pond) < 3.0 || self.occupied(p, 0.3) {
+                continue;
+            }
+            self.grass.push(Vec3::new(p.x, self.height(p.x, p.y), p.y));
+        }
+        self.lights.push(MapLight { at: Vec3::new(c.x, g + 4.0, c.y), paint: Paint::Glow, intensity: 30_000.0, range: 12.0, dusk: true, ..Default::default() });
+        self.parks.push(c);
     }
 
     /// Neon along the top of a building's walls, and a light at street level.
@@ -289,27 +312,5 @@ fn face(c: Vec2, half: Vec2, along_x: bool, side: f32, out: f32, inset: f32) -> 
     } else {
         let x = c.x + side * (half.x + out);
         (Vec2::new(x - 0.02, c.y - half.y + inset), Vec2::new(x + 0.02, c.y + half.y - inset))
-    }
-}
-
-/// A steel fin standing off a face at `at` along it.
-fn fin(c: Vec2, half: Vec2, along_x: bool, side: f32, at: f32) -> (Vec2, Vec2) {
-    if along_x {
-        let z = c.y + side * half.y;
-        (Vec2::new(c.x + at - 0.12, z.min(z + side * 0.45)), Vec2::new(c.x + at + 0.12, z.max(z + side * 0.45)))
-    } else {
-        let x = c.x + side * half.x;
-        (Vec2::new(x.min(x + side * 0.45), c.y + at - 0.12), Vec2::new(x.max(x + side * 0.45), c.y + at + 0.12))
-    }
-}
-
-/// A lit window pane on a face at `at` along it.
-fn window(c: Vec2, half: Vec2, along_x: bool, side: f32, at: f32) -> (Vec2, Vec2) {
-    if along_x {
-        let z = c.y + side * (half.y + 0.06);
-        (Vec2::new(c.x + at - 0.8, z - 0.02), Vec2::new(c.x + at + 0.8, z + 0.02))
-    } else {
-        let x = c.x + side * (half.x + 0.06);
-        (Vec2::new(x - 0.02, c.y + at - 0.8), Vec2::new(x + 0.02, c.y + at + 0.8))
     }
 }

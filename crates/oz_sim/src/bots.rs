@@ -111,6 +111,14 @@ pub struct Bot {
     pub rally: Option<Vec3>,
     /// Extraction: no room left in its bag, so valuables are not worth going for.
     pub bag_full: bool,
+    /// Extraction: an unarmed passer-by. It strolls about its post, never fights, and runs
+    /// from gunfire and from anyone shooting at it.
+    pub civilian: bool,
+    /// Extraction: not at war with the squad (a passer-by, or police while the squad is
+    /// clean): it picks no fights, and the squad's bots pick none with it.
+    pub peaceful: bool,
+    /// A civilian running from danger: from where, and until when (match seconds).
+    pub scared: Option<(Vec3, f32)>,
     /// Cover for the fight in hand, re-chosen whenever `cover_time` runs out.
     cover: Option<Cover>,
     cover_time: f32,
@@ -206,6 +214,14 @@ impl Bot {
     }
 
     /// Under fire within the last `seconds`.
+    /// A civilian takes fright at something at `from`: it runs (sprinting) for a while.
+    pub fn scare(&mut self, from: Vec3, now: f32) {
+        if self.scared.is_none_or(|(_, until)| until - now < 6.0) {
+            self.scared = Some((from, now + 14.0));
+        }
+        self.alert = self.alert.max(10.0);
+    }
+
     pub fn under_fire(&self, now: f32, seconds: f32) -> bool {
         self.shot_at.is_some_and(|t| now - t < seconds)
     }
@@ -1349,6 +1365,10 @@ pub(crate) fn drive_bots(
         if !health.alive() || rules.extract && state.extract.hidden(player.id) {
             continue;
         }
+        if bot.is_some_and(|b| b.peaceful) {
+            // Not in the fight: nobody targets it, and it is nobody's teammate in one.
+            continue;
+        }
         fighters.push((entity, player.team, at, input.stance));
         bodies.push(Body { team: player.team, id: player.id, at, bot: bot.is_some() });
         if dark && input.light {
@@ -1386,8 +1406,8 @@ pub(crate) fn drive_bots(
     }
     // What can be heard this frame: everything made since last frame, plus everyone's footsteps.
     let mut heard_now = std::mem::take(&mut noises.0);
-    for (_, _, player, transform, input, health, _, _, mover) in &players {
-        if !health.alive() {
+    for (_, bot, player, transform, input, health, _, _, mover) in &players {
+        if !health.alive() || bot.is_some_and(|b| b.peaceful) {
             continue;
         }
         // Dead Silence: footsteps carry a fifth as far.
@@ -1415,7 +1435,14 @@ pub(crate) fn drive_bots(
         }
     }
     // Loot lying about, for bots to weigh up.
-    let loot: Vec<(Vec3, crate::loot::Loot)> = pickups.iter().filter(|(_, p)| !matches!(p.loot, crate::loot::Loot::Supply { .. })).map(|(t, p)| (t.translation, p.loot)).collect();
+    // (Extraction: a clean squad's bots leave the shops' tills alone - that is a robbery.)
+    let clean = rules.extract && state.extract.level() == 0;
+    let loot: Vec<(Vec3, crate::loot::Loot)> = pickups
+        .iter()
+        .filter(|(_, p)| !matches!(p.loot, crate::loot::Loot::Supply { .. }))
+        .filter(|(t, _)| !clean || !state.extract.tills.iter().any(|(till, _)| till.distance(t.translation) < 0.6))
+        .map(|(t, p)| (t.translation, p.loot))
+        .collect();
     // Which point each team's bots are going for (domination), to split up.
     let mut claims = [[0u8; 8]; 2];
     for (_, bot, p, ..) in players.iter() {
@@ -1438,7 +1465,13 @@ pub(crate) fn drive_bots(
         if health.alive() {
             bot.dead_noted = false;
             let feet = transform.translation;
-            if bot.sentry {
+            if bot.civilian {
+                bot.alert = (bot.alert - dt).max(0.0);
+                // Gunfire or a blast close by: run from it.
+                if let Some(noise) = heard_now.iter().filter(|n| !n.shout && n.radius > 40.0 && n.at.distance(feet) < 45.0).min_by(|a, b| a.at.distance(feet).total_cmp(&b.at.distance(feet))) {
+                    bot.scare(noise.at, now);
+                }
+            } else if bot.sentry {
                 bot.alert = (bot.alert - dt).max(0.0);
                 let base = crate::versus::hunt_base(&map);
                 for noise in &heard_now {
@@ -1456,7 +1489,7 @@ pub(crate) fn drive_bots(
                         bot.heard = Some(noise.at);
                     }
                     // Gunfire close by: fire back toward it if there is a line to it.
-                    if !noise.shout && noise.radius > 40.0 && distance < 45.0 && bot.target.is_none() {
+                    if !noise.shout && noise.radius > 40.0 && distance < 45.0 && bot.target.is_none() && !bot.peaceful {
                         let eye = feet + Vec3::Y * input.eye();
                         let dir = (noise.at - eye) / distance.max(1e-3);
                         if obstruction(&map, &statics, &solids, eye, dir, distance) > distance * 0.85 {
@@ -1499,7 +1532,9 @@ pub(crate) fn drive_bots(
                 }
                 intel.0[team] = Some((from, now));
                 let class = content.weapons.get(arsenal.current as usize).map_or(GunClass::Rifle, |w| w.class);
-                if bot.sentry {
+                if bot.civilian {
+                    bot.scare(from, now);
+                } else if bot.sentry {
                     bot.alert = 15.0;
                     bot.patrol = 0.0;
                     // Go after them - from the side when they are far off and it has no gun to answer with.
@@ -1632,7 +1667,7 @@ pub(crate) fn drive_bots(
                     && !crate::combat::smoke_between(smokes, from, chest)
                     && (distance < 4.0 || !leaves_between(foliage, from, chest))
             };
-            let (sentry, alert) = (bot.sentry, bot.alert > 0.0);
+            let (sentry, alert, peaceful) = (bot.sentry, bot.alert > 0.0, bot.peaceful);
             let facing_dir = Vec2::new(-input.yaw.sin(), -input.yaw.cos());
             let old_target = bot.target;
             // Sentries only notice what is in front of them, and low, still shapes are hard to spot.
@@ -1665,6 +1700,7 @@ pub(crate) fn drive_bots(
             let on_capture_duty = closing_on_capture(&bot, me.team, feet, obj);
             contacts.clear();
             contacts.extend(fighters.iter()
+                .filter(|_| !peaceful)
                 .filter(|(_, team, ..)| *team != me.team)
                 .filter(|(_, _, at, _)| at.distance(feet) < pistol_reach)
                 .filter(|(_, _, at, _)| !safe(*at))
@@ -1822,6 +1858,39 @@ pub(crate) fn drive_bots(
                 if bot.goal.distance(bot.post) > 1.0 {
                     bot.goal = bot.post;
                     bot.path.clear();
+                }
+            } else if bot.civilian {
+                // A passer-by: strolls about its post, and runs well away from danger.
+                bot.target = None;
+                bot.heard = None;
+                bot.patrol -= 0.3;
+                if let Some((from, until)) = bot.scared {
+                    if now > until {
+                        bot.scared = None;
+                        bot.patrol = 0.0;
+                    } else if bot.goal.distance(from) < 30.0 || bot.path.is_empty() && bot.goal.distance(feet) < 2.0 {
+                        let away = (feet - from).xz().normalize_or(Vec2::from_angle(me.id as f32));
+                        let mut goal = None;
+                        for turn in [0.0f32, 0.6, -0.6, 1.2, -1.2, 2.0, -2.0] {
+                            let dir = Vec2::from_angle(away.to_angle() + turn);
+                            let p = feet.xz() + dir * 30.0;
+                            if map.in_bounds(p.x, p.y) {
+                                goal = Some(Vec3::new(p.x, map.height(p.x, p.y), p.y));
+                                break;
+                            }
+                        }
+                        if let Some(goal) = goal {
+                            bot.goal = goal;
+                            bot.post = goal;
+                            bot.path.clear();
+                        }
+                    }
+                } else if bot.patrol <= 0.0 || bot.stuck > UNSTICK_BACK_OFF + 0.5 {
+                    bot.patrol = rng.0.range(10.0, 22.0);
+                    let wander = Vec2::from_angle(rng.0.range(0.0, TAU)) * rng.0.range(2.0, 12.0);
+                    bot.goal = bot.post + Vec3::new(wander.x, 0.0, wander.y);
+                    bot.path.clear();
+                    bot.stuck = 0.0;
                 }
             } else if bot.sentry && bot.target.is_none() {
                 bot.patrol -= 0.3;

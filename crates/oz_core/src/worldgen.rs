@@ -702,6 +702,51 @@ pub enum AreaKind {
     Base,
 }
 
+/// A tower in the neon city: its footprint, ground-floor level and how many floors it has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tower {
+    pub lo: Vec2,
+    pub hi: Vec2,
+    /// The ground floor's level.
+    pub floor: f32,
+    pub floors: u32,
+}
+
+impl Tower {
+    /// Floor level of storey `k` (0 is the ground floor).
+    pub fn level(&self, k: u32) -> f32 {
+        self.floor + k as f32 * STOREY
+    }
+
+    pub fn middle(&self) -> Vec2 {
+        (self.lo + self.hi) * 0.5
+    }
+
+    /// Inside the walls (any floor).
+    pub fn contains(&self, p: Vec3) -> bool {
+        p.x > self.lo.x && p.x < self.hi.x && p.z > self.lo.y && p.z < self.hi.y && p.y > self.floor - 1.0 && p.y < self.level(self.floors) + 1.0
+    }
+
+    /// Which storey a point inside stands on.
+    pub fn storey(&self, y: f32) -> u32 {
+        (((y - self.floor) / STOREY + 0.3).floor().max(0.0) as u32).min(self.floors - 1)
+    }
+}
+
+/// A shop in the neon city: its footprint and floor level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shop {
+    pub lo: Vec2,
+    pub hi: Vec2,
+    pub floor: f32,
+}
+
+impl Shop {
+    pub fn contains(&self, p: Vec3) -> bool {
+        p.x > self.lo.x && p.x < self.hi.x && p.z > self.lo.y && p.z < self.hi.y && (p.y - self.floor).abs() < 2.0
+    }
+}
+
 /// A rectangle of ground set aside for something (see [`AreaKind`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
@@ -769,6 +814,13 @@ pub struct World {
     /// Extraction: where the helicopters set down, in the order they come (the early pickup,
     /// the main one, the last chance). Empty on every other layout.
     pub landing_zones: Vec<Vec3>,
+    /// Extraction: the city's towers, climbable floor by floor (richer and better guarded the
+    /// higher you go, with a boss on the top floor). Empty on every other layout.
+    pub towers: Vec<Tower>,
+    /// Extraction: shops that can be robbed (their tills set off an alarm). Empty elsewhere.
+    pub shops: Vec<Shop>,
+    /// Extraction: the middles of the city's parks, where people stroll.
+    pub parks: Vec<Vec2>,
     /// Open ground with a purpose - squares, car parks, driveways, forecourts, stair landings,
     /// base pads: where a road may end, where cars may park (car parks and driveways), and
     /// what street furniture keeps off (landings, driveways).
@@ -875,6 +927,9 @@ impl World {
                 _ => None,
             },
             landing_zones: Vec::new(),
+            towers: Vec::new(),
+            shops: Vec::new(),
+            parks: Vec::new(),
             areas: Vec::new(),
             street_items: Vec::new(),
             arena: recipe.arena(),
@@ -3095,8 +3150,8 @@ mod tests {
         assert_eq!(total, 0, "{total} misplaced things");
     }
 
-    /// The neon city: three clear landing pads far from the insertion point, real skyscrapers,
-    /// a tower or more to climb, and clear spawns, on every seed.
+    /// The neon city: three clear landing pads far from the insertion point, towers to climb
+    /// floor by floor (no solid buildings anywhere), shops, a park, and clear spawns, on every seed.
     #[test]
     fn metropolis_has_pads_towers_and_clear_spawns() {
         for seed in 1..7 {
@@ -3113,10 +3168,21 @@ mod tests {
                 assert_eq!(blocked, 0, "{what}: pad {i} at {pad:?} is blocked by {first:?}");
                 assert!(Vec2::new(pad.x, pad.z).distance(insertion) > 90.0, "{what}: pad {i} is too close to the insertion");
             }
-            let towers = solids.iter().filter(|b| b.top() > 30.0 && b.top() - b.bottom() > 8.0).count();
-            assert!(towers >= 8, "{what}: only {towers} skyscrapers");
-            let floors = w.waypoints.iter().filter(|p| p.y > 9.0).count() + solids.iter().filter(|b| b.top() > 14.0 && b.top() < 26.0 && b.top() - b.bottom() < 0.6).count();
-            assert!(floors > 0, "{what}: no tower to climb");
+            // Every building can be walked into: no solid block as big as a building.
+            let slabs = solids.iter().filter(|b| b.top() - b.bottom() > 6.0 && b.half.x > 2.5 && b.half.z > 2.5).count();
+            assert_eq!(slabs, 0, "{what}: {slabs} solid buildings");
+            let tall = w.towers.iter().filter(|t| t.floors >= 8).count();
+            assert!(tall >= 3 && w.towers.len() >= 7, "{what}: {} towers, {tall} tall", w.towers.len());
+            assert!(w.shops.len() >= 2, "{what}: {} shops", w.shops.len());
+            assert!(!w.parks.is_empty(), "{what}: no park");
+            // Every floor of every tower can be stood on, right up to the top.
+            for t in &w.towers {
+                for k in 0..t.floors {
+                    let y = t.level(k);
+                    let floor = solids.iter().any(|b| (b.center.x - t.middle().x).abs() < b.half.x + (t.hi.x - t.lo.x) * 0.5 && (b.center.z - t.middle().y).abs() < b.half.z + (t.hi.y - t.lo.y) * 0.5 && (b.top() - y).abs() < 0.05);
+                    assert!(floor, "{what}: tower at {:?} has no floor {k}", t.middle());
+                }
+            }
         }
     }
 }

@@ -342,6 +342,9 @@ impl LobbyModeSettings {
 /// Terrorist hunt: how many hostiles hold the map for a squad of `squad`. Smaller outdoor
 /// maps get fewer (the indoor ones stack their floors, so they keep the full count).
 pub fn hunt_hostiles(rules: &Rules, squad: u8) -> usize {
+    if rules.extract {
+        return crate::extraction::city_size(rules, squad);
+    }
     let room = if rules.recipe.layout.is_indoor() { 1.0 } else { (rules.recipe.arena() / 112.0).clamp(0.5, 1.0) };
     let city = if rules.extract { crate::extraction::hostile_scale(rules) } else { 1.0 };
     ((14.0 + 6.0 * squad as f32) * rules.difficulty * room * city).round().clamp(8.0, if rules.extract { 64.0 } else { 50.0 }) as usize

@@ -750,6 +750,9 @@ pub fn fire_weapons(
             player.last_hit = part;
             // Falloff is already in `damage` (range 0 leaves it alone): this adds the part,
             // the pellet cap on the head, and the sniper's lethal headshot.
+            // Extraction: the city's own never kill outright with a headshot (a sniper's one-shot
+            // is the squad's, not theirs).
+            let class = if rules.extract && attacker.team == 1 && class.lethal_headshot() { GunClass::Rifle } else { class };
             let amount = player_damage(class, damage, f32::MAX, 0.0, pellets, part, health.hp);
             damage_player(&mut health, &mut player, amount, Some((&attacker.name, attacker.team, attacker.id)), &mut state, &mut fx);
             player.last_hit = crate::player::part::TORSO;

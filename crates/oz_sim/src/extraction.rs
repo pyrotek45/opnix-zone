@@ -5,10 +5,15 @@
 //! ability, picks the next contract, and goes in again - to a new city, harder each time, for
 //! as long as the squad keeps getting out.
 //!
-//! * **No timer, a rising alert.** The city's alert climbs over time, with every hostile
-//!   killed and with every helicopter that comes in: CALM, then ALERT (patrols start hunting
-//!   the squad), HUNTED (reinforcements arrive) and LOCKDOWN (everyone converges, and more
-//!   reinforcements). Stay quiet and quick and it stays calm longer.
+//! * **A living city.** Passers-by stroll the streets and parks (unarmed: they run from
+//!   gunfire), police walk the beat, and every tower is held by its own security, more and
+//!   better armed the higher you climb, with a boss on the top floor guarding the best loot.
+//!   Every building can be walked into; shops have tills to rob.
+//! * **Heat.** The squad starts clean: the police leave it alone. Hurting a passer-by or the
+//!   police, or robbing a shop, makes it WANTED - the police hunt it down - and from there the
+//!   heat climbs over time and with every kill and helicopter: HUNTED (armoured units arrive)
+//!   and LOCKDOWN (everyone converges). Tower security fights anyone who comes in, but a fight
+//!   in a tower only slowly raises the heat.
 //! * **Three pickups.** An early helicopter (four minutes in), the main one (nine) and a last
 //!   chance (fourteen), each on its own landing pad. Each one flies in (twenty seconds), sets
 //!   down and waits thirty seconds for the squad to hold the pad, then lifts off with whoever
@@ -55,6 +60,8 @@ pub mod act {
     pub const READY: u8 = 200;
     /// Use your ability.
     pub const ABILITY: u8 = 201;
+    /// Drop your bag (everything in it) for a teammate to pick up.
+    pub const DROP_BAG: u8 = 202;
     /// Pick contract 0, 1 or 2 for the next round (host only).
     pub const CONTRACT: u8 = 210;
 }
@@ -117,6 +124,23 @@ pub mod valuable {
     pub const BASE: [f32; 6] = [120.0, 300.0, 450.0, 350.0, 1100.0, 0.0];
 }
 
+/// Who a hostile-side robot is in the city (see [`ExtractState::npcs`]).
+pub mod role {
+    /// Not one of the city's own (the squad).
+    pub const NONE: u8 = 0;
+    /// A passer-by: unarmed, runs from danger.
+    pub const CIVILIAN: u8 = 1;
+    /// Walks the beat; leaves a clean squad alone, hunts a wanted one.
+    pub const POLICE: u8 = 2;
+    /// Tower security: holds a floor of its tower.
+    pub const GUARD: u8 = 3;
+    /// Heavy response once the squad is hunted.
+    pub const ARMOURED: u8 = 4;
+    /// The top floor of a tall tower.
+    pub const BOSS: u8 = 5;
+    pub const NAMES: [&str; 6] = ["", "CIVILIAN", "POLICE", "SECURITY", "ARMOURED", "BOSS"];
+}
+
 /// Contract modifiers (bits).
 pub mod contract {
     pub const NIGHT: u8 = 1;
@@ -149,9 +173,14 @@ pub mod contract {
 
 /// Alert levels.
 pub mod alert {
-    pub const NAMES: [&str; 4] = ["CALM", "ALERT", "HUNTED", "LOCKDOWN"];
-    /// Seconds of quiet for the alert to climb one level by itself.
+    pub const NAMES: [&str; 4] = ["CLEAN", "WANTED", "HUNTED", "LOCKDOWN"];
+    /// Seconds for the heat to climb one level by itself, once the squad is wanted (a clean
+    /// squad stays clean).
     pub const CLIMB: f32 = 200.0;
+    /// Heat from hurting a passer-by or the police (on top of being wanted at once).
+    pub const PER_CRIME: f32 = 0.08;
+    /// Heat from robbing a shop (on top of being wanted at once).
+    pub const PER_ROBBERY: f32 = 0.2;
     /// Alert from each hostile killed.
     pub const PER_KILL: f32 = 0.04;
     /// Alert from each helicopter coming in.
@@ -365,6 +394,14 @@ pub struct ExtractState {
     pub hvt: Option<u8>,
     /// The vault's place, until its alarm goes off.
     pub vault: Option<Vec3>,
+    /// The city's own robots by player id, and who each is (see [`role`]).
+    pub npcs: Vec<(u8, u8)>,
+    /// Shop tills not yet robbed (the cash lies here until taken), and whether the cash has
+    /// been seen there yet (it is spawned a frame after it is placed).
+    pub tills: Vec<(Vec3, bool)>,
+    /// Bags just put down (by whom, where): not picked straight back up by whoever dropped
+    /// it, until they step away.
+    pub dropped: Vec<(u8, Vec3)>,
     /// Authority bookkeeping.
     pub started: bool,
     pub placed: bool,
@@ -376,6 +413,20 @@ pub struct ExtractState {
 impl ExtractState {
     pub fn level(&self) -> usize {
         (self.alert as usize).min(3)
+    }
+
+    /// Who this robot is in the city ([`role::NONE`] for the squad).
+    pub fn role(&self, id: u8) -> u8 {
+        self.npcs.iter().find(|(n, _)| *n == id).map_or(role::NONE, |(_, r)| *r)
+    }
+
+    /// Not at war with the squad: passers-by always, the police while the squad is clean.
+    pub fn peaceful(&self, id: u8) -> bool {
+        match self.role(id) {
+            role::CIVILIAN => true,
+            role::POLICE => self.level() == 0,
+            _ => false,
+        }
     }
 
     pub fn bag(&self, id: u8) -> Bag {
@@ -596,6 +647,21 @@ pub fn hostile_skill(round: u16) -> f32 {
     (1.0 + 0.06 * (round.max(1) - 1) as f32).min(2.0)
 }
 
+/// The city's own robots for a squad of `squad`: (passers-by, police, tower security).
+pub fn city_population(rules: &Rules, squad: u8) -> (usize, usize, usize) {
+    let squad = squad.max(1) as usize;
+    let civilians = 10 + 3 * squad;
+    let police = 5 + squad;
+    let security = ((10.0 + 5.0 * squad as f32) * rules.difficulty * hostile_scale(rules)).round().clamp(10.0, 56.0) as usize;
+    (civilians, police, security)
+}
+
+/// How many robots hold the city (every one a player-side bot on team 1).
+pub fn city_size(rules: &Rules, squad: u8) -> usize {
+    let (c, p, s) = city_population(rules, squad);
+    c + p + s
+}
+
 pub struct ExtractionPlugin;
 
 impl Plugin for ExtractionPlugin {
@@ -620,50 +686,79 @@ fn setup(rules: Res<Rules>, map: Res<Map>, mut state: ResMut<MatchState>) {
     };
 }
 
-/// Authority: valuables, and a few supplies, laid out once the city's nav is ready.
-fn place_loot(mut commands: Commands, map: Res<Map>, statics: Res<Statics>, nav: Option<Res<crate::nav::Nav>>, mut rng: ResMut<SimRng>, mut ids: ResMut<NetIds>, mut state: ResMut<MatchState>, rules: Res<Rules>) {
+/// Authority: valuables, and a few supplies, laid out once the city's nav is ready. Every
+/// tower floor above the lobby has something, better the higher it is (the top floor most of
+/// all); every shop has a till to rob; a few small finds and supplies lie about the streets.
+fn place_loot(mut commands: Commands, map: Res<Map>, statics: Res<Statics>, nav: Option<Res<crate::nav::Nav>>, mut rng: ResMut<SimRng>, mut ids: ResMut<NetIds>, mut state: ResMut<MatchState>) {
     if state.extract.placed || state.phase == Phase::Lobby {
         return;
     }
     let Some(nav) = nav else { return };
     state.extract.placed = true;
-    let squad = rules.team_size.max(1) as usize;
-    let count = 26 + 2 * squad;
     let worth = state.extract.run.worth();
-    let spots = valuable_spots(&map, &statics, &nav, &mut rng, count + 16);
+    let drop = map.team_spawns[0].first().copied().unwrap_or(map.spawn);
+    let from = Vec3::new(drop.x, crate::player::ground_under(&map, &statics, drop.x, drop.y, map.height(drop.x, drop.y) + 1.0), drop.y);
     let mut spawn = |loot: Loot, at: Vec3| {
         commands.spawn((MatchEntity, ids.next(), Pickup { loot, life: None }, Transform::from_translation(at)));
     };
-    let mut rest = Vec::new();
-    for (i, (at, risk)) in spots.into_iter().enumerate() {
-        if i >= count {
-            rest.push(at);
-            continue;
+    // The towers, floor by floor.
+    for t in &map.towers {
+        for k in 1..t.floors {
+            let frac = k as f32 / (t.floors - 1).max(1) as f32;
+            let count = if k + 1 == t.floors { 2 } else if rng.0.chance(0.75) { 1 } else { 0 };
+            for _ in 0..count {
+                let Some(at) = tower_spot(&map, &statics, &mut rng, t, k).filter(|at| nav.reaches(from, *at)) else { continue };
+                let r = rng.0.unit();
+                let kind = if frac > 0.75 {
+                    [valuable::GOLD, valuable::CHIP, valuable::CORE][(r * 3.0) as usize % 3]
+                } else if frac > 0.4 {
+                    [valuable::CASH, valuable::GOLD, valuable::CHIP][(r * 3.0) as usize % 3]
+                } else if r < 0.6 {
+                    valuable::SHARD
+                } else {
+                    valuable::CASH
+                };
+                spawn(valuable_loot(kind, worth * (1.0 + 0.06 * k as f32) * rng.0.range(0.85, 1.2)), at);
+            }
         }
-        let r = rng.0.unit();
-        let kind = if risk > 0.75 {
-            [valuable::GOLD, valuable::CHIP, valuable::CORE][(r * 3.0) as usize % 3]
-        } else if risk > 0.4 {
-            [valuable::CASH, valuable::GOLD, valuable::CHIP][(r * 3.0) as usize % 3]
-        } else if r < 0.6 {
-            valuable::SHARD
-        } else {
-            valuable::CASH
-        };
-        spawn(valuable_loot(kind, worth * rng.0.range(0.85, 1.2)), at);
+        // Supplies in the lobby.
+        if let Some(at) = tower_spot(&map, &statics, &mut rng, t, 0).filter(|at| nav.reaches(from, *at)) {
+            spawn(if rng.0.chance(0.5) { Loot::Ammo } else { Loot::Armor }, at);
+        }
     }
-    // Supplies: ammo, armour and gear, in what is left over.
-    for (i, at) in rest.into_iter().enumerate() {
-        let loot = match i % 4 {
-            0 | 1 => Loot::Ammo,
-            2 => Loot::Armor,
+    // The shops' tills.
+    let mut tills = Vec::new();
+    for shop in &map.shops {
+        let middle = (shop.lo + shop.hi) * 0.5;
+        let half = (shop.hi - shop.lo) * 0.5 - Vec2::splat(0.9);
+        for _ in 0..30 {
+            let (x, z) = (middle.x + rng.0.range(-half.x, half.x), middle.y + rng.0.range(-half.y, half.y));
+            let feet = crate::player::ground_under(&map, &statics, x, z, shop.floor + 0.6);
+            let at = Vec3::new(x, feet, z);
+            if (feet - shop.floor).abs() < 0.3 && !statics.blocked(x, z, feet + 0.05, 1.7, 0.4) && nav.reaches(from, at) {
+                spawn(valuable_loot(valuable::CASH, worth * rng.0.range(1.1, 1.5)), at);
+                tills.push((at, false));
+                break;
+            }
+        }
+    }
+    state.extract.tills = tills;
+    // The streets: a few small finds, and supplies.
+    let streets: Vec<Vec3> = valuable_spots(&map, &statics, &nav, &mut rng, 22).into_iter().map(|(at, _)| at).filter(|at| !indoors(&map, *at)).collect();
+    for (i, at) in streets.into_iter().enumerate() {
+        let loot = match i % 5 {
+            0 => valuable_loot(valuable::SHARD, worth * rng.0.range(0.85, 1.2)),
+            1 => valuable_loot(if rng.0.chance(0.5) { valuable::SHARD } else { valuable::CASH }, worth * rng.0.range(0.85, 1.2)),
+            2 => Loot::Ammo,
+            3 => Loot::Armor,
             _ => Loot::Gear(rng.0.below(4) as u8),
         };
         spawn(loot, at);
     }
-    // The vault: the best of the best, all in one place up a tower.
+    // The vault: the best of the best, all in one place at the top of the tallest tower.
     if state.extract.run.contract & contract::VAULT != 0
-        && let Some((at, _)) = valuable_spots(&map, &statics, &nav, &mut rng, 12).into_iter().max_by(|a, b| a.0.y.total_cmp(&b.0.y))
+        && let Some(t) = map.towers.iter().max_by_key(|t| t.floors)
+        && let Some(at) = tower_spot(&map, &statics, &mut rng, t, t.floors - 1)
     {
         for k in 0..4 {
             let off = Vec3::new((k % 2) as f32 * 0.9 - 0.45, 0.0, (k / 2) as f32 * 0.9 - 0.45);
@@ -671,6 +766,93 @@ fn place_loot(mut commands: Commands, map: Res<Map>, statics: Res<Statics>, nav:
         }
         state.extract.vault = Some(at);
     }
+}
+
+/// Inside one of the city's towers or shops.
+fn indoors(map: &oz_core::worldgen::World, at: Vec3) -> bool {
+    map.towers.iter().any(|t| t.contains(at)) || map.shops.iter().any(|s| s.contains(at))
+}
+
+/// A clear spot to stand on storey `k` of a tower.
+fn tower_spot(map: &oz_core::worldgen::World, statics: &oz_core::collide::StaticWorld, rng: &mut SimRng, t: &oz_core::worldgen::Tower, k: u32) -> Option<Vec3> {
+    let y = t.level(k);
+    for _ in 0..40 {
+        let x = rng.0.range(t.lo.x + 1.0, t.hi.x - 1.0);
+        let z = rng.0.range(t.lo.y + 1.0, t.hi.y - 1.0);
+        let feet = crate::player::ground_under(map, statics, x, z, y + 0.6);
+        if (feet - y).abs() < 0.3 && !statics.blocked(x, z, feet + 0.05, 1.7, 0.45) {
+            return Some(Vec3::new(x, feet, z));
+        }
+    }
+    None
+}
+
+/// A clear spot out on the streets (out in the open, nowhere near the insertion or a pad),
+/// near `near` (middle, reach) if given.
+fn street_spot(map: &oz_core::worldgen::World, statics: &oz_core::collide::StaticWorld, rng: &mut SimRng, near: Option<(Vec2, f32)>) -> Option<Vec3> {
+    let drop = map.team_spawns[0].first().copied().unwrap_or(map.spawn);
+    for _ in 0..120 {
+        let p = match near {
+            Some((c, r)) => c + Vec2::new(rng.0.range(-r, r), rng.0.range(-r, r)),
+            None => {
+                let r = map.arena * 0.92;
+                Vec2::new(rng.0.range(-r, r), rng.0.range(-r, r))
+            }
+        };
+        if !map.in_bounds(p.x, p.y) || p.distance(drop) < 26.0 || map.landing_zones.iter().any(|z| z.xz().distance(p) < 11.0) {
+            continue;
+        }
+        let ground = map.height(p.x, p.y);
+        let feet = crate::player::ground_under(map, statics, p.x, p.y, ground + 1.0);
+        let at = Vec3::new(p.x, feet, p.y);
+        if feet - ground > 0.6 || feet < map.water || statics.blocked(p.x, p.y, feet + 0.05, 1.7, 0.45) || indoors(map, at) {
+            continue;
+        }
+        // Out in the open: nothing overhead.
+        if statics.raycast(at + Vec3::Y * 1.9, Vec3::Y, 6.0).is_some() {
+            continue;
+        }
+        return Some(at);
+    }
+    None
+}
+
+/// A gun for one of the city's own, of one of these classes (never a sniper rifle).
+fn npc_gun(content: &Catalog, rng: &mut SimRng, classes: &[GunClass]) -> Option<usize> {
+    let options: Vec<usize> = content.weapons.iter().enumerate().filter(|(i, d)| *i < 32 && d.frame.is_some() && classes.contains(&d.class)).map(|(i, _)| i).collect();
+    rng.0.pick(&options).copied()
+}
+
+/// Arms one of the city's own with just this gun (or nothing at all).
+fn arm(content: &Catalog, arsenal: &mut Arsenal, input: &mut PlayerInput, gun: Option<usize>) {
+    for w in arsenal.weapons.iter_mut() {
+        w.owned = false;
+        w.ammo = 0;
+        w.reserve = 0;
+    }
+    match gun {
+        Some(g) => {
+            crate::weapons::grant_weapon(arsenal, &content.weapons, g);
+            arsenal.current = g as u8;
+            input.weapon = g as u8;
+        }
+        None => {
+            arsenal.current = 0;
+            input.weapon = 0;
+        }
+    }
+}
+
+/// The gun security carries on a floor `frac` of the way up its tower.
+fn security_gun(content: &Catalog, rng: &mut SimRng, frac: f32) -> Option<usize> {
+    let classes: &[GunClass] = if frac < 0.34 {
+        &[GunClass::Smg, GunClass::Pistol, GunClass::Shotgun]
+    } else if frac < 0.67 {
+        &[GunClass::Smg, GunClass::Rifle, GunClass::Shotgun]
+    } else {
+        &[GunClass::Rifle, GunClass::Shotgun, GunClass::Lmg]
+    };
+    npc_gun(content, rng, classes)
 }
 
 /// A valuable worth `worth` times its base.
@@ -712,12 +894,15 @@ fn valuable_spots(map: &oz_core::worldgen::World, statics: &oz_core::collide::St
 
 /// Authority: shop orders, readying up, contracts and abilities.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn orders(
     content: Res<Content>,
     mut events: EventReader<CommandEvent>,
     mut state: ResMut<MatchState>,
     mut players: Query<(&Player, &Transform, &mut Health, &mut Mover, Has<Bot>)>,
     mut fx: EventWriter<FxEvent>,
+    mut commands: Commands,
+    mut ids: ResMut<NetIds>,
 ) {
     for event in events.read() {
         let PlayerCommand::Mode(code) = event.command else { continue };
@@ -725,6 +910,23 @@ fn orders(
         if code == act::ABILITY {
             if state.phase == Phase::Live {
                 use_ability(&mut state, id, &mut players, &mut fx);
+            }
+            continue;
+        }
+        if code == act::DROP_BAG {
+            // Your whole bag on the ground in front of you, for a teammate to carry out.
+            let bag = state.extract.bag(id);
+            let me = players.iter().find(|(p, _, health, ..)| p.id == id && health.alive()).map(|(_, t, ..)| *t);
+            if state.phase == Phase::Live && bag.value > 0 && !state.extract.is_out(id) && !state.is_downed(id)
+                && let Some(t) = me
+            {
+                let ahead = (t.rotation * Vec3::NEG_Z).with_y(0.0).normalize_or_zero() * 0.9;
+                let loot = Loot::Valuable { kind: valuable::BAG, value: bag.value.min(u16::MAX as u32) as u16, slots: bag.used.max(1) };
+                let at = t.translation + ahead + Vec3::Y * 0.2;
+                commands.spawn((MatchEntity, ids.next(), Pickup { loot, life: None }, Transform::from_translation(at)));
+                state.extract.bags.retain(|b| b.id != id);
+                state.extract.dropped.push((id, at));
+                fx.write(FxEvent::tell(id, format!("BAG DROPPED - ${}", bag.value)));
             }
             continue;
         }
@@ -832,7 +1034,7 @@ fn director(
     mut players: Query<(&mut Player, &mut Health, &mut Transform, &mut Arsenal, &mut PlayerInput, &mut Mover, Option<&mut Bot>)>,
     pickups: Query<(&Transform, &Pickup), Without<Player>>,
     mut fx: EventWriter<FxEvent>,
-    mut seen_dead: Local<Vec<u8>>,
+    (mut seen_dead, mut harmed, statics): (Local<Vec<u8>>, Local<Vec<(u8, f32)>>, Res<Statics>),
 ) {
     let dt = sim_dt(&time);
     match state.phase {
@@ -843,6 +1045,7 @@ fn director(
         }
         _ => {
             seen_dead.clear();
+            harmed.clear();
             return;
         }
     }
@@ -853,20 +1056,20 @@ fn director(
         state.extract.insertion = INSERTION;
         state.lives = 0;
         let hvt_pick = rules.run.contract & contract::HVT != 0;
-        let mut hvt = None;
-        for (mut player, mut health, _, mut arsenal, mut input, _, bot) in &mut players {
+        for (mut player, mut health, _, mut arsenal, mut input, ..) in &mut players {
             if player.team == 0 {
                 let kit = state.extract.run.kit_mut(player.id).clone();
                 kit_out(&content, &kit, &mut player, &mut health, &mut arsenal, &mut input);
-            } else {
-                health.max = hostile_health(round);
-                health.hp = health.max;
-                if hvt_pick && hvt.is_none() && bot.is_some_and(|b| !b.guard) {
-                    hvt = Some(player.id);
-                    health.max *= 3.0;
-                    health.hp = health.max;
-                }
             }
+        }
+        populate(&content, &map, &statics, &rules, &mut state.extract, &mut rng, &mut players, round);
+        // The high-value target: an officer of tower security, three times as tough.
+        let hvt = hvt_pick.then(|| state.extract.npcs.iter().find(|(_, r)| *r == role::GUARD).map(|(id, _)| *id)).flatten();
+        if let Some(id) = hvt
+            && let Some((_, mut health, ..)) = players.iter_mut().find(|(p, ..)| p.id == id)
+        {
+            health.max *= 3.0;
+            health.hp = health.max;
         }
         state.extract.hvt = hvt;
         let district = contract::DISTRICTS[state.extract.run.district as usize % contract::DISTRICTS.len()];
@@ -883,6 +1086,57 @@ fn director(
         c.cloak = (c.cloak - dt).max(0.0);
     }
 
+    // Who is at war with the squad, and crimes: hurting a passer-by or the police makes the
+    // squad wanted at once.
+    let mut crimes = 0;
+    for (player, health, .., bot) in &mut players {
+        if player.team != 1 {
+            continue;
+        }
+        let role = state.extract.role(player.id);
+        if let Some(mut bot) = bot {
+            bot.civilian = role == role::CIVILIAN;
+            bot.peaceful = state.extract.peaceful(player.id);
+        }
+        if role == role::CIVILIAN || role == role::POLICE {
+            match harmed.iter_mut().find(|(id, _)| *id == player.id) {
+                Some((_, hp)) => {
+                    if health.hp < *hp - 0.5 {
+                        crimes += 1;
+                    }
+                    *hp = health.hp;
+                }
+                None => harmed.push((player.id, health.hp)),
+            }
+        }
+    }
+    if crimes > 0 {
+        let x = &mut state.extract;
+        x.alert = (x.alert.max(1.0) + alert::PER_CRIME * crimes as f32).min(3.99);
+    }
+    // Bags put down: their droppers can pick them up again once they have stepped away.
+    let away: Vec<(u8, Vec3)> = state.extract.dropped.iter().copied().filter(|(id, spot)| players.iter().find(|(p, ..)| p.id == *id).is_none_or(|(_, h, t, ..)| !h.alive() || t.translation.distance(*spot) > 2.2)).collect();
+    state.extract.dropped.retain(|d| !away.contains(d));
+    // Robbing a shop: the till's cash taken sets off its alarm.
+    let mut robbed = Vec::new();
+    for (till, seen) in state.extract.tills.iter_mut() {
+        let there = pickups.iter().any(|(t, p)| matches!(p.loot, Loot::Valuable { .. }) && t.translation.distance(*till) < 0.6);
+        if there {
+            *seen = true;
+        } else if *seen {
+            robbed.push(*till);
+        }
+    }
+    if !robbed.is_empty() {
+        let x = &mut state.extract;
+        x.tills.retain(|(t, _)| !robbed.contains(t));
+        x.alert = (x.alert.max(1.0) + alert::PER_ROBBERY * robbed.len() as f32).min(3.99);
+        fx.write(FxEvent::notice("SHOP ALARM - THE POLICE ARE ON THEIR WAY"));
+        for at in robbed {
+            fx.write(FxEvent::Sound { sfx: Sfx::Alarm, at: Some(at) });
+        }
+    }
+
     // Deaths: bags dropped, hostiles counted, the high-value target's core.
     let mut kills = 0;
     for (player, health, transform, ..) in &players {
@@ -891,7 +1145,20 @@ fn director(
         if dead && !known {
             seen_dead.push(player.id);
             if player.team == 1 {
-                kills += 1;
+                let who = state.extract.role(player.id);
+                if who != role::CIVILIAN {
+                    kills += 1;
+                }
+                if who == role::BOSS {
+                    let worth = state.extract.run.worth();
+                    let at = transform.translation + Vec3::Y * 0.2;
+                    for (k, kind) in [valuable::CORE, valuable::CORE, valuable::GOLD, valuable::CHIP].into_iter().enumerate() {
+                        let off = Vec3::new((k % 2) as f32 * 0.8 - 0.4, 0.0, (k / 2) as f32 * 0.8 - 0.4);
+                        let loot = valuable_loot(kind, worth * 1.5);
+                        commands.spawn((MatchEntity, ids.next(), Pickup { loot, life: None }, Transform::from_translation(at + off)));
+                    }
+                    fx.write(FxEvent::notice(format!("{} IS DOWN - CLAIM THE LOOT", player.name)));
+                }
                 if state.extract.hvt == Some(player.id) {
                     state.extract.hvt = None;
                     let worth = state.extract.run.worth();
@@ -922,12 +1189,14 @@ fn director(
 
     // The alert climbs on its own, and announces each new level.
     let before = state.extract.level();
-    state.extract.alert = (state.extract.alert + dt / alert::CLIMB).min(3.99);
+    if state.extract.alert >= 1.0 {
+        state.extract.alert = (state.extract.alert + dt / alert::CLIMB).min(3.99);
+    }
     let level = state.extract.level();
     if level > before {
         let line = match level {
-            1 => "CITY ALERT - PATROLS ARE HUNTING YOU",
-            2 => "HUNTED - REINFORCEMENTS INBOUND",
+            1 => "WANTED - THE POLICE ARE HUNTING YOU",
+            2 => "HUNTED - ARMOURED UNITS INBOUND",
             _ => "LOCKDOWN - EVERYTHING IS COMING FOR YOU",
         };
         fx.write(FxEvent::notice(line));
@@ -949,10 +1218,13 @@ fn director(
     state.extract.hunt_tick -= dt;
     if state.extract.hunt_tick <= 0.0 && level >= 1 && !squad.is_empty() {
         state.extract.hunt_tick = 6.0;
-        let share = [0.0, 0.25, 0.5, 1.0][level];
+        let share = [0.0, 0.7, 0.85, 1.0][level];
         for (player, health, transform, .., bot) in &mut players {
             let Some(mut bot) = bot else { continue };
-            if player.team != 1 || !health.alive() || (bot.guard && level < 3) {
+            // The police and the armoured units hunt; security keeps to its tower, and
+            // passers-by keep out of it.
+            let who = state.extract.role(player.id);
+            if player.team != 1 || !health.alive() || !(who == role::POLICE || who == role::ARMOURED) {
                 continue;
             }
             // The same hostiles hunt each time (by id), more of them as the alert climbs.
@@ -976,13 +1248,20 @@ fn director(
             let mut sent = 0;
             let centre = if squad.is_empty() { Vec3::ZERO } else { squad.iter().copied().sum::<Vec3>() / squad.len() as f32 };
             for (mut player, mut health, mut transform, mut arsenal, mut input, _, bot) in &mut players {
-                if sent >= wave || player.team != 1 || health.alive() || state.extract.hvt == Some(player.id) {
+                let who = state.extract.role(player.id);
+                if sent >= wave || player.team != 1 || health.alive() || state.extract.hvt == Some(player.id) || who == role::CIVILIAN || who == role::BOSS {
                     continue;
                 }
                 let Some(mut bot) = bot else { continue };
                 crate::player::respawn(&content, &map, &rules, &state, &mut player, &mut health, &mut transform, &mut arsenal, &mut input);
-                health.max = hostile_health(round);
+                // They come back as an armoured unit.
+                health.max = hostile_health(round) * 1.8;
                 health.hp = health.max;
+                let gun = npc_gun(&content, &mut rng, &[GunClass::Rifle, GunClass::Shotgun, GunClass::Lmg]);
+                arm(&content, &mut arsenal, &mut input, gun);
+                set_role(&mut state.extract, player.id, role::ARMOURED);
+                bot.civilian = false;
+                bot.peaceful = false;
                 // From the side of the city away from the squad.
                 let away = Vec2::new(-centre.x, -centre.z).normalize_or(Vec2::X) * map.arena * 0.85;
                 let side = Vec2::new(-away.y, away.x).normalize_or_zero() * rng.0.range(-30.0, 30.0);
@@ -995,7 +1274,7 @@ fn director(
                 sent += 1;
             }
             if sent > 0 {
-                fx.write(FxEvent::notice("HOSTILE REINFORCEMENTS"));
+                fx.write(FxEvent::notice("ARMOURED UNITS INBOUND"));
             }
         }
     }
@@ -1102,6 +1381,98 @@ fn director(
         && players.iter().filter(|(p, ..)| humans.contains(&p.id)).all(|(p, h, ..)| !h.alive() && !state.is_downed(p.id) && !state.extract.is_out(p.id));
     if (!in_city || humans_lost) && state.extract.insertion <= 0.0 {
         finish_round(&content, &mut state, &mut rng, &players, &mut fx, humans_lost);
+    }
+}
+
+fn set_role(x: &mut ExtractState, id: u8, who: u8) {
+    match x.npcs.iter_mut().find(|(n, _)| *n == id) {
+        Some((_, r)) => *r = who,
+        None => x.npcs.push((id, who)),
+    }
+}
+
+/// Round start: the city's own robots (team 1) get their roles, posts and arms. Passers-by
+/// stroll the parks and streets unarmed; the police walk the beat with sidearms; tower
+/// security holds floors - mostly high up, and better armed and tougher the higher - with a
+/// boss on the top floor of each of the tallest towers.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn populate(
+    content: &Catalog,
+    map: &oz_core::worldgen::World,
+    statics: &oz_core::collide::StaticWorld,
+    rules: &Rules,
+    x: &mut ExtractState,
+    rng: &mut SimRng,
+    players: &mut Query<(&mut Player, &mut Health, &mut Transform, &mut Arsenal, &mut PlayerInput, &mut Mover, Option<&mut Bot>)>,
+    round: u16,
+) {
+    let mut ids: Vec<u8> = players.iter().filter(|(p, .., bot)| p.team == 1 && bot.is_some()).map(|(p, ..)| p.id).collect();
+    ids.sort_unstable();
+    let n = ids.len();
+    let (civ, pol, sec) = city_population(rules, rules.team_size);
+    let total = (civ + pol + sec).max(1);
+    let civilians = n * civ / total;
+    let police = n * pol / total;
+    let security = n - civilians - police;
+    // Security's posts: a boss atop each of the tallest towers (one per six guards), then
+    // guards on floors picked mostly from the top down.
+    let mut bosses: Vec<usize> = (0..map.towers.len()).filter(|i| map.towers[*i].floors >= 8).collect();
+    bosses.sort_by_key(|i| std::cmp::Reverse(map.towers[*i].floors));
+    bosses.truncate(if security >= 4 { (security / 6).max(1) } else { 0 });
+    let mut floors: Vec<(usize, u32, f32)> = Vec::new();
+    for (i, t) in map.towers.iter().enumerate() {
+        for k in 0..t.floors {
+            let frac = k as f32 / (t.floors - 1).max(1) as f32;
+            floors.push((i, k, frac + rng.0.range(0.0, 0.45)));
+        }
+    }
+    floors.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let mut posts: Vec<(Option<(usize, u32)>, bool)> = bosses.iter().map(|i| (Some((*i, map.towers[*i].floors - 1)), true)).collect();
+    let mut f = 0;
+    while posts.len() < security {
+        posts.push((floors.get(f % floors.len().max(1)).map(|(i, k, _)| (*i, *k)), false));
+        f += 1;
+    }
+    x.npcs.clear();
+    for (mut player, mut health, mut transform, mut arsenal, mut input, mut mover, bot) in players.iter_mut() {
+        let Some(mut bot) = bot else { continue };
+        let Some(order) = ids.iter().position(|id| *id == player.id) else { continue };
+        let (who, post, gun, hp) = if order < civilians {
+            // Most stroll the parks; the rest the pavements.
+            let near = if rng.0.chance(0.6) { rng.0.pick(&map.parks).map(|c| (*c, 9.0)) } else { None };
+            let post = street_spot(map, statics, rng, near).or_else(|| street_spot(map, statics, rng, None));
+            (role::CIVILIAN, post, None, 60.0)
+        } else if order < civilians + police {
+            let post = street_spot(map, statics, rng, None);
+            (role::POLICE, post, npc_gun(content, rng, &[GunClass::Pistol, GunClass::Smg]), hostile_health(round) * 0.9)
+        } else {
+            let (spot, boss) = posts.get(order - civilians - police).copied().unwrap_or((None, false));
+            let tower = spot.map(|(i, k)| (&map.towers[i], k));
+            let post = tower.and_then(|(t, k)| tower_spot(map, statics, rng, t, k).or_else(|| tower_spot(map, statics, rng, t, k.saturating_sub(1))));
+            let storey = tower.map_or(0, |(_, k)| k);
+            let frac = tower.map_or(0.5, |(t, k)| k as f32 / (t.floors - 1).max(1) as f32);
+            if boss {
+                (role::BOSS, post, npc_gun(content, rng, &[GunClass::Lmg]), hostile_health(round) * 6.0)
+            } else {
+                (role::GUARD, post, security_gun(content, rng, frac), hostile_health(round) * (1.0 + 0.1 * storey as f32))
+            }
+        };
+        let post = post.unwrap_or(transform.translation);
+        *bot = Bot::sentry(post, who == role::GUARD || who == role::BOSS);
+        bot.civilian = who == role::CIVILIAN;
+        bot.peaceful = who == role::CIVILIAN || who == role::POLICE;
+        transform.translation = post;
+        mover.vertical = 0.0;
+        arm(content, &mut arsenal, &mut input, gun);
+        if who == role::CIVILIAN {
+            player.gear_left = 0;
+        }
+        if who == role::BOSS && !player.name.starts_with("BOSS") {
+            player.name = format!("BOSS {}", player.name);
+        }
+        health.max = hp;
+        health.hp = hp;
+        x.npcs.push((player.id, who));
     }
 }
 

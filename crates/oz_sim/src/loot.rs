@@ -318,12 +318,22 @@ pub fn run_loot(
         if !health.alive() {
             continue;
         }
+        // Extraction: the city's own robots pick nothing up.
+        if state.extract.npcs.iter().any(|(id, _)| *id == player.id) {
+            continue;
+        }
         let feet = transform.translation;
         let wants_swap = swaps.contains(&player.id);
         let mut best_swap: Option<(f32, Entity)> = None;
         for (entity, at, pickup) in &pickups {
             let offset = at.translation - feet;
             if offset.xz().length() > REACH || offset.y.abs() > 1.6 {
+                continue;
+            }
+            // A bag you just put down stays down until you step away from it.
+            if matches!(pickup.loot, Loot::Valuable { kind: crate::extraction::valuable::BAG, .. })
+                && state.extract.dropped.iter().any(|(id, spot)| *id == player.id && spot.distance(at.translation) < 0.5)
+            {
                 continue;
             }
             let owned: Vec<usize> = (0..arsenal.weapons.len()).filter(|i| arsenal.owns(*i)).collect();
