@@ -153,6 +153,8 @@ pub enum Act {
     Edit(Field),
     Quit,
     Leave,
+    /// Pause menu: destroy your own robot (stuck in the map).
+    SelfDestruct,
     // Stations.
     Order(PlayerCommand),
     Place(u16),

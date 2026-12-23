@@ -306,6 +306,8 @@ fn menu_actions(
     mut exit: EventWriter<AppExit>,
     mut spectate: ResMut<crate::spectate::Spectate>,
     lobby_first: Option<Res<LobbyFirstMenu>>,
+    local: Query<&Player, With<LocalPlayer>>,
+    mut orders: EventWriter<CommandEvent>,
 ) {
     for ActEvent(act) in events.read() {
         let cycle = |value: usize, step: i32, len: usize| (value as i32 + step).rem_euclid(len as i32) as usize;
@@ -452,6 +454,12 @@ fn menu_actions(
                 settings.save();
             }
             Act::Leave => end_match(&mut next),
+            Act::SelfDestruct => {
+                if let Ok(me) = local.single() {
+                    orders.write(CommandEvent { player: me.id, command: PlayerCommand::SelfDestruct });
+                }
+                *screen = Screen::None;
+            }
             Act::Quit => {
                 exit.write(AppExit::Success);
             }
@@ -785,6 +793,9 @@ fn build_menu(
                         ui::button(panel, order, if spectate.enabled { "STOP SPECTATING" } else { "SPECTATE" }, Act::ToggleSpectate);
                     }
                     ui::button(panel, order, "SETTINGS", Act::Go(Screen::Settings));
+                    if !local.is_empty() && !spectate.enabled {
+                        ui::button(panel, order, "SELF-DESTRUCT (IF YOU ARE STUCK)", Act::SelfDestruct);
+                    }
                     if end_versus || back_to_lobby {
                         ui::button(panel, order, "END MATCH - EVERYONE TO THE LOBBY", Act::Lobby(LobbyAction::EndMatch));
                     } else {

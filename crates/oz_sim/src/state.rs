@@ -306,6 +306,8 @@ pub enum PlayerCommand {
     TargetAirstrike { at: Vec2, direction: Vec2 },
     /// Open the supply crate selected when Use was pressed.
     Resupply(u32),
+    /// Destroy your own robot, whatever state it is in: the way out when stuck in the map.
+    SelfDestruct,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

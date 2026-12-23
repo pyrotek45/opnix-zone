@@ -112,11 +112,13 @@ pub fn tick(
 ) {
     if state.over() || state.phase == Phase::Lobby { commands.clear(); return; }
     let dt = sim_dt(&time);
-    for command in commands.read().filter(|command| command.command == PlayerCommand::GiveUp) {
+    for command in commands.read().filter(|command| matches!(command.command, PlayerCommand::GiveUp | PlayerCommand::SelfDestruct)) {
+        // Giving up is for the badly hurt; self-destruct always works.
+        let anyway = command.command == PlayerCommand::SelfDestruct;
         if let Some(downed) = state.downed.iter_mut().find(|p| p.player == command.player) {
             downed.seconds = 0.0;
         } else if let Some((mut me, _, mut hp, ..)) = players.iter_mut().find(|(me, _, hp, ..)| me.id == command.player && hp.alive()) {
-            let injured = me.lost & crate::player::limb::LEGS != 0;
+            let injured = anyway || me.lost & crate::player::limb::LEGS != 0;
             if let Some(s) = state.horde.survivor_mut(me.id) {
                 if s.down || injured { s.down = true; s.bleed = 0.0; s.self_revive = 0.0; }
             } else if injured {
