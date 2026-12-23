@@ -1504,3 +1504,13 @@ fn husks_use_a_bought_door_under_a_shut_one_upstairs() {
     }
     assert!(through >= 3, "only {through} husks came through the bought door in {seconds:.0} s");
 }
+
+#[test]
+fn self_destruct_ends_a_solo_run() {
+    let mut app = start(Layout::CinderWorks, 1);
+    run(&mut app, 1.0, |_| {});
+    assert_ne!(state(&app).phase, Phase::Lost);
+    app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::SelfDestruct });
+    run(&mut app, 0.5, |_| {});
+    assert_eq!(state(&app).phase, Phase::Lost);
+}

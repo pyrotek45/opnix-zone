@@ -127,3 +127,90 @@ fn walking_over_rooftops_is_smooth() {
     assert!(flat >= 1, "no flat roof could be walked");
     println!("walked {pitched} pitched and {flat} flat roofs smoothly");
 }
+
+/// Crawls about on the roofs of one town: every pitched roof, and flat ones picked at random,
+/// lying still, crawling straight over the edge, and changing stance on the way. Nobody may
+/// end up inside a roof, or inside anything else.
+fn crawl_over_the_roofs(seed: u64) {
+    let mut rng = oz_core::rng::Rng::new(seed);
+    let mut app = app();
+    let mut rules = deathmatch_rules(seed);
+    rules.no_bots = true;
+    app.world_mut().resource_mut::<PendingMatch>().0 = Some(MatchSetup::offline(rules, "TEST"));
+    run(&mut app, 1.0);
+    app.world_mut().send_event(CommandEvent { player: 0, command: PlayerCommand::Lobby(LobbyAction::Start) });
+    run(&mut app, 6.0);
+    let map = app.world().resource::<Map>().0.clone();
+    let statics = map.statics();
+
+    let mut starts = Vec::new();
+    for ramp in &map.ramps {
+        for _ in 0..12 {
+            let p = ramp.min + (ramp.max - ramp.min) * Vec2::new(rng.range(0.02, 0.98), rng.range(0.02, 0.98));
+            starts.push(Vec3::new(p.x, ramp.height(p.x, p.y), p.y));
+        }
+    }
+    let pitched = starts.len();
+    let half = map.recipe.half_extent * 0.9;
+    for _ in 0..20_000 {
+        let p = Vec2::new(rng.range(-half, half), rng.range(-half, half));
+        let top = statics.tops_at(p.x, p.y).into_iter().fold(f32::MIN, f32::max);
+        let on_ramp = map.ramps.iter().any(|r| r.touches(p.x, p.y, 0.5));
+        if top > map.height(p.x, p.y) + 2.5 && !on_ramp && !statics.blocked(p.x, p.y, top, 0.6, 0.34) {
+            starts.push(Vec3::new(p.x, top, p.y));
+            if starts.len() >= pitched + 250 {
+                break;
+            }
+        }
+    }
+    assert!(pitched > 0 && starts.len() > pitched, "no roofs to crawl on");
+
+    // Under a roof's slope and over its ceiling: that is solid.
+    let sunk = |at: Vec3| map.ramps.iter().any(|r| r.touches(at.x, at.z, 0.0) && at.y > r.bottom + 0.05 && at.y < r.height(at.x, at.z) - 0.3 && statics.blocked(at.x, at.z, at.y + 0.05, 0.5, 0.18));
+    let mut failures = Vec::new();
+    for (n, start) in starts.iter().enumerate() {
+        let yaw = rng.range(0.0, std::f32::consts::TAU);
+        let mut trail = vec![*start];
+        let mut inside = 0;
+        for frame in 0..110 {
+            let world = app.world_mut();
+            let (mut transform, mut input, mut mover, mut health) = world.query_filtered::<(&mut Transform, &mut PlayerInput, &mut Mover, &mut Health), With<LocalPlayer>>().single_mut(world).unwrap();
+            if frame == 0 {
+                transform.translation = *start;
+                *mover = Mover { grounded: true, ..default() };
+            }
+            health.hp = health.max;
+            input.buttons = 0;
+            input.yaw = yaw;
+            input.stance = if n % 3 == 2 { [stance::PRONE, stance::CROUCH, stance::STAND][frame / 20 % 3] } else { stance::PRONE };
+            input.movement = if n % 4 == 3 { Vec2::ZERO } else { Vec2::Y };
+            app.update();
+            let world = app.world_mut();
+            let at = world.query_filtered::<&Transform, With<LocalPlayer>>().single(world).unwrap().translation;
+            trail.push(at);
+            inside = if statics.blocked(at.x, at.z, at.y + 0.05, 0.5, 0.18) { inside + 1 } else { 0 };
+            if sunk(at) || inside > 20 {
+                let kind = if sunk(at) { "sank into" } else { "stuck in" };
+                let tail = &trail[trail.len().saturating_sub(4)..];
+                failures.push(format!("{kind} a {} roof, frame {frame}: {start:.2} ... {tail:.2?}", if n < pitched { "pitched" } else { "flat" }));
+                break;
+            }
+        }
+    }
+    assert!(failures.is_empty(), "town {seed}: {} of {} crawls:\n{}", failures.len(), starts.len(), failures[..failures.len().min(12)].join("\n"));
+}
+
+#[test]
+fn lying_on_a_roof_never_sinks_into_it() {
+    crawl_over_the_roofs(9);
+}
+
+#[test]
+fn lying_on_a_roof_never_sinks_into_it_in_a_second_town() {
+    crawl_over_the_roofs(10);
+}
+
+#[test]
+fn lying_on_a_roof_never_sinks_into_it_in_a_third_town() {
+    crawl_over_the_roofs(11);
+}

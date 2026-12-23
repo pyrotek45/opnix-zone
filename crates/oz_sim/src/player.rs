@@ -1150,6 +1150,14 @@ pub fn move_players(
             }
             continue;
         }
+        // Never stuck inside a pitched roof: nothing in there holds a body up or lets it out,
+        // so anyone who got in is put back on top.
+        let at = transform.translation;
+        if let Some(top) = statics.roof_over(at.x, at.z, at.y) {
+            transform.translation.y = top;
+            mover.vertical = 0.0;
+            mover.grounded = true;
+        }
         // Never stuck inside a door leaf (or any other moving solid): one that swung or shut
         // onto this body pushes it out the shortest way to somewhere it can stand.
         // A firm shove, not a jump: at most a few centimetres a frame.

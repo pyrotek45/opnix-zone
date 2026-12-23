@@ -706,3 +706,25 @@ fn a_bot_out_of_ammo_goes_for_an_ammo_box() {
     }
     println!("restocked after {seconds:.1} s");
 }
+
+#[test]
+fn self_destruct_kills_an_unhurt_robot_once_and_brings_it_back() {
+    let mut app = app();
+    let mut rules = deathmatch_rules(17);
+    rules.no_bots = true;
+    let wait = rules.respawn_seconds.max(1.0);
+    start(&mut app, rules);
+    let world = app.world_mut();
+    let id = world.query_filtered::<Entity, With<LocalPlayer>>().single(world).unwrap();
+    let deaths = world.get::<Player>(id).unwrap().deaths;
+    let scores = world.resource::<MatchState>().scores;
+    for _ in 0..2 {
+        world.send_event(CommandEvent { player: 0, command: PlayerCommand::SelfDestruct });
+    }
+    app.update();
+    assert!(!app.world().get::<Health>(id).unwrap().alive());
+    assert_eq!(app.world().get::<Player>(id).unwrap().deaths, deaths + 1);
+    run(&mut app, wait + 1.0);
+    assert!(app.world().get::<Health>(id).unwrap().alive(), "never came back");
+    assert_eq!(app.world().resource::<MatchState>().scores, scores, "nobody scores for it");
+}

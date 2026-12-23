@@ -189,6 +189,11 @@ stands.
 Every keyboard and mouse binding can be changed in **SETTINGS > CONTROLS**:
 pick an action, press the new key. A key already in use swaps places.
 
+**Stuck somewhere?** Pause and pick **SELF-DESTRUCT**: your robot is destroyed
+and you come back the way you would after any other death. It counts as one: it
+costs a life in terrorist hunt, sits out the round in search and destroy, and
+ends a solo horde run.
+
 Stations are walk-up terminals: stand next to one, press **Use**, and a window
 opens. Everything in it can be clicked or navigated with a pad.
 

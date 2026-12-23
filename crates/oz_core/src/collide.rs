@@ -198,7 +198,9 @@ impl StaticWorld {
     /// Like [`Self::support`], for a body `radius` wide: a robot whose body is
     /// over the edge of a ledge stands on it rather than sliding down into it.
     /// A ramp counts only under the body's centre, so a body on a slope stands on the
-    /// slope, not up on its uphill side or on a neighbouring wing's roof edge.
+    /// slope, not up on its uphill side or on a neighbouring wing's roof edge. With the
+    /// centre off every ramp, one still under the body holds it up like any other ledge:
+    /// half over a gable end, it does not drop down beside the wall.
     pub fn support_within(&self, x: f32, z: f32, feet: f32, radius: f32) -> f32 {
         let mut best = f32::NEG_INFINITY;
         self.near(x, z, radius + 0.08, |i, b| {
@@ -206,13 +208,25 @@ impl StaticWorld {
                 best = best.max(b.top());
             }
         });
-        for ramp in self.ramps.iter().filter(|r| r.touches(x, z, 0.02)) {
+        let on_ramp = self.ramps.iter().any(|r| r.touches(x, z, 0.02));
+        let reach = if on_ramp { 0.02 } else { radius };
+        for ramp in self.ramps.iter().filter(|r| r.touches(x, z, reach)) {
             let h = ramp.height(x, z);
             if h <= feet + STEP {
                 best = best.max(h);
             }
         }
         best
+    }
+
+    /// If a body with its feet here is inside a pitched roof (in the steps under its slope,
+    /// which hold nobody up), the height of the slope over it.
+    pub fn roof_over(&self, x: f32, z: f32, feet: f32) -> Option<f32> {
+        let over = |r: &&Ramp| r.touches(x, z, 0.0) && feet > r.bottom + 0.05 && feet + STEP < r.height(x, z);
+        let top = self.ramps.iter().filter(over).map(|r| r.height(x, z)).reduce(f32::max)?;
+        let mut inside = false;
+        self.near(x, z, 0.1, |i, b| inside |= self.covered[i] && b.touches(x, z, 0.1) && b.bottom() < feet + 0.5 && b.top() > feet + 0.05);
+        inside.then_some(top)
     }
 
     /// Tops of every box under (x, z): the surfaces something could stand on there.
@@ -365,6 +379,13 @@ mod support_tests {
             x += 0.05;
         }
         assert!((world.support(0.0, 0.0, 1.0) - 0.8).abs() < 1e-5, "the ridge is flat");
+        // Half over the gable end, the body is still held up; clear of it, it is not.
+        assert!((world.support_within(0.0, 2.2, 0.8, 0.3) - 0.8).abs() < 1e-5);
+        assert_eq!(world.support_within(0.0, 2.4, 0.8, 0.3), f32::NEG_INFINITY);
+        // Sunk into it: back up on top. On it, or beside it: left alone.
+        assert_eq!(world.roof_over(0.0, 0.0, 0.2), Some(0.8));
+        assert_eq!(world.roof_over(0.0, 0.0, 0.8), None);
+        assert_eq!(world.roof_over(0.0, 2.2, 0.2), None);
     }
 
     #[test]
