@@ -13,6 +13,18 @@ import oz_engine::lean::{Skin, Seen, painted};
 
 @if(BINDLESS) import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
 
+/// The way a bumpy surface looks. Which way its picture lies is told from the spots beside this one,
+/// so a mesh needs no tangents for it.
+fn leaning(n: vec3<f32>, at: vec3<f32>, uv: vec2<f32>, bump: vec3<f32>) -> vec3<f32> {
+    let px = cross(dpdy(at), n);
+    let py = cross(n, dpdx(at));
+    let t = px * dpdx(uv.x) + py * dpdy(uv.x);
+    let b = px * dpdx(uv.y) + py * dpdy(uv.y);
+    // (Which way round the screen counts is not the same everywhere.)
+    let k = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-20)) * select(-1.0, 1.0, dot(px, dpdx(at)) > 0.0);
+    return normalize(t * k * bump.x + b * k * bump.y + n * bump.z);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     @if(BINDLESS)
@@ -58,8 +70,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         picture = textureSampleBias(pbr_bindings::emissive_texture, pbr_bindings::emissive_sampler, uv, view.mip_bias).rgb;
         glow = vec4<f32>(glow.rgb * picture, glow.a);
     }
+    var bumpy = normalize(n);
+    @if(STANDARD_MATERIAL_NORMAL_MAP) {
+        @if(VERTEX_UVS_A)
+        if (!plain) {
+            let uv = ((*it).uv_transform * vec3<f32>(in.uv, 1.0)).xy;
+            var bump = vec3<f32>(0.5, 0.5, 1.0);
+            @if(BINDLESS)
+            bump = textureSampleBias(bindless_textures_2d[pbr_bindings::material_indices[slot].normal_map_texture], bindless_samplers_filtering[pbr_bindings::material_indices[slot].normal_map_sampler], uv, view.mip_bias).rgb;
+            @if(!BINDLESS)
+            bump = textureSampleBias(pbr_bindings::normal_map_texture, pbr_bindings::normal_map_sampler, uv, view.mip_bias).rgb;
+            bumpy = leaning(bumpy, in.world_position.xyz, uv, bump * 2.0 - 1.0);
+        }
+    }
     let skin = Skin(color, glow, (*it).reflectance, metallic, rough, flags);
     var out: FragmentOutput;
-    out.color = painted(skin, Seen(in.position, in.world_position, n, normalize(n), in.instance_index));
+    out.color = painted(skin, Seen(in.position, in.world_position, n, bumpy, in.instance_index));
     return out;
 }

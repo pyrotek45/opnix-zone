@@ -76,7 +76,7 @@ scene of its own made from its real models, and so runs from the one `opnix_zone
 | Shooter simulation, bots, weapons, replay | `crates/oz_sim` |
 | Shooter rendering, HUD, menus, settings, audio | `crates/oz_client` |
 | Everything a small game needs around its rules: rooms, menus, settings, HUD, drawing by asking, songs, scripts for pictures | `crates/oz_arcade` |
-| A game that is not a shooter, start to finish | `games/slipstone`; on `oz_arcade`: `games/ledge`; on `oz_engine`: `games/hush` |
+| A game that is not a shooter, start to finish | `games/slipstone`; on `oz_engine`: `games/hush` |
 | The smallest whole game | `crates/oz_engine/examples/first_game.rs` |
 
 [`docs/api`](docs/api/README.md) lists every public item of every crate, generated from the source

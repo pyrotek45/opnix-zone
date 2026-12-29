@@ -6,16 +6,13 @@ license.workspace = true
 
 [features]
 default = ["audio"]
-audio = ["iron_town/audio", "slipstone/audio", "nightpatch/audio", "reflex/audio", "ledge/audio", "starbreak/audio", "hush/audio", "gapworks/audio", "sluice/audio", "oz_client/audio"]
+audio = ["iron_town/audio", "slipstone/audio", "nightpatch/audio", "hush/audio", "gapworks/audio", "sluice/audio", "oz_client/audio"]
 
 [dependencies]
 iron_town = { path = "../iron_town", default-features = false }
 gapworks = { path = "../gapworks", default-features = false }
 slipstone = { path = "../slipstone", default-features = false }
 nightpatch = { path = "../nightpatch", default-features = false }
-reflex = { path = "../reflex", default-features = false }
-ledge = { path = "../ledge", default-features = false }
-starbreak = { path = "../starbreak", default-features = false }
 hush = { path = "../hush", default-features = false }
 sluice = { path = "../../tools/sluice", default-features = false }
 oz_arcade.workspace = true

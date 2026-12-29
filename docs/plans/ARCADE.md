@@ -1,16 +1,7 @@
-# Three arcade games in 3D: what they share
+# What small games share
 
-LEDGE, REFLEX and STARBREAK come from Paragon's arcade, where they are small flat games for one
-player. Here each becomes a 3D game for one player or a group of friends. Each has its own plan:
-
-| Game | Was | Becomes | Players | Plan |
-|---|---|---|---|---|
-| **REFLEX** | a parry boss rush seen from above | first person, co-op | 1-4 | [REFLEX.md](REFLEX.md) |
-| **LEDGE** | a one-button rooftop runner | first-person parkour, races and co-op | 1-8 | [LEDGE.md](LEDGE.md) |
-| **STARBREAK** | a sideways shoot 'em up | a ship seen from behind, co-op | 1-4 | [STARBREAK.md](STARBREAK.md) |
-
-What is kept is what makes each one itself: its rules, its names, its order of things and its
-numbers where they carry over. What changes is the point of view, and that friends can come along.
+It was made for three arcade games that are no longer here; Slipstone is built on parts of it, and a
+new small game can take all of it.
 
 ## The shell: `crates/oz_arcade`
 
@@ -51,18 +42,3 @@ Playing alone is hosting with nobody else in the room. There is one path through
 
 Every screen works with a mouse, with keys and with a pad, and says which button does what on the
 device in hand. Every action has two keys and a pad button, and each can be changed.
-
-### Order of work
-
-1. Move the shared parts out of Slipstone; its tests still pass.
-2. The rest of `oz_arcade`, with a room tested over real sockets.
-3. REFLEX, LEDGE, STARBREAK: rules first, with tests that play them without a screen; then what is
-   seen and heard; then pictures of every screen, looked at.
-4. README, packaging, the release workflow.
-
-### Done when
-
-* Each game can be started, played to an end and left again with a mouse and keys or with a pad.
-* A host and a guest play the same round over a real socket in a test.
-* A bot finishes every level that is meant to be finished.
-* `cargo test --workspace` and `cargo clippy --workspace` pass.

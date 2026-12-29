@@ -17,7 +17,6 @@ games/
   iron_town    content + deathmatch director
   slipstone    a marble racing game of its own on oz_core, oz_net, oz_input, oz_shell and oz_arcade
   nightpatch   a shared music studio on oz_rack (its synthesizer), oz_core, oz_net, oz_input and oz_shell
-  reflex, ledge, starbreak   each: rules without a screen, a round that ties them to a room, a scene, a board, sounds
   hush         a first-person co-op roguelike on oz_core, oz_sound, oz_input, oz_net, oz_shell and oz_engine
   gapworks     build a machine and drive it over the gap, on oz_brick, oz_net, oz_input and oz_shell
   opnix_zone   every game in one program, and the shelf to pick them from

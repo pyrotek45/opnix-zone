@@ -141,7 +141,7 @@ pub fn follow(time: Res<Time>, mut commands: Commands, session: Res<Session>, mu
     let studio = &session.studio;
     if stage.room.as_ref() != Some(&studio.room) || quality.is_changed() {
         shells.iter().for_each(|e| commands.entity(e).despawn());
-        room::raise(&mut commands, &studio.room, &looks, meshes, materials, images, &mut air, quality.0 > 1);
+        room::raise(&mut commands, &studio.room, &looks, meshes, materials, images, &mut air, quality.0);
         plates.relight(0.12 + studio.room.panel_light * 1.5, materials);
         stage.room = Some(studio.room.clone());
     }

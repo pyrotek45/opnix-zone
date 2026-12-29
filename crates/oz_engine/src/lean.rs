@@ -7,8 +7,12 @@
 //! A material of one's own imports `oz_engine::lean::painted` for its light.
 //!
 //! A lamp's `radius` is how soft its middle is: nothing nearer than that gets much brighter.
+//! One below nothing ([`GLEAM`]) is for a lamp whose light is in an irradiance volume already: it then
+//! gives no more than its highlight, and costs next to nothing on what is dull.
 //!
-//! What it leaves out: normal, roughness and occlusion pictures on a `StandardMaterial`,
+//! A picture of bumps needs no tangents on the mesh.
+//!
+//! What it leaves out: roughness and occlusion pictures on a `StandardMaterial`,
 //! transmission, clear coat, anisotropy and light maps. Irradiance volumes it has, and of an
 //! `EnvironmentMapLight` on the eye what shiny things mirror (never what it gives to dull ones).
 
@@ -24,6 +28,9 @@ const STANDARD: &str = "embedded://bevy_pbr/render/pbr.wesl";
 pub fn finish(rough: f32, metallic: f32, pictured: bool) -> f32 {
     2.0 + (metallic.clamp(0.0, 1.0) * 15.0).round() + rough.clamp(0.05, 0.95) + if pictured { 16.0 } else { 0.0 }
 }
+
+/// The `radius` of a lamp that only shows in what is shiny.
+pub const GLEAM: f32 = -0.05;
 
 pub struct LeanPlugin;
 

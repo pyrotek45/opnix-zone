@@ -10,6 +10,7 @@ use bevy::{prelude::*, platform::cell::SyncCell};
 use crate::shared::Say;
 use oz_rack::score::{NOWHERE, TRACKS, VOLTS};
 use oz_rack::{
+    dsp::no_dust,
     Cmd, Engine, Patch, SLOTS, Trash, View,
     def::{Group, Note},
     modules,
@@ -434,15 +435,11 @@ impl Drop for Sound {
     }
 }
 
-/// Tiny numbers that never quite reach zero make a processor crawl; round them off.
-fn no_dust() {
-    #[cfg(target_arch = "x86_64")]
-    #[allow(deprecated)]
-    // SAFETY: only sets how this thread rounds very small numbers.
-    unsafe {
-        use std::arch::x86_64::{_mm_getcsr, _mm_setcsr};
-        _mm_setcsr(_mm_getcsr() | 0x8040);
-    }
+/// How many processors may help with the sound of a big patch: some, and never all, for the picture
+/// is made at the same time.
+fn hands() -> usize {
+    let all = std::thread::available_parallelism().map_or(1, |n| n.get());
+    (all - all / 4).saturating_sub(1).min(7)
 }
 
 /// Runs the engine where there is no sound card, on a thread of its own so that nobody waits for
@@ -525,7 +522,8 @@ mod card {
                     config.buffer_size = BufferSize::Fixed(frames.clamp(*min, *max));
                 }
                 let sr = config.sample_rate as f32;
-                let engine = Engine::new(sr);
+                let mut engine = Engine::new(sr);
+                engine.hire(super::hands(), no_dust);
                 let view = engine.view.clone();
                 let (trash_tx, trash_rx) = rtrb::RingBuffer::new(8192);
                 let stream = match supported.sample_format() {
@@ -588,6 +586,37 @@ mod card {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How many modules can play at once (`cargo test -r how_many -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "a measurement"]
+    fn how_many_modules_there_can_be() {
+        no_dust();
+        for (voices, crew) in [(8u32, 0usize), (8, 2), (40, 0), (40, 2), (120, 0), (120, 2)] {
+            let mut engine = Engine::new(48_000.0);
+            engine.hire(crew, no_dust);
+            let mut patch = oz_rack::Patch::new(48_000.0);
+            let mut many = 0;
+            for v in 0..voices {
+                for (n, key) in ["lfo", "vco", "swarm", "ladder", "ad2", "chorus", "tapeecho", "monitor"].iter().enumerate() {
+                    let def = oz_rack::modules::find(key).unwrap();
+                    engine.apply(patch.add(v * 10 + n as u32, def, &[]).unwrap());
+                    many += 1;
+                }
+                for (from, to) in [(0, 1), (1, 3), (3, 5), (5, 6), (6, 7), (0, 2)] {
+                    assert!(patch.plug((v * 10 + from, 0), (v * 10 + to, 0)));
+                }
+            }
+            engine.apply(patch.plan());
+            engine.apply(Cmd::Play { playing: true, bpm: 120.0, beat: Some(0.0) });
+            let mut out = vec![0.0; 1024];
+            let start = std::time::Instant::now();
+            for _ in 0..200 {
+                engine.render(&mut out, |_| {});
+            }
+            println!("SOUND {many} modules, {crew} to help: {:.1}% of the time there is", start.elapsed().as_secs_f64() / (200.0 * 512.0 / 48_000.0) * 100.0);
+        }
+    }
 
     /// How much of one processor each first studio's sound takes (`cargo test -r how_hard -- --ignored --nocapture`).
     #[test]

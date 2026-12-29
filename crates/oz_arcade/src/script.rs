@@ -1,5 +1,5 @@
 //! Drives a game from a script, for pictures and for checking it without hands:
-//! `OZ_SCRIPT="wait 1; key Enter; shot title" OZ_SHOTS=dir reflex`. One frame is a thirtieth of
+//! `OZ_SCRIPT="wait 1; key Enter; shot title" OZ_SHOTS=dir game`. One frame is a thirtieth of
 //! a second here however long it takes to draw. A game adds words of its own with [`Words`].
 
 use crate::{easel::Easel, options, room::Room, save::Settings, shell::Shell};

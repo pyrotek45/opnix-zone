@@ -1,5 +1,6 @@
 //! The room itself: walls with windows in them, floor, ceiling, and the light it is lived in.
 
+use oz_engine::lean;
 use crate::{
     ink::{Canvas, cloud, hash, hex},
     outside,
@@ -56,8 +57,8 @@ pub fn wall(n: usize, size: [f32; 3]) -> (Transform, f32) {
     (Transform::from_translation(at).with_rotation(Quat::from_rotation_y(yaw)), long)
 }
 
-/// A picture for a wall or floor, two metres square, and how shiny it is.
-fn skin(floor: bool, kind: u8, images: &mut Assets<Image>) -> (Handle<Image>, f32) {
+/// A picture for a wall or floor, two metres square, with its bumps and how shiny it is.
+fn skin(floor: bool, kind: u8, images: &mut Assets<Image>) -> (Handle<Image>, Handle<Image>, f32) {
     const N: usize = 512;
     #[allow(non_upper_case_globals)]
     const n: f32 = N as f32;
@@ -183,13 +184,7 @@ fn skin(floor: bool, kind: u8, images: &mut Assets<Image>) -> (Handle<Image>, f3
         c.px[i] = tone.max(Vec3::ZERO).powf(1.6) * 0.95;
         high[i] = h;
     }
-    // Its bumps are painted on, lit from above and a little from the left: that costs nothing later.
-    for i in 0..N * N {
-        let (x, y) = (i % N, i / N);
-        let slope = high[y * N + (x + 1) % N] - high[y * N + (x + N - 1) % N] + 1.4 * (high[(y + 1) % N * N + x] - high[(y + N - 1) % N * N + x]);
-        c.px[i] *= (1.0 + slope * bump * 0.16).clamp(0.45, 1.6);
-    }
-    (images.add(c.image(true)), rough)
+    (images.add(c.image(true)), images.add(Canvas::bumps(N, N, bump, |x, y| high[y * N + x])), rough)
 }
 
 fn flat(corners: [Vec3; 4], uv: impl Fn(Vec3) -> Vec2, normal: Vec3, into: &mut (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>)) {
@@ -220,14 +215,15 @@ pub fn floor_tone(room: &Room) -> Vec3 {
 }
 
 /// Puts the room up. Whatever [`Shell`] stood there before is the caller's to clear.
-pub fn raise(commands: &mut Commands, room: &Room, looks: &Looks, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>, air: &mut Air, live: bool) {
+pub fn raise(commands: &mut Commands, room: &Room, looks: &Looks, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>, air: &mut Air, quality: u8) {
+    let live = quality > 1;
     let [w, h, d] = room.size;
     let root = commands.spawn((Shell, Transform::IDENTITY, Visibility::Inherited)).id();
     let paint = painted(room, hex(COLORS[room.wall_color as usize % COLORS.len()].1));
     let surface = |tone: Vec3, floor: bool, kind: u8, metres: f32, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>| {
-        let (map, rough) = skin(floor, kind, images);
+        let (map, bumps, rough) = skin(floor, kind, images);
         let _ = metres;
-        materials.add(StandardMaterial { base_color: LinearRgba::rgb(tone.x, tone.y, tone.z).into(), base_color_texture: Some(map), perceptual_roughness: rough, reflectance: 0.4, ..default() })
+        materials.add(StandardMaterial { base_color: LinearRgba::rgb(tone.x, tone.y, tone.z).into(), base_color_texture: Some(map), normal_map_texture: Some(bumps), perceptual_roughness: rough, reflectance: 0.4, ..default() })
     };
     let wall_look = surface(paint, false, room.wall, 2.0, materials, images);
     let floor_tone = floor_tone(room);
@@ -323,15 +319,16 @@ pub fn raise(commands: &mut Commands, room: &Room, looks: &Looks, meshes: &mut A
     let view = outside::look(room.outside);
     let open = room.windows.iter().enumerate().map(|(n, k)| { let (_, long) = wall(n, room.size); hole(*k, long, h).map_or(0.0, |[a, b, lo, hi]| (b - a) * (hi - lo)) });
     let open: Vec<f32> = open.collect();
-    // (The rest of the time all of it is in the grid: see `light`.)
-    for l in crate::light::sources(room).iter().filter(|_| live) {
+    // (Otherwise all of it is in the grid, see `light`, and these are seen in what is shiny and nowhere else.)
+    let radius = |r: f32| if live { r } else { lean::GLEAM };
+    for l in crate::light::sources(room).iter().filter(|_| quality > 0) {
         let (color, intensity) = l.color();
         let mut e = commands.spawn((Transform::from_translation(l.at), ChildOf(root)));
         match l.spot {
-            None => e.insert(PointLight { color, intensity, range: l.range, radius: 0.0, shadow_maps_enabled: false, ..default() }),
+            None => e.insert(PointLight { color, intensity, range: l.range, radius: radius(0.0), shadow_maps_enabled: false, ..default() }),
             Some((way, whole, none)) => {
                 let down = way.y < -0.9;
-                e.insert((SpotLight { color, intensity, range: l.range, radius: if down { 0.12 } else { 0.5 }, inner_angle: whole.acos(), outer_angle: none.acos(), shadow_maps_enabled: down, shadow_normal_bias: 1.2, ..default() }, Transform::from_translation(l.at).looking_to(way, if down { Vec3::Z } else { Vec3::Y })))
+                e.insert((SpotLight { color, intensity, range: l.range, radius: radius(if down { 0.12 } else { 0.5 }), inner_angle: whole.acos(), outer_angle: none.acos(), shadow_maps_enabled: down && live, shadow_normal_bias: 1.2, ..default() }, Transform::from_translation(l.at).looking_to(way, if down { Vec3::Z } else { Vec3::Y })))
             }
         };
     }

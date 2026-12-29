@@ -69,39 +69,6 @@ pub const GAMES: &[Game] = &[
         call: nightpatch::showcase::call,
     },
     Game {
-        id: "reflex",
-        title: "REFLEX",
-        blurb: "Eighteen keepers of light, and all you have is a mirror. Send it back.",
-        players: "SOLO, OR ROOMS OF 4 ONLINE",
-        accent: [1.0, 0.78, 0.30],
-        play: reflex::run,
-        serve: None,
-        scene: reflex,
-        call: || clip(&reflex::heard::SOUNDS[reflex::heard::S::PARRY as usize]),
-    },
-    Game {
-        id: "ledge",
-        title: "LEDGE",
-        blurb: "A robot late for work, over the roofs. Races, runs together, and a deadline behind you.",
-        players: "SOLO, OR ROOMS OF 8 ONLINE",
-        accent: [1.0, 0.45, 0.40],
-        play: ledge::run,
-        serve: None,
-        scene: ledge,
-        call: || clip(&ledge::heard::SOUNDS[ledge::heard::S::GO as usize]),
-    },
-    Game {
-        id: "starbreak",
-        title: "STARBREAK",
-        blurb: "Ten skies and ten bosses between you and the star. Bring friends.",
-        players: "SOLO, OR ROOMS OF 4 ONLINE",
-        accent: [0.35, 0.80, 1.0],
-        play: starbreak::run,
-        serve: None,
-        scene: starbreak,
-        call: || clip(&starbreak::heard::SOUNDS[starbreak::heard::S::PULSE as usize]),
-    },
-    Game {
         id: "hush",
         title: "HUSH",
         blurb: "A town that does not dream, and a stair under its well. Swords, spells and things that listen.",
@@ -216,52 +183,6 @@ fn nightpatch(props: &mut Props, root: Entity) {
     props.robot(root, 0, None, Transform::from_xyz(-1.5, 0.03, 0.85).with_rotation(Quat::from_rotation_y(-0.5)), false);
     props.lamp(root, Vec3::new(-0.6, 3.3, 1.6), Vec3::new(1.0, 0.72, 0.45), 130_000.0);
     props.lamp(root, Vec3::new(2.4, 1.6, 0.4), Vec3::new(0.45, 0.65, 1.0), 60_000.0);
-}
-
-/// The first keeper among its lamps, with what it throws going round it.
-fn reflex(props: &mut Props, root: Entity) {
-    let mut hall = BlockModel::new().cylinder(Paint::Slate, [0.0, 0.08, 0.0], [5.8, 0.16, 5.8]).cylinder(Paint::Gold, [0.0, 0.165, 0.0], [4.3, 0.02, 4.3]).cylinder(Paint::Slate, [0.0, 0.175, 0.0], [4.2, 0.02, 4.2]);
-    for k in 0..5 {
-        let a = PI + (k as f32 - 2.0) * 0.62;
-        let (x, z) = (a.sin() * 2.45, a.cos() * 2.45);
-        hall = hall.cylinder(Paint::Iron, [x, 0.9, z], [0.09, 1.5, 0.09]).cube(Paint::Iron, [x, 1.68, z], [0.4, 0.06, 0.4]).cube(Paint::Spark, [x, 1.95, z], [0.22, 0.44, 0.22]).cone(Paint::Iron, [x, 2.32, z], [0.5, 0.26, 0.5]);
-    }
-    props.model(root, &hall, Transform::IDENTITY);
-    let keeper = props.drawn(root, reflex::scene::portrait, Transform::from_xyz(0.0, 1.9, 0.0).with_scale(Vec3::splat(0.62)));
-    props.commands.entity(keeper).insert(Motion::Bob { base: 1.9, by: 0.14, speed: 1.4 });
-    let ring = props.drawn(root, |e| reflex::scene::shards_portrait(e, 2.1), Transform::from_xyz(0.0, 1.3, 0.0).with_rotation(Quat::from_rotation_z(0.2)));
-    props.commands.entity(ring).insert(Motion::Turn(Vec3::Y, 0.8));
-    props.lamp(root, Vec3::new(0.0, 2.6, 2.4), Vec3::new(1.0, 0.80, 0.50), 160_000.0);
-    props.lamp(root, Vec3::new(0.0, 1.9, -1.8), Vec3::new(1.0, 0.55, 0.20), 70_000.0);
-}
-
-/// Two roofs with too much air between them, and someone late in the middle of it.
-fn ledge(props: &mut Props, root: Entity) {
-    props.model(root, &BlockModel::new().cylinder(Paint::Dark, [0.0, 0.05, 0.0], [5.9, 0.1, 5.9]), Transform::IDENTITY);
-    props.drawn(root, ledge::scene::portrait, Transform::from_xyz(0.0, 0.1, 0.35).with_scale(Vec3::splat(0.2)));
-    // (Larger than life, to be seen from here.)
-    let robot = props.drawn(root, ledge::scene::robot_portrait, Transform::from_xyz(0.1, 2.25, 0.75).with_rotation(Quat::from_rotation_y(-PI * 0.5 - 0.35)).with_scale(Vec3::splat(0.8)));
-    props.commands.entity(robot).insert(Motion::Bob { base: 2.2, by: 0.16, speed: 1.9 });
-    props.lamp(root, Vec3::new(0.0, 0.7, 1.6), Vec3::new(1.0, 0.55, 0.30), 60_000.0);
-    props.lamp(root, Vec3::new(-0.2, 3.4, 2.4), Vec3::new(1.0, 0.80, 0.60), 200_000.0);
-}
-
-/// A LARK over the rocks with one of them behind it, and the star.
-fn starbreak(props: &mut Props, root: Entity) {
-    let mut rocks = BlockModel::new().cylinder(Paint::Dark, [0.0, 0.05, 0.0], [5.9, 0.1, 5.9]);
-    for (k, (x, z)) in [(-2.0, 0.9), (-1.3, -1.4), (0.4, -0.6), (1.9, 0.7), (1.6, -1.5), (-0.3, 1.6), (-2.3, -0.5)].into_iter().enumerate() {
-        let tall = 0.5 + (k * 5 % 4) as f32 * 0.22;
-        rocks = rocks.shard(if k % 2 == 0 { Paint::Slate } else { Paint::Rock }, [x, 0.15, z], [0.9, tall * 1.6, 0.8]);
-    }
-    props.model(root, &rocks, Transform::IDENTITY);
-    let star = props.model(root, &BlockModel::new().shard(Paint::Glow, [0.0; 3], [0.8, 0.8, 0.8]).rotated([20.0, 30.0, 0.0]).shard(Paint::Glow, [0.0; 3], [0.8, 0.8, 0.8]).rotated([50.0, 70.0, 20.0]), Transform::from_xyz(1.7, 2.7, -1.7));
-    props.commands.entity(star).insert(Motion::Turn(Vec3::Y, 0.3));
-    let ship = props.drawn(root, starbreak::scene::portrait, Transform::from_xyz(-0.3, 1.7, 0.5).with_rotation(Quat::from_euler(EulerRot::YXZ, PI - 0.7, 0.3, 0.3)).with_scale(Vec3::splat(0.95)));
-    props.commands.entity(ship).insert(Motion::Bob { base: 1.7, by: 0.12, speed: 1.3 });
-    let foe = props.drawn(root, starbreak::scene::foe_portrait, Transform::from_xyz(-1.7, 2.9, -1.3).with_rotation(Quat::from_rotation_y(-0.5)).with_scale(Vec3::splat(0.45)));
-    props.commands.entity(foe).insert(Motion::Bob { base: 2.9, by: 0.2, speed: 0.9 });
-    props.lamp(root, Vec3::new(1.2, 2.6, -0.4), Vec3::new(1.0, 0.70, 0.30), 120_000.0);
-    props.lamp(root, Vec3::new(-0.6, 3.0, 2.4), Vec3::new(0.75, 0.90, 1.0), 260_000.0);
 }
 
 /// The well by candlelight: someone with a lamp, and something on its way up to them.

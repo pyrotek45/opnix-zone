@@ -165,6 +165,22 @@ impl Canvas {
         image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor { address_mode_u: edge, address_mode_v: edge, mag_filter: ImageFilterMode::Linear, min_filter: ImageFilterMode::Linear, mipmap_filter: ImageFilterMode::Linear, anisotropy_clamp: 8, ..default() });
         image
     }
+
+    /// The bumps of a height map (`height` at each point), as a picture a surface takes.
+    pub fn bumps(w: usize, h: usize, strong: f32, height: impl Fn(usize, usize) -> f32) -> Image {
+        let map: Vec<f32> = (0..w * h).map(|n| height(n % w, n / w)).collect();
+        let at = |x: usize, y: usize| map[(y % h) * w + x % w];
+        let data = (0..w * h)
+            .flat_map(|n| {
+                let (x, y) = (n % w, n / w);
+                let v = Vec3::new((at(x + w - 1, y) - at(x + 1, y)) * strong, (at(x, y + h - 1) - at(x, y + 1)) * strong, 1.0).normalize() * 0.5 + 0.5;
+                [(v.x * 255.0) as u8, (v.y * 255.0) as u8, (v.z * 255.0) as u8, 255]
+            })
+            .collect();
+        let mut image = Image::new(Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
+        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor { address_mode_u: ImageAddressMode::Repeat, address_mode_v: ImageAddressMode::Repeat, mag_filter: ImageFilterMode::Linear, min_filter: ImageFilterMode::Linear, ..default() });
+        image
+    }
 }
 
 /// In sixths of a letter's height.

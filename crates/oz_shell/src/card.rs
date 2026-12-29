@@ -42,8 +42,8 @@ impl Card {
     /// How many pixels to begin with, before anything was watched (for `oz_engine::pace::Share::new`).
     pub fn pixels(self) -> f32 {
         match self {
-            Card::Big => 3.0e6,
-            Card::Small => 0.9e6,
+            Card::Big => 9.0e6,
+            Card::Small => 2.6e6,
             Card::Old => 0.5e6,
             Card::None => 0.06e6,
         }

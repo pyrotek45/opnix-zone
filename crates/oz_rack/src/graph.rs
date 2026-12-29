@@ -7,6 +7,7 @@
 
 use crate::{
     BLOCK, Buf, MEM, SCREEN,
+    crew::{Crew, Order},
     def::{Beat, Ctl, Def, Form, Group, Io, Make, Note, Param, Run, WELLS},
     dsp::{Noise, One, Svf, glide, pole, soft, svf_g},
     modules,
@@ -15,8 +16,10 @@ use crate::{
     space::{Ears, Ring, Room, Stand, Voice},
 };
 use std::{
+    cell::UnsafeCell,
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 /// Modules in a studio at most.
@@ -25,6 +28,11 @@ const NOTES: usize = 32;
 /// The most jacks a module may have either way (cables are flagged in 64 bits).
 pub const JACKS: usize = 48;
 const LEDS: usize = 40;
+/// Blocks a module plays in one go at most, before the next one does.
+const RUN: usize = 32;
+/// Above this share of the time there is, more processors are asked to help; below that, they are not.
+const HEAVY: f32 = 0.3;
+const LIGHT: f32 = 0.08;
 /// Seconds on a cassette.
 pub const CASSETTE: f32 = 240.0;
 
@@ -32,9 +40,18 @@ pub const CASSETTE: f32 = 240.0;
 pub struct Node {
     run: Run,
     outs: Vec<Buf>,
+    /// Every output over the blocks of this run, after the last one before it: see [`Node::past`].
+    past: Vec<Buf>,
+    /// What the ears and the room get of it, and in which blocks there is anything.
+    far: Vec<([Buf; 2], Buf)>,
+    heard: u32,
+    #[cfg(feature = "timing")]
+    took: u64,
     goal: Vec<f32>,
     now: Vec<f32>,
     smooth: Vec<bool>,
+    /// Some knob is not yet where it was turned to.
+    turning: bool,
     leds: Vec<f32>,
     mem: [f64; MEM],
     screen: [f32; SCREEN],
@@ -75,8 +92,21 @@ pub const MOVED: usize = 8;
 pub const NONE: u8 = 255;
 
 impl Node {
+    /// Where in `past` an output is in a block; block 0 is the last one of the run before.
+    #[inline]
+    fn past(port: usize, block: usize) -> usize {
+        port * (RUN + 1) + block
+    }
+    #[inline]
+    fn keep(&mut self, block: usize) {
+        for (n, out) in self.outs.iter().enumerate() {
+            self.past[Self::past(n, block)] = *out;
+        }
+    }
+
     fn turn(&mut self, index: usize, value: f32) {
         self.goal[index] = value;
+        self.turning = true;
         if !self.smooth[index] {
             self.now[index] = value;
         }
@@ -137,11 +167,19 @@ enum Jump {
 
 /// The order modules run in and what each input reads.
 #[derive(Default)]
-pub struct Plan(Vec<Step>);
+pub struct Plan {
+    steps: Vec<Step>,
+    /// Modules that play together, each lot after those it listens to: one module, or all that listen to
+    /// one another in a circle. First and last of them in `steps`.
+    lots: Vec<(u32, u32)>,
+    order: Order,
+}
 
 struct Step {
     slot: u16,
     from: Vec<Option<(u16, u16)>>,
+    /// Which inputs hear what was played a block before: they close a circle.
+    late: u64,
     /// Whether anybody could notice what it does: it stands in the room, or something does that
     /// listens to it.
     noticed: bool,
@@ -230,11 +268,28 @@ struct Playing {
     gain: f32,
 }
 
+/// Where a module is while the sound is being made. Several threads have these, each at another one.
+struct Slot(UnsafeCell<Option<Box<Node>>>);
+
+// SAFETY: a module is changed only by whoever plays the lot it is in, and read by others only once that
+// is done (`Crew` sees to it); and by the engine itself while nobody plays.
+unsafe impl Sync for Slot {}
+
+/// Headphones: what the pair in use gets, block by block. Only the module they are plugged into writes it.
+struct Cans(UnsafeCell<Vec<[Buf; 2]>>);
+
+// SAFETY: as for `Slot`.
+unsafe impl Sync for Cans {}
+
 pub struct Engine {
     sr: f32,
-    nodes: Vec<Option<Box<Node>>>,
+    nodes: Vec<Slot>,
     plan: Plan,
-    ins: Vec<Buf>,
+    crew: Option<Crew>,
+    /// What share of the time there is it takes to play, and whether the crew is helping.
+    busy: f32,
+    helped: bool,
+    cans: Cans,
     beat: Beat,
     ears: Ears,
     room: Room,
@@ -254,8 +309,10 @@ pub struct Engine {
     taking: bool,
     outside: Outside,
     tap: Option<(usize, Tap)>,
-    out: [Buf; 2],
+    /// Made and not yet asked for: `used` of `made` frames are gone.
+    out: [Vec<f32>; 2],
     used: usize,
+    made: usize,
     blocks: u32,
     level: [f32; 2],
     pub view: Arc<Mutex<View>>,
@@ -269,9 +326,12 @@ impl Engine {
         let view = View { looks: vec![Look::default(); SLOTS], ..Default::default() };
         Self {
             sr,
-            nodes: (0..SLOTS).map(|_| None).collect(),
+            nodes: (0..SLOTS).map(|_| Slot(UnsafeCell::new(None))).collect(),
             plan: Plan::default(),
-            ins: vec![[0.0; BLOCK]; JACKS],
+            crew: None,
+            busy: 0.0,
+            helped: false,
+            cans: Cans(UnsafeCell::new(vec![[[0.0; BLOCK]; 2]; RUN])),
             beat: Beat { bpm: 120.0, per_frame: 2.0 / sr as f64, ..Default::default() },
             ears: Ears::default(),
             room: Room::default(),
@@ -289,8 +349,9 @@ impl Engine {
             taking: false,
             outside: Outside::new(),
             tap: None,
-            out: [[0.0; BLOCK]; 2],
-            used: BLOCK,
+            out: [vec![0.0; BLOCK * RUN], vec![0.0; BLOCK * RUN]],
+            used: 0,
+            made: 0,
             blocks: 0,
             level: [0.0; 2],
             view: Arc::new(Mutex::new(view)),
@@ -299,13 +360,27 @@ impl Engine {
         }
     }
 
+    /// Lets so many more processors help when a patch is much work. `begin` is the first thing each does.
+    pub fn hire(&mut self, hands: usize, begin: fn()) {
+        self.crew = (hands > 0).then(|| Crew::new(hands, begin)).filter(|c| c.hands() > 0);
+    }
+
+    /// Whether other processors are helping just now.
+    pub fn is_helped(&self) -> bool {
+        self.helped
+    }
+
+    fn node(&mut self, slot: usize) -> Option<&mut Node> {
+        self.nodes.get_mut(slot)?.0.get_mut().as_deref_mut()
+    }
+
     pub fn apply(&mut self, cmd: Cmd) -> Option<Trash> {
         match cmd {
-            Cmd::Node { slot, node } => return self.nodes.get_mut(slot)?.replace(node).map(Trash::Node),
-            Cmd::Clear(slot) => return self.nodes.get_mut(slot)?.take().map(Trash::Node),
+            Cmd::Node { slot, node } => return self.nodes.get_mut(slot)?.0.get_mut().replace(node).map(Trash::Node),
+            Cmd::Clear(slot) => return self.nodes.get_mut(slot)?.0.get_mut().take().map(Trash::Node),
             Cmd::Plan(plan) => {
-                for Step { slot, from, .. } in &plan.0 {
-                    if let Some(Some(node)) = self.nodes.get_mut(*slot as usize) {
+                for Step { slot, from, .. } in &plan.steps {
+                    if let Some(node) = self.node(*slot as usize) {
                         for (n, src) in from.iter().enumerate() {
                             if node.from[n] != *src {
                                 node.from[n] = *src;
@@ -318,32 +393,32 @@ impl Engine {
                 return Some(Trash::Plan(std::mem::replace(&mut self.plan, plan)));
             }
             Cmd::Param { slot, index, value } => {
-                let node = self.nodes.get_mut(slot)?.as_mut()?;
+                let node = self.node(slot)?;
                 if value.is_finite() && index < node.goal.len() {
                     node.own[index] = value;
                     node.turn(index, value);
                 }
             }
             Cmd::Note { slot, note } => {
-                let node = self.nodes.get_mut(slot)?.as_mut()?;
+                let node = self.node(slot)?;
                 if node.notes.len() < NOTES {
                     node.notes.push(note);
                 }
             }
-            Cmd::Stand { slot, stand } => self.nodes.get_mut(slot)?.as_mut()?.stand = stand,
-            Cmd::Near { slot, near } => self.nodes.get_mut(slot)?.as_mut()?.near = near,
+            Cmd::Stand { slot, stand } => self.node(slot)?.stand = stand,
+            Cmd::Near { slot, near } => self.node(slot)?.near = near,
             Cmd::Mem { slot, mem } => {
-                if let Some(Some(node)) = self.nodes.get_mut(slot) {
+                if let Some(node) = self.node(slot) {
                     node.mem = *mem;
                 }
                 return Some(Trash::Mem(mem));
             }
             Cmd::Tape { slot, well, reel } => {
-                let node = self.nodes.get_mut(slot)?.as_mut()?;
+                let node = self.node(slot)?;
                 node.jump = Jump::New;
                 return std::mem::replace(node.tapes.get_mut(well)?, reel).map(Trash::Reel);
             }
-            Cmd::Score { slot, song } => return self.nodes.get_mut(slot)?.as_mut()?.score.replace(song).map(Trash::Score),
+            Cmd::Score { slot, song } => return self.node(slot)?.score.replace(song).map(Trash::Score),
             Cmd::Ears(ears) => self.ears = ears,
             Cmd::Room(room) => self.room = room,
             Cmd::Phones(slot) => self.phones = slot,
@@ -380,165 +455,68 @@ impl Engine {
 
     /// Fills interleaved stereo. `trash` takes sounds that ended.
     pub fn render(&mut self, out: &mut [f32], mut trash: impl FnMut(Trash)) {
-        for frame in out.as_chunks_mut::<2>().0 {
-            if self.used == BLOCK {
-                self.block(&mut trash);
-                self.used = 0;
+        let mut out = out.as_chunks_mut::<2>().0;
+        while !out.is_empty() {
+            if self.used == self.made {
+                let blocks = out.len().div_ceil(BLOCK).min(RUN);
+                self.blocks(blocks, &mut trash);
+                (self.used, self.made) = (0, blocks * BLOCK);
             }
-            frame[0] = self.out[0][self.used];
-            frame[1] = self.out[1][self.used];
-            self.used += 1;
+            let many = out.len().min(self.made - self.used);
+            let (now, later) = std::mem::take(&mut out).split_at_mut(many);
+            for (frame, (l, r)) in now.iter_mut().zip(self.out[0][self.used..].iter().zip(&self.out[1][self.used..])) {
+                *frame = [*l, *r];
+            }
+            self.used += many;
+            out = later;
         }
     }
 
-    fn block(&mut self, trash: &mut impl FnMut(Trash)) {
-        let mut air = [[0.0; BLOCK]; 2];
-        let mut send = [0.0; BLOCK];
-        let mut phones = [[0.0; BLOCK]; 2];
-        let knob = glide(0.006, self.sr / BLOCK as f32);
-        let fade = 1.0 - glide(0.0025, self.sr);
-        let whole = self.blocks.is_multiple_of(COARSE);
-        for Step { slot, from, noticed } in &self.plan.0 {
-            if !noticed && !whole {
-                continue;
-            }
-            // (Taken out so the others can be read while it runs.)
-            let Some(mut node) = self.nodes.get_mut(*slot as usize).and_then(Option::take) else { continue };
-            let mut plugged = 0u64;
-            let mut still = node.notes.is_empty();
-            for (n, src) in from.iter().enumerate() {
-                let input = &mut self.ins[n];
-                *input = [0.0; BLOCK];
-                if let Some((s, port)) = src {
-                    plugged |= 1 << n;
-                    let other = if s == slot { Some(&node) } else { self.nodes[*s as usize].as_ref() };
-                    if let Some(buf) = other.and_then(|o| o.outs.get(*port as usize)) {
-                        *input = *buf;
-                    }
-                }
-                if node.midi == Some(n) {
-                    // (Numbers, not volts: read here, and nobody else ever sees them.)
-                    if node.fix[n].is_nan() || src.is_none() {
-                        node.fix[n] = 0.0;
-                        node.unheard();
-                    }
-                    for v in input.iter_mut() {
-                        if let Some(e) = Event::unpack(std::mem::take(v)) {
-                            node.hear(e);
-                            still = false;
-                        }
-                    }
-                    continue;
-                }
-                still &= input.iter().all(|v| (v - node.last[n]).abs() < 1e-5);
-                let fix = &mut node.fix[n];
-                still &= *fix == 0.0;
-                if fix.is_nan() {
-                    *fix = node.last[n] - input[0];
-                }
-                if *fix != 0.0 {
-                    for v in input.iter_mut() {
-                        *v += *fix;
-                        *fix *= fade;
-                    }
-                    if fix.abs() < 1e-4 {
-                        *fix = 0.0;
-                    }
-                }
-                node.last[n] = input[BLOCK - 1];
-            }
-            for (now, goal) in node.now.iter_mut().zip(&node.goal) {
-                still &= *now == *goal;
-                *now += (goal - *now) * knob;
-                if (goal - *now).abs() < 1e-5 {
-                    *now = *goal;
-                }
-            }
-            // (Machines that play by themselves may be counting a long rest.)
-            let rests = node.may_rest && !(node.plays && self.beat.playing);
-            if !still || !rests || node.jump != Jump::Done {
-                node.still = 0;
-            }
-            let resting = node.still > (REST * self.sr) as u32 / BLOCK as u32;
-            if resting && !(self.blocks + *slot as u32).is_multiple_of(COARSE) {
-                node.still += 1;
-                self.nodes[*slot as usize] = Some(node);
-                continue;
-            }
-            let coarse = if resting || !noticed { COARSE } else { 1 } as f32;
-            let n = &mut *node;
-            n.air = [0.0; BLOCK];
-            let mut io = Io {
-                sr: self.sr / coarse,
-                ins: &self.ins[..from.len()],
-                plugged,
-                outs: &mut n.outs,
-                p: &n.now,
-                leds: &mut n.leds,
-                mem: &mut n.mem,
-                screen: &mut n.screen,
-                beat: Beat { per_frame: self.beat.per_frame * coarse as f64, ..self.beat },
-                notes: &n.notes,
-                air: &mut n.air,
-                phones: &mut n.phones,
-                near: n.near,
-                tapes: &n.tapes,
-                score: n.score.as_deref(),
-            };
-            #[cfg(feature = "timing")]
-            let start = std::time::Instant::now();
-            (n.run)(&mut io);
-            #[cfg(feature = "timing")]
-            { self.took[*slot as usize] += start.elapsed().as_nanos() as u64; }
-            n.notes.clear();
-            // Pulling a cassette out in the middle of a note is no click either.
-            if n.jump != Jump::Done {
-                let mut left = 0.0f32;
-                for (out, off) in n.outs.iter_mut().chain([&mut n.air]).zip(&mut n.held) {
-                    if n.jump == Jump::New {
-                        *off -= out[0];
-                    }
-                    for v in out.iter_mut() {
-                        *v += *off;
-                        *off *= fade;
-                    }
-                    left = left.max(off.abs());
-                }
-                n.jump = if left < 1e-4 { Jump::Done } else { Jump::Fading };
-            }
-            if n.jump == Jump::Done {
-                for (out, last) in n.outs.iter().chain([&n.air]).zip(&mut n.held) {
-                    *last = out[BLOCK - 1];
-                }
-            }
-            for v in n.outs.iter_mut().flatten().chain(n.air.iter_mut()) {
-                // The power rails; and nothing that is not a number ever gets further.
-                *v = if v.is_finite() { v.clamp(-12.0, 12.0) } else { 0.0 };
-            }
-            // Asleep only once nothing at all comes out of it; and awake with the first that does.
-            let silent = n.outs.iter().flatten().chain(&n.air).all(|v| v.abs() < 1e-5);
-            n.still = if silent { n.still.saturating_add(1) } else { 0 };
-            if let Some(voice) = &mut n.voice {
-                let loud = n.air.iter().any(|v| v.abs() > 1e-5);
-                n.quiet = if loud { 0 } else { n.quiet.saturating_add(1) };
-                if n.quiet < (0.35 * self.sr) as u32 / BLOCK as u32 {
-                    #[cfg(feature = "timing")]
-                    let start = std::time::Instant::now();
-                    voice.run(&n.air, &n.stand, &self.ears, &self.room, self.sr, &mut air, &mut send);
-                    #[cfg(feature = "timing")]
-                    { self.took[SLOTS] += start.elapsed().as_nanos() as u64; }
-                }
-            }
-            if self.phones == Some(*slot as usize) {
-                phones = n.phones;
-            }
-            if let Some((_, tap)) = self.tap.as_mut().filter(|t| t.0 == *slot as usize) {
-                for s in 0..BLOCK {
-                    tap(n.outs[0][s] * 0.2, n.outs.get(1).map_or(n.outs[0][s], |r| r[s]) * 0.2);
-                }
-            }
-            self.nodes[*slot as usize] = Some(node);
+    /// Plays so many blocks: every module all of them before the next one does, so that what it needs
+    /// is at hand only once, and those that do not hear each other at the same time if there is much to do.
+    fn blocks(&mut self, blocks: usize, trash: &mut impl FnMut(Trash)) {
+        let start = Instant::now();
+        let stage = Stage { nodes: &self.nodes, plan: &self.plan, cans: &self.cans, blocks, first: self.blocks, sr: self.sr, beat: self.beat, ears: self.ears, room: self.room, phones: self.phones };
+        match self.crew.as_ref().filter(|_| self.helped) {
+            // SAFETY: the crew gives out every lot once, and after all it listens to.
+            Some(crew) => crew.play(&self.plan.order, &|lot| unsafe { stage.lot(lot) }),
+            // SAFETY: one after another, in an order where all that is listened to comes first.
+            None => (0..self.plan.lots.len()).for_each(|lot| unsafe { stage.lot(lot) }),
         }
+        #[cfg(feature = "timing")]
+        for n in 0..SLOTS {
+            if let Some(node) = self.nodes[n].0.get_mut() {
+                self.took[n] += std::mem::take(&mut node.took);
+            }
+        }
+        for k in 0..blocks {
+            let (mut air, mut send) = ([[0.0; BLOCK]; 2], [0.0; BLOCK]);
+            for step in &self.plan.steps {
+                let Some(node) = self.nodes[step.slot as usize].0.get_mut().as_deref().filter(|n| n.heard >> k & 1 == 1) else { continue };
+                let (far, ring) = &node.far[k];
+                for s in 0..BLOCK {
+                    air[0][s] += far[0][s];
+                    air[1][s] += far[1][s];
+                    send[s] += ring[s];
+                }
+            }
+            if let Some((slot, tap)) = &mut self.tap
+                && let Some(node) = self.nodes.get_mut(*slot).and_then(|n| n.0.get_mut().as_deref()).filter(|n| !n.outs.is_empty())
+            {
+                let (l, r) = (&node.past[Node::past(0, k + 1)], &node.past[Node::past(1.min(node.outs.len() - 1), k + 1)]);
+                l.iter().zip(r).for_each(|(l, r)| tap(l * 0.2, r * 0.2));
+            }
+            let phones = if self.phones.is_some() { self.cans.0.get_mut()[k] } else { [[0.0; BLOCK]; 2] };
+            self.mix(k, air, send, phones, trash);
+        }
+        let share = start.elapsed().as_secs_f32() * self.sr / (blocks * BLOCK) as f32;
+        self.busy += (share - self.busy) * if share > self.busy { 0.2 } else { 0.02 };
+        self.helped = self.crew.is_some() && self.busy > if self.helped { LIGHT } else { HEAVY };
+        self.show(blocks);
+    }
+
+    /// What is heard of one block: the room, whatever is outside, headphones, and never too loud.
+    fn mix(&mut self, block: usize, mut air: [Buf; 2], send: Buf, phones: [Buf; 2], trash: &mut impl FnMut(Trash)) {
         #[cfg(feature = "timing")]
         let start = std::time::Instant::now();
         let inside = self.room.holds(self.ears.at);
@@ -590,7 +568,7 @@ impl Engine {
             for ear in 0..2 {
                 let v = both[ear] * self.limit;
                 let v = if v.is_finite() { soft_top(v) } else { 0.0 };
-                self.out[ear][s] = v;
+                self.out[ear][block * BLOCK + s] = v;
                 self.level[ear] = v.abs().max(self.level[ear] * 0.9998);
             }
         }
@@ -609,12 +587,16 @@ impl Engine {
         self.blocks = self.blocks.wrapping_add(1);
         #[cfg(feature = "timing")]
         { self.took[SLOTS + 1] += start.elapsed().as_nanos() as u64; }
+    }
+
+    /// Lets the others see how things are.
+    fn show(&mut self, since: usize) {
         // About a hundred looks a second, and only when nobody else is looking.
-        if self.blocks.is_multiple_of(((self.sr / BLOCK as f32 / 100.0) as u32).max(1))
+        if self.blocks % ((self.sr / BLOCK as f32 / 100.0) as u32).max(1) < since as u32
             && let Ok(mut view) = self.view.try_lock()
         {
-            for Step { slot, .. } in &self.plan.0 {
-                if let (Some(node), Some(look)) = (&self.nodes[*slot as usize], view.looks.get_mut(*slot as usize)) {
+            for Step { slot, .. } in &self.plan.steps {
+                if let (Some(node), Some(look)) = (self.nodes[*slot as usize].0.get_mut(), view.looks.get_mut(*slot as usize)) {
                     for (a, b) in look.leds.iter_mut().zip(&node.leds) {
                         *a = *b;
                     }
@@ -630,6 +612,231 @@ impl Engine {
             view.level = self.level;
             view.taking = self.taking;
         }
+    }
+}
+
+/// All that playing a run of blocks needs to know.
+struct Stage<'a> {
+    nodes: &'a [Slot],
+    plan: &'a Plan,
+    cans: &'a Cans,
+    blocks: usize,
+    /// The number of the first of them.
+    first: u32,
+    sr: f32,
+    beat: Beat,
+    ears: Ears,
+    room: Room,
+    phones: Option<usize>,
+}
+
+impl Slot {
+    /// What was played there.
+    ///
+    /// # Safety
+    /// Nobody may be playing it on another thread.
+    #[inline]
+    unsafe fn past(&self, port: usize, block: usize) -> Option<Buf> {
+        // SAFETY: the caller's promise.
+        let node = unsafe { (*self.0.get()).as_deref() }?;
+        (port < node.outs.len()).then(|| node.past[Node::past(port, block)])
+    }
+}
+
+impl Stage<'_> {
+    /// Plays one lot.
+    ///
+    /// # Safety
+    /// Everything it listens to has been played, and nobody else plays or changes it meanwhile.
+    unsafe fn lot(&self, lot: usize) {
+        let (from, to) = self.plan.lots[lot];
+        let steps = &self.plan.steps[from as usize..to as usize];
+        for step in steps {
+            // SAFETY: the caller's promise; one at a time.
+            if let Some(node) = unsafe { (*self.nodes[step.slot as usize].0.get()).as_deref_mut() } {
+                node.heard = 0;
+                node.keep(0);
+            }
+        }
+        let knob = glide(0.006, self.sr / BLOCK as f32);
+        let fade = 1.0 - glide(0.0025, self.sr);
+        let mut ins = [[0.0; BLOCK]; JACKS];
+        for k in 0..self.blocks {
+            for step in steps {
+                // SAFETY: as above.
+                unsafe { self.step(step, k, knob, fade, &mut ins) };
+            }
+        }
+    }
+
+    /// One block of one module.
+    ///
+    /// # Safety
+    /// As for [`Stage::lot`].
+    unsafe fn step(&self, Step { slot, from, late, noticed }: &Step, k: usize, knob: f32, fade: f32, ins: &mut [Buf; JACKS]) {
+        let count = self.first.wrapping_add(k as u32);
+        let at = self.nodes[*slot as usize].0.get();
+        let mut beat = self.beat;
+        if beat.playing {
+            beat.beat += beat.per_frame * (k * BLOCK) as f64;
+        }
+        // SAFETY: the caller's promise.
+        let Some(node) = (unsafe { (*at).as_deref_mut() }) else { return };
+        if !noticed && !count.is_multiple_of(COARSE) {
+            node.keep(k + 1);
+            return;
+        }
+        let mut plugged = 0u64;
+        let mut still = node.notes.is_empty();
+        for (n, src) in from.iter().enumerate() {
+            let input = &mut ins[n];
+            *input = [0.0; BLOCK];
+            if src.is_none() && node.last[n] == 0.0 && node.fix[n] == 0.0 && node.midi != Some(n) {
+                continue;
+            }
+            if let Some((s, port)) = src {
+                plugged |= 1 << n;
+                let (port, block) = (*port as usize, if late >> n & 1 == 1 { k } else { k + 1 });
+                let past = if s == slot {
+                    node.outs.get(port).map(|_| node.past[Node::past(port, block)])
+                } else {
+                    // SAFETY: only what was played is read: by a lot that is done, or by another in
+                    // this one, which this thread has to itself.
+                    unsafe { self.nodes[*s as usize].past(port, block) }
+                };
+                if let Some(buf) = past {
+                    *input = buf;
+                }
+            }
+            if node.midi == Some(n) {
+                // (Numbers, not volts: read here, and nobody else ever sees them.)
+                if node.fix[n].is_nan() || src.is_none() {
+                    node.fix[n] = 0.0;
+                    node.unheard();
+                }
+                for v in input.iter_mut() {
+                    if let Some(e) = Event::unpack(std::mem::take(v)) {
+                        node.hear(e);
+                        still = false;
+                    }
+                }
+                continue;
+            }
+            // (Said so that the processor can look at many at once, as below.)
+            let last = node.last[n];
+            still &= !input.iter().fold(false, |moved, v| moved | ((v - last).abs() >= 1e-5));
+            let fix = &mut node.fix[n];
+            still &= *fix == 0.0;
+            if fix.is_nan() {
+                *fix = node.last[n] - input[0];
+            }
+            if *fix != 0.0 {
+                for v in input.iter_mut() {
+                    *v += *fix;
+                    *fix *= fade;
+                }
+                if fix.abs() < 1e-4 {
+                    *fix = 0.0;
+                }
+            }
+            node.last[n] = input[BLOCK - 1];
+        }
+        if node.turning {
+            still = false;
+            let mut turning = false;
+            for (now, goal) in node.now.iter_mut().zip(&node.goal) {
+                let next = *now + (goal - *now) * knob;
+                *now = if (goal - next).abs() < 1e-5 { *goal } else { next };
+                turning |= *now != *goal;
+            }
+            node.turning = turning;
+        }
+        // (Machines that play by themselves may be counting a long rest.)
+        let rests = node.may_rest && !(node.plays && self.beat.playing);
+        if !still || !rests || node.jump != Jump::Done {
+            node.still = 0;
+        }
+        let resting = node.still > (REST * self.sr) as u32 / BLOCK as u32;
+        if resting && !(count + *slot as u32).is_multiple_of(COARSE) {
+            node.still += 1;
+            node.keep(k + 1);
+            return;
+        }
+        let coarse = if resting || !noticed { COARSE } else { 1 } as f32;
+        let n = node;
+        n.air = [0.0; BLOCK];
+        let mut io = Io {
+            sr: self.sr / coarse,
+            ins: &ins[..from.len()],
+            plugged,
+            outs: &mut n.outs,
+            p: &n.now,
+            leds: &mut n.leds,
+            mem: &mut n.mem,
+            screen: &mut n.screen,
+            beat: Beat { per_frame: beat.per_frame * coarse as f64, ..beat },
+            notes: &n.notes,
+            air: &mut n.air,
+            phones: &mut n.phones,
+            near: n.near,
+            tapes: &n.tapes,
+            score: n.score.as_deref(),
+        };
+        #[cfg(feature = "timing")]
+        let start = std::time::Instant::now();
+        (n.run)(&mut io);
+        #[cfg(feature = "timing")]
+        { n.took += start.elapsed().as_nanos() as u64; }
+        n.notes.clear();
+        // Pulling a cassette out in the middle of a note is no click either.
+        if n.jump != Jump::Done {
+            let mut left = 0.0f32;
+            for (out, off) in n.outs.iter_mut().chain([&mut n.air]).zip(&mut n.held) {
+                if n.jump == Jump::New {
+                    *off -= out[0];
+                }
+                for v in out.iter_mut() {
+                    *v += *off;
+                    *off *= fade;
+                }
+                left = left.max(off.abs());
+            }
+            n.jump = if left < 1e-4 { Jump::Done } else { Jump::Fading };
+        }
+        if n.jump == Jump::Done {
+            for (out, last) in n.outs.iter().chain([&n.air]).zip(&mut n.held) {
+                *last = out[BLOCK - 1];
+            }
+        }
+        // The power rails; and nothing that is not a number ever gets further. Asleep only once nothing at
+        // all comes out of it; and awake with the first that does.
+        let mut loud = 0u32;
+        for out in n.outs.iter_mut().chain([&mut n.air]) {
+            for v in out.iter_mut() {
+                *v = if v.abs() <= f32::MAX { v.clamp(-12.0, 12.0) } else { 0.0 };
+                loud |= (v.abs() >= 1e-5) as u32;
+            }
+        }
+        let silent = loud == 0;
+        n.still = if silent { n.still.saturating_add(1) } else { 0 };
+        if let Some(voice) = &mut n.voice {
+            let loud = n.air.iter().any(|v| v.abs() > 1e-5);
+            n.quiet = if loud { 0 } else { n.quiet.saturating_add(1) };
+            if n.quiet < (0.35 * self.sr) as u32 / BLOCK as u32 {
+                let (far, ring) = &mut n.far[k];
+                (*far, *ring) = ([[0.0; BLOCK]; 2], [0.0; BLOCK]);
+                voice.run(&n.air, &n.stand, &self.ears, &self.room, self.sr, far, ring);
+                n.heard |= 1 << k;
+            }
+        }
+        if self.phones == Some(*slot as usize) {
+            // SAFETY: there is one such module, and nobody reads it before all have played.
+            unsafe {
+                let cans = &mut *self.cans.0.get();
+                cans[k] = n.phones;
+            }
+        }
+        n.keep(k + 1);
     }
 }
 
@@ -742,6 +949,11 @@ impl Patch {
         let node = Node {
             run,
             outs: vec![[0.0; BLOCK]; counts.outs.len()],
+            past: vec![[0.0; BLOCK]; counts.outs.len() * (RUN + 1)],
+            far: if matches!(d.form, Form::Deck { .. }) { vec![([[0.0; BLOCK]; 2], [0.0; BLOCK]); RUN] } else { Vec::new() },
+            heard: 0,
+            #[cfg(feature = "timing")]
+            took: 0,
             goal: start.clone(),
             own: start.clone(),
             now: start,
@@ -750,6 +962,7 @@ impl Patch {
             down: 0,
             moved: [(NONE, 0.0); MOVED],
             smooth: counts.params.iter().map(|p| p.smooth && p.unit != "st").collect(),
+            turning: false,
             leds: vec![0.0; counts.leds.len()],
             mem: [0.0; MEM],
             screen: [0.0; SCREEN],
@@ -856,14 +1069,156 @@ impl Patch {
                 look.extend(self.cables.range((id, 0)..=(id, u8::MAX)).map(|(_, from)| from.0));
             }
         }
-        let list = order
-            .into_iter()
-            .map(|id| {
-                let held = &self.held[&id];
-                let from = (0..held.ins as u8).map(|n| self.cables.get(&(id, n)).map(|(s, port)| (self.held[s].slot as u16, *port as u16))).collect();
-                Step { slot: held.slot as u16, from, noticed: noticed.contains(&id) }
-            })
-            .collect();
-        Cmd::Plan(Plan(list))
+        let lots = self.lots(&order);
+        let lot_of: BTreeMap<u32, (usize, usize)> = lots.iter().enumerate().flat_map(|(n, l)| l.iter().enumerate().map(move |(at, id)| (*id, (n, at)))).collect();
+        let (mut steps, mut spans, mut after) = (Vec::new(), Vec::new(), Vec::new());
+        for lot in &lots {
+            let first = steps.len() as u32;
+            let mut needs = BTreeSet::new();
+            for id in lot {
+                let held = &self.held[id];
+                let me = lot_of[id];
+                let mut late = 0u64;
+                let from = (0..held.ins as u8)
+                    .map(|n| {
+                        let (s, port) = self.cables.get(&(*id, n))?;
+                        let it = lot_of[s];
+                        if it.0 != me.0 {
+                            needs.insert(it.0);
+                        } else if it.1 >= me.1 {
+                            late |= 1 << n;
+                        }
+                        Some((self.held[s].slot as u16, *port as u16))
+                    })
+                    .collect();
+                steps.push(Step { slot: held.slot as u16, from, late, noticed: noticed.contains(id) });
+            }
+            spans.push((first, steps.len() as u32));
+            after.push(needs.into_iter().collect::<Vec<_>>());
+        }
+        Cmd::Plan(Plan { steps, lots: spans, order: Order::new(&after) })
+    }
+
+    /// Modules that listen to one another in a circle together, all others by themselves; every lot
+    /// after those it listens to, and in each the modules as they are in `order`.
+    fn lots(&self, order: &[u32]) -> Vec<Vec<u32>> {
+        #[derive(Clone, Copy)]
+        struct Seen {
+            at: usize,
+            low: usize,
+            open: bool,
+        }
+        let place: BTreeMap<u32, usize> = order.iter().enumerate().map(|(n, id)| (*id, n)).collect();
+        let hears = |id: u32| self.cables.range((id, 0)..=(id, u8::MAX)).map(|(_, from)| from.0).collect::<Vec<_>>();
+        let mut seen: BTreeMap<u32, Seen> = BTreeMap::new();
+        let (mut out, mut open) = (Vec::new(), Vec::new());
+        for start in order {
+            if seen.contains_key(start) {
+                continue;
+            }
+            // (Tarjan's, without calling itself: what is looked at, what it hears, and how far that got.)
+            let mut way: Vec<(u32, Vec<u32>, usize)> = Vec::new();
+            let mut go = Some(*start);
+            loop {
+                if let Some(id) = go.take() {
+                    let at = seen.len();
+                    seen.insert(id, Seen { at, low: at, open: true });
+                    open.push(id);
+                    way.push((id, hears(id), 0));
+                }
+                let Some((id, all, n)) = way.last_mut() else { break };
+                let id = *id;
+                if let Some(next) = all.get(*n).copied() {
+                    *n += 1;
+                    match seen.get(&next).copied() {
+                        None => go = Some(next),
+                        Some(s) if s.open => { if let Some(me) = seen.get_mut(&id) { me.low = me.low.min(s.at) } }
+                        Some(_) => {}
+                    }
+                    continue;
+                }
+                way.pop();
+                let me = seen[&id];
+                if let Some((above, ..)) = way.last() && let Some(a) = seen.get_mut(above) {
+                    a.low = a.low.min(me.low);
+                }
+                if me.low == me.at {
+                    let from = open.iter().rposition(|o| *o == id).unwrap_or(0);
+                    let mut lot = open.split_off(from);
+                    lot.iter().for_each(|o| if let Some(s) = seen.get_mut(o) { s.open = false });
+                    lot.sort_by_key(|o| place[o]);
+                    out.push(lot);
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Twelve voices, each through a chain to a loudspeaker, with a cable that closes a circle here and there.
+    fn busy(crew: usize) -> (Engine, Patch) {
+        let (mut e, mut p) = (Engine::new(48_000.0), Patch::new(48_000.0));
+        if crew > 0 {
+            e.hire(crew, || {});
+        }
+        let all = modules::all();
+        let add = |e: &mut Engine, p: &mut Patch, id: u32, key: &str| {
+            let def = all.iter().position(|d| d.key == key).unwrap();
+            assert!(e.apply(p.add(id, def, &[]).unwrap()).is_none());
+        };
+        for v in 0..12u32 {
+            for (n, key) in ["lfo", "vco", "ladder", "chorus", "reverb", "monitor"].iter().enumerate() {
+                add(&mut e, &mut p, v * 10 + 10 + n as u32, key);
+            }
+            let id = |n: u32| v * 10 + 10 + n;
+            assert!(p.plug((id(0), 0), (id(1), 0)) && p.plug((id(1), 0), (id(2), 0)) && p.plug((id(2), 0), (id(3), 0)) && p.plug((id(3), 0), (id(4), 0)));
+            // Every other voice hears the end of the one before it; two of them hear themselves.
+            assert!(p.plug((if v % 2 == 1 { id(4) - 10 } else { id(4) }, 0), (id(2), 1)));
+            assert!(p.plug((id(4), 0), (id(5), 0)));
+        }
+        let plan = p.plan();
+        e.apply(plan);
+        e.apply(Cmd::Play { playing: true, bpm: 120.0, beat: Some(0.0) });
+        (e, p)
+    }
+
+    #[test]
+    fn circles_stay_together_and_all_else_is_apart() {
+        let (_, p) = busy(0);
+        let Cmd::Plan(plan) = p.plan() else { unreachable!() };
+        assert_eq!(plan.steps.len(), 72);
+        let long: Vec<u32> = plan.lots.iter().map(|l| l.1 - l.0).filter(|l| *l > 1).collect();
+        assert_eq!(long, vec![3; 6]);
+        assert!(plan.steps.iter().all(|s| s.late.count_ones() <= 1));
+    }
+
+    #[test]
+    fn it_sounds_the_same_however_many_play_it_and_however_it_is_asked_for() {
+        let mut heard: Vec<Vec<f32>> = Vec::new();
+        for (crew, part) in [(0, 512), (0, 16), (0, 37), (1, 512), (3, 512), (3, 100), (6, 1000)] {
+            let (mut e, _p) = busy(crew);
+            let mut out = vec![0.0; 48_000];
+            for o in out.chunks_mut(part * 2) {
+                (e.busy, e.helped) = (1.0, crew > 0);
+                e.render(o, |_| {});
+            }
+            assert!(out.iter().any(|v| v.abs() > 0.01));
+            heard.push(out);
+        }
+        for other in &heard[1..] {
+            assert!(heard[0] == *other);
+        }
+    }
+
+    #[test]
+    fn help_is_asked_for_only_when_it_is_needed() {
+        let mut e = Engine::new(48_000.0);
+        e.hire(2, || {});
+        e.render(&mut [0.0; 4096], |_| {});
+        assert!(!e.is_helped());
     }
 }

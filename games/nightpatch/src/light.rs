@@ -24,7 +24,7 @@ use bevy::{
     render::mesh::{Indices, PrimitiveTopology},
     tasks::{AsyncComputeTaskPool, ComputeTaskPool, ParallelSlice, Task, block_on, poll_once},
 };
-use oz_engine::{lod::AsItIs, volume::{self, SIDES, Six}};
+use oz_engine::{lean, lod::AsItIs, volume::{self, SIDES, Six}};
 use std::f32::consts::PI;
 
 /// How wide a box is about, in metres, and how many there are at most each way.
@@ -33,7 +33,7 @@ const MOST: [usize; 3] = [64, 20, 64];
 /// Rays from every box for what the walls give back.
 const RAYS: usize = 26;
 /// Nothing nearer to a lamp than this gets any brighter.
-const NEAR: f32 = 0.35;
+const NEAR: f32 = 0.2;
 /// What the eye makes of a candela to the square metre (Bevy's own, at its usual setting).
 const EXPOSURE: f32 = 1.0 / 998.0;
 
@@ -84,7 +84,7 @@ pub fn sources(room: &Room) -> Vec<Source> {
             let count = (long / 3.2).round().max(1.0) as i32;
             for k in 0..count {
                 let p = place.transform_point(Vec3::new(((k as f32 + 0.5) / count as f32 - 0.5) * long, h - 0.12, 0.3));
-                out.push(Source { wide: [place.rotation * Vec3::X * long / count as f32 * 0.5, Vec3::ZERO], ..Source::new(p, glow, room.strip_light * 24_000.0 / glow.element_sum().max(0.3), 6.5) });
+                out.push(Source { wide: [place.rotation * Vec3::X * long / count as f32 * 0.12, Vec3::ZERO], ..Source::new(p, glow, room.strip_light * 24_000.0 / glow.element_sum().max(0.3), 6.5) });
             }
         }
     }
@@ -390,11 +390,12 @@ pub fn fall(mut commands: Commands, session: Res<Session>, quality: Res<Quality>
     }
 }
 
-/// Lamps that would be drawn besides, and are in the grid already.
-pub fn hush(quality: Res<Quality>, mut lamps: Query<(Ref<stage::Lamp>, &mut Visibility)>) {
-    for (lamp, mut v) in &mut lamps {
+/// Lamps are in the grid already: only what is shiny asks them as well, for their highlights.
+pub fn hush(quality: Res<Quality>, mut lamps: Query<(Ref<stage::Lamp>, &mut PointLight, &mut Visibility)>) {
+    for (lamp, mut light, mut v) in &mut lamps {
         if lamp.is_added() || quality.is_changed() {
-            v.set_if_neq(if quality.0 > 1 || lamp.1 == Id::MAX { Visibility::Inherited } else { Visibility::Hidden });
+            light.radius = if quality.0 == 1 && lamp.1 != Id::MAX { lean::GLEAM } else { 0.0 };
+            v.set_if_neq(if quality.0 > 0 || lamp.1 == Id::MAX { Visibility::Inherited } else { Visibility::Hidden });
         }
     }
 }

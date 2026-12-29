@@ -32,7 +32,8 @@ fn made_of(finish: Finish) -> Option<(f32, f32)> {
     match finish {
         Matte => Some((0.85, 0.0)),
         Satin => Some((0.42, 0.0)),
-        Gloss => Some((0.3, 0.0)),
+        // (Under a coat of varnish.)
+        Gloss => Some((0.18, 0.0)),
         Metal => Some((0.3, 0.92)),
         Wood => Some((0.5, 0.0)),
         Cloth | Glow | Glass => None,
@@ -72,6 +73,7 @@ pub fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMateri
         *p = Vec3::splat(0.86 + 0.14 * weave(n % 128, n / 128));
     }
     let wood = images.add(wood.image(true));
+    let cloth_bumps = images.add(Canvas::bumps(128, 128, 1.1, weave));
     let cloth = images.add(cloth.image(true));
     let base = |(rough, metal): (f32, f32)| StandardMaterial { perceptual_roughness: rough, metallic: metal, reflectance: 0.45, ..default() };
     let glow: Vec<_> = (0..GLOW_STEPS)
@@ -86,7 +88,7 @@ pub fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMateri
         materials.add(base(made_of(Satin).unwrap_or_default())),
         materials.add(base(made_of(Gloss).unwrap_or_default())),
         materials.add(base(made_of(Metal).unwrap_or_default())),
-        materials.add(StandardMaterial { base_color_texture: Some(cloth), ..base((0.96, 0.0)) }),
+        materials.add(StandardMaterial { base_color_texture: Some(cloth), normal_map_texture: Some(cloth_bumps), ..base((0.96, 0.0)) }),
         materials.add(StandardMaterial { base_color_texture: Some(wood), ..base(made_of(Wood).unwrap_or_default()) }),
         glow[10].clone(),
         materials.add(StandardMaterial { base_color: Color::srgba(0.75, 0.9, 1.0, 0.13), alpha_mode: AlphaMode::Blend, double_sided: true, cull_mode: None, ..base((0.06, 0.0)) }),

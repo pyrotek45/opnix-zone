@@ -1,6 +1,6 @@
 //! The robot with a television for a head, as painted parts.
 //!
-//! Iron Town's operators and LEDGE's runners are the same robot: each game moves the joints its
+//! The same robot for every game that has one (Iron Town's operators): each moves the joints its
 //! own way. A part is drawn around the joint it hangs from: +Y up, -Z ahead.
 
 use crate::model::{BlockModel, Paint};

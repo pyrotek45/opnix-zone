@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cross-compiles the Windows builds from Linux into dist/:
-# OpnixZone.exe with every game in it; IronTown.exe, Slipstone.exe, Nightpatch.exe, Reflex.exe,
-# Ledge.exe, Starbreak.exe, Hush.exe, Gapworks.exe and Sluice.exe; and a zip of each, with its dedicated server if it has one.
+# OpnixZone.exe with every game in it; IronTown.exe, Slipstone.exe, Nightpatch.exe, Hush.exe,
+# Gapworks.exe and Sluice.exe; and a zip of each, with its dedicated server if it has one.
 #   packaging/build-windows.sh            # every game
 #   packaging/build-windows.sh slipstone  # just one
 # Needs: rustup target add x86_64-pc-windows-gnu, and the MinGW-w64 compiler
@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 TARGET=x86_64-pc-windows-gnu
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 mkdir -p dist
-for pair in opnix_zone:OpnixZone: iron_town:IronTown:iron_server slipstone:Slipstone: nightpatch:Nightpatch: reflex:Reflex: ledge:Ledge: starbreak:Starbreak: hush:Hush: gapworks:Gapworks: sluice:Sluice:; do
+for pair in opnix_zone:OpnixZone: iron_town:IronTown:iron_server slipstone:Slipstone: nightpatch:Nightpatch: hush:Hush: gapworks:Gapworks: sluice:Sluice:; do
   IFS=: read -r game name server <<< "$pair"
   if [ $# -gt 0 ] && [[ " $* " != *" $game "* ]]; then continue; fi
   cargo build --release --target $TARGET -p "$game" --bins

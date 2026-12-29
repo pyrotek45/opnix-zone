@@ -23,31 +23,42 @@ import bevy_pbr::{
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::ssao::utils::ssao_multibounce;
 
 const FLAT: f32 = 0.31830989;
+/// Rougher than this, a highlight is too wide to be told from the light round it.
+const SHINY: f32 = 0.6;
 
 // The light worked out beforehand, where there is some. Not by way of the clusters, as Bevy goes:
 // there is never more than a volume or two, and to ask those is quicker than to look them up.
 @if(IRRADIANCE_VOLUME)
 fn baked(at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    for (var i = 0; i < view_bindings::light_probes.irradiance_volume_count; i = i + 1) {
-        let it = &view_bindings::light_probes.irradiance_volumes[i];
-        let within = (transpose((*it).light_from_world_transposed) * vec4<f32>(at, 1.0)).xyz;
-        if (all(abs(within) <= vec3<f32>(0.5))) {
-            @if(MULTIPLE_LIGHT_PROBES_IN_ARRAY)
-            let picture = view_bindings::irradiance_volumes[(*it).cubemap_index];
-            @if(!MULTIPLE_LIGHT_PROBES_IN_ARRAY)
-            let picture = view_bindings::irradiance_volume;
-            let whole = vec3<f32>(textureDimensions(picture));
-            let size = whole / vec3<f32>(1.0, 2.0, 3.0);
-            let spot = clamp((within + 0.5) * size, vec3<f32>(0.5), size - 0.5) / whole;
-            let back = select(vec3<f32>(0.0), vec3<f32>(0.5), n < vec3<f32>(0.0));
-            let x = textureSampleLevel(picture, view_bindings::irradiance_volume_sampler, spot + vec3<f32>(0.0, back.x, 0.0), 0.0).rgb;
-            let y = textureSampleLevel(picture, view_bindings::irradiance_volume_sampler, spot + vec3<f32>(0.0, back.y, 1.0 / 3.0), 0.0).rgb;
-            let z = textureSampleLevel(picture, view_bindings::irradiance_volume_sampler, spot + vec3<f32>(0.0, back.z, 2.0 / 3.0), 0.0).rgb;
-            let part = n * n;
-            return (x * part.x + y * part.y + z * part.z) * (*it).intensity;
+    // (First which one, then what it says: some drivers do not survive a `return` out of a loop.)
+    var one_of = -1;
+    var within = vec3<f32>(0.0);
+    let many = view_bindings::light_probes.irradiance_volume_count;
+    for (var i = 0; i < many; i = i + 1) {
+        let there = (transpose(view_bindings::light_probes.irradiance_volumes[i].light_from_world_transposed) * vec4<f32>(at, 1.0)).xyz;
+        if (one_of < 0 && all(abs(there) <= vec3<f32>(0.5))) {
+            one_of = i;
+            within = there;
         }
     }
-    return vec3<f32>(0.0);
+    var light = vec3<f32>(0.0);
+    if (one_of >= 0) {
+        let it = &view_bindings::light_probes.irradiance_volumes[one_of];
+        @if(MULTIPLE_LIGHT_PROBES_IN_ARRAY)
+        let picture = view_bindings::irradiance_volumes[(*it).cubemap_index];
+        @if(!MULTIPLE_LIGHT_PROBES_IN_ARRAY)
+        let picture = view_bindings::irradiance_volume;
+        let whole = vec3<f32>(textureDimensions(picture));
+        let size = whole / vec3<f32>(1.0, 2.0, 3.0);
+        let spot = clamp((within + 0.5) * size, vec3<f32>(0.5), size - 0.5) / whole;
+        let back = select(vec3<f32>(0.0), vec3<f32>(0.5), n < vec3<f32>(0.0));
+        let x = textureSampleLevel(picture, view_bindings::irradiance_volume_sampler, spot + vec3<f32>(0.0, back.x, 0.0), 0.0).rgb;
+        let y = textureSampleLevel(picture, view_bindings::irradiance_volume_sampler, spot + vec3<f32>(0.0, back.y, 1.0 / 3.0), 0.0).rgb;
+        let z = textureSampleLevel(picture, view_bindings::irradiance_volume_sampler, spot + vec3<f32>(0.0, back.z, 2.0 / 3.0), 0.0).rgb;
+        let part = n * n;
+        light = (x * part.x + y * part.y + z * part.z) * (*it).intensity;
+    }
+    return light;
 }
 
 // What is mirrored from the picture of all that is round about, where the eye was given one: one look
@@ -124,6 +135,8 @@ fn lit(s: Skin, p: Seen, view_far: vec3<f32>) -> vec3<f32> {
     let f0 = 0.16 * s.reflectance * s.reflectance * (1.0 - s.metallic) + s.color.rgb * s.metallic;
     let shaded = (mesh[p.instance].flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u;
 
+    let shiny = s.rough < SHINY || s.metallic > 0.5;
+
     var light = vec3<f32>(0.0);
     let cluster = clustering::view_fragment_cluster_index(p.frag.xy, view_z, ortho);
     let range = clustering::unpack_clusterable_object_index_ranges(cluster);
@@ -135,7 +148,9 @@ fn lit(s: Skin, p: Seen, view_far: vec3<f32>) -> vec3<f32> {
         let far2 = max(dot(to, to), 0.0001);
         let reach = far2 * (*it).color_inverse_square_range.w;
         let l = to * inverseSqrt(far2);
-        if (reach < 1.0 && dot(n, l) > 0.0) {
+        // (A size below nothing: what it lights is known already, and only its highlight is wanted.)
+        let gleam = (*it).position_radius.w < 0.0;
+        if (reach < 1.0 && (shiny || !gleam) && dot(n, l) > 0.0) {
             let ease = 1.0 - reach * reach;
             // A lamp with a size to it does not burn out what is right beside it.
             let size = (*it).position_radius.w;
@@ -157,7 +172,7 @@ fn lit(s: Skin, p: Seen, view_far: vec3<f32>) -> vec3<f32> {
                     k *= shadows::fetch_point_shadow(id, p.at, p.flat_n, p.frag.xy);
                 }
             }
-            light += one(l, n, v, nv5, a, dull, f0) * (*it).color_inverse_square_range.rgb * k;
+            light += one(l, n, v, nv5, a, select(dull, vec3<f32>(0.0), gleam), f0) * (*it).color_inverse_square_range.rgb * k;
         }
     }
 

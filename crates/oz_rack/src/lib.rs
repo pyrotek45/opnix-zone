@@ -5,12 +5,14 @@
 //! * [`modules`]: the catalogue; adding a module is one entry there
 //! * [`dsp`]: oscillators, filters, envelopes and delays the modules share
 //! * [`graph`]: a patch being edited, and the running [`graph::Engine`] that plays it
+//! * [`crew`]: the patch played on as many processors as it needs
 //! * [`space`]: loudspeakers in a room, heard from where somebody stands
 //! * [`reel`]: recordings that the sound thread and everyone else can share
 //!
 //! Signals are volts: audio about 5 V each way, pitch 1 V per octave from C4, gates 0 or 8 V.
 //! The engine runs in blocks of [`BLOCK`] frames and allocates nothing while it does.
 
+pub mod crew;
 pub mod def;
 pub mod dsp;
 pub mod face;
@@ -20,6 +22,7 @@ pub mod reel;
 pub mod score;
 pub mod space;
 
+pub use crew::Crew;
 pub use def::{Ctl, Def, Form, Group, Io, Make, Run};
 pub use graph::{Cmd, Engine, Patch, SLOTS, Tap, Trash, View};
 
