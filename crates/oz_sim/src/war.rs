@@ -843,6 +843,8 @@ pub fn run_war(
 /// How many of the map's own boxes come before the works in [`Statics`].
 #[derive(Default)]
 pub struct Raised {
+    /// The world as this left it. Any other is a new one.
+    world: Option<std::sync::Arc<oz_core::collide::StaticWorld>>,
     base: Option<usize>,
     works: Vec<(u16, bool)>,
 }
@@ -850,8 +852,10 @@ pub struct Raised {
 /// Every machine: the works are part of the solid world, for walking on, hiding behind and
 /// vaulting over like any wall; and (where there is one) of the bots' map of it.
 pub fn sync_works(state: Res<MatchState>, mut statics: ResMut<Statics>, nav: Option<ResMut<Nav>>, mut raised: Local<Raised>) {
-    if statics.is_added() {
-        *raised = Raised::default();
+    // Another match brings another world, laid over the last one, which `is_added` says nothing of:
+    // its walls past the old count would all be thrown away.
+    if raised.world.as_ref().is_none_or(|w| !std::sync::Arc::ptr_eq(w, &statics.0)) {
+        *raised = Raised { world: Some(statics.0.clone()), ..default() };
     }
     // Solid from about waist height up in its rise, so nobody is caught as it appears.
     let now: Vec<(u16, bool)> = state.war.works.iter().map(|w| (w.id, w.built > 70)).collect();
@@ -860,6 +864,7 @@ pub fn sync_works(state: Res<MatchState>, mut statics: ResMut<Statics>, nav: Opt
     }
     let base = *raised.base.get_or_insert(statics.0.len());
     raised.works = now;
+    raised.world = None; // (Or it would be copied to be changed.)
     let world = std::sync::Arc::make_mut(&mut statics.0);
     world.truncate(base);
     let mut all = Vec::new();
@@ -873,6 +878,7 @@ pub fn sync_works(state: Res<MatchState>, mut statics: ResMut<Statics>, nav: Opt
             all.push(Aabb::new(work.at + Vec3::Y * 0.6, Vec3::new(1.3, 0.8, 1.5)).turned(work.yaw()));
         }
     }
+    raised.world = Some(statics.0.clone());
     if let Some(mut nav) = nav {
         nav.shut_off(all);
     }
@@ -887,5 +893,37 @@ pub fn crush(state: Res<MatchState>, mut blasts: ResMut<Blasts>, mut since: Loca
     *since = 0.0;
     for v in state.war.vehicles.iter().filter(|v| v.kind == vehicle::Kind::Tank && v.hp > 0.0 && v.crewed() && v.ramming != 0.0) {
         blasts.0.push((v.pos + v.forward() * (v.spec().half.z + 0.6) * v.ramming.signum() + Vec3::Y * 0.8, 1.7));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// A battle, and after it another on a map with more in it: none of that may go missing.
+    #[test]
+    fn the_next_battle_keeps_all_its_walls() {
+        let world = |many: usize| {
+            let mut w = oz_core::collide::StaticWorld::new(100.0);
+            (0..many).for_each(|n| w.add(Aabb::new(Vec3::new(n as f32 * 3.0 - 60.0, 1.0, 0.0), Vec3::ONE)));
+            Statics(Arc::new(w))
+        };
+        let work = Work { id: 1, kind: WorkKind::Crate, team: 0, owner: 0, at: Vec3::new(0.0, 0.0, 20.0), turn: 0, hp: 255, built: 100 };
+        let mut app = App::new();
+        app.insert_resource(world(10)).insert_resource(MatchState::default()).add_systems(Update, sync_works);
+        app.world_mut().resource_mut::<MatchState>().war.works.push(work.clone());
+        app.update();
+        let own = work.boxes().count();
+        assert_eq!(app.world().resource::<Statics>().0.len(), 10 + own);
+        for (many, works) in [(30, 0), (20, 1), (40, 1)] {
+            app.insert_resource(world(many)).insert_resource(MatchState::default());
+            for _ in 0..works {
+                app.world_mut().resource_mut::<MatchState>().war.works.push(work.clone());
+            }
+            app.update();
+            app.update();
+            assert_eq!(app.world().resource::<Statics>().0.len(), many + works * own, "{many} walls and {works} works");
+        }
     }
 }
