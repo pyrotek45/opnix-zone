@@ -52,7 +52,7 @@ fn what_looks_like_a_wall_is_one() {
             }
         }
         // (Horde maps are full of things that hang and lean, where a crowd has to get by.)
-        for (kind, (n, at, half)) in ghosts.into_iter().filter(|_| w.horde.is_none()) {
+        if let Some((kind, (n, at, half))) = ghosts.into_iter().next().filter(|_| w.horde.is_none()) {
             panic!("{name}: one walks right through {n} spots of {kind}, such as at {at:.1} (half its size {half:.2})");
         }
         // And what is said to be solid is in the way wherever it stands.

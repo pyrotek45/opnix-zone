@@ -19,7 +19,7 @@ const PULL: f32 = 9.81;
 pub const RIM: (Vec3, f32) = (Vec3::new(0.0, -0.14, 0.3), 0.2);
 
 /// A box somewhere, whichever way it is turned.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Solid {
     pub mid: Vec3,
     pub half: Vec3,

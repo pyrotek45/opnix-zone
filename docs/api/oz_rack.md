@@ -353,6 +353,42 @@ pub const fn sw(name: &'static str, opts: &'static [&'static str], def: u8) -> C
 The pieces modules are made of.
 
 ```rust
+pub fn floor(x: f32) -> f32
+```
+
+`x.floor()` for anything a sound is made of. (The real one is a call to elsewhere on ordinary
+processors, and these are asked a million times a second.)
+
+```rust
+pub fn exp2(x: f32) -> f32
+```
+
+Two to the power of `x`, right to a few parts in ten million.
+
+```rust
+pub fn gone(x: f32) -> f32
+```
+
+`1 - e^-x` of something not negative: how much of the way anything that fades goes.
+
+```rust
+pub fn tan(x: f32) -> f32
+```
+
+The tangent, for anything up to nearly a quarter turn, right to a hundred-thousandth.
+
+```rust
+pub trait Quick {
+    /// Two to the power of it.
+    fn two(self) -> Self;
+    /// `e` to the power of it.
+    fn fade(self) -> Self;
+}
+```
+
+[`exp2`] and its like, to be written where the slow ones would be.
+
+```rust
 pub fn hz(volts: f32) -> f32
 ```
 
@@ -467,6 +503,7 @@ A delay line, read between frames.
 * `pub fn seconds(seconds: f32, sr: f32) -> Self`
 * `pub fn push(&mut self, x: f32)`
 * `pub fn read(&self, back: f32) -> f32` - What was pushed `back` frames before the newest.
+* `pub fn add(&self, back: f32, slide: f32, gain: f32, swell: f32, out: &mut Buf)` - Adds what was pushed `back` frames before each of the newest [`BLOCK`], which slides by `slide` and gets louder by `swell` from one to the next.
 * `pub fn len(&self) -> usize`
 * `pub fn is_empty(&self) -> bool`
 * `pub fn allpass(&mut self, x: f32, frames: f32, g: f32) -> f32` - Smears sound without changing its colour.
@@ -655,7 +692,7 @@ pub const NONE: u8 = 255;
 (No setting has this number: no module has as many.)
 
 ```rust
-pub struct Plan(Vec<(u16, Vec<Option<(u16, u16)>>)>);
+pub struct Plan(Vec<Step>);
 ```
 
 The order modules run in and what each input reads.
@@ -738,6 +775,8 @@ pub struct View {
 ```rust
 pub struct Engine {
     pub view: Arc<Mutex<View>>,
+    /// How long each slot has taken, in nanoseconds (for measuring).
+    pub took: Vec<u64>,
     // and private fields
 }
 ```

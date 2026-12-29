@@ -51,8 +51,8 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| {
                 for s in 0..BLOCK {
                     if e.rise(io.i(0, s)) || (io.on(3) && !up && x <= 0.0) { up = true }
-                    let rise = 1.0 / (io.p[0] * (-io.i(2, s) * 0.5).exp2() * sr);
-                    let fall = 1.0 / (io.p[1] * (-io.i(3, s) * 0.5).exp2() * sr);
+                    let rise = 1.0 / (io.p[0] * (-io.i(2, s) * 0.5).two() * sr);
+                    let fall = 1.0 / (io.p[1] * (-io.i(3, s) * 0.5).two() * sr);
                     if up { x += rise; if x >= 1.0 { x = 1.0; up = false; top = 0.005 * sr } } else if x > 0.0 { x -= fall; if x <= 0.0 { x = 0.0; end = 0.005 * sr } }
                     top -= 1.0;
                     end -= 1.0;
@@ -78,10 +78,10 @@ pub fn all() -> Vec<Def> {
                 for s in 0..BLOCK {
                     if e.rise(io.i(1, s)) { io.mem[0] = 0.0 }
                     let p = if sync > 0 && io.beat.playing {
-                        (io.beat_at(s) / [16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25][sync - 1]).fract() as f32
+                        (io.beat_at(s) / [16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25][sync - 1]).part() as f32
                     } else {
                         let rate = if sync > 0 { io.beat.bpm / 60.0 / [16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25][sync - 1] } else { io.p[0] };
-                        io.mem[0] = (io.mem[0] + (rate * io.i(0, s).clamp(-8.0, 6.0).exp2() * inv) as f64).fract();
+                        io.mem[0] = (io.mem[0] + (rate * io.i(0, s).clamp(-8.0, 6.0).two() * inv) as f64).part();
                         io.mem[0] as f32
                     };
                     let up = if io.on(3) { 1.0 } else { 0.0 };
@@ -99,14 +99,14 @@ pub fn all() -> Vec<Def> {
         ], |mk| {
             let inv = 1.0 / mk.sr;
             Box::new(move |io| {
-                let rate = io.p[0] * io.i(0, 0).clamp(-6.0, 6.0).exp2();
+                let rate = io.p[0] * io.i(0, 0).clamp(-6.0, 6.0).two();
                 for n in 0..4 {
                     let step = (rate / io.p[1].powi(n as i32) * inv) as f64;
                     let mut v = 0.0;
                     for s in 0..BLOCK {
-                        io.mem[n] = (io.mem[n] + step).fract();
+                        io.mem[n] = (io.mem[n] + step).part();
                         let p = Phase(io.mem[n] as f32);
-                        v = mix(p.sin(), p.tri().signum() * (1.0 - (-p.tri().abs() * 30.0).exp()), io.p[2]);
+                        v = mix(p.sin(), p.tri().signum() * (1.0 - (-p.tri().abs() * 30.0).fade()), io.p[2]);
                         io.o(n, s, v * 5.0);
                     }
                     io.leds[n] = v * 0.5 + 0.5;
@@ -120,10 +120,10 @@ pub fn all() -> Vec<Def> {
             let mut one = One(0.0);
             Box::new(move |io| {
                 const T: [f64; 9] = [4.0, 2.0, 1.0, 2.0 / 3.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125];
-                let t = T[(io.sw(0) as f32 + io.i(0, 0)).round().clamp(0.0, 8.0) as usize];
+                let t = T[(io.sw(0) as f32 + io.i(0, 0)).near().clamp(0.0, 8.0) as usize];
                 let mut v = 0.0;
                 for s in 0..BLOCK {
-                    let p = if io.beat.playing { (io.beat_at(s) / t).fract() } else { io.mem[0] = (io.mem[0] + (io.beat.bpm / 60.0 * inv) as f64 / t).fract(); io.mem[0] } as f32;
+                    let p = if io.beat.playing { (io.beat_at(s) / t).part() } else { io.mem[0] = (io.mem[0] + (io.beat.bpm / 60.0 * inv) as f64 / t).part(); io.mem[0] } as f32;
                     let k = io.p[1].clamp(0.02, 0.98);
                     let x = if p < k { p / k } else { (1.0 - p) / (1.0 - k) };
                     let y = mix(if x > 0.5 { 1.0 } else { 0.0 }, x * x * (3.0 - 2.0 * x), io.p[2]);
@@ -160,7 +160,7 @@ pub fn all() -> Vec<Def> {
             let mut count = 0usize;
             Box::new(move |io| {
                 if io.mem[0] == 0.0 && io.mem[1] == 0.0 { io.mem[0] = 1.0; io.mem[1] = 1.2; io.mem[2] = 20.0 }
-                let dt = ((io.p[0] * io.i(0, 0).clamp(-6.0, 6.0).exp2()).min(600.0) * inv) as f64;
+                let dt = ((io.p[0] * io.i(0, 0).clamp(-6.0, 6.0).two()).min(600.0) * inv) as f64;
                 for s in 0..BLOCK {
                     let (x, y, z) = (io.mem[0], io.mem[1], io.mem[2]);
                     io.mem[0] = (x + 10.0 * (y - x) * dt).clamp(-90.0, 90.0);
@@ -288,7 +288,7 @@ pub fn all() -> Vec<Def> {
                 io.mem[0] += (io.p[0] * inv) as f64 * BLOCK as f64;
                 for n in 0..4 {
                     let x = io.mem[0] * (1.0 + n as f64 * 0.17);
-                    let (a, t) = (x.floor() as u64, x.fract() as f32);
+                    let (a, t) = (x.down() as u64, x.part() as f32);
                     let k = seed ^ (n as u64 * 991);
                     let v = mix(dice(k, a), dice(k, a + 1), t * t * (3.0 - 2.0 * t)) * 2.0 - 1.0;
                     io.outs[n] = [v * io.p[1] * 5.0; BLOCK];

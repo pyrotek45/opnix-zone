@@ -75,6 +75,90 @@ impl Worth {
     }
 }
 
+/// How large a share of the screen's pixels the world is drawn with, each way, found out by watching.
+/// For a game that fills the window smoothly from any size (`present::Picture::each` nought).
+///
+/// It comes down as soon as frames take too long, and as far at once as they are too long. Where
+/// fewer pixels do not help it is something else that is slow, and the picture is left sharp.
+#[derive(Clone, Debug)]
+pub struct Share {
+    step: usize,
+    /// How many frames were looked at since the last change, how long they took, and the longest.
+    many: u32,
+    took: f32,
+    worst: f32,
+    /// How long all has been well.
+    well: f32,
+    sorry: f32,
+    /// What frames took before it last came down, and from where.
+    before: Option<(usize, f32)>,
+    /// No lower than this: it did not help.
+    floor: usize,
+}
+
+/// The sizes a picture can have; going from one to the next is hardly seen.
+pub const SHARES: [f32; 10] = [1.0, 0.85, 0.72, 0.62, 0.53, 0.45, 0.38, 0.32, 0.27, 0.22];
+
+impl Share {
+    /// Begins with about so many pixels, for a window of so many.
+    pub fn new(window: UVec2, pixels: f32) -> Self {
+        let whole = (window.x * window.y).max(1) as f32;
+        let step = SHARES.iter().position(|s| whole * s * s <= pixels).unwrap_or(SHARES.len() - 1);
+        Self { step, many: 0, took: 0.0, worst: 0.0, well: 0.0, sorry: 1.0, before: None, floor: SHARES.len() - 1 }
+    }
+    pub fn share(&self) -> f32 {
+        SHARES[self.step]
+    }
+    /// It is as small as it gets, or as small as is any use.
+    pub fn least(&self) -> bool {
+        self.step >= self.floor
+    }
+
+    /// `dt`: how long this frame took; `goal`: how long one may take. Says whether the size is another.
+    pub fn watch(&mut self, dt: f32, goal: f32) -> bool {
+        // (One long frame is something being loaded.)
+        self.took += dt.min(0.5);
+        self.worst = self.worst.max(dt.min(0.5));
+        self.many += 1;
+        let enough = self.many >= 24 || (self.took > 0.6 && self.many >= 4);
+        if !enough {
+            return false;
+        }
+        let mean = (self.took - self.worst) / (self.many - 1) as f32;
+        let secs = self.took;
+        (self.many, self.took, self.worst) = (0, 0.0, 0.0);
+        if let Some((step, was)) = self.before.take()
+            && mean > was * 0.93
+            && mean > goal * 1.12
+        {
+            // All those pixels were given up for nothing.
+            self.floor = step;
+            self.step = step;
+            self.well = 0.0;
+            return true;
+        }
+        if mean > goal * 1.12 {
+            self.well = 0.0;
+            if self.step < self.floor {
+                let want = self.share() * (goal / mean).sqrt();
+                let to = SHARES.iter().position(|s| *s <= want).unwrap_or(SHARES.len() - 1).clamp(self.step + 1, self.floor);
+                self.before = Some((self.step, mean));
+                self.step = to;
+                self.sorry = (self.sorry * 2.0).min(32.0);
+                return true;
+            }
+            return false;
+        }
+        self.well += secs;
+        if self.step > 0 && self.well > 4.0 * self.sorry {
+            self.well = 0.0;
+            self.step -= 1;
+            return true;
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +185,34 @@ mod tests {
             run(&mut w, 1.0 / 60.0, 0.5);
         }
         assert!(w.level >= 1);
+    }
+
+    /// Frames that take `fixed` and so much more for the whole of the screen.
+    fn settled(mut s: Share, fixed: f32, whole: f32, secs: f32) -> Share {
+        let mut t = 0.0;
+        while t < secs {
+            let dt = (fixed + whole * s.share() * s.share()).max(1.0 / 60.0);
+            s.watch(dt, 1.0 / 60.0);
+            t += dt;
+        }
+        s
+    }
+
+    #[test]
+    fn the_picture_is_as_sharp_as_the_machine_allows() {
+        let wide = UVec2::new(3440, 1440);
+        let new = || Share::new(wide, 5e6);
+        assert_eq!(settled(new(), 0.002, 0.010, 20.0).share(), 1.0, "a fast one draws it all");
+        let slow = settled(new(), 0.002, 0.060, 60.0);
+        assert!((0.38..=0.53).contains(&slow.share()), "{}", slow.share());
+        // Quickly, too: nobody plays through a minute of standing still.
+        let soon = settled(new(), 0.002, 0.200, 2.5);
+        assert!(soon.share() < 0.4, "{}", soon.share());
+        // Where it is not the pixels, they stay.
+        let other = settled(new(), 0.040, 0.0005, 30.0);
+        assert_eq!(other.share(), 1.0);
+        // It begins where it was told to, and works its way up.
+        assert!(Share::new(wide, 1.3e6).share() < 0.55);
+        assert_eq!(settled(Share::new(wide, 1.3e6), 0.002, 0.008, 60.0).share(), 1.0);
     }
 }

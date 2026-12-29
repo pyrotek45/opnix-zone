@@ -173,7 +173,11 @@ pub fn tell(
             Part::Level(n) => {
                 let db = 20.0 * sound.level[*n].max(1e-4).log10();
                 let k = ((db + 48.0) / 48.0).clamp(0.0, 1.0) * 100.0;
-                node.width = Val::Percent(k);
+                // (In steps of a pixel or so: a new width has everything laid out again.)
+                let wide = Val::Percent((k * 1.5).round() / 1.5);
+                if node.width != wide {
+                    node.width = wide;
+                }
                 back.set_if_neq(BackgroundColor(color(if db > -1.5 { RED } else if db > -8.0 { ACCENT } else { COOL }, 0.9)));
             }
             Part::Hint(n) => {
@@ -200,10 +204,19 @@ pub fn tell(
     }
 }
 
+/// Moves what floats, if it moved at all: everything touched is laid out again.
+fn put(node: &mut Mut<Node>, at: Vec2) {
+    let want = ((at.x * 2.0).round() * 0.5, (at.y * 2.0).round() * 0.5);
+    let want = (px(want.0), px(want.1));
+    if (node.left, node.top) != want {
+        (node.left, node.top) = want;
+    }
+}
+
 /// Names over heads.
 #[allow(clippy::type_complexity)]
-pub fn names(mut commands: Commands, letters: Res<Letters>, menu: Res<Menu>, session: Res<Session>, scale: Res<UiScale>, eyes: Query<(&Camera, &GlobalTransform), With<Eye>>, robots: Query<(Entity, &Robot, &Transform)>, mut tags: Query<(Entity, &Tag, &mut Node, &mut Visibility, &Children)>, mut texts: Query<(&mut Text, &mut TextColor), With<Tagged>>) {
-    let Ok((camera, eye)) = eyes.single() else { return };
+pub fn names(mut commands: Commands, windows: Query<&Window>, letters: Res<Letters>, menu: Res<Menu>, session: Res<Session>, scale: Res<UiScale>, eyes: Query<(&Camera, &GlobalTransform), With<Eye>>, robots: Query<(Entity, &Robot, &Transform)>, mut tags: Query<(Entity, &Tag, &mut Node, &mut Visibility, &Children)>, mut texts: Query<(&mut Text, &mut TextColor), With<Tagged>>) {
+    let (Ok((camera, eye)), Ok(w)) = (eyes.single(), windows.single()) else { return };
     for (e, tag, mut node, mut v, below) in &mut tags {
         let Ok((_, r, at)) = robots.get(tag.0) else {
             commands.entity(e).despawn();
@@ -213,8 +226,8 @@ pub fn names(mut commands: Commands, letters: Res<Letters>, menu: Res<Menu>, ses
         let p = at.translation + Vec3::Y * up;
         let spot = (r.who != session.me && menu.hidden == 0).then(|| camera.world_to_viewport(eye, p).ok()).flatten().filter(|_| eye.translation().distance(p) < 14.0);
         v.set_if_neq(if spot.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-        if let Some(s) = spot {
-            (node.left, node.top) = (px(s.x / scale.0 - 100.0), px(s.y / scale.0 - 12.0));
+        if let Some(s) = spot.map(|s| crate::picture::to_window(camera, w, s)) {
+            put(&mut node, s / scale.0 - Vec2::new(100.0, 12.0));
         }
         for c in below {
             if let Ok((mut t, mut c)) = texts.get_mut(*c) {
@@ -238,8 +251,8 @@ pub fn names(mut commands: Commands, letters: Res<Letters>, menu: Res<Menu>, ses
 pub struct Pin(u8);
 
 /// What somebody points out: a mark everybody sees, through walls of gear too.
-pub fn pins(mut commands: Commands, time: Res<Time>, letters: Res<Letters>, menu: Res<Menu>, me: Res<Me>, session: Res<Session>, scale: Res<UiScale>, eyes: Query<(&Camera, &GlobalTransform), With<Eye>>, mut all: Query<(Entity, &Pin, &mut Node, &mut Visibility)>) {
-    let Ok((camera, eye)) = eyes.single() else { return };
+pub fn pins(mut commands: Commands, windows: Query<&Window>, time: Res<Time>, letters: Res<Letters>, menu: Res<Menu>, me: Res<Me>, session: Res<Session>, scale: Res<UiScale>, eyes: Query<(&Camera, &GlobalTransform), With<Eye>>, mut all: Query<(Entity, &Pin, &mut Node, &mut Visibility)>) {
+    let (Ok((camera, eye)), Ok(w)) = (eyes.single(), windows.single()) else { return };
     let mut now: Vec<(u8, Vec3)> = session.poses.iter().filter(|p| p.0 != session.me).filter_map(|p| Some((p.0, Vec3::from(p.1.ping?)))).collect();
     now.extend(me.ping.map(|p| (session.me, p.0)));
     for (e, pin, mut node, mut v) in &mut all {
@@ -250,9 +263,9 @@ pub fn pins(mut commands: Commands, time: Res<Time>, letters: Res<Letters>, menu
         let (_, at) = now.swap_remove(n);
         let spot = camera.world_to_viewport(eye, at).ok().filter(|_| menu.hidden == 0);
         v.set_if_neq(if spot.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-        if let Some(s) = spot {
+        if let Some(s) = spot.map(|s| crate::picture::to_window(camera, w, s)) {
             let hop = 5.0 * (time.elapsed_secs() * 5.0).sin().abs();
-            (node.left, node.top) = (px(s.x / scale.0 - 100.0), px(s.y / scale.0 - 48.0 - hop));
+            put(&mut node, s / scale.0 - Vec2::new(100.0, 48.0 + hop));
         }
     }
     for (who, _) in now {

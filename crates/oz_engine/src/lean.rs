@@ -8,13 +8,22 @@
 //!
 //! A lamp's `radius` is how soft its middle is: nothing nearer than that gets much brighter.
 //!
-//! What it leaves out: normal, roughness, glow and occlusion pictures on a `StandardMaterial`,
-//! transmission, clear coat, anisotropy, light maps and environment maps. Irradiance volumes it has.
+//! What it leaves out: normal, roughness and occlusion pictures on a `StandardMaterial`,
+//! transmission, clear coat, anisotropy and light maps. Irradiance volumes it has, and of an
+//! `EnvironmentMapLight` on the eye what shiny things mirror (never what it gives to dull ones).
 
 use bevy::{light::ShadowFilteringMethod, prelude::*, shader::load_shader_library};
 
 /// Where Bevy keeps the shader of every `StandardMaterial`.
 const STANDARD: &str = "embedded://bevy_pbr/render/pbr.wesl";
+
+/// The alpha of a mesh's corner (`Mesh::ATTRIBUTE_COLOR`) that says what it is made of there, in place
+/// of the material: so a thing of wood, metal and plastic is one mesh, and drawn in one go. `rough`
+/// is held between 0.05 and 0.95. `pictured`: the material's picture is meant for it too. All corners
+/// of a triangle say the same. For materials nobody sees through; an alpha of 0 to 1 is what it always was.
+pub fn finish(rough: f32, metallic: f32, pictured: bool) -> f32 {
+    2.0 + (metallic.clamp(0.0, 1.0) * 15.0).round() + rough.clamp(0.05, 0.95) + if pictured { 16.0 } else { 0.0 }
+}
 
 pub struct LeanPlugin;
 
@@ -45,6 +54,23 @@ fn soften(mut commands: Commands, worth: Option<Res<crate::pace::Worth>>, camera
     for (e, now) in &cameras {
         if now != Some(&want) {
             commands.entity(e).insert(want);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As `standard.wesl` reads it.
+    #[test]
+    fn a_corner_says_what_it_is_made_of() {
+        for (rough, metallic, pictured) in [(0.85, 0.0, false), (0.3, 0.92, false), (0.5, 0.0, true), (1.0, 1.0, true), (0.0, 0.0, false)] {
+            let said = finish(rough, metallic, pictured) - 2.0;
+            assert!(said + 2.0 > 1.5);
+            assert_eq!(said >= 16.0, pictured);
+            assert!(((said % 16.0).floor() / 15.0 - metallic).abs() < 0.04);
+            assert!((said.fract() - rough).abs() < 0.051);
         }
     }
 }

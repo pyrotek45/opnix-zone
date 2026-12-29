@@ -83,11 +83,13 @@ pub struct Works {
     making: HashMap<AssetId<Mesh>, Task<Vec<Mesh>>>,
     /// Those whose versions were made by hand, and are not let go.
     kept: HashSet<AssetId<Mesh>>,
+    /// There are some that have not even been begun.
+    waiting: bool,
 }
 
 impl Works {
     pub fn busy(&self) -> bool {
-        !self.making.is_empty()
+        self.waiting || !self.making.is_empty()
     }
 
     /// Versions made by hand, finest first: one of them for each of [`CELLS`], and one before.
@@ -99,13 +101,17 @@ impl Works {
 
 /// A mesh with fewer corners than this costs next to nothing as it is.
 const WORTH_COARSENING: usize = 240;
+/// So many are made at once. The shaders are made in the same queue, which has a single worker on
+/// a small processor: with a thousand meshes before them, nothing would be seen for half a minute.
+const AT_ONCE: usize = 8;
 
 /// Whatever has appeared gets its coarser versions, as soon as there are any.
 pub fn make(
     mut commands: Commands, mut works: ResMut<Works>, mut meshes: ResMut<Assets<Mesh>>, fresh: Query<(Entity, &Mesh3d), (Without<Fine>, Without<AsItIs>)>, all: Query<&Fine>, mut since: Local<u32>,
 ) {
-    let Works { ready, making, kept } = &mut *works;
+    let Works { ready, making, kept, waiting } = &mut *works;
     let mut wait = 0;
+    *waiting = false;
     for (e, m) in &fresh {
         let id = m.0.id();
         if let Some(all) = ready.get(&id) {
@@ -120,6 +126,10 @@ pub fn make(
         // What is on the graphics card and nowhere else cannot be read, and stays as it is.
         if mesh.try_attribute(Mesh::ATTRIBUTE_POSITION).is_err() || mesh.count_vertices() < WORTH_COARSENING {
             commands.entity(e).insert((AsItIs, RenderLayers::layer(0)));
+            continue;
+        }
+        if making.len() >= AT_ONCE {
+            *waiting = true;
             continue;
         }
         let mesh = mesh.clone();

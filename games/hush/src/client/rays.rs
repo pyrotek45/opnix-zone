@@ -11,14 +11,12 @@
 use super::{Play, eye::Eye, options::{Options, Set}, scene::{Lamp, Stage, across, fails, high, v3}, };
 use crate::sim::map::{CELL, Floor, Prop, Tile};
 use bevy::{
-    asset::RenderAssetUsages,
-    image::ImageSampler,
     light::{IrradianceVolume, LightProbe},
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
 };
 use oz_core::noise::value3;
+use oz_engine::volume::{self, SIDES, Six};
 
 /// Boxes to a cell, cells to the grid's side, boxes on each side, and layers from the ground up.
 const FINE: i32 = 4;
@@ -36,11 +34,6 @@ const PART: f32 = 0.05;
 const LAMP: f32 = 520_000.0 / (4.0 * std::f32::consts::PI * std::f32::consts::PI);
 /// What a lamp that is nearly done gives without fail. The rest is a light of its own.
 const SURE: f32 = 0.45;
-
-/// Which way each of the six looks.
-const SIDES: [Vec3; 6] = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
-
-type Six = [Vec3; 6];
 
 /// What stands in the way, box by box.
 struct Block {
@@ -261,40 +254,11 @@ fn index(c: IVec2) -> Option<usize> {
     (c.x >= 0 && c.y >= 0 && c.x < WIDE as i32 && c.y < WIDE as i32).then(|| (c.y * WIDE as i32 + c.x) as usize)
 }
 
-/// Three colours and what they are all times, in four bytes.
-fn squeeze(c: Vec3) -> u32 {
-    let c = c.clamp(Vec3::ZERO, Vec3::splat(65408.0));
-    let most = c.max_element();
-    if most < 1e-5 {
-        return 0;
-    }
-    let mut e = (most.log2().floor() as i32).max(-16) + 16;
-    let mut k = 2f32.powi(e - 24);
-    if (most / k + 0.5).floor() >= 512.0 {
-        e += 1;
-        k *= 2.0;
-    }
-    let part = |v: f32| ((v / k + 0.5) as u32).min(511);
-    part(c.x) | part(c.y) << 9 | part(c.z) << 18 | (e as u32) << 27
-}
-
-/// The grid as the renderer keeps it: six blocks, two high and three deep.
+/// The grid as the renderer keeps it, on its way from what was there before.
 fn picture(grid: &[Six], was: Option<&[Six]>, k: f32) -> Vec<u8> {
-    let mut out = vec![0u8; WIDE * TALL * 2 * WIDE * 3 * 4];
-    for z in 0..WIDE {
-        for y in 0..TALL {
-            for x in 0..WIDE {
-                let i = (y * WIDE + z) * WIDE + x;
-                for s in 0..6 {
-                    let c = was.map_or(grid[i][s], |w| w[i][s].lerp(grid[i][s], k));
-                    // The renderer keeps what faces *along* each way in the first half.
-                    let at = ((z + s / 2 * WIDE) * TALL * 2 + y + s % 2 * TALL) * WIDE + x;
-                    out[at * 4..at * 4 + 4].copy_from_slice(&squeeze(c).to_le_bytes());
-                }
-            }
-        }
-    }
-    out
+    // (Kept here floor by floor.)
+    let own = |i: usize| (i / WIDE % TALL * WIDE + i / (WIDE * TALL)) * WIDE + i % WIDE;
+    volume::picture([WIDE, TALL, WIDE], |i, s| was.map_or(grid[own(i)][s], |w| w[own(i)][s].lerp(grid[own(i)][s], k)))
 }
 
 struct Done {
@@ -317,13 +281,6 @@ pub struct Rays {
     again: bool,
     show: Vec<Vec<u8>>,
     wait: f32,
-}
-
-fn image(data: Vec<u8>) -> Image {
-    let size = Extent3d { width: WIDE as u32, height: TALL as u32 * 2, depth_or_array_layers: WIDE as u32 * 3 };
-    let mut image = Image::new(size, TextureDimension::D3, data, TextureFormat::Rgb9e5Ufloat, RenderAssetUsages::RENDER_WORLD);
-    image.sampler = ImageSampler::linear();
-    image
 }
 
 /// Works the light out again whenever a door, a lamp or the eye has moved far enough.
@@ -384,14 +341,14 @@ pub fn fall(
         if let Some((_, mut t)) = r.at.and_then(|e| volumes.get_mut(e).ok()) {
             *t = place;
         } else {
-            r.image = images.add(image(r.show.pop().unwrap_or_default()));
+            r.image = images.add(volume::image([WIDE, TALL, WIDE], r.show.pop().unwrap_or_default()));
             r.at = Some(commands.spawn((LightProbe::default(), IrradianceVolume { voxels: r.image.clone(), intensity: 1.0, ..default() }, place)).id());
         }
     }
     r.wait -= time.delta_secs();
     if r.wait <= 0.0 && let Some(next) = r.show.pop() {
         r.wait = PART;
-        let _ = images.insert(&r.image, image(next));
+        let _ = images.insert(&r.image, volume::image([WIDE, TALL, WIDE], next));
     }
     // Every flame in the place breathes a little, together.
     if let Some((mut v, _)) = r.at.and_then(|e| volumes.get_mut(e).ok()) {
@@ -449,15 +406,5 @@ mod tests {
         let l = light(Tile::Rock);
         assert!((l(15.1, 12.5, 1) - l(14.9, 12.5, 1)).abs() < 1e-3);
         assert!(l(15.9, 12.5, 0) < 0.01, "the far side is dark");
-    }
-
-    #[test]
-    fn colours_come_back_out() {
-        for c in [Vec3::new(1.0, 0.5, 0.25), Vec3::new(13171.0, 200.0, 0.0), Vec3::splat(0.01)] {
-            let v = squeeze(c);
-            let k = 2f32.powi((v >> 27) as i32 - 24);
-            let back = Vec3::new((v & 511) as f32, (v >> 9 & 511) as f32, (v >> 18 & 511) as f32) * k;
-            assert!((back - c).abs().max_element() < c.max_element() * 0.004, "{c} came back {back}");
-        }
     }
 }

@@ -100,7 +100,7 @@ pub fn all() -> Vec<Def> {
             semi("TUNE", 24.0), amt("SPREAD", 0.35).big(), amt("BLEND", 0.7), inp("PITCH"), inp("SPREAD"), out("LEFT"), out("RIGHT"),
         ], |mk| {
             let inv = 1.0 / mk.sr;
-            let mut ph: [Phase; 7] = std::array::from_fn(|n| Phase((n as f32 * 0.381).fract()));
+            let mut ph: [Phase; 7] = std::array::from_fn(|n| Phase((n as f32 * 0.381).part()));
             const OFF: [f32; 7] = [0.0, -0.11, 0.107, -0.062, 0.063, -0.019, 0.02];
             Box::new(move |io| {
                 let spread = (io.p[1] + io.i(1, 0) * 0.1).clamp(0.0, 1.0);
@@ -130,7 +130,7 @@ pub fn all() -> Vec<Def> {
                 for s in 0..BLOCK {
                     let f = hz(io.i(0, s) + io.p[0] / 12.0) * inv;
                     let mut ratio = io.p[1] + io.i(2, s);
-                    if io.on(4) { ratio = if ratio < 0.75 { 0.5 } else { ratio.round() } }
+                    if io.on(4) { ratio = if ratio < 0.75 { 0.5 } else { ratio.near() } }
                     m.step((f * ratio.max(0.0)).min(0.49));
                     c.step(f.min(0.49));
                     let v = sin1(m.0 + last * io.p[3] * 0.25);
@@ -149,7 +149,7 @@ pub fn all() -> Vec<Def> {
             let mut ph = [Phase(0.0); 4];
             let (mut env, mut bright, mut e, mut fb) = (Adsr::default(), Adsr::default(), Edge::default(), 0.0f32);
             Box::new(move |io| {
-                let ratios = [1.0, (io.p[1] * 2.0).round() * 0.5, (io.p[2] * 2.0).round() * 0.5, (io.p[3] * 2.0).round() * 0.5 + 0.003];
+                let ratios = [1.0, (io.p[1] * 2.0).near() * 0.5, (io.p[2] * 2.0).near() * 0.5, (io.p[3] * 2.0).near() * 0.5 + 0.003];
                 let (a, d, r) = (glide(0.002, sr), glide(io.p[5], sr), glide(0.12, sr));
                 let d2 = glide(io.p[5] * 0.45, sr);
                 for s in 0..BLOCK {
@@ -266,7 +266,7 @@ pub fn all() -> Vec<Def> {
                     let v = y - stiff * ap.0;
                     let y = ap.0 + stiff * v;
                     ap.0 = v;
-                    let keep = (-6.9 * period / sr / io.p[2]).exp();
+                    let keep = (-6.9 * period / sr / io.p[2]).fade();
                     comb.push(x);
                     let x = x - comb.read(period * (0.02 + io.p[3] * 0.48)) * 0.8;
                     line.push(soft((x + y * keep) * 0.12) / 0.12);
@@ -315,8 +315,8 @@ pub fn all() -> Vec<Def> {
             const V: [[f32; 4]; 5] = [[730.0, 1090.0, 2440.0, 3400.0], [530.0, 1840.0, 2480.0, 3500.0], [270.0, 2290.0, 3010.0, 3600.0], [450.0, 800.0, 2830.0, 3400.0], [300.0, 870.0, 2240.0, 3300.0]];
             Box::new(move |io| {
                 let v = (io.p[1] + io.i(1, 0) * 0.2).clamp(0.0, 1.0) * 3.999;
-                let (n0, t) = (v as usize, v.fract());
-                let size = (-io.p[2] * 0.4).exp2();
+                let (n0, t) = (v as usize, v.part());
+                let size = (-io.p[2] * 0.4).two();
                 let g: [f32; 4] = std::array::from_fn(|k| svf_g(mix(V[n0][k], V[n0 + 1][k], t) * size, sr));
                 for s in 0..BLOCK {
                     vib.step(5.4 * inv);
@@ -336,7 +336,7 @@ pub fn all() -> Vec<Def> {
             fn wave(kind: usize, p: f32, b: f32) -> f32 {
                 match kind {
                     0 => { let k = 0.5 - b * 0.46; let q = if p < k { p * 0.5 / k } else { 0.5 + (p - k) * 0.5 / (1.0 - k) }; -sin1(q + 0.25) }
-                    1 => { let k = 1.0 - b * 0.9; let q = (p * 2.0).fract(); let q = (q / k).min(1.0) * 0.5 + if p >= 0.5 { 0.5 } else { 0.0 }; -sin1(q + 0.25) }
+                    1 => { let k = 1.0 - b * 0.9; let q = (p * 2.0).part(); let q = (q / k).min(1.0) * 0.5 + if p >= 0.5 { 0.5 } else { 0.0 }; -sin1(q + 0.25) }
                     _ => { let w = 1.0 - p; (1.0 - w) * 0.0 + w * sin1(p * (1.0 + b * 14.0)) * 1.1 - 0.0 }
                 }
             }
@@ -382,7 +382,7 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| {
                 for s in 0..BLOCK {
                     let f = hz(io.i(0, s) + io.p[0] / 12.0) * inv;
-                    let d = [1.0, (io.p[1] + io.i(1, s)).round().clamp(1.0, 24.0), (io.p[2] + io.i(2, s)).round().clamp(1.0, 24.0)];
+                    let d = [1.0, (io.p[1] + io.i(1, s)).near().clamp(1.0, 24.0), (io.p[2] + io.i(2, s)).near().clamp(1.0, 24.0)];
                     let mut v = [0.0; 3];
                     for n in 0..3 { let dt = (f / d[n]).min(0.45); p[n].step(dt); v[n] = p[n].saw(dt) }
                     let subs = v[1] * io.p[3] + v[2] * io.p[4];
@@ -408,7 +408,7 @@ pub fn all() -> Vec<Def> {
                     q.step((f * 0.5).min(0.45));
                     if np.step((f * 8.0).min(0.9)) { held = n.next().signum() }
                     io.o(0, s, p.pulse(f.min(0.45), width) * 4.5);
-                    io.o(1, s, (q.tri() * 7.5).round() / 7.5 * 5.0);
+                    io.o(1, s, (q.tri() * 7.5).near() / 7.5 * 5.0);
                     io.o(2, s, held * 4.0);
                 }
             })
@@ -422,7 +422,7 @@ pub fn all() -> Vec<Def> {
             let mut at = [0.0f32; 4];
             let k = glide(0.008, mk.sr);
             Box::new(move |io| {
-                let shape = (io.sw(0) as f32 + io.i(1, 0) * 1.4).round().clamp(0.0, 10.0) as usize;
+                let shape = (io.sw(0) as f32 + io.i(1, 0) * 1.4).near().clamp(0.0, 10.0) as usize;
                 let turn = io.sw(1);
                 for s in 0..BLOCK {
                     let base = io.i(0, s) + io.p[2] / 12.0;
@@ -454,7 +454,7 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| {
                 let base = (io.p[0] / crate::C4).log2() + io.i(0, 0);
                 for (n, l) in lfo.iter_mut().enumerate() { l.step((0.05 + n as f32 * 0.023) * BLOCK as f32 * inv); }
-                let g = svf_g(120.0 * ((io.p[2] + io.i(1, 0) * 0.1 + lfo[0].sin() * io.p[3] * 0.12).clamp(0.0, 1.0) * 6.5).exp2(), sr);
+                let g = svf_g(120.0 * ((io.p[2] + io.i(1, 0) * 0.1 + lfo[0].sin() * io.p[3] * 0.12).clamp(0.0, 1.0) * 6.5).two(), sr);
                 let chord = C[io.sw(4)];
                 for s in 0..BLOCK {
                     let mut v = [0.0f32; 2];
@@ -474,11 +474,11 @@ pub fn all() -> Vec<Def> {
             let inv = 1.0 / mk.sr;
             let (mut e, mut dc, mut lp) = (Edge::default(), Dc::default(), One(0.0));
             Box::new(move |io| {
-                let x = (io.p[2] + io.i(2, 0)).round().max(1.0) as u32;
-                let y = io.p[3].round().max(1.0) as u32;
+                let x = (io.p[2] + io.i(2, 0)).near().max(1.0) as u32;
+                let y = io.p[3].near().max(1.0) as u32;
                 for s in 0..BLOCK {
                     if e.rise(io.i(0, s)) { io.mem[0] = 0.0 }
-                    io.mem[0] = (io.mem[0] + (io.p[1] * io.i(1, s).clamp(-5.0, 5.0).exp2() * inv) as f64) % 16_777_216.0;
+                    io.mem[0] = (io.mem[0] + (io.p[1] * io.i(1, s).clamp(-5.0, 5.0).two() * inv) as f64) % 16_777_216.0;
                     let t = io.mem[0] as u32;
                     let v = match io.sw(0) {
                         0 => t.wrapping_mul((t >> 9 | t >> 13) & (x * 5)) >> 1,
@@ -503,9 +503,9 @@ pub fn all() -> Vec<Def> {
             let (mut t, mut p, mut n, mut on, mut side) = (Phase(0.0), Phase(0.0), Noise::new(mk.seed), true, 0.5f32);
             Box::new(move |io| {
                 for s in 0..BLOCK {
-                    let rate = (io.p[0] * io.i(0, s).clamp(-7.0, 7.0).exp2()).min(4000.0);
+                    let rate = (io.p[0] * io.i(0, s).clamp(-7.0, 7.0).two()).min(4000.0);
                     if t.step(rate * inv) { p.0 = 0.0; on = n.unit() <= io.p[3] + io.i(2, s) * 0.1; side = n.unit() }
-                    p.step((io.p[1] * io.i(1, s).clamp(-7.0, 7.0).exp2() * inv).min(0.45));
+                    p.step((io.p[1] * io.i(1, s).clamp(-7.0, 7.0).two() * inv).min(0.45));
                     let len = 0.05 + io.p[2] * 0.95;
                     let w = if t.0 < len && on { sin1(t.0 / len * 0.5) } else { 0.0 };
                     let v = p.sin() * w * w * 5.0;
@@ -520,13 +520,13 @@ pub fn all() -> Vec<Def> {
             let (sr, inv) = (mk.sr, 1.0 / mk.sr);
             let (mut a, mut b, mut x, mut y, mut lp) = (Phase(0.0), Phase(0.0), 0.0f32, 0.0f32, [One(0.0); 2]);
             Box::new(move |io| {
-                let k = pole(300.0 * (io.p[3] * 6.0).exp2(), sr);
+                let k = pole(300.0 * (io.p[3] * 6.0).two(), sr);
                 for s in 0..BLOCK {
                     let w = (io.p[2] + io.i(1, s) * 0.1).clamp(0.0, 1.0);
                     let w = w * w * 6.0;
-                    let up = io.i(0, s).clamp(-6.0, 6.0).exp2();
-                    a.step((io.p[0] * up * (y * w).exp2() * inv).min(0.4));
-                    b.step((io.p[1] * up * (x * w).exp2() * inv).min(0.4));
+                    let up = io.i(0, s).clamp(-6.0, 6.0).two();
+                    a.step((io.p[0] * up * (y * w).two() * inv).min(0.4));
+                    b.step((io.p[1] * up * (x * w).two() * inv).min(0.4));
                     x = lp[0].lp(a.sin(), k);
                     y = lp[1].lp(b.sin(), k);
                     io.o(0, s, x * 5.0);
@@ -548,7 +548,7 @@ pub fn all() -> Vec<Def> {
                     if wait <= 0.0 {
                         wait = io.p[3] / (1.0 + io.p[1] * 10.0) * (0.6 + 0.8 * n.unit());
                         let far = n.next() * (io.p[2] + io.i(1, s) * 0.1).clamp(0.0, 1.0) * 24.0;
-                        let far = match io.sw(4) { 1 => (far / 12.0).round() * 12.0, 2 => [0.0, 7.0, 12.0, -5.0, -12.0, 19.0][(far.abs() as usize) % 6], 3 => quantize(far / 12.0, 4, 0.0) * 12.0, _ => far };
+                        let far = match io.sw(4) { 1 => (far / 12.0).near() * 12.0, 2 => [0.0, 7.0, 12.0, -5.0, -12.0, 19.0][(far.abs() as usize) % 6], 3 => quantize(far / 12.0, 4, 0.0) * 12.0, _ => far };
                         let f = hz(io.i(0, s) + (io.p[0] + far) / 12.0) * inv;
                         let (step, pan) = (inv / (io.p[3] * (0.7 + 0.6 * n.unit())), n.unit());
                         if let Some(free) = g.iter_mut().find(|g| g.t >= 1.0) { *free = Grain { p: Phase(0.0), f: f.min(0.45), t: 0.0, step, pan } }

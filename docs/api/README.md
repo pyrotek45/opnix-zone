@@ -199,6 +199,7 @@ creatures, words and sound. It knows nothing of any game, nor of shooting: the s
 * [`oz_engine::surfaces`](oz_engine.md#oz_enginesurfaces): Textured surfaces: every [`oz_core::texture::Surface`] baked into two texture arrays (colour detail and normals, with mipmaps) and drawn by one material.
 * [`oz_engine::typeface`](oz_engine.md#oz_enginetypeface): The game's own typeface, built in code like everything else.
 * [`oz_engine::warmup`](oz_engine.md#oz_enginewarmup): Whether the renderer has everything it needs. Bevy compiles its pipelines on other threads and draws nothing with one that is not finished, so for the first moments (longer on a slow machine) the picture is black or has holes in it.
+* [`oz_engine::volume`](oz_engine.md#oz_enginevolume): Light worked out beforehand, on a grid of boxes: how it is packed for the graphics card.
 
 ## [`oz_input`](oz_input.md)
 

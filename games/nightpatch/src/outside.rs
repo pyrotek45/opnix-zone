@@ -16,6 +16,7 @@ use bevy::{
     render::render_resource::{AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError},
     shader::ShaderRef,
 };
+use oz_engine::lod::{AsItIs, Elsewhere};
 use std::f32::consts::{PI, TAU};
 
 const SHADER: Handle<Shader> = uuid_handle!("6e1c0b7a-52d3-4f0e-9a4d-0c1f6b7e2d91");
@@ -83,6 +84,8 @@ fn dress(mut commands: Commands, new: Query<(Entity, &Wants), Added<Wants>>, mut
 
 /// Only the player's own eyes see this: not the camera that takes catalogue pictures.
 pub const LAYER: usize = 1;
+/// And this one is of what falls past them, which moves and so is never painted.
+pub const FALLING: usize = 2;
 
 /// What is drawn, as `outside.wesl` counts it.
 const SKY: f32 = 0.0;
@@ -441,7 +444,8 @@ fn town(s: &mut Shape, m: &mut Raw, ahead: Vec3, own: Vec2) {
     }
 }
 
-pub fn raise(commands: &mut Commands, root: Entity, room: &Room, looks: &Looks, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) {
+/// Puts it up: what may be painted once and for all goes to `root`, what falls and swims to `live`.
+pub fn raise(commands: &mut Commands, root: Entity, live: Entity, room: &Room, looks: &Looks, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) {
     if room.windows == [0; 4] {
         return;
     }
@@ -451,10 +455,10 @@ pub fn raise(commands: &mut Commands, root: Entity, room: &Room, looks: &Looks, 
     let [strong, disc, cloudy, sees] = view.air;
     let dome = view.dome.map(hex);
     let scene = |what: f32, own: f32| Scene { sun: sun.extend(strong), sun_color: view.sun.extend(disc), up: dome[0].extend(cloudy), mid: dome[1].extend(sees), down: dome[2].extend(kind as f32), what: Vec4::new(what, own, 0.0, 0.0) };
-    let quiet = || (NotShadowCaster, NotShadowReceiver, NoFrustumCulling, RenderLayers::layer(LAYER));
+    let quiet = || (NotShadowCaster, NotShadowReceiver, NoFrustumCulling, AsItIs, Elsewhere);
     let first = room.windows.iter().position(|w| *w > 0).unwrap_or(0);
     let ahead = [Vec3::NEG_Z, Vec3::X, Vec3::Z, Vec3::NEG_X][first];
-    commands.spawn((Mesh3d(meshes.add(Sphere::new(1400.0).mesh().uv(24, 16))), Wants(scene(SKY, 0.0), false), quiet(), ChildOf(root)));
+    commands.spawn((Mesh3d(meshes.add(Sphere::new(1400.0).mesh().uv(24, 16))), Wants(scene(SKY, 0.0), false), quiet(), RenderLayers::layer(LAYER), ChildOf(root)));
     let [w, h, d] = room.size;
     let near = (w * w + d * d).sqrt() * 0.5 + 1.5;
     let mut s = Shape::default();
@@ -464,8 +468,8 @@ pub fn raise(commands: &mut Commands, root: Entity, room: &Room, looks: &Looks, 
         0 | 1 => {
             let mut m = Raw::default();
             town(&mut s, &mut m, ahead, Vec2::new(w + 9.0, d + 9.0));
-            commands.spawn((Mesh3d(meshes.add(m.mesh())), Wants(scene(FACADE, 0.0), false), quiet(), ChildOf(root)));
-            commands.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(3000.0, 3000.0))), Wants(scene(STREET, 0.0), false), Transform::from_xyz(0.0, FOOT, 0.0), quiet(), ChildOf(root)));
+            commands.spawn((Mesh3d(meshes.add(m.mesh())), Wants(scene(FACADE, 0.0), false), quiet(), RenderLayers::layer(LAYER), ChildOf(root)));
+            commands.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(3000.0, 3000.0))), Wants(scene(STREET, 0.0), false), Transform::from_xyz(0.0, FOOT, 0.0), quiet(), RenderLayers::layer(LAYER), ChildOf(root)));
             // The roof we stand on.
             s.slab(Matte, Vec3::new(0.0, -0.4, 0.0), Vec3::new(w + 9.0, 0.7, d + 9.0), 0.05, hex(0x2a2c33));
             for (x, z, sx, sz) in [(0.0, -1.0, 1.0, 0.0), (0.0, 1.0, 1.0, 0.0), (1.0, 0.0, 0.0, 1.0), (-1.0, 0.0, 0.0, 1.0)] {
@@ -539,7 +543,7 @@ pub fn raise(commands: &mut Commands, root: Entity, room: &Room, looks: &Looks, 
                 base + capes.iter().map(|(at, wide, high)| (-(p - at.xz()).length_squared() / (wide * wide)).exp() * high * (0.35 + ridge(p * 0.008))).sum::<f32>() * ((p.length() - 50.0) / 150.0).clamp(0.0, 1.0)
             };
             soil = Some(land(1100.0, 210, &shore));
-            commands.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(2700.0, 2700.0))), Wants(scene(WATER, near + 22.0), false), Transform::from_xyz(0.0, -0.95, 0.0), quiet(), ChildOf(root)));
+            commands.spawn((Mesh3d(meshes.add(Plane3d::default().mesh().size(2700.0, 2700.0))), Wants(scene(WATER, near + 22.0), false), Transform::from_xyz(0.0, -0.95, 0.0), quiet(), RenderLayers::layer(LAYER), ChildOf(root)));
             for n in 0..34 {
                 let p = around(n, near + 2.5, 60.0, 71);
                 if p.xz().dot(way.xz()) > near + 9.0 {
@@ -560,7 +564,7 @@ pub fn raise(commands: &mut Commands, root: Entity, room: &Room, looks: &Looks, 
             let aside = (ahead.cross(Vec3::Y) * 0.8 - ahead * 0.55 + Vec3::Y * 0.3).normalize();
             let lit = |what: f32, own: f32| Scene { sun: aside.extend(strong), ..scene(what, own) };
             let at = ahead * 330.0 + ahead.cross(Vec3::Y) * -95.0 + Vec3::Y * 24.0;
-            commands.spawn((Mesh3d(meshes.add(Sphere::new(95.0).mesh().uv(96, 64))), Wants(lit(PLANET, 0.0), false), Transform::from_translation(at).with_rotation(Quat::from_rotation_z(0.25) * Quat::from_rotation_x(-1.25)), Drift(Vec3::Z, 0.004), quiet(), ChildOf(root)));
+            commands.spawn((Mesh3d(meshes.add(Sphere::new(95.0).mesh().uv(96, 64))), Wants(lit(PLANET, 0.0), false), Transform::from_translation(at).with_rotation(Quat::from_rotation_z(0.25) * Quat::from_rotation_x(-1.25)), Drift(Vec3::Z, 0.004), quiet(), RenderLayers::layer(LAYER), ChildOf(root)));
             let mut ring = Raw::default();
             let tilt = Quat::from_euler(EulerRot::XYZ, 0.32, 0.0, 0.25);
             let c = (at + 500.0) / 1000.0;
@@ -568,7 +572,7 @@ pub fn raise(commands: &mut Commands, root: Entity, room: &Room, looks: &Looks, 
                 let p = |k: i32, r: f32| { let a = k as f32 / 160.0 * TAU; at + tilt * Vec3::new(a.cos() * r, 0.0, a.sin() * r) };
                 ring.quad([p(k, 118.0), p(k + 1, 118.0), p(k + 1, 205.0), p(k, 205.0)], tilt * Vec3::Y, [[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [1.0, 0.0]], [c.x, c.y, c.z, 1.0]);
             }
-            commands.spawn((Mesh3d(meshes.add(ring.mesh())), Wants(lit(RINGS, 95.0), true), quiet(), ChildOf(root)));
+            commands.spawn((Mesh3d(meshes.add(ring.mesh())), Wants(lit(RINGS, 95.0), true), quiet(), RenderLayers::layer(LAYER), ChildOf(root)));
             s.ball(Matte, at + ahead.cross(Vec3::Y) * 250.0 + Vec3::Y * 70.0 - ahead * 60.0, Vec3::splat(24.0), hex(0xb0aaa4));
             for n in 0..60 {
                 let p = around(n, near + 30.0, 170.0, 81).with_y((hash(n, 1) - 0.5) * 90.0);
@@ -661,21 +665,21 @@ pub fn raise(commands: &mut Commands, root: Entity, room: &Room, looks: &Looks, 
                     s.ball(Satin, Vec3::ZERO, Vec3::new(0.34, 0.15, 0.07), c).tri(Satin, [Vec3::new(-0.14, 0.0, 0.0), Vec3::new(-0.27, 0.09, 0.0), Vec3::new(-0.27, -0.09, 0.0)], c).tri(Satin, [Vec3::new(-0.14, 0.0, 0.0), Vec3::new(-0.27, -0.09, 0.0), Vec3::new(-0.27, 0.09, 0.0)], c);
                 });
             }
-            let e = commands.spawn((Transform::IDENTITY, Visibility::Inherited, Drift(Vec3::Y, 0.045), ChildOf(root))).id();
+            let e = commands.spawn((Transform::IDENTITY, Visibility::Inherited, Drift(Vec3::Y, 0.045), ChildOf(live))).id();
             school.meshes(meshes).spawn(commands, looks, e);
         }
     }
     if let Some(m) = soil {
-        commands.spawn((Mesh3d(meshes.add(m)), Wants(scene(GROUND, 0.0), false), quiet(), ChildOf(root)));
+        commands.spawn((Mesh3d(meshes.add(m)), Wants(scene(GROUND, 0.0), false), quiet(), RenderLayers::layer(LAYER), ChildOf(root)));
     }
     if !green.at.is_empty() {
-        commands.spawn((Mesh3d(meshes.add(green.mesh())), Wants(scene(GREEN, 0.0), false), quiet(), ChildOf(root)));
+        commands.spawn((Mesh3d(meshes.add(green.mesh())), Wants(scene(GREEN, 0.0), false), quiet(), RenderLayers::layer(LAYER), ChildOf(root)));
     }
     for (finish, mesh) in s.meshes(meshes).0 {
         if finish == Glow {
-            commands.spawn((Mesh3d(mesh), MeshMaterial3d(looks.finish[Glow as usize].clone()), quiet(), ChildOf(root)));
+            commands.spawn((Mesh3d(mesh), MeshMaterial3d(looks.finish[Glow as usize].clone()), quiet(), RenderLayers::layer(LAYER), ChildOf(root)));
         } else {
-            commands.spawn((Mesh3d(mesh), Wants(scene(SOLID, 0.0), false), quiet(), ChildOf(root)));
+            commands.spawn((Mesh3d(mesh), Wants(scene(SOLID, 0.0), false), quiet(), RenderLayers::layer(LAYER), ChildOf(root)));
         }
     }
     // Rain, snow, bubbles, dust: never inside.
@@ -697,7 +701,7 @@ pub fn raise(commands: &mut Commands, root: Entity, room: &Room, looks: &Looks, 
             }
         }
         let drops = materials.add(StandardMaterial { unlit: true, cull_mode: None, ..default() });
-        commands.spawn((Mesh3d(s.one(meshes)), MeshMaterial3d(drops), Weather { speed, high, sway }, quiet(), ChildOf(root)));
+        commands.spawn((Mesh3d(s.one(meshes)), MeshMaterial3d(drops), Weather { speed, high, sway }, quiet(), RenderLayers::layer(FALLING), ChildOf(live)));
     }
 }
 

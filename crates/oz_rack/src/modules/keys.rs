@@ -53,14 +53,17 @@ pub struct Drum {
     n: Noise,
     f: [Svf; 2],
     lvl: One,
+    /// For how long nothing has been heard of it.
+    faint: f32,
 }
 
 impl Drum {
     pub fn new(seed: u64) -> Self {
-        Self { t: 99.0, vel: 0.0, ph: [Phase(0.0); 4], n: Noise::new(seed), f: [Svf::default(); 2], lvl: One(0.0) }
+        Self { t: 99.0, vel: 0.0, ph: [Phase(0.0); 4], n: Noise::new(seed), f: [Svf::default(); 2], lvl: One(0.0), faint: 0.0 }
     }
     pub fn hit(&mut self, vel: f32) {
         self.t = 0.0;
+        self.faint = 0.0;
         self.vel = vel;
         self.ph[0].0 = 0.0;
     }
@@ -77,14 +80,14 @@ impl Drum {
         let dt = 1.0 / sr;
         self.t += dt;
         let t = self.t;
-        let d = |k: f32| (-t * k).exp();
+        let d = |k: f32| (-t * k).fade();
         let w = self.n.next();
         let mut osc = |n: usize, hz: f32| {
             self.ph[n].step((hz * tune * dt).min(0.45));
             self.ph[n]
         };
         let y = match kind {
-            0 => osc(0, mix(47.0, 58.0, real) * (d(38.0) * 2.4).exp2()).sin() * d(mix(6.5, 11.0, real)) * 1.3 + w * d(300.0) * 0.5 * (0.4 + real),
+            0 => osc(0, mix(47.0, 58.0, real) * (d(38.0) * 2.4).two()).sin() * d(mix(6.5, 11.0, real)) * 1.3 + w * d(300.0) * 0.5 * (0.4 + real),
             1 => osc(0, 188.0 * (1.0 + d(60.0) * 0.5)).sin() * d(24.0) * 0.6 + self.f[0].run(w, svf_g(mix(3600.0, 2400.0, real) * tune, sr), 0.9).bp * d(mix(17.0, 11.0, real)) * 1.1,
             2 | 3 | 9 | 10 | 12 => {
                 let mut m = 0.0;
@@ -97,9 +100,9 @@ impl Drum {
                 x * env * if kind == 9 || kind == 10 { 0.75 } else { 0.85 } + if kind == 10 { self.ph[2].sin() * d(26.0) * 0.2 } else { 0.0 }
             }
             4 => {
-                let k = (t / 0.011).min(3.0).floor();
+                let k = (t / 0.011).min(3.0).down();
                 let s = t - k * 0.011;
-                self.f[0].run(w, svf_g(1150.0 * tune, sr), 0.6).bp * if k < 3.0 { (-s * 240.0).exp() } else { (-s * 22.0).exp() } * 1.5
+                self.f[0].run(w, svf_g(1150.0 * tune, sr), 0.6).bp * if k < 3.0 { (-s * 240.0).fade() } else { (-s * 22.0).fade() } * 1.5
             }
             5..=7 => {
                 let f = [88.0, 128.0, 180.0][kind - 5];
@@ -108,10 +111,15 @@ impl Drum {
             8 => self.f[0].run(if t < 0.0012 { w + 1.0 } else { 0.0 }, svf_g(1700.0 * tune, sr), 0.09).bp * 1.6,
             11 => self.f[0].run(if osc(0, 562.0).0 < 0.5 { 0.5 } else { -0.5 } + if osc(1, 845.0).0 < 0.5 { 0.5 } else { -0.5 }, svf_g(1500.0 * tune, sr), 0.6).bp * d(14.0),
             13 => osc(0, 240.0 * (1.0 + d(40.0) * 0.25)).sin() * d(11.0) + self.f[0].run(w, svf_g(900.0, sr), 0.4).bp * d(60.0) * 0.6,
-            14 => osc(0, 160.0 * (d(16.0) * 4.0).exp2()).sin() * d(13.0),
+            14 => osc(0, 160.0 * (d(16.0) * 4.0).two()).sin() * d(13.0),
             _ => soft(osc(0, 41.0 * (1.0 + d(30.0))).sin() * 1.8) * d(2.2),
         };
         let v = self.lvl.lp(self.vel, 0.3);
+        // (Most are over in a tenth of a second, and then cost nothing.)
+        self.faint = if (y * v).abs() > 2e-5 { 0.0 } else { self.faint + dt };
+        if self.faint > 0.03 {
+            self.t = 99.0;
+        }
         soft(y * v * 1.1)
     }
 }
@@ -135,7 +143,7 @@ pub fn all() -> Vec<Def> {
                     if let Some(i) = held[..n].iter().position(|k| *k == e.note) { held.copy_within(i + 1..n, i); n -= 1 }
                     if e.on && n < 16 { held[n] = e.note; n += 1; vel = e.vel; again[0] = 0.002 * sr; latched = true }
                 }
-                let up = io.p[1].round() + io.p[4];
+                let up = io.p[1].near() + io.p[4];
                 if poly { for v in 0..4 { goal[v] = pool.volts(v) + up; if pool.hit[v] { again[v] = 0.002 * sr; vel = pool.vel[v] } } } else if n > 0 { goal[0] = (held[n - 1] as f32 - 60.0) / 12.0 + up }
                 if !io.on(3) { latched = false }
                 let k = if io.p[2] < 0.0015 { 1.0 } else { glide(io.p[2] * 0.4, sr) };
@@ -176,12 +184,12 @@ pub fn all() -> Vec<Def> {
                         b[v].step((f * 14.02).min(0.45));
                         let low = 1.0 / (1.0 + p.volts(v).max(0.0) * 0.5);
                         let vel = p.vel[v];
-                        let env = (-t[v] * 2.4 / (io.p[2] * low)).exp() * (0.25 + 0.75 * vel);
+                        let env = (-t[v] * 2.4 / (io.p[2] * low)).fade() * (0.25 + 0.75 * vel);
                         let goal = if p.held[v] || t[v] < 0.02 { env } else { 0.0 };
                         let g = if goal > a[v].0 { a[v].lp(goal, 0.03) } else { a[v].lp(goal, damp) };
                         if !p.held[v] && g < 1e-4 && t[v] > 0.1 { t[v] = 99.0 }
-                        let bark = io.p[0] * vel * vel * 0.36 * (-t[v] * 2.2).exp() + 0.03;
-                        let bell = b[v].sin() * io.p[1] * vel * 0.3 * (-t[v] * 11.0).exp();
+                        let bark = io.p[0] * vel * vel * 0.36 * (-t[v] * 2.2).fade() + 0.03;
+                        let bell = b[v].sin() * io.p[1] * vel * 0.3 * (-t[v] * 11.0).fade();
                         sum += (sin1(c[v].0 + m[v].sin() * bark) + bell) * g;
                     }
                     let x = soft(sum * 0.42) * 5.2 * io.p[6];
@@ -208,6 +216,14 @@ pub fn all() -> Vec<Def> {
                 let (at, de, re) = (glide(io.p[6], sr), glide(io.p[7] * 0.4, sr), glide(io.p[9] * 0.4, sr));
                 let mut again = p.hit;
                 let up = io.i(0, 0);
+                // How far its waves are apart, and where each voice is: worked out once a block, or
+                // for each frame where something bends the pitch.
+                let det = io.p[1] * io.p[1] * 0.02 + 0.0006;
+                let bent = io.has(1);
+                let step = |base: f32| [(hz(base + det) * inv).min(0.4), (hz(base - det) * inv).min(0.4), (hz(base - 1.0) * inv).min(0.4)];
+                let bases: [f32; N] = std::array::from_fn(|v| p.volts(v) + (v as f32 - 3.5) * 0.0004);
+                let steps = bases.map(step);
+                let (wave, mut cuts) = (io.sw(0), [0.0f32; N]);
                 for s in 0..BLOCK {
                     ch.step(0.43 * inv);
                     pw.step(0.21 * inv);
@@ -216,16 +232,18 @@ pub fn all() -> Vec<Def> {
                         if a[v].idle() && !p.held[v] { continue }
                         let e = a[v].run(p.held[v], again[v], at, de, io.p[8], re);
                         again[v] = false;
-                        let base = p.volts(v) + io.i(1, s) + (v as f32 - 3.5) * 0.0004;
-                        let det = io.p[1] * io.p[1] * 0.02 + 0.0006;
-                        let (x, y, z) = ((hz(base + det) * inv).min(0.4), (hz(base - det) * inv).min(0.4), (hz(base - 1.0) * inv).min(0.4));
+                        let base = bases[v] + io.i(1, s);
+                        let [x, y, z] = if bent { step(base) } else { steps[v] };
                         o[v][0].step(x);
                         o[v][1].step(y);
                         o[v][2].step(z);
                         let w = 0.5 + pw.sin() * 0.25;
-                        let q = match io.sw(0) { 0 => o[v][0].saw(x) + o[v][1].saw(y), 1 => o[v][0].pulse(x, w) + o[v][1].pulse(y, 1.0 - w), 2 => o[v][0].saw(x) + o[v][1].pulse(y, w), _ => o[v][0].tri() * 1.4 + o[v][1].sin() } + o[v][2].pulse(z, 0.5) * io.p[2];
-                        let cut = io.p[3] * (e * io.p[5] * 5.0 * (0.5 + p.vel[v] * 0.5) + up * 0.5 + base * 0.35).clamp(-6.0, 8.0).exp2();
-                        let t = f[v].run(q * 2.2, svf_g(cut, sr), io.p[4] * 1.02);
+                        let q = match wave { 0 => o[v][0].saw(x) + o[v][1].saw(y), 1 => o[v][0].pulse(x, w) + o[v][1].pulse(y, 1.0 - w), 2 => o[v][0].saw(x) + o[v][1].pulse(y, w), _ => o[v][0].tri() * 1.4 + o[v][1].sin() } + o[v][2].pulse(z, 0.5) * io.p[2];
+                        // (Its filter follows twelve thousand times a second, which is as smooth as can be heard.)
+                        if s & 3 == 0 || cuts[v] == 0.0 {
+                            cuts[v] = svf_g(io.p[3] * (e * io.p[5] * 5.0 * (0.5 + p.vel[v] * 0.5) + up * 0.5 + base * 0.35).clamp(-6.0, 8.0).two(), sr);
+                        }
+                        let t = f[v].run(q * 2.2, cuts[v], io.p[4] * 1.02);
                         let y = t[3] * e * (0.35 + 0.65 * p.vel[v]);
                         let pan = 0.5 + (v as f32 - 3.5) * 0.06;
                         sum[0] += y * (1.0 - pan);
@@ -266,10 +284,10 @@ pub fn all() -> Vec<Def> {
                         let k = (h + 1) as f32;
                         step[v][h] = f * k * (1.0 + stiff * k * k).sqrt() * inv;
                         // Harder is brighter, the hammer sits an eighth along and silences every eighth.
-                        let fall = (-(k - 1.0) * (1.05 - 0.55 * p.vel[v] * bright)).exp();
+                        let fall = (-(k - 1.0) * (1.05 - 0.55 * p.vel[v] * bright)).fade();
                         let place = (PI * k * 0.12).sin().abs() * 1.5;
                         amp[v][h] = if step[v][h] < 0.42 { fall * place * p.vel[v].powf(1.3) } else { 0.0 };
-                        fade[v][h] = (-(0.35 + k * 0.32) * (1.0 + (p.volts(v) + 1.0).max(0.0) * 1.3) * inv).exp();
+                        fade[v][h] = (-(0.35 + k * 0.32) * (1.0 + (p.volts(v) + 1.0).max(0.0) * 1.3) * inv).fade();
                     }
                 }
                 for s in 0..BLOCK {
@@ -282,7 +300,7 @@ pub fn all() -> Vec<Def> {
                         let mut y = 0.0;
                         for h in 0..H { ph[v][h].step(step[v][h]); amp[v][h] *= fade[v][h]; y += ph[v][h].sin() * amp[v][h] }
                         let y = y * damp[v] * (t[v] * 700.0).min(1.0);
-                        if t[v] < 0.03 { knock += n.next() * (-t[v] * 190.0).exp() * p.vel[v] * 0.5 }
+                        if t[v] < 0.03 { knock += n.next() * (-t[v] * 190.0).fade() * p.vel[v] * 0.5 }
                         let pan = (0.5 + p.volts(v) * 0.09).clamp(0.2, 0.8);
                         sum[0] += y * (1.0 - pan);
                         sum[1] += y * pan;
@@ -343,7 +361,7 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| {
                 for n in io.notes.iter().filter(|n| n.on) { let k = n.note as usize % 16; d[k].hit(n.vel); t[k] = 0.012 * sr; any = 0.012 * sr; pitch = FIVE[k % 5] / 12.0 + (k / 5) as f32 }
                 let (tune, real) = [(1.0, 0.0), (1.0, 1.0), (2.1, 0.3), (0.55, 0.6)][io.sw(0)];
-                let tune = tune * (io.p[1] / 12.0).exp2();
+                let tune = tune * (io.p[1] / 12.0).two();
                 for s in 0..BLOCK {
                     let (mut l, mut r) = (0.0, 0.0);
                     for (k, d) in d.iter_mut().enumerate() { let y = d.run(k, sr, tune, real); let pan = [0.5, 0.5, 0.65, 0.65, 0.45, 0.3, 0.45, 0.6, 0.4, 0.75, 0.25, 0.7, 0.3, 0.35, 0.5, 0.5][k]; l += y * (1.0 - pan); r += y * pan }
@@ -368,11 +386,11 @@ pub fn all() -> Vec<Def> {
             let mut last = -1i64;
             Box::new(move |io| {
                 let (tune, real) = [(1.0, 0.0), (1.0, 1.0), (2.1, 0.3), (0.55, 0.6)][io.sw(128)];
-                let tune = tune * (io.p[130] / 12.0).exp2();
+                let tune = tune * (io.p[130] / 12.0).two();
                 for s in 0..BLOCK {
                     let b = io.beat_at(s) * 4.0 + 1e-6;
-                    let late = if (b.floor() as i64) & 1 == 1 { io.p[129] as f64 * 0.33 } else { 0.0 };
-                    let now = if !io.beat.playing { -1 } else if b.fract() >= late { b.floor() as i64 } else { b.floor() as i64 - 1 };
+                    let late = if (b.down() as i64) & 1 == 1 { io.p[129] as f64 * 0.33 } else { 0.0 };
+                    let now = if !io.beat.playing { -1 } else if b.part() >= late { b.down() as i64 } else { b.down() as i64 - 1 };
                     if now != last && now >= 0 {
                         let at = (now % 16) as usize;
                         for k in 0..8 { if io.p[k * 16 + at] > 0.5 { d[k].hit(if at.is_multiple_of(4) { 0.95 } else { 0.78 }); if k == 2 { d[3].t = 99.0 } } }
@@ -404,7 +422,7 @@ pub fn all() -> Vec<Def> {
             const KIND: [usize; 8] = [0, 1, 2, 3, 5, 7, 9, 10];
             Box::new(move |io| {
                 for n in io.notes.iter().filter(|n| n.on) { let k = n.note as usize % 8; d[k].hit(n.vel); if k == 2 { d[3].t = 99.0 } }
-                let tune = (io.p[0] / 12.0).exp2();
+                let tune = (io.p[0] / 12.0).two();
                 for s in 0..BLOCK {
                     let (mut l, mut r, mut all) = (0.0, 0.0, 0.0);
                     for k in 0..8 {
@@ -439,7 +457,7 @@ pub fn all() -> Vec<Def> {
                         for (q, k) in ph[v].iter_mut().zip([1.0, 3.98, 9.6]) { q.step((f * k).min(0.45)); }
                         let k = 4.2 / io.p[1] * (1.0 + (p.volts(v) + 1.0).max(0.0) * 0.8);
                         let hard = io.p[0] * (0.4 + p.vel[v] * 0.8);
-                        let y = ph[v][0].sin() * (-t[v] * k).exp() + ph[v][1].sin() * (-t[v] * k * 4.0).exp() * hard * 0.6 + ph[v][2].sin() * (-t[v] * k * 9.0).exp() * hard * 0.35 + n.next() * (-t[v] * 400.0).exp() * hard * 0.4;
+                        let y = ph[v][0].sin() * (-t[v] * k).fade() + ph[v][1].sin() * (-t[v] * k * 4.0).fade() * hard * 0.6 + ph[v][2].sin() * (-t[v] * k * 9.0).fade() * hard * 0.35 + n.next() * (-t[v] * 400.0).fade() * hard * 0.4;
                         let y = y * (0.25 + 0.75 * p.vel[v]) * (t[v] * 1500.0).min(1.0);
                         let pan = (0.5 + p.volts(v) * 0.15).clamp(0.15, 0.85);
                         l += y * (1.0 - pan);
@@ -499,9 +517,9 @@ pub fn all() -> Vec<Def> {
                     spin += (io.p[0] * io.p[2] - spin) * if io.on(0) { 2.2 } else { 1.4 } * inv;
                     wow.step(0.555 * inv);
                     let speed = spin * (1.0 + wow.sin() * 0.0025);
-                    let was = (io.mem[0] * 4.0).floor();
+                    let was = (io.mem[0] * 4.0).down();
                     io.mem[0] += (bpm / 60.0 * speed * inv) as f64;
-                    let now = (io.mem[0] * 4.0).floor();
+                    let now = (io.mem[0] * 4.0).down();
                     let mut sum = 0.0;
                     if spin > 0.02 {
                         let step = now as u64;

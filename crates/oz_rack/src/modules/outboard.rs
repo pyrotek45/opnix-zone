@@ -18,7 +18,7 @@ impl Shift {
         self.line.push(x);
         self.at.step((1.0 - ratio) / self.long);
         let tap = |p: f32| { let w = sin1(p * 0.5); self.line.read(2.0 + p * self.long) * w * w };
-        tap(self.at.0) + tap((self.at.0 + 0.5).fract())
+        tap(self.at.0) + tap((self.at.0 + 0.5).part())
     }
 }
 
@@ -91,7 +91,7 @@ pub fn all() -> Vec<Def> {
                 let mut y = [0.0f32; 2];
                 for k in 0..3 {
                     let back = [0.0371, 0.0453, 0.0567][k] * sr;
-                    let keep = (-6.9 * back / sr / io.p[2]).exp();
+                    let keep = (-6.9 * back / sr / io.p[2]).fade();
                     let old = lp[k].lp(line[k].read(back), pole(3600.0 + io.p[3] * 1800.0, sr));
                     // (Low notes arrive after high ones: that is the drip.)
                     let mut z = push + old * keep;
@@ -203,7 +203,7 @@ pub fn all() -> Vec<Def> {
                 let n = [4, 8, 12][io.sw(3)];
                 for c in 0..2 {
                     let v = if io.has(0) { io.i(0, s) * 0.2 } else { sin1(w.0 + c as f32 * 0.2) };
-                    let g = svf_g(io.p[5] * (v * io.p[2] * 2.6).exp2(), sr);
+                    let g = svf_g(io.p[5] * (v * io.p[2] * 2.6).two(), sr);
                     let a = (g - 1.0) / (g + 1.0);
                     let mut y = x[c] + soft(old[c] * 0.12) * 7.6 * io.p[4];
                     for q in &mut z[c][..n] { let o = a * y + *q; *q = y - a * o; y = o }
@@ -223,7 +223,7 @@ pub fn all() -> Vec<Def> {
                 let fine = io.p[5] * 0.01;
                 let y: [f32; 2] = std::array::from_fn(|c| {
                     let up = io.p[1 + c * 2] + if c == 0 { fine } else { -fine };
-                    let z = a[c].run(m + soft(old[c] * 0.1) * 9.0 * io.p[7], (up / 12.0).exp2());
+                    let z = a[c].run(m + soft(old[c] * 0.1) * 9.0 * io.p[7], (up / 12.0).two());
                     late[c].push(lp[c].lp(z, pole(12_000.0, sr)));
                     late[c].read(io.p[6] * sr)
                 });
@@ -239,11 +239,11 @@ pub fn all() -> Vec<Def> {
             let sr = mk.sr;
             const N: usize = 20;
             let (mut m, mut f, mut e, mut ph, mut n, mut hp) = ([[Svf::default(); 2]; N], [[Svf::default(); 2]; N], [0.0f32; N], [Phase(0.0); 4], Noise::new(mk.seed), One(0.0));
-            let at = |k: usize| 110.0 * (k as f32 * 0.335).exp2();
+            let at = |k: usize| 110.0 * (k as f32 * 0.335).two();
             let gm: [f32; N] = std::array::from_fn(|k| svf_g(at(k), sr));
             let (mut on, mut gate) = (One(1.0), 0.0f32);
             Box::new(move |io| {
-                let gf: [f32; N] = std::array::from_fn(|k| svf_g(at(k) * (io.p[1] * 0.8).exp2(), sr));
+                let gf: [f32; N] = std::array::from_fn(|k| svf_g(at(k) * (io.p[1] * 0.8).two(), sr));
                 let k = glide(io.p[3], sr);
                 for s in 0..BLOCK {
                     let x = io.i(0, s);
@@ -286,7 +286,7 @@ pub fn all() -> Vec<Def> {
                 if s == 0 { io.led(0, v * 0.15); io.led(1, v * 0.4 - 3.0) }
                 let env = { let k = if v > e.0 { glide(0.002, sr) } else { glide(0.15, sr) }; e.lp(v, k) };
                 t += 1.0 / sr;
-                w.step((0.05 * (a * 7.0).exp2()) / sr);
+                w.step((0.05 * (a * 7.0).two()) / sr);
                 let old = [d[0].read((0.03 + a * a) * sr), d[1].read((0.03 + a * a) * sr)];
                 let feed = match n { 5 => [x[0] + old[1] * b * 0.95, old[0]], 4 => [x[0] + old[0] * b * 0.5, x[1] + old[1] * b * 0.5], _ => x };
                 for c in 0..2 { d[c].push(soft(feed[c] * 0.08) / 0.08) }
@@ -307,9 +307,9 @@ pub fn all() -> Vec<Def> {
                     10 => std::array::from_fn(|c| sh[c].run(x[c], 1.0 + (0.002 + a * 0.02) * if c == 0 { 1.0 } else { -1.0 })),
                     11 => { let g = 1.0 - b * (0.5 + 0.5 * sin1(w.0 * 4.0)); x.map(|x| x * g) }
                     12 => { let g = w.sin() * b; [x[0] * (1.0 - g), x[1] * (1.0 + g)] }
-                    13 => { let g = svf_g(220.0 * (a * 2.5 + (env * 0.35 * b).min(1.0) * 3.2).exp2(), sr); std::array::from_fn(|c| f[c].run(x[c], g, 0.35).bp * 0.9) }
+                    13 => { let g = svf_g(220.0 * (a * 2.5 + (env * 0.35 * b).min(1.0) * 3.2).two(), sr); std::array::from_fn(|c| f[c].run(x[c], g, 0.35).bp * 0.9) }
                     14 => std::array::from_fn(|c| { let y = f[c].run(x[c] * (1.0 + b * 6.0), svf_g(300.0 + a * 900.0, sr), 0.8).hp; soft(f[2 + c].run(y, svf_g(2200.0 + a * 1500.0, sr), 0.8).lp * 0.3) * 3.4 }),
-                    _ => { p.step(20.0 * (a * 7.0).exp2() / sr); x.map(|x| x * p.sin()) }
+                    _ => { p.step(20.0 * (a * 7.0).two() / sr); x.map(|x| x * p.sin()) }
                 };
                 let m = io.p[4];
                 std::array::from_fn(|c| mix(x[c], wet[c], m * hush))
@@ -322,9 +322,9 @@ pub fn all() -> Vec<Def> {
             let (mut p, mut keep, mut f, mut n) = (Phase(1.0), [0.0f32; 2], [Svf::default(); 2], Noise::new(mk.seed));
             stereo(mk, move |io, s, x| {
                 let take = p.step((io.p[1] / sr).min(1.0)) || io.p[1] >= sr * 0.99;
-                let steps = (io.p[2] - 1.0).exp2();
+                let steps = (io.p[2] - 1.0).two();
                 let dust = if n.unit() < io.p[5] * io.p[5] * 0.002 { n.next() * 6.0 } else { 0.0 };
-                if take { for c in 0..2 { let y = (x[c] * gain(io.p[3]) * 0.16 + dust * 0.16).clamp(-1.0, 1.0); keep[c] = (y * steps).round() / steps / 0.16 } }
+                if take { for c in 0..2 { let y = (x[c] * gain(io.p[3]) * 0.16 + dust * 0.16).clamp(-1.0, 1.0); keep[c] = (y * steps).near() / steps / 0.16 } }
                 if s == 0 { io.led(0, (keep[0] - x[0]).abs() * 0.3) }
                 std::array::from_fn(|c| mix(x[c], f[c].run(keep[c], svf_g(io.p[4], sr), 0.9).lp, io.p[6]))
             })

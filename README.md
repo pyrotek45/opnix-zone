@@ -953,6 +953,12 @@ a knob and push the right stick), the upper one opens the catalogue, the left bu
 the rest. Hints on the screen name the buttons of the controller in your hands. Keys and buttons can
 be changed under Escape, CONTROLS.
 
+If it runs slowly: SHARPNESS (Escape, SETTINGS) stands on AUTO and draws the room with as many
+pixels as your machine keeps up with, however wide the screen; words stay sharp. QUALITY has LIGHT,
+GOOD and EVERYTHING. The settings also say how many pictures a second there are, and what draws
+them: if that is not your graphics card, its driver is missing. Old cards without Vulkan are used
+by way of OpenGL, in every game here.
+
 There is no voice chat. How it is built: [docs/NIGHTPATCH.md](docs/NIGHTPATCH.md).
 
 ## Slipstone

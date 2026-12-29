@@ -8,6 +8,8 @@ license.workspace = true
 default = ["audio"]
 # A sound card and MIDI keyboards. Without it the studio still runs, silently.
 audio = ["dep:cpal", "dep:midir"]
+# `OPNIX_PROFILE=secs` prints what each system and render pass takes.
+profile = ["oz_engine/profile", "oz_rack/timing"]
 
 [dependencies]
 oz_core.workspace = true
@@ -15,6 +17,7 @@ oz_net.workspace = true
 oz_input.workspace = true
 oz_shell.workspace = true
 oz_rack.workspace = true
+oz_engine = { path = "../../crates/oz_engine", default-features = false }
 # Iron Town's robots.
 serde.workspace = true
 bincode.workspace = true

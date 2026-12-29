@@ -4,7 +4,9 @@
 //!
 //! A game started by itself uses the same code; it then has no shelf to go back to.
 
+pub mod card;
 pub mod curtain;
+mod draw;
 pub mod frame;
 pub mod shared;
 pub mod typeface;

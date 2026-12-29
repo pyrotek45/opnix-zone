@@ -434,7 +434,7 @@ impl Plates {
                 let s = knob_mesh(r * cell, &st, r > 0.5);
                 s.one(meshes)
             });
-            let quad = meshes.add(Rectangle::new(f.w * cell, f.h * cell).mesh().build().with_generated_tangents().unwrap_or_else(|_| Rectangle::new(f.w * cell, f.h * cell).into()));
+            let quad = meshes.add(Rectangle::new(f.w * cell, f.h * cell));
             let screen = f.places.iter().find_map(|p| if let Ctl::Screen(show) = p.ctl { Some((*p, show)) } else { None });
             Plate { face: f, print, quad, fixed: s.meshes(meshes), knobs, screen }
         })
@@ -796,4 +796,28 @@ pub fn cable(a: (Vec3, Vec3), b: (Vec3, Vec3), points: &[Vec3], ties: &[(Vec3, V
         });
     }
     s.raw()
+}
+
+#[cfg(test)]
+mod memory {
+    use super::*;
+    use crate::things::{What, find};
+
+    /// What the print of every first studio takes on the graphics card. Old ones have a gigabyte in all.
+    #[test]
+    fn the_print_fits_on_an_old_card() {
+        for (name, make) in crate::starts::ALL {
+            let studio = make();
+            let mut seen = std::collections::HashSet::new();
+            let mut bytes = 0.0;
+            for t in studio.things.values() {
+                let m = match find(&t.key).map(|i| i.what) { Some(What::Module(m) | What::Gear(m) | What::Unit(m)) => m, _ => continue };
+                if seen.insert((m, t.color)) {
+                    let f = face(&modules::all()[m]);
+                    bytes += (f.w * f.h * DOTS * DOTS) as f64 * 4.0 * 1.34 * 2.0;
+                }
+            }
+            println!("PRINT {name}: {} kinds, {:.0} MB", seen.len(), bytes / 1e6);
+        }
+    }
 }

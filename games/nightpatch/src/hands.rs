@@ -697,7 +697,7 @@ pub fn hold(input: Input, mut menu: ResMut<Menu>, mut session: ResMut<Session>, 
         (me.from, me.dir) = (from, Quat::from_euler(EulerRot::YXZ, -yaw, pitch, 0.0) * Vec3::NEG_Z);
     } else if me.free
         && let (Ok(w), Ok((camera, at))) = (windows.single(), eyes.single())
-        && let Some(ray) = w.cursor_position().and_then(|p| camera.viewport_to_world(at, p).ok())
+        && let Some(ray) = w.cursor_position().and_then(|p| camera.viewport_to_world(at, crate::picture::to_world(camera, w, p)).ok())
     {
         (me.from, me.dir) = (ray.origin, *ray.direction);
     }

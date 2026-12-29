@@ -30,7 +30,12 @@ pub struct Body {
 
 /// Its light.
 #[derive(Component)]
-pub struct Lamp(pub f32);
+pub struct Lamp(pub f32, pub Id);
+
+/// How much light a lamp of this colour gives, in lumens.
+pub fn lumens(item: &Item, glow: Vec3) -> f32 {
+    item.light * 26_000.0 / glow.element_sum().max(0.35)
+}
 
 #[derive(Component)]
 pub struct Moves(pub Motion, pub Id);
@@ -71,6 +76,7 @@ pub struct Stage {
     thinned: Option<(u8, Option<Id>)>,
     tidied: bool,
     last_screen: f32,
+    turn: u32,
 }
 
 impl Stage {
@@ -135,7 +141,7 @@ pub fn follow(time: Res<Time>, mut commands: Commands, session: Res<Session>, mu
     let studio = &session.studio;
     if stage.room.as_ref() != Some(&studio.room) || quality.is_changed() {
         shells.iter().for_each(|e| commands.entity(e).despawn());
-        room::raise(&mut commands, &studio.room, &looks, meshes, materials, images, &mut air, quality.0 > 0);
+        room::raise(&mut commands, &studio.room, &looks, meshes, materials, images, &mut air, quality.0 > 1);
         plates.relight(0.12 + studio.room.panel_light * 1.5, materials);
         stage.room = Some(studio.room.clone());
     }
@@ -243,7 +249,7 @@ pub fn spawn(commands: &mut Commands, stage: &mut Stage, plates: &mut Plates, lo
     if let What::Unit(m) = item.what {
         panel::spawn(commands, plates, looks, (&mut *meshes, &mut *materials, &mut *images), root, id, m, color, DECK_CELL);
         if reach::backs()[m].is_some() {
-            let back = commands.spawn((Transform::from_xyz(0.0, 0.0, -reach::DEEP).with_rotation(Quat::from_rotation_y(PI)), Visibility::Inherited, ChildOf(root))).id();
+            let back = commands.spawn((Transform::from_xyz(0.0, 0.0, -reach::DEEP).with_rotation(Quat::from_rotation_y(PI)), Visibility::Inherited, Back, ChildOf(root))).id();
             panel::spawn(commands, plates, looks, (meshes, materials, images), back, id, m | panel::BEHIND, color, DECK_CELL);
         }
         return root;
@@ -260,8 +266,8 @@ pub fn spawn(commands: &mut Commands, stage: &mut Stage, plates: &mut Plates, lo
         shape.meshes(meshes).spawn(commands, looks, e);
     }
     if item.light > 0.0 {
-        let k = item.light * 26_000.0 / g.element_sum().max(0.35);
-        commands.spawn((Lamp(k), PointLight { color: LinearRgba::rgb(g.x, g.y, g.z).into(), intensity: k, range: 5.0 + item.light * 3.0, radius: 0.0, shadow_maps_enabled: false, ..default() }, Transform::from_translation(build::lamp_at(item)), ChildOf(root)));
+        let k = lumens(item, g);
+        commands.spawn((Lamp(k, id), PointLight { color: LinearRgba::rgb(g.x, g.y, g.z).into(), intensity: k, range: 5.0 + item.light * 3.0, radius: 0.0, shadow_maps_enabled: false, ..default() }, Transform::from_translation(build::lamp_at(item)), ChildOf(root)));
     }
     crate::show::fit(commands, item, id, root, meshes, materials, images);
     if let Some((name, paint, size, at)) = match item.key {
@@ -418,11 +424,27 @@ pub fn switch(changed: Query<(Entity, &Switched, &Body), Changed<Switched>>, ses
     }
 }
 
+/// The back of a unit in a rack.
+#[derive(Component)]
+pub struct Back;
+
+/// From the front nobody sees the backs, so nobody has to draw them.
+pub fn backs(eyes: Query<&GlobalTransform, With<crate::app::Eye>>, mut all: Query<(&GlobalTransform, &mut Visibility), With<Back>>) {
+    let Some(eye) = eyes.iter().next().map(|e| e.translation()) else { return };
+    for (at, mut v) in &mut all {
+        let seen = at.back().dot(eye - at.translation()) > -0.05;
+        v.set_if_neq(if seen { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
+/// Gear further off than an arm's length or three is looked after once in this many frames.
+const FAR_TURNS: u32 = 4;
+
 /// Knobs, buttons, lights, keys: once a frame, only what changed.
 #[allow(clippy::too_many_arguments)]
 pub fn move_parts(mut commands: Commands, time: Res<Time>, session: Res<Session>, mut stage: ResMut<Stage>, sound: Res<Sound>, looks: Res<Looks>, mut plates: ResMut<Plates>, eyes: Query<&GlobalTransform, With<crate::app::Eye>>, mut modules_here: Query<(&mut Module, &GlobalTransform)>, mut places: Query<&mut Transform>, mut skins: Query<&mut MeshMaterial3d<StandardMaterial>>, mut shops: Shops) {
     let dt = time.delta_secs();
-    let ease = 1.0 - (-dt * 26.0).exp();
+    let eases = [1.0, FAR_TURNS as f32].map(|k| 1.0 - (-dt * k * 26.0).exp());
     let bright = 0.55 + 0.45 * session.studio.room.panel_light;
     let Ok(view) = sound.view.lock() else { return };
     let eye = eyes.iter().next().map_or(Vec3::ZERO, |e| e.translation());
@@ -431,6 +453,8 @@ pub fn move_parts(mut commands: Commands, time: Res<Time>, session: Res<Session>
     if screens {
         stage.last_screen = time.elapsed_secs();
     }
+    stage.turn = stage.turn.wrapping_add(1);
+    let turn = stage.turn;
     let mut set = |e: Entity, m: &Handle<StandardMaterial>| {
         if let Ok(mut skin) = skins.get_mut(e) && skin.0 != *m {
             skin.0 = m.clone();
@@ -438,11 +462,16 @@ pub fn move_parts(mut commands: Commands, time: Res<Time>, session: Res<Session>
     };
     for (mut m, here) in &mut modules_here {
         let m = &mut *m;
+        let far = here.translation().distance(eye);
+        // (Nobody sees whether a knob across the room is a frame late.)
+        if far > 3.0 && !m.id.wrapping_add(turn).is_multiple_of(FAR_TURNS) {
+            continue;
+        }
+        let ease = eases[usize::from(far > 3.0)];
         let Some(thing) = session.studio.things.get(&m.id) else { continue };
         let params = &thing.params;
         let def = &modules::all()[m.def];
         let info = &reach::counts()[m.def].params;
-        let far = here.translation().distance(eye);
         let look = sound.patch.slot(m.id).and_then(|s| view.looks.get(s));
         for k in &mut m.knobs {
             let (Some(v), Some(p)) = (params.get(k.param), info.get(k.param)) else { continue };

@@ -1,12 +1,14 @@
 //! The pieces modules are made of.
 
-use crate::C4;
+use crate::{BLOCK, Buf, C4};
 use std::f32::consts::{PI, TAU};
+
+pub use oz_core::quick::*;
 
 /// Hertz of a pitch in volts.
 #[inline]
 pub fn hz(volts: f32) -> f32 {
-    C4 * volts.clamp(-9.0, 9.0).exp2()
+    C4 * exp2(volts.clamp(-9.0, 9.0))
 }
 
 /// Soft clipping, close to `tanh` and much cheaper.
@@ -24,20 +26,20 @@ pub fn mix(a: f32, b: f32, t: f32) -> f32 {
 /// How much of the way a one-pole goes in one frame.
 #[inline]
 pub fn pole(hz: f32, sr: f32) -> f32 {
-    1.0 - (-TAU * hz.clamp(0.001, sr * 0.49) / sr).exp()
+    gone(TAU * hz.clamp(0.001, sr * 0.49) / sr)
 }
 
 /// The same from the seconds it takes to get two thirds there.
 #[inline]
 pub fn glide(seconds: f32, sr: f32) -> f32 {
-    1.0 - (-1.0 / (seconds.max(1e-5) * sr)).exp()
+    gone(1.0 / (seconds.max(1e-5) * sr))
 }
 
 /// Sine of a phase in turns.
 #[inline]
 pub fn sin1(phase: f32) -> f32 {
     // A parabola corrected once: within a tenth of a percent, no table.
-    let x = (phase - phase.floor()) * 2.0 - 1.0;
+    let x = (phase - floor(phase)) * 2.0 - 1.0;
     let y = 4.0 * x * (1.0 - x.abs());
     -(0.224 * (y * y.abs() - y) + y)
 }
@@ -65,7 +67,7 @@ impl Phase {
     pub fn step(&mut self, step: f32) -> bool {
         self.0 += step;
         if self.0 >= 1.0 || self.0 < 0.0 {
-            self.0 -= self.0.floor();
+            self.0 -= floor(self.0);
             return true;
         }
         false
@@ -86,7 +88,7 @@ impl Phase {
     }
     #[inline]
     pub fn tri(self) -> f32 {
-        1.0 - 4.0 * ((self.0 + 0.25).fract() - 0.5).abs()
+        1.0 - 4.0 * ((self.0 + 0.25).part() - 0.5).abs()
     }
 }
 
@@ -169,7 +171,7 @@ impl Svf {
 
 #[inline]
 pub fn svf_g(hz: f32, sr: f32) -> f32 {
-    (PI * hz.clamp(8.0, sr * 0.45) / sr).tan()
+    tan(PI * hz.clamp(8.0, sr * 0.45) / sr)
 }
 
 /// Four-pole low pass with a saturating loop.
@@ -226,6 +228,26 @@ impl Line {
         let a = self.buf[(self.at + self.buf.len() - whole) & mask];
         let b = self.buf[(self.at + self.buf.len() - whole - 1) & mask];
         a + (b - a) * part
+    }
+    /// Adds what was pushed `back` frames before each of the newest [`BLOCK`], which slides by
+    /// `slide` and gets louder by `swell` from one to the next.
+    pub fn add(&self, back: f32, slide: f32, gain: f32, swell: f32, out: &mut Buf) {
+        let mask = self.buf.len() - 1;
+        if slide != 0.0 {
+            for (s, o) in out.iter_mut().enumerate() {
+                *o += self.read(back + slide * s as f32 + (BLOCK - 1 - s) as f32) * (gain + swell * s as f32);
+            }
+            return;
+        }
+        // Standing still, it is the same mix of every two neighbours.
+        let back = back.clamp(0.0, (mask - BLOCK - 2) as f32);
+        let whole = back as usize;
+        let part = back - whole as f32;
+        let from = self.at + self.buf.len() - whole - BLOCK;
+        let some: [f32; BLOCK + 1] = std::array::from_fn(|s| self.buf[(from + s) & mask]);
+        for s in 0..BLOCK {
+            out[s] += (some[s + 1] + (some[s] - some[s + 1]) * part) * (gain + swell * s as f32);
+        }
     }
     pub fn len(&self) -> usize {
         self.buf.len()
@@ -317,19 +339,45 @@ pub struct Hall {
     smear: [Line; 4],
     wob: Phase,
     sr: f32,
+    /// What it was last asked for, and what follows from that.
+    of: [f32; 3],
+    dull: f32,
+    keep: [f32; 8],
+    long: [f32; 8],
+    /// How far each line has drifted, and by how much more with each frame: asked for anew only
+    /// every so often, as it is slow.
+    drift: [f32; 8],
+    slide: [f32; 8],
+    count: u32,
 }
 
 impl Hall {
     pub fn new(sr: f32) -> Self {
-        Self { lines: std::array::from_fn(|_| Line::seconds(0.32, sr)), damp: [One(0.0); 8], smear: std::array::from_fn(|_| Line::seconds(0.05, sr)), wob: Phase(0.0), sr }
+        Self { lines: std::array::from_fn(|_| Line::seconds(0.32, sr)), damp: [One(0.0); 8], smear: std::array::from_fn(|_| Line::seconds(0.05, sr)), wob: Phase(0.0), sr, of: [f32::NAN; 3], dull: 0.0, keep: [0.0; 8], long: [0.0; 8], drift: [0.0; 8], slide: [0.0; 8], count: 0 }
     }
     /// `size` 0.1 to 1, `seconds` to fade 60 dB, `bright` in hertz. Returns left and right.
     #[inline]
     pub fn run(&mut self, l: f32, r: f32, size: f32, seconds: f32, bright: f32) -> [f32; 2] {
         const TIMES: [f32; 8] = [0.0891, 0.1013, 0.1153, 0.1319, 0.1491, 0.1669, 0.1831, 0.2033];
         const SMEAR: [f32; 4] = [0.0047, 0.0112, 0.0071, 0.0169];
-        self.wob.step(0.31 / self.sr);
-        let k = pole(bright, self.sr);
+        const DRIFTS: u32 = 32;
+        if self.count == 0 {
+            self.count = DRIFTS;
+            self.wob.step(0.31 / self.sr * DRIFTS as f32);
+            for i in 0..8 {
+                let goal = sin1(self.wob.0 + i as f32 * 0.125) * 0.00035 * self.sr;
+                self.slide[i] = (goal - self.drift[i]) / DRIFTS as f32;
+            }
+        }
+        self.count -= 1;
+        if self.of != [size, seconds, bright] {
+            self.of = [size, seconds, bright];
+            self.dull = pole(bright, self.sr);
+            // (-60 dB after `seconds`.)
+            self.long = TIMES.map(|t| t * (0.12 + 0.88 * size) * self.sr);
+            self.keep = TIMES.map(|t| exp2(-6.9078 * std::f32::consts::LOG2_E * t * (0.12 + 0.88 * size) / seconds.max(0.05)));
+        }
+        let k = self.dull;
         let mut x = [l, r];
         for (i, line) in self.smear.iter_mut().enumerate() {
             x[i & 1] = line.allpass(x[i & 1], SMEAR[i] * self.sr * (0.5 + size * 0.5), 0.62);
@@ -337,12 +385,9 @@ impl Hall {
         let mut v = [0.0; 8];
         let mut sum = 0.0;
         for i in 0..8 {
-            let t = TIMES[i] * (0.12 + 0.88 * size);
-            let drift = sin1(self.wob.0 + i as f32 * 0.125) * 0.00035;
-            let y = self.lines[i].read((t + drift) * self.sr);
-            // (-60 dB after `seconds`.)
-            let keep = (-6.9078 * t / seconds.max(0.05)).exp();
-            v[i] = self.damp[i].lp(y, k) * keep;
+            self.drift[i] += self.slide[i];
+            let y = self.lines[i].read(self.long[i] + self.drift[i]);
+            v[i] = self.damp[i].lp(y, k) * self.keep[i];
             sum += v[i];
         }
         let sum = sum * 0.25;

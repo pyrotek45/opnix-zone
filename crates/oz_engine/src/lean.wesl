@@ -10,6 +10,7 @@ import bevy_pbr::{
         mesh_view_bindings as view_bindings,
         mesh_view_types,
         pbr_ambient::ambient_light,
+        pbr_lighting::{EnvBRDFApprox, F_AB},
         pbr_types,
         shadows,
     },
@@ -47,6 +48,22 @@ fn baked(at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         }
     }
     return vec3<f32>(0.0);
+}
+
+// What is mirrored from the picture of all that is round about, where the eye was given one: one look
+// into it. What it would give to dull things as well is left to the light worked out beforehand.
+@if(ENVIRONMENT_MAP)
+fn mirrored(way: vec3<f32>, blur: f32) -> vec3<f32> {
+    let all = &view_bindings::light_probes;
+    if ((*all).view_cubemap_index < 0) {
+        return vec3<f32>(0.0);
+    }
+    let to = vec3<f32>(way.xy, -way.z);
+    let level = blur * f32((*all).smallest_specular_mip_level_for_view);
+    @if(MULTIPLE_LIGHT_PROBES_IN_ARRAY)
+    return textureSampleLevel(view_bindings::specular_environment_maps[(*all).view_cubemap_index], view_bindings::environment_map_sampler, to, level).rgb * (*all).intensity_for_view;
+    @if(!MULTIPLE_LIGHT_PROBES_IN_ARRAY)
+    return textureSampleLevel(view_bindings::specular_environment_map, view_bindings::environment_map_sampler, to, level).rgb * (*all).intensity_for_view;
 }
 
 struct Skin {
@@ -162,6 +179,8 @@ fn lit(s: Skin, p: Seen, view_far: vec3<f32>) -> vec3<f32> {
     @if(IRRADIANCE_VOLUME)
     light += baked(p.at.xyz, n) * dull * open;
     light += ambient_light(p.at, n, v, nv, dull, f0, s.rough, open);
+    @if(ENVIRONMENT_MAP)
+    light += mirrored(reflect(-v, n), s.rough) * EnvBRDFApprox(f0, F_AB(s.rough, nv)) * open;
 
     let glow = s.emissive.rgb * s.color.a * mix(1.0, view_bindings::view.exposure, s.emissive.a);
     return light * view_bindings::view.exposure + glow;

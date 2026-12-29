@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Counts how long each module takes (`Engine::took`).
+timing = []
+
 [dependencies]
+oz_core.workspace = true
 serde.workspace = true
 
 [lints]

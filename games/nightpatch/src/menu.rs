@@ -12,11 +12,10 @@ use crate::{
     save::{self, Settings},
     session::{GAME, RIGHTS, Session, Standing},
     sound::{Fx, Sound},
-    stage::Quality,
     starts,
     studio::{Id, FLOORS, OUTSIDE, Op, Room, Studio, WALLS, WINDOWS},
     things::{COLORS, GLOWS, Shelf, What, find, items},
-    ui::{Block, Card, Does, Fill, Page, Says, Slides},
+    ui::{Block, Card, Does, Fill, Live, Page, Says, Slides},
 };
 use oz_rack::face::Spot;
 use bevy::{
@@ -106,6 +105,7 @@ pub enum Pick {
     Light,
     Hat,
     Quality,
+    Sharp,
     Buffer,
     Rights,
 }
@@ -208,6 +208,8 @@ pub struct Menu {
     queue: Vec<Key>,
     pub family: Family,
     leaving: bool,
+    /// What draws the picture and how fast, for the settings.
+    pub drawing: String,
     plugged: Vec<String>,
 }
 
@@ -592,8 +594,8 @@ impl Menu {
                 out
             }
             Tab::Settings => vec![
-                head("SOUND"), slider("VOLUME", Dial::Volume), choice("ANSWERS IN", &["3 MS", "6 MS", "12 MS", "24 MS"], settings.buffer, Pick::Buffer), say(format!("{} AT {} HZ. LONGER IS SAFER IF IT CRACKLES. CHANGES WHEN THE GAME NEXT STARTS.", sound.card, sound.sr)),
-                head("PICTURE"), choice("QUALITY", &["LIGHT", "GOOD", "EVERYTHING"], settings.quality, Pick::Quality), slider("HOW WIDE YOU SEE", Dial::Fov), slider("SIZE OF LETTERS", Dial::Size),
+                head("SOUND"), slider("VOLUME", Dial::Volume), choice("ANSWERS IN", &["3 MS", "6 MS", "12 MS", "24 MS"], settings.buffer, Pick::Buffer), say(format!("{} AT {} HZ. LONGER IS SAFER IF IT CRACKLES. CHANGES WHEN THE GAME NEXT STARTS.", sound.card, sound.sr)), Block::Live(Live::Sound),
+                head("PICTURE"), choice("QUALITY", &["LIGHT", "GOOD", "EVERYTHING"], settings.quality, Pick::Quality), choice("SHARPNESS", &crate::picture::SHARP.map(|s| s.0), settings.sharp, Pick::Sharp), Block::Live(Live::Picture), slider("HOW WIDE YOU SEE", Dial::Fov), slider("SIZE OF LETTERS", Dial::Size),
                 Block::Row(vec![("FULL SCREEN".into(), Act::Flip(0), settings.fullscreen), ("STEADY PICTURE (VSYNC)".into(), Act::Flip(5), settings.vsync), ("HINTS".into(), Act::Flip(3), settings.hints)]),
                 head("MIDI KEYBOARDS AND CONTROLLERS"),
                 say(if self.plugged.is_empty() { "NONE PLUGGED IN. THEY CAN BE PLUGGED IN AT ANY TIME.".to_string() } else { self.plugged.join(", ") }),
@@ -652,7 +654,7 @@ fn dial(what: Dial, room: &Room, session: &Session, settings: &Settings) -> (f32
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn run(
     time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mouse: Res<ButtonInput<MouseButton>>, mut typed: MessageReader<KeyboardInput>, mut menu: ResMut<Menu>, mut session: ResMut<Session>, mut sound: ResMut<Sound>, mut settings: ResMut<Settings>,
-    mut me: ResMut<Me>, mut booth: ResMut<Booth>, mut quality: ResMut<Quality>, mut exit: MessageWriter<oz_shell::Leave>, midi: Res<crate::midi::Midi>, mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut me: ResMut<Me>, mut booth: ResMut<Booth>, mut exit: MessageWriter<oz_shell::Leave>, midi: Res<crate::midi::Midi>, mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut ui: ParamSet<(Query<(&Interaction, &Does), Changed<Interaction>>, Query<(&Interaction, &Slides, &RelativeCursorPosition)>, Query<(&Fill, &mut Node)>, Query<(&Says, &mut Text)>)>,
 ) {
     let menu = &mut *menu;
@@ -850,10 +852,6 @@ pub fn run(
         menu.plugged = midi.plugged();
     }
     sound.keep_takes = settings.keep_takes;
-    let q = Quality(settings.quality);
-    if *quality != q {
-        *quality = q;
-    }
     if let Ok(mut w) = windows.single_mut() {
         let mode = oz_shell::frame::mode(settings.fullscreen);
         if w.mode != mode {
@@ -1149,6 +1147,7 @@ impl Menu {
             Pick::Light => style.light = n,
             Pick::Hat => style.hat = n,
             Pick::Quality => settings.quality = n,
+            Pick::Sharp => settings.sharp = n,
             Pick::Buffer => settings.buffer = n,
             Pick::Rights => session.allow(n),
         }

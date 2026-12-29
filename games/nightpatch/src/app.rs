@@ -10,6 +10,7 @@ use crate::{
     menu::{self, Menu},
     outside,
     panel::Plates,
+    picture,
     people::{self, Wardrobe},
     reach::Reach,
     room::Air,
@@ -25,9 +26,7 @@ use crate::{
     ui,
 };
 use bevy::{
-    camera::Hdr,
     core_pipeline::tonemapping::Tonemapping,
-    post_process::bloom::Bloom,
     prelude::*,
     window::WindowResolution,
 };
@@ -41,11 +40,13 @@ pub fn run() {
     let mut window = oz_shell::window("Nightpatch");
     let (w, h) = size.unwrap_or((1280.0, 720.0));
     window.resolution = WindowResolution::new(w as u32, h as u32).with_scale_factor_override(1.0);
-    app.add_plugins(oz_shell::frame::plugins(window, default())).add_plugins(oz_shell::ShellPlugin);
+    app.add_plugins(oz_shell::frame::plugins(window, oz_engine::start::log())).add_plugins(oz_shell::ShellPlugin);
     let settings = Settings::load();
     let frames = [128, 256, 512, 1024][settings.buffer as usize % 4];
     ui::install(&mut app);
     outside::install(&mut app);
+    picture::install(&mut app);
+    app.add_plugins((oz_engine::lean::LeanPlugin, oz_engine::lod::LodPlugin, oz_engine::warmup::WarmupPlugin));
     crate::pad::install(&mut app);
     app.insert_resource(ClearColor(Color::BLACK))
         .insert_resource(GlobalAmbientLight::NONE)
@@ -58,6 +59,8 @@ pub fn run() {
         .init_resource::<Plates>()
         .init_resource::<Reach>()
         .init_resource::<Air>()
+        .init_resource::<crate::panorama::Panorama>()
+        .init_resource::<crate::light::Rays>()
         .init_resource::<Me>()
         .init_resource::<Menu>()
         .init_resource::<Arcade>()
@@ -68,11 +71,12 @@ pub fn run() {
         .init_resource::<Shades>().init_resource::<crate::tumble::Air>()
         .init_resource::<Wardrobe>()
         .add_systems(Startup, (shape::setup, eye, open, hud::raise))
-        .add_systems(Update, (tick, together::point, menu::run, hands::walk, hands::hold, computer::work, together::play, together::pieces, show::throw, hands::shades, crate::tumble::fly, stage::follow, stage::switch, stage::move_parts, stage::wander, outside::weather, hands::eyes, see).chain())
+        .add_systems(Update, (tick, together::point, menu::run, hands::walk, hands::hold, computer::work, together::play, together::pieces, show::throw, hands::shades, crate::tumble::fly, stage::follow, (crate::panorama::follow, crate::light::fall, crate::light::hush, crate::light::few), stage::switch, stage::move_parts, stage::wander, outside::weather, hands::eyes, (stage::backs, see), picture::lens).chain())
         .add_systems(Update, (hands::others, people::animate, people::loose_cables).chain().after(hands::hold))
-        .add_systems(Update, (booth::shoot, ui::draw, ui::feel, hud::tell, hud::names, hud::pins, hud::photo).chain().after(menu::run))
+        .add_systems(Update, (booth::shoot, ui::draw, ui::live, ui::feel, hud::tell, hud::names, hud::pins, hud::photo).chain().after(menu::run))
         .add_systems(Update, (arcade::play, show::draw, show::dance).chain().after(stage::follow).before(hud::tell))
-        .add_systems(PostUpdate, (hear, menu::goodbye));
+        .add_systems(PostUpdate, (hear, menu::goodbye))
+        .add_systems(First, (watch, oz_engine::lod::make, oz_engine::lod::choose).chain());
     shots::install(&mut app);
     app.run();
 }
@@ -107,16 +111,23 @@ pub struct Eye;
 fn eye(mut commands: Commands) {
     commands.spawn((
         Eye,
-        IsDefaultUiCamera,
         Camera3d::default(),
-        Hdr,
         Projection::Perspective(PerspectiveProjection { near: 0.02, far: 3000.0, fov: 65f32.to_radians(), ..default() }),
         Tonemapping::AcesFitted,
-        Bloom { intensity: 0.13, ..Bloom::NATURAL },
-        Msaa::Sample4,
-        bevy::camera::visibility::RenderLayers::from_layers(&[0, outside::LAYER]),
+        Msaa::Off,
+        bevy::camera::visibility::RenderLayers::from_layers(&[0, outside::LAYER, outside::FALLING]),
         Transform::from_xyz(0.0, 1.6, 2.0),
     ));
+}
+
+/// How closely everything is looked at: what is smaller than a pixel is not drawn, and what is far
+/// away is made of less.
+fn watch(quality: Res<Quality>, eyes: Query<(&GlobalTransform, &Projection, &Camera), With<Eye>>, mut looked: ResMut<oz_engine::lod::Looked>) {
+    let Ok((at, lens, camera)) = eyes.single() else { return };
+    let Projection::Perspective(lens) = lens else { return };
+    let rows = camera.physical_target_size().map_or(720.0, |s| s.y as f32).max(180.0);
+    let forgives = [1.7, 1.15, 0.7][quality.0.min(2) as usize];
+    *looked = oz_engine::lod::Looked { at: at.translation(), pixel: 2.0 * (lens.fov * 0.5).tan() / rows * forgives, end: 200.0, reach: [0.6, 1.0, 1.6][quality.0.min(2) as usize], other: 150.0 };
 }
 
 /// What the others did, and what they should know.

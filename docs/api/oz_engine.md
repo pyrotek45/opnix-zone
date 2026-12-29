@@ -355,8 +355,9 @@ A material of one's own imports `oz_engine::lean::painted` for its light.
 
 A lamp's `radius` is how soft its middle is: nothing nearer than that gets much brighter.
 
-What it leaves out: normal, roughness, glow and occlusion pictures on a `StandardMaterial`,
-transmission, clear coat, anisotropy, light maps and environment maps. Irradiance volumes it has.
+What it leaves out: normal, roughness and occlusion pictures on a `StandardMaterial`,
+transmission, clear coat, anisotropy and light maps. Irradiance volumes it has, and of an
+`EnvironmentMapLight` on the eye what shiny things mirror (never what it gives to dull ones).
 
 ```rust
 pub struct LeanPlugin;
@@ -522,6 +523,27 @@ How much is worth drawing just now: nought is least and two is most.
 * `pub fn mist(&self) -> usize`
 * `pub fn watch(&mut self, ask: Option<usize>, dt: f32) -> bool` - `ask` is what somebody has chosen, 0 to 2; with nothing chosen the frame decides. Says whether anything is different.
 
+```rust
+pub struct Share { /* private fields */ }
+```
+
+How large a share of the screen's pixels the world is drawn with, each way, found out by watching.
+For a game that fills the window smoothly from any size (`present::Picture::each` nought).
+
+It comes down as soon as frames take too long, and as far at once as they are too long. Where
+fewer pixels do not help it is something else that is slow, and the picture is left sharp.
+
+* `pub fn new(window: UVec2, pixels: f32) -> Self` - Begins with about so many pixels, for a window of so many.
+* `pub fn share(&self) -> f32`
+* `pub fn least(&self) -> bool` - It is as small as it gets, or as small as is any use.
+* `pub fn watch(&mut self, dt: f32, goal: f32) -> bool` - `dt`: how long this frame took; `goal`: how long one may take. Says whether the size is another.
+
+```rust
+pub const SHARES: [f32; 10];
+```
+
+The sizes a picture can have; going from one to the next is hardly seen.
+
 
 ## `oz_engine::present`
 
@@ -554,6 +576,7 @@ A camera for the UI, with the world under it.
 ```rust
 pub struct Picture {
     /// The world, drawn small, and how many of the window's pixels each of its own covers.
+    /// Nought: it fills the window whatever its size, smoothly and not in squares.
     /// While it is no image at all there is only `ClearColor`.
     pub world: Handle<Image>,
     pub each: u32,
@@ -1026,6 +1049,12 @@ Bevy with the engine's own drawing on top of it, and a window: the shelf's, when
 pub fn present_mode(vsync: bool) -> PresentMode
 ```
 
+```rust
+pub fn log() -> LogPlugin
+```
+
+The log of a game that does not begin with [`EnginePlugin`], with the profiler in it when that is there.
+
 
 ## `oz_engine::surfaces`
 
@@ -1129,4 +1158,45 @@ Shared between the game and the renderer, which runs on its own schedule.
 ```rust
 pub struct WarmupPlugin;
 ```
+
+
+## `oz_engine::volume`
+
+Light worked out beforehand, on a grid of boxes: how it is packed for the graphics card.
+
+Each box knows how much light, of which colour, falls on a surface that faces each of the six
+ways, and [`crate::lean`] looks between the boxes. What it costs to draw is the same however
+many lamps there are, so whatever does not move is better off in here. How the light is worked
+out is each game's own affair.
+
+```rust
+pub type Six = [Vec3; 6];
+```
+
+Light on what faces x, -x, y, -y, z and -z. In candela to the square metre, for something white.
+
+```rust
+pub const SIDES: [Vec3; 6];
+```
+
+Which way each of the six looks.
+
+```rust
+pub fn squeeze(c: Vec3) -> u32
+```
+
+Three colours and what they are all times, in four bytes.
+
+```rust
+pub fn picture(size: [usize; 3], light: impl Fn(usize, usize) -> Vec3) -> Vec<u8>
+```
+
+A grid of `size` boxes (across, up, deep) as the renderer keeps it: six blocks, two high and
+three deep. `light`: of the box with this number, x first and then y, which way.
+
+```rust
+pub fn image(size: [usize; 3], data: Vec<u8>) -> Image
+```
+
+The same as an image, for an `IrradianceVolume`.
 

@@ -57,6 +57,7 @@ struct Shown;
 #[derive(Resource, Default)]
 pub struct Picture {
     /// The world, drawn small, and how many of the window's pixels each of its own covers.
+    /// Nought: it fills the window whatever its size, smoothly and not in squares.
     /// While it is no image at all there is only `ClearColor`.
     pub world: Handle<Image>,
     pub each: u32,
@@ -199,7 +200,7 @@ fn take(mut laid: ResMut<Laid>, picture: Extract<Res<Picture>>, back: Extract<Re
     let frame = picture.inset.as_ref().map_or([0.0; 4], |(_, f)| f.map(|n| n as f32)).map(f32::to_bits);
     (laid.world, laid.inset) = (Some(picture.world.id()), picture.inset.as_ref().map(|(i, _)| i.id()));
     let back = back.0.to_linear().to_f32_array().map(f32::to_bits);
-    laid.how = [picture.each.max(1), picture.sheet_each.max(1), 0, 0, frame[0], frame[1], frame[2], frame[3], back[0], back[1], back[2], back[3]];
+    laid.how = [picture.each, picture.sheet_each.max(1), 0, 0, frame[0], frame[1], frame[2], frame[3], back[0], back[1], back[2], back[3]];
 }
 
 fn send(mut laid: ResMut<Laid>, press: Res<Press>, device: Res<RenderDevice>, queue: Res<RenderQueue>, cache: Res<PipelineCache>, views: Query<&ViewTarget, With<Shown>>) {

@@ -107,7 +107,7 @@ pub fn point(
         let t = time.elapsed_secs();
         to += Vec2::new((t * 2.3).sin() + 0.6 * (t * 5.1 + 1.0).sin(), (t * 2.9 + 2.0).sin() + 0.6 * (t * 4.3).cos()) * w.height() * 0.016;
     }
-    if let Ok(ray) = camera.viewport_to_world(eye, to) {
+    if let Ok(ray) = camera.viewport_to_world(eye, crate::picture::to_world(camera, &w, to)) {
         let out = at.rotation * Vec3::Z;
         let t = (at.translation - ray.origin).dot(out) / ray.direction.dot(out);
         let q = at.rotation.inverse() * (ray.origin + *ray.direction * t - at.translation);

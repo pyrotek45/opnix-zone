@@ -86,13 +86,39 @@ NIGHTPATCH_SCRIPT="look -4.6 1.75 3.4 35 -4 80; wait 1.5; shot lounge" \
 cargo run --release -p nightpatch
 ```
 
-Steps: `pad south 0.5`, `stick lx ly rx ry` (a made-up controller), `midi 176 21 90`, `wait`, `look x y z turn tilt width`, `free`, `key`, `hold`, `type`, `move`, `press`, `release`,
+Steps: `pad south 0.5`, `stick lx ly rx ry` (a made-up controller), `midi 176 21 90`, `wait`, `ready` (until everything
+is there to be drawn: use it before a picture or `bench`), `bench 20 name`, `look x y z turn tilt width`, `free`, `key`, `hold`, `type`, `move`, `press`, `release`,
 `shot`. `NIGHTPATCH_START` picks one of the first studios, `NIGHTPATCH_OUTSIDE` a place to look at
 from an empty room, and `NIGHTPATCH_WGSL` a shader file to try without building again.
+
+## Fast enough for anybody
+
+What was slow, and what is done instead. Measure with the `bench` step in `shots.rs`,
+`OPNIX_PROFILE=2` (feature `profile`) and `how_hard_the_sound_works` in `sound.rs`.
+
+* **A picture of its own size** (`picture.rs`). The world is drawn to a picture that is as large as
+  the machine keeps up with, and laid under words and menus that are always sharp. SHARPNESS is
+  AUTO or a share of the window. If the fewest pixels are still too many, QUALITY goes to LIGHT by
+  itself. The settings say what draws and how fast.
+* **Light worked out beforehand** (`light.rs`). Lamps, ceiling, strip, sky and sun are worked out
+  on a grid, with shadows and what the walls give back, on other threads whenever something that
+  matters changes. Only a few screens and stage lights shine for real. With EVERYTHING they all do.
+* **The outside painted once** (`panorama.rs`): six pictures from the middle of the room. Rain, snow
+  and fish still move. With EVERYTHING it is really there.
+* **One go for each thing** (`shape.rs`). Matt, satin, gloss, metal and wood share a mesh: every corner
+  says what it is made of (`oz_engine::lean::finish`), so a rack is drawn once and not five times.
+* **Old cards** (`oz_shell::draw`, `oz_shell::card`). Without Vulkan the picture is drawn with OpenGL,
+  begun with LIGHT and few pixels. The glow round lamps is left out there. Try it with `WGPU_BACKEND=gl`.
+* **Simple shading** (`oz_engine::lean`) and **less of what is far** (`oz_engine::lod`).
+* **Sound that rests** (`oz_rack::graph`). What is silent, with nothing coming in, or hangs on
+  nothing one can hear or see, runs eight times coarser until something comes in. Never call `exp`,
+  `exp2`, `tan` or `floor` for every frame of sound: `oz_core::quick` has quick ones. The settings
+  say how much of its time the sound takes.
+* What is across the room or behind one's back is looked after less often.
 
 ## Not there yet
 
 * Voice chat.
 * Going outside: the places are for looking at.
 * Real MIDI devices and controllers of every make: the code for them is tested with made-up ones.
-* Frame rates have not been measured on real graphics cards.
+* Frame rates have only been measured on a processor that draws by itself, never on a real graphics card.

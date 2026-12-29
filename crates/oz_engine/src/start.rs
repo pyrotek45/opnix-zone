@@ -45,6 +45,11 @@ pub fn present_mode(vsync: bool) -> PresentMode {
     if vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync }
 }
 
+/// The log of a game that does not begin with [`EnginePlugin`], with the profiler in it when that is there.
+pub fn log() -> LogPlugin {
+    LogPlugin { custom_layer: log_layer, ..default() }
+}
+
 /// The profiler listens to the log too, when it is there.
 fn log_layer(app: &mut App) -> Option<BoxedLayer> {
     #[cfg(feature = "profile")]

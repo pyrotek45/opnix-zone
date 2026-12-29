@@ -20,7 +20,7 @@ use std::{
     collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 
@@ -103,6 +103,8 @@ struct Line {
 
 #[derive(Resource)]
 pub struct Sound {
+    /// How much of the time there is for it the sound takes, in thousandths: a real card's only.
+    effort: Arc<AtomicU32>,
     line: SyncCell<Line>,
     pub view: Arc<Mutex<View>>,
     pub patch: Patch,
@@ -127,6 +129,8 @@ pub struct Sound {
     vol: f32,
     /// What a script heard, for listening to later.
     pub kept: Option<Vec<f32>>,
+    /// A script measures how fast the picture is; the sound, turned by hand, would only be in the way.
+    pub paused: bool,
 }
 
 impl Sound {
@@ -135,20 +139,32 @@ impl Sound {
         let (tx, rx) = rtrb::RingBuffer::new(16_384);
         let mut rx = Some(rx);
         #[cfg(feature = "audio")]
-        if !by_hand && let Some((sr, card, trash, view, stop)) = card::open(frames, &mut rx, lost.clone()) {
-            return Self::with(tx, Some(trash), None, view, sr, card, lost, Some(stop));
+        let effort = Arc::new(AtomicU32::new(0));
+        #[cfg(feature = "audio")]
+        if !by_hand && let Some((sr, card, trash, view, stop)) = card::open(frames, &mut rx, lost.clone(), effort.clone()) {
+            let mut all = Self::with(tx, Some(trash), None, view, sr, card, lost, Some(stop));
+            all.effort = effort;
+            return all;
         }
         let _ = (frames, by_hand);
         let engine = Box::new(Engine::new(48_000.0));
         let view = engine.view.clone();
         // (A card that failed half way may have kept the other end; then nobody listens, and nothing breaks.)
-        let here = rx.map(|rx| (engine, rx));
-        Self::with(tx, None, here, view, 48_000.0, "NO SOUND CARD".into(), lost, None)
+        if by_hand {
+            return Self::with(tx, None, rx.map(|rx| (engine, rx)), view, 48_000.0, "NO SOUND CARD".into(), lost, None);
+        }
+        let stop = rx.and_then(|rx| unheard(engine, rx));
+        Self::with(tx, None, None, view, 48_000.0, "NO SOUND CARD".into(), lost, stop)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn with(tx: rtrb::Producer<Cmd>, trash: Option<rtrb::Consumer<Trash>>, here: Option<(Box<Engine>, rtrb::Consumer<Cmd>)>, view: Arc<Mutex<View>>, sr: f32, card: String, lost: Arc<AtomicBool>, stop: Option<std::sync::mpsc::Sender<()>>) -> Self {
-        Self { line: SyncCell::new(Line { tx, trash, waiting: default(), clears: vec![], here }), view, patch: Patch::new(sr), wells: HashMap::new(), sr, card, lost, stop, replan: false, rolling: false, noises: noises(sr), level: [0.0; 2], recording: None, keep_takes: true, by_me: true, felt: 0.0, taking: 0, vol: -1.0, kept: None }
+        Self { effort: default(), line: SyncCell::new(Line { tx, trash, waiting: default(), clears: vec![], here }), view, patch: Patch::new(sr), wells: HashMap::new(), sr, card, lost, stop, replan: false, rolling: false, noises: noises(sr), level: [0.0; 2], recording: None, keep_takes: true, by_me: true, felt: 0.0, taking: 0, vol: -1.0, kept: None, paused: false }
+    }
+
+    /// How much of the time there is for it the sound takes, 0 to 1 (more: it crackles). 0 without a card.
+    pub fn effort(&self) -> f32 {
+        self.effort.load(Ordering::Relaxed) as f32 / 1000.0
     }
 
     pub fn is_lost(&self) -> bool {
@@ -204,7 +220,7 @@ impl Sound {
         if let Some(trash) = &mut line.trash {
             while trash.pop().is_ok() {}
         }
-        if let Some((engine, rx)) = &mut line.here {
+        if let Some((engine, rx)) = line.here.as_mut().filter(|_| !self.paused) {
             while let Ok(cmd) = rx.pop() {
                 engine.apply(cmd);
             }
@@ -418,6 +434,38 @@ impl Drop for Sound {
     }
 }
 
+/// Tiny numbers that never quite reach zero make a processor crawl; round them off.
+fn no_dust() {
+    #[cfg(target_arch = "x86_64")]
+    #[allow(deprecated)]
+    // SAFETY: only sets how this thread rounds very small numbers.
+    unsafe {
+        use std::arch::x86_64::{_mm_getcsr, _mm_setcsr};
+        _mm_setcsr(_mm_getcsr() | 0x8040);
+    }
+}
+
+/// Runs the engine where there is no sound card, on a thread of its own so that nobody waits for
+/// it: the lamps go on blinking and the tapes turning.
+fn unheard(mut engine: Box<Engine>, mut rx: rtrb::Consumer<Cmd>) -> Option<std::sync::mpsc::Sender<()>> {
+    const PART: std::time::Duration = std::time::Duration::from_millis(10);
+    let (tx, stop) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("silence".into()).spawn(move || {
+        no_dust();
+        let mut out = vec![0.0; 960];
+        let mut next = std::time::Instant::now();
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(next.saturating_duration_since(std::time::Instant::now())) {
+            while let Ok(cmd) = rx.pop() {
+                drop(engine.apply(cmd));
+            }
+            engine.render(&mut out, drop);
+            // (After a hiccup it goes on from now, and does not hurry to catch up.)
+            next = (next + PART).max(std::time::Instant::now());
+        }
+    }).ok()?;
+    Some(tx)
+}
+
 /// Rain, wind, waves, night, city, hum.
 fn outside(room: &Room) -> [f32; 6] {
     let open = room.windows.iter().map(|w| *w as f32).sum::<f32>().min(5.0) * 0.12 + if room.windows == [0; 4] { 0.0 } else { 0.2 };
@@ -453,18 +501,7 @@ mod card {
 
     type Opened = (f32, String, rtrb::Consumer<Trash>, Arc<Mutex<View>>, mpsc::Sender<()>);
 
-    /// Tiny numbers that never quite reach zero make a processor crawl; round them off.
-    fn no_dust() {
-        #[cfg(target_arch = "x86_64")]
-        #[allow(deprecated)]
-        // SAFETY: only sets how this thread rounds very small numbers.
-        unsafe {
-            use std::arch::x86_64::{_mm_getcsr, _mm_setcsr};
-            _mm_setcsr(_mm_getcsr() | 0x8040);
-        }
-    }
-
-    pub fn open(frames: u32, rx: &mut Option<rtrb::Consumer<Cmd>>, lost: Arc<AtomicBool>) -> Option<Opened> {
+    pub fn open(frames: u32, rx: &mut Option<rtrb::Consumer<Cmd>>, lost: Arc<AtomicBool>, effort: Arc<AtomicU32>) -> Option<Opened> {
         // The stream cannot move between threads, so one thread makes it and keeps it.
         let (told, tell) = (mpsc::channel(), mpsc::channel::<()>());
         let device = cpal::default_host().default_output_device()?;
@@ -492,10 +529,10 @@ mod card {
                 let view = engine.view.clone();
                 let (trash_tx, trash_rx) = rtrb::RingBuffer::new(8192);
                 let stream = match supported.sample_format() {
-                    SampleFormat::I16 => run::<i16>(&device, &config, engine, rx, trash_tx, lost),
-                    SampleFormat::I32 => run::<i32>(&device, &config, engine, rx, trash_tx, lost),
-                    SampleFormat::U16 => run::<u16>(&device, &config, engine, rx, trash_tx, lost),
-                    _ => run::<f32>(&device, &config, engine, rx, trash_tx, lost),
+                    SampleFormat::I16 => run::<i16>(&device, &config, engine, rx, trash_tx, lost, effort),
+                    SampleFormat::I32 => run::<i32>(&device, &config, engine, rx, trash_tx, lost, effort),
+                    SampleFormat::U16 => run::<u16>(&device, &config, engine, rx, trash_tx, lost, effort),
+                    _ => run::<f32>(&device, &config, engine, rx, trash_tx, lost, effort),
                 };
                 let Some(stream) = stream.filter(|s| s.play().is_ok()) else { return };
                 let _ = tx.send((sr, trash_rx, view));
@@ -507,14 +544,16 @@ mod card {
         Some((sr, name, trash, view, tell.0))
     }
 
-    fn run<T: SizedSample + cpal::FromSample<f32>>(device: &cpal::Device, config: &StreamConfig, mut engine: Engine, mut rx: rtrb::Consumer<Cmd>, mut trash: rtrb::Producer<Trash>, lost: Arc<AtomicBool>) -> Option<cpal::Stream> {
+    fn run<T: SizedSample + cpal::FromSample<f32>>(device: &cpal::Device, config: &StreamConfig, mut engine: Engine, mut rx: rtrb::Consumer<Cmd>, mut trash: rtrb::Producer<Trash>, lost: Arc<AtomicBool>, effort: Arc<AtomicU32>) -> Option<cpal::Stream> {
         let channels = config.channels as usize;
         let mut buf = vec![0.0f32; 16_384];
         let mut ready = false;
+        let (rate, mut took) = (config.sample_rate as f32, 0.0f32);
         device
             .build_output_stream(
                 config,
                 move |out: &mut [T], _| {
+                    let (start, long) = (std::time::Instant::now(), (out.len() / channels).max(1) as f32 / rate);
                     if !ready {
                         no_dust();
                         ready = true;
@@ -534,10 +573,62 @@ mod card {
                             }
                         }
                     }
+                    // (Up at once, down slowly: what crackles is the worst of them.)
+                    let now = start.elapsed().as_secs_f32() / long;
+                    took += (now - took) * if now > took { 0.3 } else { 0.01 };
+                    effort.store((took * 1000.0) as u32, Ordering::Relaxed);
                 },
                 move |_| lost.store(true, Ordering::Relaxed),
                 None,
             )
             .ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How much of one processor each first studio's sound takes (`cargo test -r how_hard -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "a measurement"]
+    fn how_hard_the_sound_works() {
+        no_dust();
+        for (name, make) in crate::starts::ALL {
+            let studio = make();
+            let mut sound = Sound::open(256, true);
+            sound.load(&studio);
+            sound.send(Cmd::Play { playing: true, bpm: studio.bpm, beat: Some(0.0) });
+            for _ in 0..480 {
+                sound.pump(1.0 / 60.0);
+            }
+            #[cfg(feature = "profile")]
+            if let Some((engine, _)) = &mut sound.line.get().here {
+                engine.took.fill(0);
+            }
+            let start = std::time::Instant::now();
+            for _ in 0..600 {
+                sound.pump(1.0 / 60.0);
+            }
+            println!("SOUND {name}: {:.1}% of one processor", start.elapsed().as_secs_f64() * 10.0);
+            #[cfg(feature = "profile")]
+            {
+                let Some((engine, _)) = &sound.line.get().here else { return };
+                let mut all: std::collections::BTreeMap<&str, (u32, u64)> = Default::default();
+                for id in sound.patch.ids() {
+                    if let (Some(d), Some(slot)) = (sound.patch.def(id), sound.patch.slot(id)) {
+                        let e = all.entry(d.key).or_default();
+                        *e = (e.0 + 1, e.1 + engine.took[slot]);
+                    }
+                }
+                if let Ok(v) = sound.view.lock() {
+                    let loud: Vec<_> = sound.patch.ids().filter_map(|id| { let slot = sound.patch.slot(id)?; let peak = v.looks[slot].outs.iter().fold(0.0f32, |a, b| a.max(*b)); (peak > 1e-5).then(|| format!("{} {peak:.5}", sound.patch.def(id).map_or("", |d| d.key))) }).collect();
+                    println!("  awake: {}", loud.join(", "));
+                }
+                let mut all: Vec<_> = all.into_iter().collect();
+                all.sort_by_key(|e| std::cmp::Reverse(e.1.1));
+                println!("  modules {:.1}% (voices {:.1}%, the rest of the room {:.1}%): {}", all.iter().map(|e| e.1.1).sum::<u64>() as f64 / 1e8, engine.took[SLOTS] as f64 / 1e8, engine.took[SLOTS + 1] as f64 / 1e8, all.iter().take(26).map(|(k, (n, t))| format!("{k} x{n} {:.2}", *t as f64 / 1e8)).collect::<Vec<_>>().join(", "));
+            }
+        }
     }
 }

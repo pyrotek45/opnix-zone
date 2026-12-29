@@ -157,7 +157,7 @@ pub fn fit(commands: &mut Commands, item: &'static Item, id: Id, root: Entity, m
         // What is on the screen lights the room.
         let glimmer = (!paper && !matches!(item.key, "laptop" | "clock_beat" | "games_table" | "dartboard")).then(|| {
             let ahead = at * Transform::from_xyz(0.0, 0.0, if item.key == "dancefloor" { 0.5 } else { 0.35 });
-            commands.spawn((PointLight { intensity: 0.0, range: 6.0, radius: 0.0, shadow_maps_enabled: false, ..default() }, if item.key == "projector" { Transform::from_xyz(0.0, 0.0, 0.5) } else { ahead }, ChildOf(if item.key == "projector" { screen } else { root }))).id()
+            commands.spawn((crate::light::Live, Visibility::Hidden, PointLight { intensity: 0.0, range: 6.0, radius: 0.0, shadow_maps_enabled: false, ..default() }, if item.key == "projector" { Transform::from_xyz(0.0, 0.0, 0.5) } else { ahead }, ChildOf(if item.key == "projector" { screen } else { root }))).id()
         });
         commands.entity(screen).insert(Picture { id, key: item.key, image, material, canvas, next: 0.0, said: None, glimmer, base: Canvas::new(1, 1, Vec3::ZERO), like: Like::Nothing, screen: default(), mirror: false });
     }
@@ -198,9 +198,9 @@ pub fn fit(commands: &mut Commands, item: &'static Item, id: Id, root: Entity, m
                 }
             }
             let light = if item.key == "spot" {
-                commands.spawn((SpotLight { intensity: 0.0, range: 12.0, inner_angle: 0.12, outer_angle: 0.34, radius: 0.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(0.0, 0.12, 0.0).looking_to(Vec3::Y, Vec3::Z), ChildOf(head))).id()
+                commands.spawn((crate::light::Live, Visibility::Hidden, SpotLight { intensity: 0.0, range: 12.0, inner_angle: 0.12, outer_angle: 0.34, radius: 0.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(0.0, 0.12, 0.0).looking_to(Vec3::Y, Vec3::Z), ChildOf(head))).id()
             } else {
-                commands.spawn((PointLight { intensity: 0.0, range: 6.0, radius: 0.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(0.0, 0.5, 0.45), ChildOf(head))).id()
+                commands.spawn((crate::light::Live, Visibility::Hidden, PointLight { intensity: 0.0, range: 6.0, radius: 0.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(0.0, 0.5, 0.45), ChildOf(head))).id()
             };
             commands.entity(root).insert(Rig { id, key: item.key, head, beams, light });
         }
@@ -244,7 +244,9 @@ pub fn dance(
                 // As many tubes as it is loud, each a little further round the wheel.
                 _ => { let full = (level * 5.4 - (k - 2.0).abs() * 1.5).clamp(0.06, 1.0); wheel(hue + (k - 2.0) * 0.05).max(Vec3::splat(0.03)) * full * 3.0 }
             };
-            if let Some(mut m) = materials.get_mut(m) {
+            // (A touched material goes to the graphics card anew: only for a change that can be seen.)
+            let was = materials.get(m).map_or(Vec3::splat(-1.0), |m| { let c = m.base_color.to_linear(); Vec3::new(c.red, c.green, c.blue) });
+            if (was - v).abs().max_element() > 0.004 + 0.03 * v.max_element() && let Some(mut m) = materials.get_mut(m) {
                 m.base_color = LinearRgba::rgb(v.x, v.y, v.z).into();
             }
             if rig.key == "laser" && let Ok(mut at) = places.get_mut(*e) {
@@ -308,12 +310,15 @@ pub fn draw(time: Res<Time>, session: Res<Session>, sound: Res<Sound>, game: Res
     let computer = pictures.iter().filter(|p| p.0.key == "computer").min_by(|a, b| a.1.translation().distance(eye).total_cmp(&b.1.translation().distance(eye))).map(|p| p.0.image.clone());
     for (mut p, at) in &mut pictures {
         let far = at.translation().distance(eye);
-        if p.next > now || (far > 16.0 && p.next > 0.0) {
+        // (Behind one's back it only has to be right by the time one turns round. A computer may be
+        // on the television too, and is always drawn.)
+        let behind = far > 2.0 && p.key != "computer" && eyes.iter().next().is_some_and(|e| e.forward().dot(at.translation() - eye) < -0.5);
+        if p.next > now || ((far > 16.0 || behind) && p.next > 0.0) {
             continue;
         }
         let p = &mut *p;
         // (Not all in the same frame.)
-        p.next = now + if me.desk == Some(p.id) || me.arcade == Some(p.id) { 0.015 } else if far < 5.0 { 0.045 } else { 0.09 } + 0.004 * (p.id % 5) as f32;
+        p.next = now + if me.desk == Some(p.id) || me.arcade == Some(p.id) { 0.015 } else if far < 5.0 { 0.045 } else { 0.1 } + 0.004 * (p.id % 5) as f32;
         let thing = session.studio.things.get(&p.id);
         let paper = matches!(p.key, "whiteboard" | "stand_music" | "tape");
         if matches!(p.key, "tv" | "oldtv" | "wallscreen" | "projector") {
@@ -340,6 +345,9 @@ pub fn draw(time: Res<Time>, session: Res<Session>, sound: Res<Sound>, game: Res
             let _ = s;
             let beat = sound.view.lock().map_or(0.0, |v| v.beat);
             let dirty = p.screen.paint(&mut p.base, &mut p.canvas, song, &view, &info, &computer::live(&session, &sound, p.id, beat, now));
+            if dirty.is_empty() {
+                continue;
+            }
             // (Only what has changed: it is a big picture.)
             if let Some(mut image) = images.get_mut(&p.image) && let Some(data) = image.data.as_mut() {
                 for d in dirty {

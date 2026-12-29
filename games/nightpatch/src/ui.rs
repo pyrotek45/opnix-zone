@@ -45,10 +45,20 @@ pub fn glass(a: f32) -> Color {
     Color::srgba(0.045, 0.042, 0.06, a)
 }
 
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Live {
+    /// How the picture is drawn, and how often.
+    Picture,
+    /// How hard the sound works.
+    Sound,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     Head(String),
     Words(String),
+    /// What changes while it is read, kept up to date where it stands.
+    Live(Live),
     Gap,
     Button { label: String, value: String, act: Act, lit: bool },
     /// Several short ones beside each other.
@@ -109,10 +119,10 @@ pub fn words(letters: &Letters, text: impl Into<String>, size: f32, c: Color, lo
 
 /// Puts a page up when it is another one than is there.
 pub fn draw(mut commands: Commands, mut menu: ResMut<Menu>, letters: Res<Letters>, booth: Res<Booth>, roots: Query<Entity, With<Root>>, scroll: Query<&ScrollPosition, With<Scrolls>>) {
-    let page = menu.page.clone();
-    if menu.drawn == page {
+    if menu.drawn == menu.page {
         return;
     }
+    let page = menu.page.clone();
     let same_place = menu.drawn.as_ref().zip(page.as_ref()).is_some_and(|(a, b)| a.title == b.title && a.sub == b.sub && a.tabs == b.tabs);
     let offset = if same_place { scroll.iter().next().cloned().unwrap_or_default() } else { ScrollPosition::default() };
     roots.iter().for_each(|e| commands.entity(e).despawn());
@@ -174,6 +184,9 @@ fn block(p: &mut ChildSpawnerCommands, b: &Block, letters: &Letters, booth: &Boo
         }
         Block::Words(t) => {
             p.spawn((words(letters, t.clone(), 14.5, color(INK, 0.72), false), Node { flex_shrink: 0.0, max_width: Val::Percent(100.0), ..default() }));
+        }
+        Block::Live(what) => {
+            p.spawn((*what, words(letters, "", 14.5, color(INK, 0.72), false), Node { flex_shrink: 0.0, max_width: Val::Percent(100.0), ..default() }));
         }
         Block::Gap => {
             p.spawn(Node { height: px(8.0), flex_shrink: 0.0, ..default() });
@@ -254,6 +267,27 @@ fn block(p: &mut ChildSpawnerCommands, b: &Block, letters: &Letters, booth: &Boo
 fn chip(p: &mut ChildSpawnerCommands, t: &str, act: &Act, lit: bool, letters: &Letters) {
     let rest = if lit { color(ACCENT, 0.85) } else { Color::srgba(1.0, 0.95, 0.88, 0.07) };
     p.spawn((Button, Does(act.clone()), Rest(rest, color(ACCENT, if lit { 1.0 } else { 0.36 })), Node { border_radius: BorderRadius::all(px(7.0)), padding: UiRect::axes(px(11.0), px(7.0)), ..default() }, BackgroundColor(rest))).with_child(words(letters, t, 13.5, if lit { color(0x18130c, 1.0) } else { color(INK, 0.95) }, lit));
+}
+
+/// Keeps up to date what changes by itself, without putting the page up anew under the pointer.
+pub fn live(menu: Res<Menu>, sound: Res<crate::sound::Sound>, time: Res<Time>, mut next: Local<f32>, mut all: Query<(&Live, &mut Text)>) {
+    *next -= time.delta_secs();
+    if *next > 0.0 && all.iter().all(|t| !t.1.0.is_empty()) {
+        return;
+    }
+    *next = 0.5;
+    for (what, mut text) in &mut all {
+        let want = match what {
+            Live::Picture => menu.drawing.clone(),
+            Live::Sound => match sound.effort() {
+                k if k <= 0.0 => "NO SOUND CARD IS PLAYING.".into(),
+                k => format!("THE SOUND TAKES {:.0}% OF THE TIME IT HAS.{}", k * 100.0, if k > 0.85 { " THAT IS TOO MUCH FOR THIS PROCESSOR: CHOOSE A LONGER ANSWER, OR SWITCH SOME GEAR OFF." } else { "" }),
+            },
+        };
+        if text.0 != want {
+            text.0 = want;
+        }
+    }
 }
 
 /// Things light up under the pointer, pages roll with the wheel, pictures arrive.

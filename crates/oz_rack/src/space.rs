@@ -162,22 +162,27 @@ impl Voice {
         // Walls take the top off.
         let kw = pole(4500.0 - 2800.0 * room.soft, sr);
         // A walk moves the gains and delays along smoothly (and bends the pitch as it should).
-        const EASE: f32 = 0.0011;
-        const MOST: f32 = 0.012;
+        const EASE: f32 = 0.0175;
+        const MOST: f32 = 0.012 * BLOCK as f32;
+        const EACH: f32 = 1.0 / BLOCK as f32;
         for s in 0..BLOCK {
             self.line.push(air[s]);
             send[s] += air[s] * 0.2;
-            for ear in 0..2 {
-                let mut far = 0.0;
-                let mut near = 0.0;
-                for n in 0..PATHS {
-                    let (now, goal) = (&mut self.now[n], &goal[n]);
-                    now.gain[ear] += (goal.gain[ear] - now.gain[ear]) * EASE;
-                    now.delay[ear] += ((goal.delay[ear] - now.delay[ear]) * EASE).clamp(-MOST, MOST);
-                    let v = self.line.read(now.delay[ear]) * now.gain[ear];
-                    if n == 0 { near = v } else { far += v }
+        }
+        for ear in 0..2 {
+            let (mut near, mut far) = ([0.0; BLOCK], [0.0; BLOCK]);
+            for (n, (now, goal)) in self.now.iter_mut().zip(&goal).enumerate() {
+                let (gain, back) = (now.gain[ear], now.delay[ear]);
+                let (louder, later) = (goal.gain[ear] - gain, goal.delay[ear] - back);
+                // (The last hundredth of a frame is not worth sliding for.)
+                now.gain[ear] = if louder.abs() < 1e-5 { goal.gain[ear] } else { gain + louder * EASE };
+                now.delay[ear] = if later.abs() < 0.002 { back } else { back + (later * EASE).clamp(-MOST, MOST) };
+                if gain != 0.0 || now.gain[ear] != 0.0 {
+                    self.line.add(back, (now.delay[ear] - back) * EACH, gain, (now.gain[ear] - gain) * EACH, if n == 0 { &mut near } else { &mut far });
                 }
-                out[ear][s] += self.dull[ear].lp(near, k) + self.wall[ear].lp(far, kw);
+            }
+            for s in 0..BLOCK {
+                out[ear][s] += self.dull[ear].lp(near[s], k) + self.wall[ear].lp(far[s], kw);
             }
         }
     }

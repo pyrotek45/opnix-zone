@@ -10,7 +10,7 @@ const RESET: Ctl = inp("RESET");
 
 /// Ticks the studio's clock gives: true on every `len` quarter notes.
 fn tick(io: &mut Io, s: usize, cell: usize, len: f64) -> bool {
-    let now = (io.beat_at(s) / len + 1e-9).floor();
+    let now = (io.beat_at(s) / len + 1e-9).down();
     let new = io.beat.playing && now != io.mem[cell] - 1.0;
     io.mem[cell] = if io.beat.playing { now + 1.0 } else { 0.0 };
     new
@@ -45,7 +45,7 @@ impl Walk {
         }
         if tick(io, s, 1, 0.25) {
             // Counted from the beat itself, so everyone's sixteenth is the same one.
-            io.mem[0] = (io.beat_at(s) * 4.0 + 1e-6).floor() + 1.0;
+            io.mem[0] = (io.beat_at(s) * 4.0 + 1e-6).down() + 1.0;
             return true;
         }
         false
@@ -55,7 +55,7 @@ impl Walk {
     }
     /// Whether the clock is up now (for gates as long as the clock's own).
     fn high(&self, io: &Io, s: usize) -> bool {
-        if io.has(0) { self.c.high() } else { io.beat.playing && (io.beat_at(s) * 4.0).fract() < 0.5 }
+        if io.has(0) { self.c.high() } else { io.beat.playing && (io.beat_at(s) * 4.0).part() < 0.5 }
     }
 }
 
@@ -79,10 +79,10 @@ pub fn all() -> Vec<Def> {
                     if on && !was { start = 0.01 * sr }
                     was = on;
                     start -= 1.0;
-                    let half = |len: f64| gate(on && (b / len + 1e-9).fract() < 0.5);
+                    let half = |len: f64| gate(on && (b / len + 1e-9).part() < 0.5);
                     // Swing: every second sixteenth comes late.
                     let sw = io.p[0] as f64 * 0.33;
-                    let swung = |len: f64| { let p = (b / (len * 2.0) + 1e-9).fract() * 2.0; gate(on && if p < 1.0 { p < 0.5 } else { p - 1.0 >= sw && p - 1.0 < sw + (1.0 - sw) * 0.5 }) };
+                    let swung = |len: f64| { let p = (b / (len * 2.0) + 1e-9).part() * 2.0; gate(on && if p < 1.0 { p < 0.5 } else { p - 1.0 >= sw && p - 1.0 < sw + (1.0 - sw) * 0.5 }) };
                     io.o(0, s, half(1.0));
                     io.o(1, s, swung(0.5));
                     io.o(2, s, swung(0.25));
@@ -92,7 +92,7 @@ pub fn all() -> Vec<Def> {
                     io.o(6, s, gate(on));
                     io.o(7, s, gate(start > 0.0));
                 }
-                let b = io.beat_at(0).fract() as f32;
+                let b = io.beat_at(0).part() as f32;
                 io.leds[0] = if io.beat.playing { (1.0 - b * 2.0).max(0.0) } else { 0.0 };
                 io.leds[1] = io.beat.playing as u8 as f32;
             })
@@ -104,11 +104,11 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| {
                 for s in 0..BLOCK {
                     if e.rise(io.i(1, s)) { io.mem[0] = 0.0 }
-                    if io.on(2) { io.mem[0] += (io.p[0] / 60.0 * io.i(0, s).clamp(-4.0, 4.0).exp2() * inv) as f64 }
+                    if io.on(2) { io.mem[0] += (io.p[0] / 60.0 * io.i(0, s).clamp(-4.0, 4.0).two() * inv) as f64 }
                     let w = io.p[1].clamp(0.02, 0.98) as f64;
-                    for (n, k) in [4.0, 1.0, 0.5, 0.25].into_iter().enumerate() { io.o(n, s, gate(io.on(2) && (io.mem[0] * k).fract() < w)) }
+                    for (n, k) in [4.0, 1.0, 0.5, 0.25].into_iter().enumerate() { io.o(n, s, gate(io.on(2) && (io.mem[0] * k).part() < w)) }
                 }
-                io.leds[0] = (1.0 - io.mem[0].fract() as f32 * 2.0).max(0.0);
+                io.leds[0] = (1.0 - io.mem[0].part() as f32 * 2.0).max(0.0);
             })
         }),
         def("divide", "DIVIDER", Seq, "Takes a clock and gives slower ones: every second, third, fourth, sixth, eighth and sixteenth tick.", &[
@@ -134,7 +134,7 @@ pub fn all() -> Vec<Def> {
                     since += 1.0;
                     if e.rise(io.i(0, s)) { len = since.clamp(32.0, 480_000.0); since = 0.0; io.led(0, 1.0) }
                     let p = since / len;
-                    for (n, k) in [2.0, 3.0, 4.0, 8.0].into_iter().enumerate() { io.o(n, s, gate(p < 1.0 && (p * k).fract() < 0.5)) }
+                    for (n, k) in [2.0, 3.0, 4.0, 8.0].into_iter().enumerate() { io.o(n, s, gate(p < 1.0 && (p * k).part() < 0.5)) }
                 }
                 io.led(0, 0.0);
             })
@@ -144,7 +144,7 @@ pub fn all() -> Vec<Def> {
         ]]), |mk| {
             let (sr, seed, mut w, mut v) = (mk.sr, mk.seed, Walk::new(), 0.0f32);
             Box::new(move |io| {
-                let n = io.p[16].round().clamp(1.0, 8.0) as usize;
+                let n = io.p[16].near().clamp(1.0, 8.0) as usize;
                 let k = glide(io.p[18], sr);
                 let mut at = 0;
                 for s in 0..BLOCK {
@@ -152,7 +152,7 @@ pub fn all() -> Vec<Def> {
                     let t = Walk::step(io, usize::MAX);
                     at = match io.sw(17) { 0 => t % n, 1 => n - 1 - t % n, 2 => { let r = t % (2 * n - 2).max(1); if r < n { r } else { 2 * n - 2 - r } } _ => (dice(seed, t as u64) * n as f32) as usize % n };
                     let on = io.p[8 + at] < 0.5 && io.mem[0] > 0.0;
-                    let goal = io.p[at].round() / 12.0 + io.i(2, s);
+                    let goal = io.p[at].near() / 12.0 + io.i(2, s);
                     if on || io.p[18] > 0.002 { v += (goal - v) * if io.p[18] < 0.0015 { 1.0 } else { k } }
                     io.o(0, s, v);
                     io.o(1, s, gate(on && w.high(io, s)));
@@ -166,7 +166,7 @@ pub fn all() -> Vec<Def> {
         ]]), |mk| {
             let (seed, mut w) = (mk.seed, Walk::new());
             Box::new(move |io| {
-                let n = io.p[64].round().clamp(1.0, 16.0) as usize;
+                let n = io.p[64].near().clamp(1.0, 16.0) as usize;
                 for s in 0..BLOCK {
                     w.run(io, s, 1);
                     let at = Walk::step(io, n);
@@ -184,7 +184,7 @@ pub fn all() -> Vec<Def> {
             let mut w = Walk::new();
             fn hit(at: usize, n: usize, k: usize, turn: usize) -> bool { let i = (at + n - turn % n) % n; k > 0 && (i * k) % n < k }
             Box::new(move |io| {
-                let get = |io: &Io, t: usize| { let n = io.p[t * 3].round().max(1.0) as usize; (n, ((io.p[t * 3 + 1] + io.i(2 + t, 0) * 2.0).round().max(0.0) as usize).min(n), io.p[t * 3 + 2].round() as usize) };
+                let get = |io: &Io, t: usize| { let n = io.p[t * 3].near().max(1.0) as usize; (n, ((io.p[t * 3 + 1] + io.i(2 + t, 0) * 2.0).near().max(0.0) as usize).min(n), io.p[t * 3 + 2].near() as usize) };
                 let t: [(usize, usize, usize); 2] = [get(io, 0), get(io, 1)];
                 for s in 0..BLOCK {
                     w.run(io, s, 1);
@@ -209,12 +209,12 @@ pub fn all() -> Vec<Def> {
         ], |mk| {
             let (seed, mut w) = (mk.seed, Walk::new());
             Box::new(move |io| {
-                if io.mem[3] == 0.0 { io.mem[2] = (dice(seed, 5) * 65535.0).floor() as f64; io.mem[3] = 1.0 }
+                if io.mem[3] == 0.0 { io.mem[2] = (dice(seed, 5) * 65535.0).down() as f64; io.mem[3] = 1.0 }
                 for s in 0..BLOCK {
                     let old = io.mem[0];
                     if w.run(io, s, 1) || io.mem[0] < old {
                         let mut bits = io.mem[2] as u32 & 0xffff;
-                        let n = io.p[1].round() as u32;
+                        let n = io.p[1].near() as u32;
                         let last = bits >> (n - 1) & 1;
                         // Right: the same again. Left: the same upside down, twice as long.
                         let lock = (io.p[0] + io.i(2, s) * 0.1).clamp(0.0, 1.0);
@@ -238,7 +238,7 @@ pub fn all() -> Vec<Def> {
             const C: [&[f32]; 7] = [&[0.0, 4.0, 7.0], &[0.0, 3.0, 7.0], &[0.0, 3.0, 7.0, 10.0], &[0.0, 4.0, 7.0, 11.0], &[0.0, 5.0, 7.0], &[0.0, 7.0], &[0.0]];
             Box::new(move |io| {
                 let c = C[io.sw(0)];
-                let n = c.len() * io.p[2].round() as usize;
+                let n = c.len() * io.p[2].near() as usize;
                 for s in 0..BLOCK {
                     w.run(io, s, 1);
                     e.rise(io.i(3, s));
@@ -269,7 +269,7 @@ pub fn all() -> Vec<Def> {
                     t -= 1.0;
                     io.o(2, s, gate(t > 0.0));
                 }
-                io.screen[0] = (io.outs[0][0] * 12.0).round() + 60.0;
+                io.screen[0] = (io.outs[0][0] * 12.0).near() + 60.0;
                 io.screen[1] = 1.0;
             })
         }),
@@ -293,7 +293,7 @@ pub fn all() -> Vec<Def> {
             let (sr, mut e, mut left, mut t, mut gap, mut n, mut done) = (mk.sr, Edge::default(), 0.0f32, 0.0f32, 0.1f32, 1.0f32, 0.0f32);
             Box::new(move |io| {
                 for s in 0..BLOCK {
-                    if e.rise(io.i(0, s)) { n = (io.p[0] + io.i(1, s)).round().clamp(1.0, 24.0); left = n; t = 0.0; gap = io.p[1] }
+                    if e.rise(io.i(0, s)) { n = (io.p[0] + io.i(1, s)).near().clamp(1.0, 24.0); left = n; t = 0.0; gap = io.p[1] }
                     let mut g = false;
                     if left > 0.0 {
                         g = t < gap * 0.5;
@@ -353,7 +353,7 @@ pub fn all() -> Vec<Def> {
             let (mut w, mut g) = (Walk::new(), [One(0.0); 4]);
             let k = glide(0.001, mk.sr);
             Box::new(move |io| {
-                let n = io.p[0].round() as usize;
+                let n = io.p[0].near() as usize;
                 for s in 0..BLOCK {
                     w.run(io, s, 1);
                     let at = Walk::step(io, n);
@@ -384,10 +384,10 @@ pub fn all() -> Vec<Def> {
         ], |mk| {
             let (seed, mut w, mut b, mut r) = (mk.seed, Walk::new(), Edge::default(), Edge::default());
             Box::new(move |io| {
-                let rule = io.p[0].round() as u32;
+                let rule = io.p[0].near() as u32;
                 for s in 0..BLOCK {
                     let again = b.rise(io.p[1] * 5.0) | r.rise(io.i(1, s));
-                    if again || io.mem[2] == 0.0 { io.mem[3] += again as u8 as f64; io.mem[2] = if io.mem[3] == 0.0 { 65536.0 } else { (dice(seed, io.mem[3] as u64) * 4_294_967_000.0).floor() as f64 + 1.0 } }
+                    if again || io.mem[2] == 0.0 { io.mem[3] += again as u8 as f64; io.mem[2] = if io.mem[3] == 0.0 { 65536.0 } else { (dice(seed, io.mem[3] as u64) * 4_294_967_000.0).down() as f64 + 1.0 } }
                     if w.run(io, s, 1) {
                         let c = io.mem[2] as u32;
                         let mut n = 0u32;
@@ -407,7 +407,7 @@ pub fn all() -> Vec<Def> {
         def("song", "SONG", Seq, "Counts bars and opens a gate for each part of a song: four parts, each as many bars as you say.", &[
             led("A", Tint::Red), led("B", Tint::Amber), led("C", Tint::Green), led("D", Tint::Blue), knob("BARS A", 0.0, 32.0, 4.0), knob("BARS B", 0.0, 32.0, 4.0), knob("BARS C", 0.0, 32.0, 8.0), knob("BARS D", 0.0, 32.0, 4.0), out("A"), out("B"), out("C"), out("D"), out("LAST BAR"), out("PART"),
         ], |_| Box::new(move |io| {
-            let len: [f64; 4] = std::array::from_fn(|n| io.p[n].round() as f64);
+            let len: [f64; 4] = std::array::from_fn(|n| io.p[n].near() as f64);
             let all = len.iter().sum::<f64>().max(1.0);
             for s in 0..BLOCK {
                 let mut bar = (io.beat_at(s) / 4.0) % all;
@@ -424,7 +424,7 @@ pub fn all() -> Vec<Def> {
         ], |mk| {
             let (sr, mut w, mut v) = (mk.sr, Walk::new(), 0.0f32);
             Box::new(move |io| {
-                let n = io.p[1].round() as usize;
+                let n = io.p[1].near() as usize;
                 for s in 0..BLOCK {
                     w.run(io, s, 1);
                     let at = Walk::step(io, n);

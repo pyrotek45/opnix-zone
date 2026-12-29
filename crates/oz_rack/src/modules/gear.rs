@@ -143,7 +143,7 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| {
                 for s in 0..BLOCK { for c in 0..2 { let x = if c == 1 { io.or(1, s, io.i(0, s)) } else { io.i(0, s) } * io.p[1]; io.o(c, s, x); v[c] = (x.abs() * 0.2).max(v[c] * 0.99993) } }
                 for c in 0..2 { for x in 0..60 { io.screen[c * 68 + x] = ((20.0 * v[c].max(1e-4).log10() + 42.0) / 48.0).clamp(0.0, 1.0) } }
-                io.leds[0] = io.p[0] * if (io.beat.beat * 2.0).fract() < 0.7 || !io.beat.playing { 1.0 } else { 0.4 };
+                io.leds[0] = io.p[0] * if (io.beat.beat * 2.0).part() < 0.7 || !io.beat.playing { 1.0 } else { 0.4 };
             })
         }).deck(6.0, 6.4),
         def("phones", "HEADPHONE STATION", Mix, "Look at it and press the headphones key to put a pair on: you hear only what is plugged in here, and nobody else does. Good for working something out before the room gets it.", &[

@@ -40,30 +40,32 @@ fn amplifier(mk: &Make, a: Valves) -> Run {
     let (mut tight, mut tone, mut dc, mut cab, mut bark, mut hall, mut w) = (One(0.0), [Tone::default(); 3], [Dc::default(); 3], [Svf::default(); 3], Tone::default(), Hall::new(sr), Phase(0.0));
     let (mut line, mut before, mut sag, mut v, mut smooth) = (Line::seconds(0.03, sr), 0.0f32, One(0.0), 0.0f32, One(0.0));
     let (gt, gl, gh, gb) = (pole(a.tight, sr), svf_g(a.low, sr), svf_g(a.high, sr), svf_g(a.bark.0, sr));
+    let (give_in, dull, tones, turn, lean) = (glide(0.06, sr), pole(9000.0, sr), [140.0, 650.0, 2400.0].map(|f| svf_g(f, sr)), match a.extra { Extra::Chorus => 0.6, _ => 5.4 } / sr, soft(a.lean));
     Box::new(move |io| {
         let push = gain(io.p[0] * a.push) * 0.16;
         let level = io.p[6] * io.p[6];
         // (The hotter it runs the more it makes up by itself.)
         let even = 5.0 / (1.0 + io.p[0] * a.push * 0.045);
+        let [bass, middle, treble] = [1, 2, 3].map(|n| gain(io.p[n]) - 1.0);
         for s in 0..BLOCK {
             let x = io.i(0, s);
             let x = tight.hp(x, gt) + x * 0.05;
             // The power supply gives in a little when it is pushed.
-            let give = 1.0 - 0.3 * sag.lp((x.abs() * push).min(1.0), glide(0.06, sr));
+            let give = 1.0 - 0.3 * sag.lp((x.abs() * push).min(1.0), give_in);
             let mut y = 0.0;
             // Twice for each frame: valves make overtones the rate has no room for.
             for half in [(x + before) * 0.5, x] {
                 let mut z = half * push * give;
-                for n in 0..a.stages { z = soft(z * if n == 0 { 1.0 } else { 2.4 } + a.lean) - soft(a.lean); if n + 1 < a.stages { z = dc[n].run(z) } }
+                for n in 0..a.stages { z = soft(z * if n == 0 { 1.0 } else { 2.4 } + a.lean) - lean; if n + 1 < a.stages { z = dc[n].run(z) } }
                 y += z * 0.5;
             }
             before = x;
-            let y = smooth.lp(y, pole(9000.0, sr)) * even;
-            let t = tone[0].run([y, 0.0], Curve::Low, svf_g(140.0, sr), gain(io.p[1]) - 1.0, 1.5);
-            let t = tone[1].run(t, Curve::Bell, svf_g(650.0, sr), gain(io.p[2]) - 1.0, 1.4);
-            let mut y = tone[2].run(t, Curve::High, svf_g(2400.0, sr), gain(io.p[3]) - 1.0, 1.4)[0];
+            let y = smooth.lp(y, dull) * even;
+            let t = tone[0].run([y, 0.0], Curve::Low, tones[0], bass, 1.5);
+            let t = tone[1].run(t, Curve::Bell, tones[1], middle, 1.4);
+            let mut y = tone[2].run(t, Curve::High, tones[2], treble, 1.4)[0];
             let e = io.p[4];
-            w.step(match a.extra { Extra::Chorus => 0.6, _ => 5.4 } / sr);
+            w.step(turn);
             match a.extra {
                 Extra::Shake => y *= 1.0 - e * (0.5 + 0.5 * w.sin()),
                 Extra::Bite => { let q = bark.run([y, 0.0], Curve::Bell, gb, a.bark.1 + e * 2.0, 0.8)[0]; y = q }
@@ -107,12 +109,14 @@ struct String_ {
     wait: f32,
     next: f32,
     off: f32,
+    /// For how long it has all but stood still.
+    faint: f32,
 }
 
 /// Six strings (or four), struck by pads, by a voltage, or by themselves in time.
 fn guitar(mk: &Make, bass: bool) -> Run {
     let sr = mk.sr;
-    let mut st: [String_; 6] = std::array::from_fn(|_| String_ { line: Line::seconds(0.05, sr), long: 200.0, bright: One(0.0), pick: 0.0, vel: 0.0, t: 99.0, wait: -1.0, next: 200.0, off: 0.0 });
+    let mut st: [String_; 6] = std::array::from_fn(|_| String_ { line: Line::seconds(0.05, sr), long: 200.0, bright: One(0.0), pick: 0.0, vel: 0.0, t: 99.0, wait: -1.0, next: 200.0, off: 0.0, faint: 0.0 });
     let (mut n, mut e, mut pick, mut body, mut held, mut last, mut dc, mut turn) = (Noise::new(mk.seed), Edge::default(), Tone::default(), Tone::default(), None::<i32>, -1i64, Dc::default(), 0usize);
     let low = if bass { -32.0 } else { -20.0 };
     // KEY, SCALE, PLAY, STRUM, MUTE, TONE, SPREAD, LEVEL, SPEAK
@@ -130,7 +134,7 @@ fn guitar(mk: &Make, bass: bool) -> Run {
             let single = shape.len() == 1;
             for (k, s) in shape.iter().enumerate() {
                 let q = if single { *turn = (*turn + 1) % 6; *turn } else { k };
-                let hz = 261.63 * ((semis + s) / 12.0).exp2();
+                let hz = 261.63 * ((semis + s) / 12.0).two();
                 st[q].next = (sr / hz.clamp(28.0, 2400.0)).max(8.0);
                 st[q].vel = vel * if single { 1.0 } else { 0.75 };
                 st[q].wait = if single { 0.0 } else { (if up { shape.len() - 1 - k } else { k }) as f32 * spread * 0.028 };
@@ -144,7 +148,7 @@ fn guitar(mk: &Make, bass: bool) -> Run {
                 // The lower pads are chords, the upper ones single notes for a tune above them.
                 let chord = k < 8;
                 held = Some(k);
-                last = (io.beat_at(0) * 4.0 + 1e-6).floor() as i64;
+                last = (io.beat_at(0) * 4.0 + 1e-6).down() as i64;
                 strike(&mut st, root + if chord { degree(mode, k) } else { 12.0 + degree(mode, k - 8) }, chord, 0.45 + note.vel * 0.55, false, io.p[6], &mut turn);
             } else if held == Some(k) {
                 held = None;
@@ -153,7 +157,7 @@ fn guitar(mk: &Make, bass: bool) -> Run {
         }
         // While a pad is held it can keep playing in time.
         if io.sw(3) > 0 && let Some(k) = held && io.beat.playing {
-            let now = (io.beat_at(0) * 4.0 + 1e-6).floor() as i64;
+            let now = (io.beat_at(0) * 4.0 + 1e-6).down() as i64;
             if now != last {
                 last = now;
                 let at = now.rem_euclid(16) as usize;
@@ -162,32 +166,36 @@ fn guitar(mk: &Make, bass: bool) -> Run {
             }
         }
         let mute = io.p[4];
+        let dull = 0.5 - 0.46 * (1.0 - mute).min(1.0) * if bass { 0.8 } else { 1.0 };
+        let ring = if bass { 5.5 } else { 4.2 } * (1.0 - mute * 0.965);
+        let (per, cut, wood) = (1.0 / sr, svf_g(if bass { 700.0 } else { 1600.0 } + io.p[5] * 2400.0, sr), svf_g(210.0, sr));
+        let keep = |q: &String_| (-(6.9 / ring + q.off) * q.long * per).fade();
+        let mut keeps: [f32; 6] = std::array::from_fn(|n| keep(&st[n]));
         for s in 0..BLOCK {
-            if e.rise(io.i(1, s)) { strike(&mut st, low + 20.0 + io.i(0, s) * 12.0 + if bass { -12.0 } else { 0.0 }, io.sw(2) != 3, 0.85, false, io.p[6], &mut turn) }
+            if e.rise(io.i(1, s)) { strike(&mut st, low + 20.0 + io.i(0, s) * 12.0 + if bass { -12.0 } else { 0.0 }, io.sw(2) != 3, 0.85, false, io.p[6], &mut turn); keeps = std::array::from_fn(|n| keep(&st[n])) }
             let mut y = 0.0;
-            for q in &mut st {
+            for (q, hold) in st.iter_mut().zip(&mut keeps) {
                 if q.wait >= 0.0 {
-                    q.wait -= 1.0 / sr;
-                    if q.wait < 0.0 { q.long = q.next; q.t = 0.0; q.off = 0.0; q.pick = 1.0 }
+                    q.wait -= per;
+                    if q.wait < 0.0 { q.long = q.next; q.t = 0.0; q.off = 0.0; q.pick = 1.0; q.faint = 0.0; *hold = keep(q) }
                 }
                 if q.t > 14.0 { continue }
-                q.t += 1.0 / sr;
+                q.t += per;
                 // A pick is a short scratch, darker when it is soft.
                 let scratch = if q.t * sr < q.long { n.next() * q.vel } else { 0.0 };
                 q.pick = q.bright.lp(scratch, 0.25 + q.vel * 0.5);
                 let old = q.line.read(q.long - 1.5);
                 let older = q.line.read(q.long - 0.5);
-                let dull = 0.5 - 0.46 * (1.0 - mute).min(1.0) * if bass { 0.8 } else { 1.0 };
-                let ring = if bass { 5.5 } else { 4.2 } * (1.0 - mute * 0.965);
-                let keep = (-6.9 * q.long / sr / ring - q.off * q.long / sr).exp();
-                let z = (old * (1.0 - dull) + older * dull) * keep + q.pick;
+                let z = (old * (1.0 - dull) + older * dull) * *hold + q.pick;
                 q.line.push(z);
+                q.faint = if z.abs() > 1e-5 { 0.0 } else { q.faint + per };
+                if q.faint > 0.05 { q.t = 99.0 }
                 y += z - q.line.read(q.long * if io.p[5] > 0.5 { 0.13 } else { 0.31 }) * 0.6;
             }
-            let y = pick.run([y, 0.0], Curve::Bell, svf_g(if bass { 700.0 } else { 1600.0 } + io.p[5] * 2400.0, sr), 0.5 + io.p[5] * 1.3, 0.9)[0];
+            let y = pick.run([y, 0.0], Curve::Bell, cut, 0.5 + io.p[5] * 1.3, 0.9)[0];
             let y = dc.run(y) * io.p[7];
             io.o(0, s, soft(y * 0.5) * 7.0);
-            io.air[s] = soft(body.run([y, 0.0], Curve::Low, svf_g(210.0, sr), 0.8, 0.9)[0] * 0.5) * 0.8 * io.p[8];
+            io.air[s] = soft(body.run([y, 0.0], Curve::Low, wood, 0.8, 0.9)[0] * 0.5) * 0.8 * io.p[8];
         }
         let v = io.outs[0].iter().fold(0.0f32, |m, v| m.max(v.abs()));
         io.led(0, v * 0.25);
@@ -262,9 +270,9 @@ pub fn all() -> Vec<Def> {
             pedal(mk, move |io, s, x| {
                 let k = if x.abs() > e.0 { glide(0.004, sr) } else { glide(0.16, sr) };
                 let feel = (e.lp(x.abs(), k) * 0.42).min(1.0);
-                let toe = match io.sw(2) { 0 => io.p[1], 1 => io.p[1] * 0.5 + feel, _ => io.p[1] * 0.3 + 0.5 - 0.5 * ((io.beat_at(s) * 2.0).fract() as f32 * std::f32::consts::TAU).cos() * 0.9 } + io.i(1, s) * 0.2;
+                let toe = match io.sw(2) { 0 => io.p[1], 1 => io.p[1] * 0.5 + feel, _ => io.p[1] * 0.3 + 0.5 - 0.5 * ((io.beat_at(s) * 2.0).part() as f32 * std::f32::consts::TAU).cos() * 0.9 } + io.i(1, s) * 0.2;
                 let t = v.lp(toe.clamp(0.0, 1.0), glide(0.008, sr));
-                let y = f.run(x, svf_g(330.0 * (t * 2.75).exp2(), sr), 0.55 - io.p[3] * 0.4);
+                let y = f.run(x, svf_g(330.0 * (t * 2.75).two(), sr), 0.55 - io.p[3] * 0.4);
                 soft((y.bp * (0.9 + io.p[3] * 0.4) + y.lp * 0.15) * 0.16) * 7.0
             })
         }).deck(4.4, 6.8),
@@ -281,7 +289,7 @@ pub fn all() -> Vec<Def> {
                     y += if z > 0.0 { (z * 1.4).min(0.92) } else { soft(z * 0.8) } * 0.5;
                 }
                 last = x;
-                lp.lp(dc.run(y), pole(900.0 * (io.p[2] * 3.6).exp2(), sr)) * 7.0 * io.p[4]
+                lp.lp(dc.run(y), pole(900.0 * (io.p[2] * 3.6).two(), sr)) * 7.0 * io.p[4]
             })
         }).deck(4.4, 6.8),
         def("pd_warm", "OVERDRIVE PEDAL", Pedal, "The green sort: keeps the middle, loses the mud, pushes an amp over the edge.", &[lit, on, amt("DRIVE", 0.45).big(), amt("TONE", 0.5), amt("LEVEL", 0.6), i, o], |mk| {
@@ -292,7 +300,7 @@ pub fn all() -> Vec<Def> {
                 let g = gain(6.0 + io.p[1] * 34.0) * 0.12;
                 let y = (soft((m + last) * 0.5 * g) + soft(m * g)) * 0.5;
                 last = m;
-                (lp.lp(y * 5.5, pole(1100.0 * (io.p[2] * 2.8).exp2(), sr)) + x * 0.55) * io.p[3] * 1.5
+                (lp.lp(y * 5.5, pole(1100.0 * (io.p[2] * 2.8).two(), sr)) + x * 0.55) * io.p[3] * 1.5
             })
         }).deck(4.4, 6.8),
         def("pd_iron", "DISTORTION PEDAL", Pedal, "All of it. SCOOP takes the middle out so everybody knows what kind of band this is.", &[lit, on, amt("GRIND", 0.7).big(), amt("SCOOP", 0.5), db("LOW", -12.0, 12.0, 3.0), db("HIGH", -12.0, 12.0, 0.0), amt("LEVEL", 0.45), i, o], |mk| {
@@ -339,7 +347,7 @@ pub fn all() -> Vec<Def> {
             let (mut w, mut v) = (Phase(0.0), One(1.0));
             pedal(mk, move |io, s, x| {
                 w.step(io.p[1] / sr);
-                let p = if io.sw(4) > 0 { (io.beat_at(s) * [1.0, 2.0, 3.0, 4.0][io.sw(4) - 1]).fract() as f32 } else { w.0 };
+                let p = if io.sw(4) > 0 { (io.beat_at(s) * [1.0, 2.0, 3.0, 4.0][io.sw(4) - 1]).part() as f32 } else { w.0 };
                 let y = sin1(p + 0.25) * (1.0 + io.p[3] * io.p[3] * 14.0);
                 let g = v.lp(1.0 - io.p[2] * (0.5 - 0.5 * soft(y) / soft(1.0 + io.p[3] * io.p[3] * 14.0)), glide(0.0015, sr));
                 x * g
@@ -353,7 +361,7 @@ pub fn all() -> Vec<Def> {
                 let lamp = 0.5 + 0.5 * w.sin();
                 let lamp = lamp * lamp * io.p[2];
                 let mut y = x;
-                for (n, q) in z.iter_mut().enumerate() { let g = svf_g([90.0, 420.0, 1900.0, 900.0][n] * (lamp * 2.8).exp2(), sr); let a = (g - 1.0) / (g + 1.0); let o = a * y + *q; *q = y - a * o; y = o }
+                for (n, q) in z.iter_mut().enumerate() { let g = svf_g([90.0, 420.0, 1900.0, 900.0][n] * (lamp * 2.8).two(), sr); let a = (g - 1.0) / (g + 1.0); let o = a * y + *q; *q = y - a * o; y = o }
                 if io.on(3) { y } else { (x + y) * 0.7 }
             })
         }).deck(4.4, 6.8),
@@ -376,7 +384,7 @@ pub fn all() -> Vec<Def> {
                 let long = io.p[1] * sr;
                 t.step(1.0 / long);
                 let tap = |p: f32| { let w = sin1(p * 0.5); l.read(p * long * 2.0 + 2.0) * w * w };
-                old = tap(t.0) + tap((t.0 + 0.5).fract());
+                old = tap(t.0) + tap((t.0 + 0.5).part());
                 mix(x, old * 1.2, io.p[3])
             })
         }).deck(4.4, 6.8),
