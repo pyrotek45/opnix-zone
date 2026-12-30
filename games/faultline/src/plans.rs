@@ -173,12 +173,12 @@ pub static PLANS: &[Plan] = &[
     Plan {
         name: "WEDDING DAY", people: People::Gale, push: 480, about: "CRACKER CARTS AND WHALERS BEHIND TUSKERS: ROCKETS FOR THE MANY, HARPOONS FOR THE LARGE. SLOW TO TURN AROUND, SO TURN IT AROUND.",
         steps: &[(14, Put(K::Mast)), (16, Put(K::Deck)), (16, Put(K::Bellows)), (19, Have(K::Skiff, 2)), (20, Expand), (22, Put(K::Mast)), (22, Put(K::Powder)), (25, Put(K::Bellows)), (27, Have(K::Cracker, 2)), (30, Put(K::Loft)), (32, Put(K::Powder)), (34, Put(K::Mast)), (36, Have(K::Whaler, 2)), (40, Put(K::Charthouse)), (44, Put(K::Deck)), (48, Learn(Study::Tailwind)), (52, Expand)],
-        army: &[(K::Cracker, 4), (K::Whaler, 3), (K::Tusker, 4), (K::Skiff, 3), (K::Piper, 1)],
+        army: &[(K::Cracker, 3), (K::Whaler, 2), (K::Tusker, 5), (K::Skiff, 4), (K::Piper, 1)],
     },
     Plan {
         name: "BLACK WINGS", people: People::Gale, push: 440, about: "STORMCROWS PICK THE WORKERS OFF WHILE THE TOWN GROWS, AND THE STORM COMES AFTER THEM. ANYTHING THAT SHOOTS UP IN NUMBERS ENDS IT.",
         steps: &[(14, Put(K::Mast)), (16, Put(K::Deck)), (16, Put(K::Bellows)), (19, Have(K::Skiff, 2)), (20, Expand), (22, Put(K::Bellows)), (22, Put(K::Nest)), (24, Put(K::Mast)), (28, Have(K::Stormcrow, 3)), (32, Put(K::Loft)), (34, Put(K::Nest)), (36, Put(K::Mast)), (38, Put(K::Deck)), (42, Put(K::Weatherhouse)), (48, Have(K::Thunderhead, 1)), (54, Expand)],
-        army: &[(K::Stormcrow, 4), (K::Thunderhead, 2), (K::Skiff, 5), (K::Bola, 4), (K::Tusker, 2)],
+        army: &[(K::Stormcrow, 2), (K::Thunderhead, 2), (K::Whaler, 1), (K::Skiff, 5), (K::Bola, 4), (K::Tusker, 3)],
     },
     Plan {
         name: "THE THIRD DOOR", people: People::Gale, push: 540, about: "A FOGHORN, A PIPER AND THE LIGHTNING. THEIR GUNS CANNOT SEE, THEIR BLADES ARE THROWN BACK, AND THE SKY COMES DOWN ON THEM. NEEDS HANDS.",

@@ -1498,7 +1498,7 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
             }
         }
         Event::Leapt { from, to, high, kind } if shows(*to) => {
-            let Look::Volt(c) = style(*kind, 0) else { return };
+            let (Look::Volt(c) | Look::Bolt(c)) = style(*kind, 0) else { return };
             // (Where the last one stood is as high as this one, near enough.)
             let lift = Vec3::Y * if *high { 0.0 } else { 0.5 };
             a.beam(up(*from, *high) + lift, up(*to, *high) + lift, c * 1.4, 0.04, 0.18, true);

@@ -2381,10 +2381,10 @@ impl World {
         let before = shield + self.bodies[i].hp.max(0.0);
         let mut flesh = 0.0;
         for _ in 0..a.hits {
-            if shield >= one {
-                shield -= one;
+            if shield >= one * a.shorts {
+                shield -= one * a.shorts;
             } else {
-                flesh += (one - shield - armor).max(0.5);
+                flesh += (one - shield / a.shorts - armor).max(0.5);
                 shield = 0.0;
             }
         }

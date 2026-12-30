@@ -26,7 +26,8 @@ fn harm(a: &Arm, b: Kind, many: f32) -> f32 {
     let fire = 9.0 * a.blaze / a.every * 0.5;
     // Who is slowed or thrown back does less in the meantime.
     let holds = 1.0 + if a.chill > 0.0 { 0.12 } else { 0.0 } + (a.push * 0.1).min(0.12);
-    (blow / a.every * (1.0 + jumps * 0.8) + burn + fire) * caught * missed * holds
+    let shorts = 1.0 + (a.shorts - 1.0) * t.shield / (t.hp + t.shield).max(1.0);
+    (blow * shorts / a.every * (1.0 + jumps * 0.8) + burn + fire) * caught * missed * holds
 }
 
 /// How a fight between the same worth of both ends: above 1 `a` wins, below it `b` does.
