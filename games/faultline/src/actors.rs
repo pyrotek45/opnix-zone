@@ -430,6 +430,7 @@ pub fn draw(
     let team = r.eyes().map(|m| w.team(m));
     let (focus, reach) = (desk.focus, desk.reach());
     stage::veil(&mut stage, &mut images, Some(w), team, dt);
+    stage.clear_up(settings.pick("quality"));
     stage::dress(&mut stage, &mut easel, &mut sparks, Some(w), focus, reach, dt);
     // What happened.
     for e in &r.events {

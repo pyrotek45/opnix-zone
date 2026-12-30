@@ -49,9 +49,9 @@ const fn v(x: f32, y: f32, z: f32) -> Vec3 {
 fn look(m: Mood) -> Look {
     match m {
         Mood::Dusk => Look { ground: [v(0.25, 0.22, 0.24), v(0.45, 0.32, 0.20), v(0.19, 0.17, 0.20), v(0.30, 0.29, 0.31)], moss: v(0.17, 0.21, 0.15), cliff: v(0.24, 0.16, 0.16), glow: v(1.0, 0.30, 0.06), crust: v(0.10, 0.02, 0.01), lamp: v(1.0, 0.65, 0.3), air: || Air { name: "faultline dusk".into(), sky: |d| sky(d, v(0.16, 0.10, 0.22), v(0.95, 0.42, 0.18), v(0.05, 0.025, 0.03)), sun_from: v(-0.55, 0.62, -0.42), sun: v(1.0, 0.72, 0.48), lux: 8600.0, fill: 2.6, fog: v(0.20, 0.10, 0.11), fog_far: 190.0, shadow_far: 95.0 } },
-        Mood::Jungle => Look { ground: [v(0.13, 0.22, 0.15), v(0.18, 0.29, 0.15), v(0.16, 0.17, 0.13), v(0.22, 0.24, 0.24)], moss: v(0.10, 0.24, 0.25), cliff: v(0.13, 0.17, 0.16), glow: v(0.15, 0.95, 0.65), crust: v(0.0, 0.07, 0.06), lamp: v(0.4, 1.0, 0.75), air: || Air { name: "faultline jungle".into(), sky: |d| sky(d, v(0.03, 0.07, 0.15), v(0.12, 0.42, 0.42), v(0.01, 0.03, 0.03)), sun_from: v(0.45, 0.75, -0.35), sun: v(0.62, 0.82, 1.0), lux: 5600.0, fill: 2.8, fog: v(0.03, 0.12, 0.13), fog_far: 170.0, shadow_far: 95.0 } },
+        Mood::Jungle => Look { ground: [v(0.13, 0.22, 0.15), v(0.18, 0.29, 0.15), v(0.16, 0.17, 0.13), v(0.22, 0.24, 0.24)], moss: v(0.12, 0.29, 0.27), cliff: v(0.13, 0.17, 0.16), glow: v(0.15, 0.95, 0.65), crust: v(0.0, 0.07, 0.06), lamp: v(0.4, 1.0, 0.75), air: || Air { name: "faultline jungle".into(), sky: |d| sky(d, v(0.03, 0.07, 0.15), v(0.12, 0.42, 0.42), v(0.01, 0.03, 0.03)), sun_from: v(0.45, 0.75, -0.35), sun: v(0.62, 0.82, 1.0), lux: 9200.0, fill: 4.4, fog: v(0.03, 0.12, 0.13), fog_far: 170.0, shadow_far: 95.0 } },
         Mood::Frost => Look { ground: [v(0.52, 0.58, 0.66), v(0.66, 0.71, 0.77), v(0.34, 0.40, 0.48), v(0.36, 0.39, 0.44)], moss: v(0.30, 0.40, 0.50), cliff: v(0.25, 0.31, 0.41), glow: v(0.12, 0.5, 1.0), crust: v(0.01, 0.04, 0.12), lamp: v(1.0, 0.75, 0.42), air: || Air { name: "faultline frost".into(), sky: |d| sky(d, v(0.16, 0.26, 0.46), v(0.75, 0.62, 0.72), v(0.05, 0.08, 0.13)), sun_from: v(-0.6, 0.55, 0.35), sun: v(1.0, 0.86, 0.72), lux: 6000.0, fill: 2.2, fog: v(0.26, 0.34, 0.48), fog_far: 180.0, shadow_far: 95.0 } },
-        Mood::Ember => Look { ground: [v(0.17, 0.15, 0.16), v(0.23, 0.19, 0.18), v(0.12, 0.10, 0.11), v(0.24, 0.22, 0.22)], moss: v(0.24, 0.13, 0.09), cliff: v(0.12, 0.10, 0.11), glow: v(1.0, 0.40, 0.05), crust: v(0.09, 0.01, 0.0), lamp: v(1.0, 0.45, 0.15), air: || Air { name: "faultline ember".into(), sky: |d| sky(d, v(0.07, 0.04, 0.06), v(0.70, 0.20, 0.06), v(0.10, 0.02, 0.01)), sun_from: v(0.5, 0.7, 0.35), sun: v(1.0, 0.58, 0.38), lux: 6400.0, fill: 3.0, fog: v(0.15, 0.05, 0.035), fog_far: 150.0, shadow_far: 95.0 } },
+        Mood::Ember => Look { ground: [v(0.21, 0.19, 0.20), v(0.29, 0.24, 0.22), v(0.16, 0.14, 0.15), v(0.24, 0.22, 0.22)], moss: v(0.24, 0.13, 0.09), cliff: v(0.12, 0.10, 0.11), glow: v(1.0, 0.40, 0.05), crust: v(0.09, 0.01, 0.0), lamp: v(1.0, 0.45, 0.15), air: || Air { name: "faultline ember".into(), sky: |d| sky(d, v(0.07, 0.04, 0.06), v(0.70, 0.20, 0.06), v(0.10, 0.02, 0.01)), sun_from: v(0.5, 0.7, 0.35), sun: v(1.0, 0.68, 0.50), lux: 10200.0, fill: 4.6, fog: v(0.15, 0.05, 0.035), fog_far: 150.0, shadow_far: 95.0 } },
     }
 }
 
@@ -76,6 +76,8 @@ pub struct Stage {
     glows: Vec<Vec3>,
     /// Small things that lie and grow about, only to be looked at.
     litter: Vec<Litter>,
+    /// Every so many of them are drawn; none at zero. What weak machines can do without.
+    every: usize,
     clock: f32,
     pub again: bool,
 }
@@ -802,6 +804,17 @@ fn flock(easel: &mut Easel, mood: Mood, focus: Vec2, reach: f32, clock: f32) {
     }
 }
 
+impl Stage {
+    /// How much lies about, by the QUALITY of the settings: none, half, or all of it.
+    pub fn clear_up(&mut self, quality: usize) {
+        self.every = match quality {
+            0 => 0,
+            1 => 2,
+            _ => 1,
+        };
+    }
+}
+
 /// Each frame: props in sight, light out of the fault, and what drifts in the air.
 pub fn dress(stage: &mut Stage, easel: &mut Easel, sparks: &mut Sparks, w: Option<&Battle>, focus: Vec2, reach: f32, dt: f32) {
     let Some(land) = stage.land.clone() else { return };
@@ -824,7 +837,7 @@ pub fn dress(stage: &mut Stage, easel: &mut Easel, sparks: &mut Sparks, w: Optio
     }
     // Small things, but for where a house stands on them.
     let houses: Vec<(Vec2, f32)> = w.map_or(Vec::new(), |w| w.bodies.iter().filter(|b| b.solid() && b.alive()).map(|b| (b.at, b.size() as f32 * 0.5 + 0.9)).collect());
-    for g in stage.litter.iter().filter(|g| g.at.distance_squared(focus) < reach * reach) {
+    for g in stage.litter.iter().step_by(stage.every.max(1)).filter(|g| stage.every > 0 && g.at.distance_squared(focus) < reach * reach) {
         let lit = 1.0 - stage.dark(g.at) * 0.95;
         if houses.iter().any(|(at, r)| at.distance_squared(g.at) < r * r) {
             continue;

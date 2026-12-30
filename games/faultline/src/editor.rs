@@ -959,6 +959,7 @@ pub fn run(
         e.drawn = Some(new);
     }
     let reach = d.reach() * 1.2;
+    stage.clear_up(settings.pick("quality"));
     stage::dress(&mut stage, &mut easel, &mut sparks, None, d.focus, reach, dt);
     show(e, d, &stage, &mut easel, &mut hud, &menu, &settings, tile, blocked || busy, busy);
 }
