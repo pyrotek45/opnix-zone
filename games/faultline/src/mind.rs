@@ -780,8 +780,12 @@ impl Mind {
                 let good: f32 = seen.iter().map(|(o, n)| suits(k, *o) * n).sum::<f32>() / all;
                 wish = (base + if self.level.skilled() { 2.2 } else { 0.4 }) * good * good;
                 if self.level.skilled() {
-                    wish *= paid(&w.players[v.me as usize].tale, k);
+                    wish *= paid(&w.players[v.me as usize].tale, k).powi(2);
                 }
+            }
+            // A dome is for shots from afar: whom claws come for has no use for it.
+            if k == Kind::Warden && all > 0.0 {
+                wish *= (seen.iter().filter(|(o, _)| o.def().reach() > 2.0).map(|x| x.1).sum::<f32>() / all * 1.5).min(1.0);
             }
             // Some of these are enough.
             let most = match k {

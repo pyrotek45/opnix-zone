@@ -2389,7 +2389,7 @@ impl World {
             }
         }
         let drinks = kind.def().drain;
-        if drinks > 0.0 && !self.bodies[i].kind.is_building() {
+        if drinks > 0.0 && !self.bodies[i].kind.is_building() && self.hostile(owner, self.bodies[i].owner) {
             let deep = if self.players.get(owner as usize).is_some_and(|p| p.knows(Study::Hunger)) { 2.0 } else { 1.0 };
             let done = (before - shield - (self.bodies[i].hp - flesh).max(0.0)).max(0.0);
             self.credit.push((by, 0, done * drinks * deep));
@@ -2961,7 +2961,7 @@ impl World {
             Skill::Storm => self.zones.push(Zone { what: What::Storm, at: to, reach: 1.7, until: until(3.0), owner: b.owner, hp: 0.0 }),
             Skill::Snare => self.zones.push(Zone { what: What::Snare, at: to, reach: 2.6, until: until(5.0), owner: b.owner, hp: 0.0 }),
             Skill::Mend => {
-                let full = target.as_ref().map_or(0.0, |t| self.full(t.kind));
+                let full = target.as_ref().map_or(0.0, |t| self.whole(t));
                 if let Some(t) = self.get_mut(who).filter(|t| t.tags() & tag::BIO != 0) {
                     t.hp = (t.hp + 100.0).min(full);
                 }
@@ -3067,7 +3067,9 @@ impl World {
         for n in 0..self.zones.len() {
             if self.zones[n].what == What::Squall {
                 let (at, owner) = (self.zones[n].at, self.zones[n].owner);
-                let prey = self.bodies.iter().filter(|b| b.alive() && b.kind.is_unit() && self.hostile(owner, b.owner) && b.at.distance(at) < LOOKS).min_by(|a, b| a.at.distance_squared(at).total_cmp(&b.at.distance_squared(at)).then(a.id.cmp(&b.id))).map(|b| b.at);
+                // (Only after whom its owner sees: it is no hound for the hidden.)
+                let team = self.team(owner);
+                let prey = self.bodies.iter().filter(|b| b.alive() && b.kind.is_unit() && self.hostile(owner, b.owner) && self.sees(team, b) && b.at.distance(at) < LOOKS).min_by(|a, b| a.at.distance_squared(at).total_cmp(&b.at.distance_squared(at)).then(a.id.cmp(&b.id))).map(|b| b.at);
                 if let Some(to) = prey {
                     self.zones[n].at = at + (to - at).clamp_length_max(WANDERS * EVERY as f32 / TICKS as f32);
                 }

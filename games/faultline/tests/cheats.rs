@@ -432,6 +432,35 @@ fn a_house_of_the_gale_needs_a_rope_and_costs_once() {
     assert_eq!((w.count(0, Kind::Deck), before - w.players[0].ore), (1, w.cost(Kind::Deck).0));
 }
 
+/// A whirlwind goes after whom its owner sees, and does not give the hidden away.
+#[test]
+fn a_squall_does_not_smell_the_hidden() {
+    let mut w = field(People::Gale, People::Lattice);
+    let horn = put(&mut w, Kind::Foghorn, 0, 26.0, 24.0);
+    let shade = put(&mut w, Kind::Shade, 1, 33.0, 24.0);
+    w.step(vec![(1, Cmd::Order { units: vec![shade], want: Want::Hold, queue: false })]);
+    let whole = w.get(shade).map(|b| b.hp + b.shield);
+    w.step(vec![(0, Cmd::Cast { units: vec![horn], skill: Skill::Squall, at: Vec2::new(29.0, 24.0), who: 0, queue: false })]);
+    run(&mut w, 1.0);
+    assert!(!w.zones.is_empty(), "there is no whirlwind");
+    run(&mut w, 6.0);
+    assert_eq!(w.get(shade).map(|b| b.hp + b.shield), whole);
+}
+
+/// Whoever has eaten themselves large is not cut down to size by a nurse.
+#[test]
+fn a_graft_never_costs_health() {
+    let mut w = field(People::Bloom, People::Anvil);
+    let nurse = put(&mut w, Kind::Nurse, 0, 26.0, 24.0);
+    let glutton = put(&mut w, Kind::Glutton, 0, 28.0, 24.0);
+    let b = w.get_mut(glutton).unwrap();
+    b.kills = 8;
+    b.hp = 420.0;
+    w.step(vec![(0, Cmd::Cast { units: vec![nurse], skill: Skill::Mend, at: Vec2::ZERO, who: glutton, queue: false })]);
+    run(&mut w, 1.0);
+    assert!(w.get(glutton).unwrap().hp > 500.0, "{}", w.get(glutton).unwrap().hp);
+}
+
 /// A crowd sent to a place that is walled in settles down before it instead of dancing there for ever.
 #[test]
 fn who_cannot_get_nearer_has_arrived() {

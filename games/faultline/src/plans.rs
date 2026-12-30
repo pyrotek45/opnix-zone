@@ -69,18 +69,18 @@ pub static PLANS: &[Plan] = &[
     },
     Plan {
         name: "BEFORE BREAKFAST", people: People::Bloom, push: 135, about: "A DEN AT TWELVE AND SKITTERS AT THEIR DOOR BEFORE THE FIRST GUN IS OUT. ALL OR NOTHING. A BULWARK IN THE DOOR ENDS IT.",
-        steps: &[(12, Put(K::Den)), (13, Put(K::Sporecap)), (14, Have(K::Skitter, 8)), (18, Have(K::Skitter, 12)), (22, Expand), (24, Put(K::Siphon)), (26, Learn(Study::Quicksilver)), (30, Put(K::Pit))],
-        army: &[(K::Skitter, 8), (K::Spitter, 3)],
+        steps: &[(12, Put(K::Den)), (13, Put(K::Sporecap)), (14, Have(K::Skitter, 8)), (18, Have(K::Skitter, 12)), (22, Expand), (24, Put(K::Siphon)), (26, Learn(Study::Quicksilver)), (30, Put(K::Pit)), (38, Put(K::Thicket))],
+        army: &[(K::Skitter, 7), (K::Spitter, 3), (K::Barb, 2)],
     },
     Plan {
         name: "HAPPY THINGS", people: People::Bloom, push: 300, about: "FAST SKITTERS AND POPPERS THAT RUN INTO EVERYTHING LIGHT AT ONCE. MELTS PIKES AND WORKERS. ARMOR DOES NOT NOTICE IT.",
-        steps: &[(13, Put(K::Sporecap)), (17, Expand), (17, Put(K::Den)), (17, Put(K::Siphon)), (19, Put(K::Sporecap)), (20, Learn(Study::Quicksilver)), (21, Have(K::Nurse, 1)), (22, Put(K::Vat)), (26, Have(K::Skitter, 12)), (30, Have(K::Popper, 5)), (34, Put(K::Sporecap)), (40, Put(K::Pit)), (44, Expand), (46, Learn(Study::Arms))],
-        army: &[(K::Skitter, 7), (K::Popper, 3), (K::Spitter, 3), (K::Mantid, 1)],
+        steps: &[(13, Put(K::Sporecap)), (17, Expand), (17, Put(K::Den)), (17, Put(K::Siphon)), (19, Put(K::Sporecap)), (20, Learn(Study::Quicksilver)), (21, Have(K::Nurse, 1)), (22, Put(K::Vat)), (26, Have(K::Skitter, 12)), (30, Have(K::Popper, 5)), (34, Put(K::Sporecap)), (38, Put(K::Pit)), (42, Put(K::Thicket)), (46, Expand), (50, Learn(Study::Arms))],
+        army: &[(K::Skitter, 7), (K::Popper, 3), (K::Spitter, 2), (K::Barb, 3)],
     },
     Plan {
         name: "THE STONE MOVES", people: People::Bloom, push: 400, about: "MANTIDS THAT WAIT IN THE GROUND AND LEAP INTO THE GUNS BEHIND THE LINE. EATS HOWITZERS, LONGBORES AND PRISMS. BULWARKS AND FLIERS LAUGH AT IT.",
-        steps: &[(13, Put(K::Sporecap)), (17, Expand), (18, Put(K::Den)), (18, Put(K::Siphon)), (20, Put(K::Sporecap)), (20, Have(K::Nurse, 2)), (22, Have(K::Skitter, 6)), (24, Put(K::Vat)), (27, Put(K::Siphon)), (28, Put(K::Mantle)), (32, Put(K::Sporecap)), (34, Learn(Study::Burrow)), (38, Have(K::Mantid, 6)), (46, Put(K::Pit)), (50, Expand)],
-        army: &[(K::Mantid, 6), (K::Spitter, 4), (K::Skitter, 3), (K::Spinner, 1), (K::Glutton, 1)],
+        steps: &[(13, Put(K::Sporecap)), (17, Expand), (18, Put(K::Den)), (18, Put(K::Siphon)), (20, Put(K::Sporecap)), (20, Have(K::Nurse, 2)), (22, Have(K::Skitter, 6)), (24, Put(K::Vat)), (27, Put(K::Siphon)), (28, Put(K::Mantle)), (32, Put(K::Sporecap)), (34, Learn(Study::Burrow)), (38, Have(K::Mantid, 6)), (44, Put(K::Pit)), (48, Put(K::Thicket)), (52, Expand)],
+        army: &[(K::Mantid, 5), (K::Spitter, 4), (K::Skitter, 3), (K::Barb, 3), (K::Glutton, 1)],
     },
     Plan {
         name: "ALL THOSE WINGS", people: People::Bloom, push: 480, about: "GNATS IN AND OUT OF EVERY MINERAL LINE UNTIL THEY STOP LEAVING HOME. THEN THE GROUND IS YOURS. PIKES IN NUMBERS ARE THE CURE.",
