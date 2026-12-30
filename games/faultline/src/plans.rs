@@ -37,8 +37,8 @@ pub static PLANS: &[Plan] = &[
         army: &[(K::Pike, 6), (K::Longbore, 3), (K::Bulwark, 2), (K::Howitzer, 2), (K::Fieldhand, 1)],
     },
     Plan {
-        name: "BREAD RIOT", people: People::Anvil, push: 215, about: "THREE YARDS AND NO SECOND BASE. PIKES AND BULWARKS AT THEIR DOOR BEFORE THEY ARE READY. IF IT IS HELD, YOU ARE BEHIND.",
-        steps: &[(14, Put(K::Hab)), (15, Put(K::Muster)), (16, Put(K::Muster)), (18, Have(K::Pike, 2)), (19, Put(K::Hab)), (20, Put(K::Muster)), (24, Have(K::Bulwark, 2)), (26, Put(K::Hab)), (34, Put(K::Hab)), (40, Expand)],
+        name: "BREAD RIOT", people: People::Anvil, push: 225, about: "THREE YARDS AND NO SECOND BASE. PIKES AND BULWARKS AT THEIR DOOR BEFORE THEY ARE READY. IF IT IS HELD, YOU ARE BEHIND.",
+        steps: &[(14, Put(K::Hab)), (15, Put(K::Muster)), (16, Put(K::Muster)), (18, Have(K::Pike, 2)), (19, Put(K::Hab)), (22, Put(K::Muster)), (24, Have(K::Bulwark, 2)), (26, Put(K::Hab)), (34, Put(K::Hab)), (40, Expand)],
         army: &[(K::Pike, 8), (K::Bulwark, 3)],
     },
     Plan {
@@ -84,8 +84,8 @@ pub static PLANS: &[Plan] = &[
     },
     Plan {
         name: "ALL THOSE WINGS", people: People::Bloom, push: 480, about: "GNATS IN AND OUT OF EVERY MINERAL LINE UNTIL THEY STOP LEAVING HOME. THEN THE GROUND IS YOURS. PIKES IN NUMBERS ARE THE CURE.",
-        steps: &[(13, Put(K::Sporecap)), (17, Expand), (18, Put(K::Den)), (18, Put(K::Siphon)), (20, Put(K::Sporecap)), (20, Have(K::Nurse, 2)), (24, Put(K::Vat)), (26, Put(K::Siphon)), (28, Put(K::Spine)), (32, Put(K::Aerie)), (34, Put(K::Sporecap)), (36, Put(K::Siphon)), (42, Have(K::Gnat, 6)), (52, Expand), (54, Put(K::Pit))],
-        army: &[(K::Gnat, 6), (K::Spitter, 3), (K::Skitter, 4), (K::Lamprey, 1)],
+        steps: &[(13, Put(K::Sporecap)), (17, Expand), (18, Put(K::Den)), (18, Put(K::Siphon)), (20, Put(K::Sporecap)), (20, Have(K::Nurse, 2)), (22, Have(K::Skitter, 4)), (24, Put(K::Vat)), (26, Put(K::Siphon)), (29, Put(K::Aerie)), (32, Put(K::Sporecap)), (34, Put(K::Pit)), (38, Have(K::Gnat, 5)), (44, Put(K::Siphon)), (48, Expand), (54, Put(K::Thicket))],
+        army: &[(K::Gnat, 5), (K::Spitter, 5), (K::Barb, 2), (K::Skitter, 3), (K::Lamprey, 1)],
     },
     Plan {
         name: "HARROW HILL", people: People::Bloom, push: 760, about: "FOUR HIVES, THORNBACKS IN THE PATHS, AND BEHEMOTHS WHEN THE SKY TURNS RED. SLOW. DO NOT LET IT HAPPEN.",
@@ -115,18 +115,18 @@ pub static PLANS: &[Plan] = &[
     },
     Plan {
         name: "SAINTS", people: People::Lattice, push: 500, about: "HALOS FROM TWO SPIRES, BURNING THROUGH ARMOR AND BASES. PIKES AND BARBS IN NUMBERS BRING THEM DOWN, SO BRING SENTINELS.",
-        steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (16, Put(K::Tap)), (19, Put(K::Focus)), (20, Expand), (21, Put(K::Tap)), (22, Put(K::Node)), (23, Have(K::Prism, 2)), (25, Put(K::Gate)), (26, Put(K::Spire)), (30, Have(K::Halo, 1)), (32, Put(K::Tap)), (34, Put(K::Spire)), (38, Put(K::Archive)), (40, Put(K::Beamer)), (44, Have(K::Halo, 4)), (50, Put(K::Gate)), (54, Expand)],
-        army: &[(K::Halo, 6), (K::Sentinel, 5), (K::Prism, 2)],
+        steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (16, Put(K::Tap)), (19, Put(K::Focus)), (20, Expand), (21, Put(K::Tap)), (22, Put(K::Node)), (23, Have(K::Prism, 2)), (25, Put(K::Gate)), (26, Put(K::Spire)), (27, Have(K::Sentinel, 2)), (28, Put(K::Beamer)), (30, Have(K::Halo, 1)), (32, Put(K::Tap)), (34, Put(K::Gate)), (36, Put(K::Spire)), (38, Put(K::Archive)), (44, Have(K::Halo, 3)), (52, Expand)],
+        army: &[(K::Halo, 4), (K::Sentinel, 7), (K::Prism, 3)],
     },
     Plan {
         name: "GLASS VALLEY", people: People::Lattice, push: 520, about: "FAST SENTINELS IN FRONT, THE CHORUS BEHIND, DISCORD OVER ALL OF IT. SWARMS DIE BY THE DOZEN. SPREAD OUT AND SNIPE THE CHORUS.",
-        steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (17, Put(K::Tap)), (20, Expand), (20, Put(K::Focus)), (22, Put(K::Node)), (22, Put(K::Tap)), (24, Have(K::Glint, 2)), (28, Put(K::Archive)), (30, Learn(Study::Stride)), (32, Put(K::Veil)), (34, Put(K::Gate)), (36, Put(K::Tap)), (38, Put(K::Gate)), (42, Learn(Study::Discord)), (46, Put(K::Node)), (50, Have(K::Chorus, 2)), (54, Expand)],
-        army: &[(K::Sentinel, 8), (K::Chorus, 3), (K::Glint, 3), (K::Prism, 2)],
+        steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (17, Put(K::Tap)), (20, Expand), (20, Put(K::Focus)), (22, Put(K::Node)), (22, Put(K::Tap)), (24, Have(K::Glint, 2)), (26, Put(K::Gate)), (28, Put(K::Gate)), (30, Learn(Study::Stride)), (32, Have(K::Sentinel, 4)), (34, Put(K::Archive)), (36, Put(K::Veil)), (38, Put(K::Tap)), (40, Put(K::Node)), (44, Learn(Study::Discord)), (50, Have(K::Chorus, 2)), (54, Expand)],
+        army: &[(K::Sentinel, 8), (K::Chorus, 2), (K::Glint, 2), (K::Prism, 4)],
     },
     Plan {
-        name: "NO BELL IN IT", people: People::Lattice, push: 760, about: "BEAMERS AND PATIENCE UNTIL THE FIRST CATHEDRAL RISES. THEN THREE. LANCES AND LAMPREYS ARE THE ONLY GOOD ANSWER.",
-        steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (17, Put(K::Tap)), (20, Expand), (20, Put(K::Focus)), (21, Put(K::Tap)), (22, Put(K::Node)), (24, Have(K::Prism, 2)), (26, Put(K::Beamer)), (28, Put(K::Gate)), (30, Put(K::Spire)), (32, Have(K::Sentinel, 4)), (34, Put(K::Tap)), (36, Put(K::Beamer)), (37, Put(K::Archive)), (38, Have(K::Halo, 2)), (42, Put(K::Obelisk)), (46, Put(K::Node)), (50, Expand), (54, Put(K::Spire)), (60, Have(K::Cathedral, 1)), (66, Learn(Study::Arms))],
-        army: &[(K::Cathedral, 5), (K::Halo, 2), (K::Sentinel, 4), (K::Prism, 3)],
+        name: "NO BELL IN IT", people: People::Lattice, push: 700, about: "BEAMERS AND PATIENCE UNTIL THE FIRST CATHEDRAL RISES. THEN THREE. LANCES AND LAMPREYS ARE THE ONLY GOOD ANSWER.",
+        steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (17, Put(K::Tap)), (20, Expand), (20, Put(K::Focus)), (22, Put(K::Node)), (23, Have(K::Prism, 2)), (24, Put(K::Tap)), (26, Put(K::Gate)), (28, Put(K::Beamer)), (30, Have(K::Sentinel, 4)), (32, Put(K::Spire)), (34, Put(K::Gate)), (36, Put(K::Node)), (40, Have(K::Halo, 2)), (46, Expand), (48, Put(K::Obelisk)), (54, Put(K::Tap)), (58, Put(K::Spire)), (64, Have(K::Cathedral, 1)), (66, Put(K::Archive)), (70, Learn(Study::Arms))],
+        army: &[(K::Cathedral, 4), (K::Halo, 2), (K::Sentinel, 6), (K::Prism, 4)],
     },
 ];
 

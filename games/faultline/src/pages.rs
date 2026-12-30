@@ -110,6 +110,17 @@ pub fn brief(world: &World) -> Vec<Line> {
     let (t, room, shown) = (world.resource::<Table>(), world.resource::<Room>(), world.resource::<Shown>());
     let (land, mode) = t.chosen();
     let mut out = Vec::new();
+    // A battle being watched again was dealt some time ago: it is not what is chosen now.
+    if let Some(r) = world.get_resource::<Round>().filter(|r| r.watching.is_some())
+        && let Some(deal) = &r.tape.deal
+    {
+        if let Some((_, h)) = shown.maps.iter().find(|m| m.0 == deal.map) {
+            out.push(image(h.clone(), 190.0));
+        }
+        out.extend([big(deal.map.clone(), 22.0, accent()), line("THE LAST GAME, AS IT WAS PLAYED").size(14.0)]);
+        out.extend(deal.places.iter().flatten().map(|p| pair(format!("{}  {}", (b'A' + p.team) as char, p.name), p.people.name()).size(15.0)));
+        return out;
+    }
     let name = t.theirs.as_ref().map_or(land.name.clone(), |s| s.0.clone());
     if let Some((_, h)) = shown.maps.iter().find(|m| m.0 == name) {
         out.push(image(h.clone(), 190.0));

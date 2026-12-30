@@ -310,7 +310,7 @@ pub fn run(
     if d.round != r.no {
         let far = d.goal_far;
         *d = Desk { round: r.no, goal_far: far, far: far * 1.5, ..default() };
-        let home = r.me.map_or(Vec2::new(w.lay.wide as f32, w.lay.tall as f32) * 0.5, |m| w.players[m as usize].start);
+        let home = w.players.get(r.me.unwrap_or(0) as usize).map_or(Vec2::ZERO, |p| p.start);
         d.look_at(home);
     }
     remember(d, &r, &w, dt);

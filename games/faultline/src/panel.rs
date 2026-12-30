@@ -527,7 +527,12 @@ impl Look<'_> {
         }
     }
     fn prompt(&self, action: Do) -> String {
-        self.menu.prompt(self.settings, action)
+        match self.menu.prompt(self.settings, action) {
+            left if left == "MOUSE1" => "LEFT CLICK".into(),
+            right if right == "MOUSE2" => "RIGHT CLICK".into(),
+            shift if shift == "LSHIFT" => "SHIFT".into(),
+            other => other,
+        }
     }
 
     /// What there is to spend, how long it has gone on, what it is about.
@@ -595,7 +600,7 @@ impl Look<'_> {
         }
         if let Some(quick) = self.r.watching {
             let next = self.prompt(desk::NEXT);
-            self.hud.loud(At::Top, Vec2::new(0.0, 26.0), 18.0, GOLD, format!("LAST GAME   x{quick}   {next}: FASTER"));
+            self.hud.loud(At::Top, Vec2::new(110.0, 26.0), 18.0, GOLD, format!("LAST GAME   x{quick}   {next}: FASTER"));
         }
     }
 
