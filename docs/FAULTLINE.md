@@ -1,6 +1,6 @@
 # FAULTLINE
 
-Real-time strategy for one to six: three peoples at a crack in the world, and what comes out of it.
+Real-time strategy for one to six, with room for others to look on: five peoples at a crack in the world, and what comes out of it.
 The crate is `games/faultline`; it runs on `oz_arcade`.
 
 ```bash
@@ -13,6 +13,14 @@ cargo run --release -p faultline
 holding out together against waves, stories, and maps of your own. Empty places are filled with
 bots: EASY, MEDIUM, HARD, BRUTAL, and UNFAIR, which gathers 40% more. Friends join with a code.
 
+**Practice** is the one place where a build order stands beside the picture, step by step. Take the bot
+away under **SIT WHERE** to have the field to yourself; nothing ends then until you leave.
+
+**Looking on.** Set **YOU** to LOOK ON and somebody else, a friend or a bot, gets the place; whoever joins a full
+room looks on by themselves. Alone it is a game between bots. Onlookers see the whole field or what one player
+sees, both armies on a pair of scales, everyone's income, and one of four books: armies, what is in the works, what was
+lost, what was learned. The view follows the fighting until you move it. All of it is on the order card, with keys.
+
 **The peoples** share no unit and no way of building:
 
 * **Anvil** are the crews. Workers build together and mend machines; guns dig in; the yard can lift off
@@ -21,10 +29,17 @@ bots: EASY, MEDIUM, HARD, BRUTAL, and UNFAIR, which gathers 40% more. Friends jo
   own growth. Cheap, many, everywhere.
 * **Lattice** carry shields that come back, and project units next to any node, so the army
   arrives where the node is. Few and dear.
+* **The Toll** are the dead of the first war, still at their posts. Who falls lies there as a cinder and gets up once
+  more unless somebody puts it out. The worker goes down with the first stone and comes up when the house stands. Slow to
+  start, stubborn, and stronger the more have fallen: the belfry collects a tithe for them, the bellringer
+  calls echoes, and whoever the Last King cuts down fights for him.
+* **The Gale** are towns under balloons. Houses are let down on ropes near a mast, and no worker is kept from the
+  ore for it. Sails: the longer they run, the harder the first blow. Ropes that slow, a piper that throws a crowd
+  back, a foghorn, lightning, and ships over all of it.
 
 **UNITS AND STORIES** in the menu has every one of them with its numbers, its story, what it is for
-in the whole of a match, whom it beats and who beats it. **BUILD ORDERS** has nineteen openings: pick one
-before a battle and it is shown step by step while you play. The bots play the same ones.
+in the whole of a match, whom it beats and who beats it. **BUILD ORDERS** has more than thirty openings: pick one
+in practice and it is shown step by step while you play. The bots play the same ones.
 
 ### Mouse and keyboard
 

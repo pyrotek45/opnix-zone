@@ -1,4 +1,4 @@
-//! FAULTLINE: three peoples and what lies under the ground they stand on. Real-time strategy for
+//! FAULTLINE: five peoples and what lies under the ground they stand on. Real-time strategy for
 //! one to six, against each other, against bots, or all together against what comes out of the
 //! fault.
 //!

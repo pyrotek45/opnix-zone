@@ -100,3 +100,28 @@ fn whoever_drifts_apart_is_put_right_and_whoever_leaves_is_stood_in_for() {
     pair.guest.resource_mut::<Room>().leave();
     go(&mut pair, |p| p.host.resource::<Round>().world.as_ref().unwrap().players[1].bot.is_some());
 }
+
+#[test]
+fn whoever_looks_on_sees_the_same_battle_and_has_no_say_in_it() {
+    let mut pair = Pair::new(&GAME, |w| {
+        let mut table = Table::default();
+        table.places[0] = Place { who: Who::Person(0), people: People::Toll as u8, team: 0, plan: 0 };
+        table.places[1] = Place { who: Who::Bot(Level::Medium), people: People::Gale as u8, team: 1, plan: 0 };
+        table.watchers = vec![1];
+        w.insert_resource(table);
+        w.init_resource::<Round>();
+        w.init_resource::<Editor>();
+    });
+    go(&mut pair, |p| tick(&p.host) > 20 && tick(&p.guest) > 20);
+    let mut r = pair.guest.resource_mut::<Round>();
+    assert!(r.me.is_none() && r.looks_on());
+    // It orders somebody about all the same.
+    let units: Vec<u32> = r.world.as_ref().unwrap().mine(0).map(|b| b.id).collect();
+    let before = units.len();
+    r.cmds.push(Cmd::Order { units: units.clone(), want: Want::Stop, queue: false });
+    r.cmds.push(Cmd::Cancel { id: units[0], job: None });
+    let from = tick(&pair.host);
+    go(&mut pair, |p| tick(&p.guest) > from + 80);
+    assert!(both_same(&pair));
+    assert_eq!(pair.host.resource::<Round>().world.as_ref().unwrap().mine(0).count(), before);
+}

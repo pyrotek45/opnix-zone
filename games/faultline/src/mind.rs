@@ -213,6 +213,9 @@ fn suits(k: Kind, o: Kind) -> f32 {
     odds(k, o).min(2.5) * if far { 1.8 } else { 1.0 }
 }
 
+/// How many go after workers at once; more of them do more good in the army.
+const RAIDERS_MOST: usize = 6;
+
 impl Mind {
     pub fn new(level: Level, plan: u8, seed: u64) -> Self {
         Self { level, plan, luck: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, ..Default::default() }
@@ -1092,6 +1095,10 @@ impl Mind {
         let intruders = self.intruders(v);
         self.raiders.retain(|id| w.get(*id).is_some_and(|b| b.alive()));
         self.militia.retain(|id| w.get(*id).is_some_and(|b| b.alive()));
+        // The great fights are fought by everyone: those among their workers come along, or home.
+        if matches!(self.mood, Mood::Attack(_)) || self.threatened(v) {
+            self.raiders.clear();
+        }
         let army: Vec<&Body> = v.mine.iter().copied().filter(|b| b.kind.is_army() && b.done() && !self.raiders.contains(&b.id) && b.kind != Kind::Grub && b.kind != Kind::Skyhook).collect();
         let danger: f32 = intruders.iter().map(|i| if i.1.is_worker() { 40.0 } else { i.1.def().worth() }).sum();
         let worth: f32 = army.iter().map(|b| b.kind.def().worth()).sum();
@@ -1338,11 +1345,15 @@ impl Mind {
         let attacks = matches!(self.mood, Mood::Attack(_));
         let free: Vec<u32> = v.mine.iter().filter(|b| quick(b.kind) && b.done() && !self.raiders.contains(&b.id)).map(|b| b.id).collect();
         let enough = if v.people == People::Lattice { 2 } else { 4 };
-        if self.raiders.is_empty() && free.len() < enough || attacks && self.raiders.is_empty() {
+        if attacks {
             return;
         }
-        if self.raiders.len() < 10 {
-            self.raiders.extend(free);
+        if self.raiders.is_empty() && free.len() < enough {
+            return;
+        }
+        if self.raiders.len() < RAIDERS_MOST {
+            let room = RAIDERS_MOST - self.raiders.len();
+            self.raiders.extend(free.into_iter().take(room));
         }
         let band: Vec<&Body> = self.raiders.iter().filter_map(|id| w.get(*id)).collect();
         let at = band.iter().map(|b| b.at).sum::<Vec2>() / band.len().max(1) as f32;

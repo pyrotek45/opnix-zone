@@ -121,7 +121,7 @@ pub static PLANS: &[Plan] = &[
     Plan {
         name: "GLASS VALLEY", people: People::Lattice, push: 520, about: "FAST SENTINELS IN FRONT, THE CHORUS BEHIND, DISCORD OVER ALL OF IT. SWARMS DIE BY THE DOZEN. SPREAD OUT AND SNIPE THE CHORUS.",
         steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (17, Put(K::Tap)), (20, Expand), (20, Put(K::Focus)), (22, Put(K::Node)), (22, Put(K::Tap)), (24, Have(K::Glint, 2)), (26, Put(K::Gate)), (28, Put(K::Gate)), (30, Learn(Study::Stride)), (32, Have(K::Sentinel, 4)), (34, Put(K::Archive)), (36, Put(K::Veil)), (38, Put(K::Tap)), (40, Put(K::Node)), (44, Learn(Study::Discord)), (50, Have(K::Chorus, 2)), (54, Expand)],
-        army: &[(K::Sentinel, 8), (K::Chorus, 2), (K::Glint, 2), (K::Prism, 4)],
+        army: &[(K::Sentinel, 8), (K::Chorus, 2), (K::Arc, 2), (K::Prism, 4)],
     },
     Plan {
         name: "NO BELL IN IT", people: People::Lattice, push: 700, about: "BEAMERS AND PATIENCE UNTIL THE FIRST CATHEDRAL RISES. THEN THREE. LANCES AND LAMPREYS ARE THE ONLY GOOD ANSWER.",

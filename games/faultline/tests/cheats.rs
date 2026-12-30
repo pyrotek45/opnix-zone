@@ -313,6 +313,87 @@ fn guns_in_someone_elses_base_need_a_house_there() {
     assert_eq!(w.obstacle(0, Kind::Sentry, (46, 26)), None);
 }
 
+#[test]
+fn the_dead_pay_once() {
+    let mut w = field(People::Toll, People::Anvil);
+    let id = put(&mut w, Kind::Belfry, 0, 14.5, 24.5);
+    w.players[0].fallen = 4;
+    let before = w.players[0].ore;
+    let tithe = (0, Cmd::Cast { units: vec![id], skill: Skill::Tithe, at: Vec2::ZERO, who: 0, queue: false });
+    w.step(vec![tithe.clone()]);
+    let first = w.players[0].ore - before;
+    w.step(vec![tithe]);
+    assert!(w.players[0].ore - before - first < first, "the same dead paid twice");
+}
+
+#[test]
+fn who_got_up_once_stays_down() {
+    let mut w = field(People::Toll, People::Anvil);
+    put(&mut w, Kind::Belfry, 0, 9.5, 24.5);
+    put(&mut w, Kind::Foundry, 1, 54.5, 24.5);
+    let id = put(&mut w, Kind::Watchman, 0, 30.0, 24.0);
+    let mut fell = 0;
+    let mut one = id;
+    for _ in 0..4 {
+        let Some(b) = w.get_mut(one) else { break };
+        b.hp = 0.0;
+        fell += 1;
+        run(&mut w, 12.0);
+        let Some(b) = w.mine(0).find(|b| b.kind == Kind::Watchman && b.alive()) else { break };
+        one = b.id;
+    }
+    assert_eq!(fell, 2);
+    assert_eq!(w.count(0, Kind::Cinder), 0);
+}
+
+#[test]
+fn nobody_huge_ours_or_unseen_is_hooked() {
+    let mut w = field(People::Toll, People::Anvil);
+    put(&mut w, Kind::Belfry, 0, 9.5, 24.5);
+    put(&mut w, Kind::Foundry, 1, 54.5, 24.5);
+    let hook = put(&mut w, Kind::Gallows, 0, 26.0, 24.0);
+    let (huge, friend, far) = (put(&mut w, Kind::Titan, 1, 31.0, 24.0), put(&mut w, Kind::Hound, 0, 28.0, 27.0), put(&mut w, Kind::Pike, 1, 50.0, 40.0));
+    for who in [huge, friend, far, 9999] {
+        let was = w.get(who).map(|b| b.at);
+        w.step(vec![(0, Cmd::Cast { units: vec![hook], skill: Skill::Hook, at: Vec2::ZERO, who, queue: false })]);
+        w.step(Vec::new());
+        if let (Some(was), Some(b)) = (was, w.get(who)) {
+            assert!(b.at.distance(was) < 0.6, "{who} was pulled");
+        }
+    }
+}
+
+#[test]
+fn trading_places_puts_nobody_into_a_wall() {
+    let mut w = field(People::Lattice, People::Anvil);
+    w.open = true;
+    put(&mut w, Kind::Core, 0, 9.5, 24.5);
+    put(&mut w, Kind::Foundry, 1, 54.5, 24.5);
+    let one = put(&mut w, Kind::Parallax, 0, 30.0, 24.0);
+    let bird = put(&mut w, Kind::Kestrel, 1, 34.0, 24.0);
+    w.step(vec![(0, Cmd::Cast { units: vec![one], skill: Skill::Trade, at: Vec2::ZERO, who: bird, queue: false })]);
+    run(&mut w, 1.0);
+    let at = w.get(one).unwrap().at;
+    assert!(w.paths.0.free_at(at), "it stands in something at {at}");
+}
+
+#[test]
+fn a_house_of_the_gale_needs_a_rope_and_costs_once() {
+    let mut w = field(People::Gale, People::Anvil);
+    put(&mut w, Kind::Anchorage, 0, 9.5, 24.5);
+    put(&mut w, Kind::Mast, 0, 10.0, 32.0);
+    let hand = put(&mut w, Kind::Rigger, 0, 14.0, 24.0);
+    let before = w.players[0].ore;
+    // Far from every mast there is no house, whoever asks how often.
+    let build = |at| (0, Cmd::Build { units: vec![hand], kind: Kind::Deck, at, queue: false });
+    w.step(vec![build((45, 24)); 3]);
+    run(&mut w, 1.0);
+    assert_eq!((w.count(0, Kind::Deck), w.players[0].ore), (0, before));
+    w.step(vec![build((18, 24)); 3]);
+    run(&mut w, 1.0);
+    assert_eq!((w.count(0, Kind::Deck), before - w.players[0].ore), (1, w.cost(Kind::Deck).0));
+}
+
 /// What everything of a player's has cost: nothing may make this grow but work.
 fn wealth(w: &World, p: u8) -> (u32, u32) {
     let price = |k: Kind| {

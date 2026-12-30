@@ -335,7 +335,10 @@ fn result(world: &World) -> View<Act> {
     for (name, color, team, t) in &last.tales {
         v.side.push(big(format!("{name}{}", if *team == last.winner { "   WON" } else { "" }), 18.0, *color));
         v.side.push(pair(format!("GATHERED {}", t.mined + t.drawn), format!("LARGEST ARMY {}", t.best)).size(14.0));
-        v.side.push(pair(format!("MADE {}, LOST {}", t.made, t.lost), format!("DESTROYED {}, WORTH {}", t.broken, t.broke)).size(14.0));
+        v.side.push(pair(format!("MADE {}, LOST {}", t.made, t.lost), format!("DESTROYED {}", t.broke)).size(14.0));
+        if let Some((kind, worth)) = t.felled.iter().max_by_key(|f| (f.1, f.0 as usize)) {
+            v.side.push(pair("BEST OF THEM", format!("{}, {worth}", kind.def().name)).size(14.0).color(*color));
+        }
     }
     v
 }

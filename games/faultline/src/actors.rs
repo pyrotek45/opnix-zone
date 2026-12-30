@@ -687,7 +687,7 @@ fn live(l: &mut Life, b: &Body, w: &Battle, at: Vec2, part: f32, clock: f32, dt:
     let turn_of = clock / IDLE_EVERY + (b.id as f32 * 0.618).fract();
     let lot = ((turn_of.floor() * 12.99 + seed * 7.7).sin() * 437.6).fract().abs();
     let into = turn_of.fract() * IDLE_EVERY / IDLE_LASTS;
-    l.idle = (bored && into < 1.0 && lot < 0.7).then(|| (if lot < 0.18 { Idle::Stretch } else if lot < 0.36 { Idle::Shake } else if lot < 0.52 { Idle::Crouch } else { Idle::Lean }, into));
+    l.idle = (bored && into < 1.0 && lot < 0.7).then_some((if lot < 0.18 { Idle::Stretch } else if lot < 0.36 { Idle::Shake } else if lot < 0.52 { Idle::Crouch } else { Idle::Lean }, into));
     let step = at - l.at;
     let gone = step.length();
     let quick = if dt > 0.0 { gone / dt } else { 0.0 };

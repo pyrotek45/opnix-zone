@@ -909,6 +909,16 @@ impl World {
             b.owner == player && b.alive() && b.done() && b.at.distance(at) <= far
         })
     }
+    /// Everywhere a house of that kind may be tied or lit from: the middle, and how far.
+    pub fn holds(&self, player: u8, kind: Kind) -> Vec<(Vec2, f32)> {
+        let own = self.bodies.iter().filter(|b| b.owner == player && b.alive() && b.done());
+        match kind.def().people {
+            People::Gale if kind.is_hq() => own.filter(|b| b.kind == Kind::Anchorage).map(|b| (b.at, TOW_REACH)).collect(),
+            People::Gale => own.filter(|b| matches!(b.kind, Kind::Anchorage | Kind::Mast)).map(|b| (b.at, ROPE_REACH)).collect(),
+            People::Toll if kind == Kind::Watchfire => own.filter(|b| matches!(b.kind, Kind::Lantern | Kind::Belfry)).map(|b| (b.at, LIGHT_REACH)).collect(),
+            _ => Vec::new(),
+        }
+    }
     /// Whether there is one of the Toll's own lights near.
     pub fn lit(&self, player: u8, at: Vec2) -> bool {
         self.bodies.iter().any(|b| b.owner == player && b.alive() && b.done() && matches!(b.kind, Kind::Lantern | Kind::Belfry) && b.at.distance(at) <= LIGHT_REACH)

@@ -1298,7 +1298,14 @@ pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<E
         if let Some((to, _)) = b.rally.filter(|_| b.kind.is_building()) {
             let c = Vec3::new(1.0, 0.85, 0.3);
             easel.beam(stage.at(b.at) + Vec3::Y * 0.25, stage.at(to) + Vec3::Y * 0.25, 0.02, Paint::Light(c * 0.55));
-            rim(&mut easel, stage.at(to), 0.4, c);
+            rim(&mut easel, stage.at(to), 0.4 + (d.clock * 3.0).sin() * 0.05, c);
+            // Sparks that run along it, the way they will go.
+            let long = b.at.distance(to);
+            let n = (long / 3.0).ceil().max(1.0);
+            for i in 0..n as usize {
+                let k = ((i as f32 + (d.clock * 0.9).fract()) / n).min(1.0);
+                easel.put_light("ball", Transform::from_translation(stage.at(b.at.lerp(to, k)) + Vec3::Y * 0.28).with_scale(Vec3::splat(0.09)), Paint::Light(c * 1.3));
+            }
         }
         if play.held(QUEUE) || b.orders.len() > 1 {
             let mut from = b.was.lerp(b.at, r.part);
@@ -1347,6 +1354,10 @@ pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<E
             let reach = kind.def().reach();
             if reach > 0.0 {
                 rim(&mut easel, at, reach + half, Vec3::new(1.0, 0.5, 0.3));
+            }
+            // Ropes of the Gale, light of the Toll: within one of these rings it can stand.
+            for (p, far) in r.me.map_or(Vec::new(), |m| w.holds(m, kind)) {
+                rim(&mut easel, stage.at(p), far, if kind.def().people == People::Gale { Vec3::new(0.35, 1.0, 0.75) } else { Vec3::new(1.0, 0.45, 0.15) } * 0.6);
             }
             if kind.def().people == People::Lattice {
                 power(&mut easel, w, &stage, r.me);

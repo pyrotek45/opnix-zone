@@ -349,8 +349,7 @@ pub fn mode_of(l: &Land) -> Mode {
 pub fn run(mut table: ResMut<Table>, mut room: ResMut<Room>, profile: Res<Profile>, mut begun: Local<bool>) {
     if !*begun {
         *begun = true;
-        let n = |k: &str, d: u8| profile.get(k).try_into().unwrap_or(d);
-        table.wish.people = n("people", 0);
+        table.wish.people = profile.get("people").try_into().unwrap_or(0);
         table.own = crate::editor::shelf();
     }
     if room.playing() || room.seats().is_empty() {

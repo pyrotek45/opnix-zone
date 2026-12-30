@@ -104,7 +104,7 @@ pub const GAMES: &[Game] = &[
     Game {
         id: "faultline",
         title: "FAULTLINE",
-        blurb: "Three peoples at a crack in the world. Build, scout and strike: real-time strategy.",
+        blurb: "Five peoples at a crack in the world. Build, scout and strike: real-time strategy.",
         players: "SOLO, OR UP TO 6 ONLINE: AGAINST EACH OTHER OR TOGETHER",
         accent: [1.0, 0.62, 0.22],
         play: faultline::run,
@@ -291,6 +291,9 @@ fn faultline(props: &mut Props, root: Entity) {
     props.model(root, &ground, Transform::IDENTITY);
     props.drawn(root, |e| faultline::actors::portrait(e, faultline::data::Kind::Titan, 1), Transform::from_xyz(-1.35, 0.12, 0.35).with_rotation(Quat::from_rotation_y(0.75)).with_scale(Vec3::splat(0.74)));
     props.drawn(root, |e| faultline::actors::portrait(e, faultline::data::Kind::Behemoth, 3), Transform::from_xyz(1.5, 0.12, 0.75).with_rotation(Quat::from_rotation_y(-0.8)).with_scale(Vec3::splat(0.62)));
+    props.drawn(root, |e| faultline::actors::portrait(e, faultline::data::Kind::King, 0), Transform::from_xyz(-0.25, 0.12, -1.5).with_rotation(Quat::from_rotation_y(0.1)).with_scale(Vec3::splat(0.7)));
+    let ship = props.drawn(root, |e| faultline::actors::portrait(e, faultline::data::Kind::Thunderhead, 2), Transform::from_xyz(-1.6, 2.7, -0.9).with_rotation(Quat::from_rotation_y(0.5)).with_scale(Vec3::splat(0.55)));
+    props.commands.entity(ship).insert(Motion::Bob { base: 2.7, by: 0.1, speed: 0.7 });
     let flyer = props.drawn(root, |e| faultline::actors::portrait(e, faultline::data::Kind::Cathedral, 0), Transform::from_xyz(0.75, 2.5, -1.3).with_rotation(Quat::from_rotation_y(-0.35)).with_scale(Vec3::splat(0.5)));
     props.commands.entity(flyer).insert(Motion::Bob { base: 2.5, by: 0.14, speed: 0.9 });
     props.lamp(root, Vec3::new(0.0, 0.8, 0.4), Vec3::new(1.0, 0.42, 0.12), 110_000.0);
