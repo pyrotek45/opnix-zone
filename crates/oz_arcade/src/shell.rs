@@ -143,6 +143,10 @@ impl Shell {
     fn cursor(&self) -> usize {
         self.cursors.last().copied().unwrap_or(0)
     }
+    /// Which choice of the page is marked: for pages that tell more about it.
+    pub fn at(&self) -> usize {
+        self.cursor()
+    }
     fn put(&mut self, cursor: usize) {
         if let Some(c) = self.cursors.last_mut() {
             *c = cursor;

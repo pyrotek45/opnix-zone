@@ -344,7 +344,7 @@ impl Mind {
             let hqs: Vec<u32> = v.hqs().filter(|b| b.done() && (v.people == People::Bloom && b.eggs > 0 || b.queue.len() < 1 + (b.queue.first().is_some_and(|j| j.left < 40.0)) as usize)).map(|b| b.id).collect();
             // (A hive's eggs are for its army too: not all of them become workers once there is one to build.)
             let eggs = if v.people == People::Bloom { v.of(Kind::Hive).map(|b| b.eggs as usize).sum::<usize>() } else { hqs.len() };
-            let share = if v.people != People::Bloom { hqs.len() } else if self.threatened(v) { eggs / 3 } else if self.step < 6 || workers < 30 { eggs.min(2) } else { eggs.div_ceil(2) };
+            let share = if v.people != People::Bloom { hqs.len() } else if self.threatened(v) { eggs / 3 } else if self.step < 6 || workers < 26 { eggs.min(2) } else if (used as usize - workers.min(used as usize)) * 10 < (workers - 20) * 9 { 0 } else { eggs.div_ceil(2) };
             let slots: Vec<u32> = if v.people == People::Bloom { v.of(Kind::Hive).filter(|b| b.done()).flat_map(|b| std::iter::repeat_n(b.id, b.eggs as usize)).collect() } else { hqs };
             for id in slots.into_iter().take(share.min(want - workers)) {
                 if v.can(w.cost(k)) {

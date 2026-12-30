@@ -10,6 +10,8 @@ fn main() {
         Some("maps") => maps_drawn(args.get(1).map_or(".", String::as_str)),
         Some("games") => games(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(2)),
         Some("watch") => watch(&args[1..]),
+        Some("sides") => sides(),
+        Some("corners") => corners(),
         Some("full") => duels(true),
         _ => duels(false),
     }
@@ -79,15 +81,17 @@ fn games(rounds: u64) {
     }
     let out = spread(&jobs, |(a, x, b, y, n)| {
         let land = fields[(*n as usize + *x as usize) % fields.len()].clone();
-        let (won, s, w) = game(land, &[(*a, Level::Brutal, *x), (*b, Level::Brutal, *y)], n * 77 + *x as u64 * 13 + *y as u64, 40);
+        let (won, s, w) = game(land, &[(*a, Level::Brutal, *x), (*b, Level::Brutal, *y)], (n + *x as u64) % 2 == 1, n * 77 + *x as u64 * 13 + *y as u64, 25);
         (won, s, [0, 1].map(|p| w.players[p].tale.clone()))
     });
     let mut table = std::collections::BTreeMap::<(String, String), (f32, u32)>::new();
     let mut byplan = std::collections::BTreeMap::<String, (f32, u32)>::new();
-    let (mut time, mut open) = (Vec::new(), 0);
-    for ((a, x, b, y, _), (won, s, _)) in jobs.iter().zip(&out) {
+    let (mut time, mut open, mut first, mut corner) = (Vec::new(), 0, 0.0, 0.0);
+    for ((a, x, b, y, n), (won, s, _)) in jobs.iter().zip(&out) {
         let v = match won { 0 => 1.0, 1 => 0.0, _ => { open += 1; 0.5 } };
         time.push(*s);
+        first += v;
+        corner += if (n + *x as u64) % 2 == 1 { 1.0 - v } else { v };
         let e = table.entry((a.name().into(), b.name().into())).or_default();
         (e.0, e.1) = (e.0 + v, e.1 + 1);
         for (p, n, v) in [(*a, *x, v), (*b, *y, 1.0 - v)] {
@@ -100,6 +104,17 @@ fn games(rounds: u64) {
     }
     for (p, (won, n)) in byplan {
         println!("{p:34} {:>3.0}% of {n}", won / n as f32 * 100.0);
+    }
+    println!("the first seat won {:.0}%, the first corner {:.0}%", first / time.len() as f32 * 100.0, corner / time.len() as f32 * 100.0);
+    for people in People::ALL {
+        print!("{:14} mined/army/workers", people.name());
+        for minute in [3, 4, 5, 6, 7, 8] {
+            let at = minute * 12 - 1;
+            let all: Vec<_> = jobs.iter().zip(&out).flat_map(|(j, o)| [(j.0, &o.2[0]), (j.2, &o.2[1])]).filter(|(p, _)| *p == people).filter_map(|(_, t)| t.line.get(at)).collect();
+            let mean = |f: fn(&(u32, u32, u16)) -> f32| all.iter().map(|l| f(l)).sum::<f32>() / all.len().max(1) as f32;
+            print!("  {minute}: {:.0}/{:.0}/{:.0}", mean(|l| l.1 as f32), mean(|l| l.0 as f32), mean(|l| l.2 as f32));
+        }
+        println!();
     }
     time.sort_by(f32::total_cmp);
     println!("minutes: shortest {:.1} middle {:.1} longest {:.1}; not finished {open} of {}", time[0] / 60.0, time[time.len() / 2] / 60.0, time[time.len() - 1] / 60.0, time.len());
@@ -142,5 +157,28 @@ fn maps_drawn(to: &str) {
     for m in maps::all() {
         let w = World::new(m.land.clone(), &[], 1, m.mode);
         let _ = std::fs::write(format!("{to}/{}.ppm", m.land.name.to_lowercase().replace(' ', "_")), picture(&w));
+    }
+}
+
+/// The same crowd against itself: neither side of the field may be the better one.
+fn sides() {
+    let mut all = 0.0;
+    for k in fighters() {
+        let n = bought(k, 1500.0);
+        let s: f32 = (1..=12u64).map(|seed| battle(&[(k, n)], &[(k, n)], Trial { seed: seed * 17, ..Default::default() }).score()).sum::<f32>() / 12.0;
+        all += s;
+        println!("{:10} {:>5.0}", k.def().name, s * 100.0);
+    }
+    println!("in all {:.0}", all * 100.0 / fighters().len() as f32);
+}
+
+/// The same bot in both corners of every map: what each has gathered after some minutes.
+fn corners() {
+    for m in maps::all().iter().filter(|m| m.land.starts.len() == 2 && m.mode == faultline::rules::Mode::Battle) {
+        for people in People::ALL {
+            let runs = spread(&[1u64, 2, 3, 4], |seed| game(m.land.clone(), &[(people, Level::Brutal, 0), (people, Level::Brutal, 0)], false, *seed, 4).2);
+            let at = |minute: usize, p: usize| runs.iter().filter_map(|w| w.players[p].tale.line.get(minute * 12 - 1)).map(|l| l.1 as f32).sum::<f32>() / 4.0;
+            println!("{:16} {:14} gathered at 1, 2, 3 minutes: {:?} against {:?}", m.land.name, people.name(), [1, 2, 3].map(|i| at(i, 0)), [1, 2, 3].map(|i| at(i, 1)));
+        }
     }
 }

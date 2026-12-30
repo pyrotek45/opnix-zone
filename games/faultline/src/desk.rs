@@ -1,0 +1,1211 @@
+//! The player's hands: the view, who is chosen, what they are told. Mouse, keys and controller
+//! all end up here, and everything leaves as a [`Cmd`].
+
+use crate::{
+    actors,
+    data::{Aim, Kind, People, Skill, Study, buildings},
+    land::{Spot, heart},
+    panel::{self, Under},
+    round::Round,
+    stage::{FLIGHT, Stage},
+    world::{Body, Cmd, Event, NOBODY, Order, Stance, Want, World as Battle},
+};
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+use oz_arcade::{controls::Menu, prelude::*, shell::Page};
+
+/// The order card's places, by row: the keys Q W E R T, A S D F G, Z X C V B.
+pub const PLACES: usize = 15;
+pub const fn slot(n: u8) -> Do {
+    Do::first(n)
+}
+pub const CHOOSE: Do = Do::first(15);
+pub const ACT: Do = Do::first(16);
+pub const CANCEL: Do = Do::first(17);
+pub const ARMY: Do = Do::first(18);
+pub const WORKER: Do = Do::first(19);
+pub const NEXT: Do = Do::first(20);
+pub const BASE: Do = Do::first(21);
+pub const ALARM: Do = Do::first(22);
+pub const QUEUE: Do = Do::first(23);
+pub const GROUPS: Do = Do::first(24);
+pub const CARD: Do = Do::first(25);
+pub const CHARGE: Do = Do::first(26);
+pub const PING: Do = Do::first(27);
+pub const fn group(n: u8) -> Do {
+    Do::first(28 + n)
+}
+pub const HERDS: usize = 10;
+
+const NEAREST: f32 = 17.0;
+const FARTHEST: f32 = 74.0;
+const USUAL: f32 = 36.0;
+/// From here on units are drawn as marks.
+const MARKS_FROM: f32 = 58.0;
+/// How wide the picture is, in degrees: narrow, so that nothing leans at the edges.
+const WIDE: f32 = 46.0;
+/// Seconds between two clicks that count as one double click.
+const DOUBLE: f32 = 0.34;
+const GOOD: Vec3 = Vec3::new(0.35, 1.0, 0.45);
+const BAD: Vec3 = Vec3::new(1.0, 0.28, 0.18);
+const GO: Vec3 = Vec3::new(0.4, 0.95, 0.55);
+
+/// Something chosen that still needs a place.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Aiming {
+    Fight,
+    Walk,
+    Patrol,
+    Cast(Skill),
+    Build(Kind),
+    Project(Kind),
+    Ping,
+}
+
+/// What a place on the order card does.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Press {
+    Aim(Aiming),
+    Tell(Want),
+    Cast(Skill),
+    Make(Kind),
+    Learn(Study),
+    /// The list of buildings, and back.
+    Pages(bool),
+    /// Tears down what is being built.
+    Undo(u32),
+}
+
+#[derive(Clone, Debug)]
+pub struct Slot {
+    pub press: Press,
+    pub name: String,
+    pub about: String,
+    pub ore: u32,
+    pub flux: u32,
+    pub supply: u32,
+    pub energy: f32,
+    pub seconds: f32,
+    pub icon: Option<Kind>,
+    /// What is missing, if it cannot be done.
+    pub locked: Option<String>,
+    /// Can it be paid?
+    pub poor: bool,
+    /// Lit: chosen, or going on.
+    pub on: bool,
+}
+
+#[derive(Resource)]
+pub struct Desk {
+    /// The middle of the picture, and where it is going.
+    pub focus: Vec2,
+    goal: Vec2,
+    pub far: f32,
+    goal_far: f32,
+    round: u32,
+    pub chosen: Vec<u32>,
+    /// Which kind among them the card is about.
+    pub lead: usize,
+    pub herds: [Vec<u32>; HERDS],
+    /// As a share of the screen.
+    pub pointer: Vec2,
+    pub on_ground: Vec2,
+    pub over: Option<u32>,
+    pub under: Option<Under>,
+    /// Where a box, or a line of units, was begun.
+    pub boxed: Option<Vec2>,
+    line: Option<Vec2>,
+    line_far: bool,
+    pub aim: Option<Aiming>,
+    pub building: bool,
+    pub card: [Option<Slot>; PLACES],
+    /// The place marked with the pad.
+    pub mark: usize,
+    pub in_card: bool,
+    flash: [f32; PLACES],
+    clicked: (f32, u32),
+    tapped: (f32, u8),
+    held: [f32; HERDS],
+    clock: f32,
+    /// Trouble lately: where, when.
+    pub alarms: Vec<(Vec2, f32)>,
+    alarm: usize,
+    idle: usize,
+    base: usize,
+    walk: f32,
+    marks: Vec<(Vec2, Vec3, f32, bool)>,
+    /// For the ear: orders given, places chosen and refused since the last frame.
+    pub told: Vec<Told>,
+    pub pings: Vec<(Vec2, u8, f32)>,
+}
+
+/// What the hand did, to be heard.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Told {
+    Chose(Kind),
+    Go(Kind),
+    Fight(Kind),
+    Press,
+    Placed,
+    No,
+}
+
+impl Default for Desk {
+    fn default() -> Self {
+        Self {
+            focus: Vec2::splat(40.0),
+            goal: Vec2::splat(40.0),
+            far: USUAL,
+            goal_far: USUAL,
+            round: 0,
+            chosen: Vec::new(),
+            lead: 0,
+            herds: Default::default(),
+            pointer: Vec2::splat(0.5),
+            on_ground: Vec2::ZERO,
+            over: None,
+            under: None,
+            boxed: None,
+            line: None,
+            line_far: false,
+            aim: None,
+            building: false,
+            card: Default::default(),
+            mark: 0,
+            in_card: false,
+            flash: [0.0; PLACES],
+            clicked: (-9.0, 0),
+            tapped: (-9.0, 0),
+            held: [0.0; HERDS],
+            clock: 0.0,
+            alarms: Vec::new(),
+            alarm: 0,
+            idle: 0,
+            base: 0,
+            walk: 0.0,
+            marks: Vec::new(),
+            told: Vec::new(),
+            pings: Vec::new(),
+        }
+    }
+}
+
+/// The view of a battle: how it is tilted at this distance.
+fn pitch(far: f32) -> f32 {
+    (54.0 + 18.0 * ((far - NEAREST) / (FARTHEST - NEAREST)).clamp(0.0, 1.0)).to_radians()
+}
+
+impl Desk {
+    /// How far from the middle anything can still be seen.
+    pub fn reach(&self) -> f32 {
+        self.far * 0.78
+    }
+    pub fn icons(&self) -> bool {
+        self.far > MARKS_FROM
+    }
+    pub fn look_at(&mut self, p: Vec2) {
+        (self.focus, self.goal) = (p, p);
+    }
+    pub fn far_from(&mut self, far: f32) {
+        (self.far, self.goal_far) = (far, far);
+    }
+    pub fn flash(&self, i: usize) -> f32 {
+        self.flash[i]
+    }
+    /// Those chosen, by kind, the most precious first.
+    pub fn kinds<'a>(&self, w: &'a Battle) -> Vec<(Kind, Vec<&'a Body>)> {
+        let mut out: Vec<(Kind, Vec<&Body>)> = Vec::new();
+        for b in self.chosen.iter().filter_map(|id| w.get(*id)) {
+            match out.iter_mut().find(|k| k.0 == b.kind) {
+                Some(k) => k.1.push(b),
+                None => out.push((b.kind, vec![b])),
+            }
+        }
+        out.sort_by(|a, b| b.0.def().worth().total_cmp(&a.0.def().worth()).then((a.0 as usize).cmp(&(b.0 as usize))));
+        out
+    }
+    pub fn mark(&mut self, at: Vec2, color: Vec3) {
+        self.marks.push((at, color, 0.45, false));
+    }
+    pub fn choose(&mut self, w: &Battle, who: Vec<u32>, more: bool) {
+        if more {
+            if who.len() == 1 && self.chosen.contains(&who[0]) {
+                self.chosen.retain(|c| *c != who[0]);
+            } else {
+                let new: Vec<u32> = who.into_iter().filter(|i| !self.chosen.contains(i)).collect();
+                self.chosen.extend(new);
+            }
+        } else {
+            self.chosen = who;
+        }
+        (self.lead, self.building, self.aim) = (0, false, None);
+        if let Some(k) = self.kinds(w).first() {
+            self.told.push(Told::Chose(k.0));
+        }
+    }
+}
+
+/// From the eye through a place on the screen.
+fn ray(easel: &Easel, area: Vec2, p: Vec2) -> (Vec3, Vec3) {
+    let t = (easel.fov * 0.5).tan();
+    let ratio = area.x / area.y.max(1.0);
+    let way = Vec3::new((p.x - 0.5) * 2.0 * t * ratio, (0.5 - p.y) * 2.0 * t, -1.0);
+    (easel.eye.translation, (easel.eye.rotation * way).normalize())
+}
+
+/// Where the middle of somebody is, in the world as seen.
+pub fn body_at(stage: &Stage, b: &Body, part: f32) -> Vec3 {
+    let p = b.was.lerp(b.at, part);
+    let mut at = stage.at(p);
+    if b.flies() {
+        at.y = at.y.max(1.0) + FLIGHT;
+    } else if b.walks() {
+        at.y += 0.7;
+    }
+    at + Vec3::Y * actors::tall(b.kind) * 0.4
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run(
+    mut desk: ResMut<Desk>,
+    mut r: ResMut<Round>,
+    mut easel: ResMut<Easel>,
+    mut stage: ResMut<Stage>,
+    mut shell: ResMut<Shell>,
+    hud: Res<Hud>,
+    play: Res<Play>,
+    menu: Res<Menu>,
+    settings: Res<Settings>,
+    room: Res<Room>,
+    mouse: (Res<AccumulatedMouseMotion>, Res<AccumulatedMouseScroll>, Res<ButtonInput<MouseButton>>),
+    keys: Res<ButtonInput<KeyCode>>,
+    windows: Query<&Window>,
+    time: Res<Time>,
+) {
+    let d = &mut *desk;
+    d.told.clear();
+    if !room.playing() {
+        d.round = 0;
+        d.chosen.clear();
+        d.aim = None;
+        behind(d, &r, &mut easel, &mut stage, &settings, time.delta_secs().min(0.1));
+        return;
+    }
+    let dt = time.delta_secs().min(0.1);
+    d.clock += dt;
+    let Some(w) = r.world.take() else { return };
+    if stage.land.as_ref().is_none_or(|l| !std::sync::Arc::ptr_eq(l, &w.land)) {
+        stage.land = Some(w.land.clone());
+    }
+    if d.round != r.no {
+        let far = d.goal_far;
+        *d = Desk { round: r.no, goal_far: far, far: far * 1.5, ..default() };
+        let home = r.me.map_or(Vec2::new(w.lay.wide as f32, w.lay.tall as f32) * 0.5, |m| w.players[m as usize].start);
+        d.look_at(home);
+    }
+    remember(d, &r, &w, dt);
+    // Those who are gone are no longer chosen. (An egg becomes what hatches from it by itself.)
+    let me = r.me;
+    let team = me.map(|m| w.team(m));
+    d.chosen.retain(|id| w.get(*id).is_some_and(|b| b.alive() && team.is_none_or(|t| w.sees(t, b))));
+    for h in &mut d.herds {
+        h.retain(|id| w.get(*id).is_some_and(Body::alive));
+    }
+    r.world = Some(w);
+    let busy = shell.busy();
+    look(d, &mut easel, &stage, &hud, &play, &menu, &settings, &mouse, &windows, busy, dt);
+    let Some(w) = r.world.take() else { return };
+    // What is under the pointer.
+    let area = hud.area;
+    d.under = panel::under(&hud, d, &w, d.pointer * area);
+    let (eye, way) = ray(&easel, area, d.pointer);
+    d.on_ground = stage.hit(eye, way).clamp(Vec2::ONE, Vec2::new(w.lay.wide as f32 - 1.0, w.lay.tall as f32 - 1.0));
+    d.over = if d.under.is_some() { None } else { nearest(&w, &stage, &hud, &easel, d.pointer, team, r.part) };
+    d.card = card(&w, d, me);
+    r.world = Some(w);
+    if busy {
+        (d.boxed, d.line) = (None, None);
+        return;
+    }
+    hands(d, &mut r, &mut shell, &stage, &hud, &easel, &play, &menu, &keys, dt);
+}
+
+/// Behind the menus the view wanders to wherever something goes on.
+fn behind(d: &mut Desk, r: &Round, easel: &mut Easel, stage: &mut Stage, settings: &Settings, dt: f32) {
+    let Some(w) = r.world.as_deref() else { return };
+    if stage.land.as_ref().is_none_or(|l| !std::sync::Arc::ptr_eq(l, &w.land)) {
+        stage.land = Some(w.land.clone());
+        d.focus = w.players[0].start;
+        d.goal = d.focus;
+    }
+    d.clock += dt;
+    d.walk -= dt;
+    for e in &r.events {
+        if let Event::Fired { to, .. } = e && d.walk <= 0.0 {
+            d.goal = *to;
+            d.walk = 7.0;
+        }
+    }
+    d.focus += (d.goal - d.focus) * (dt * 0.7).min(1.0);
+    d.far = 30.0;
+    let turn = (d.clock * 0.05).sin() * 0.5;
+    let mid = Vec3::new(d.focus.x, 2.0, d.focus.y);
+    easel.eye = Transform::from_translation(mid + Quat::from_rotation_y(turn) * Vec3::new(0.0, 0.62, 0.78) * d.far).looking_at(mid + Quat::from_rotation_y(turn) * Vec3::X * -5.0, Vec3::Y);
+    easel.wider = WIDE - settings.get("fov");
+}
+
+/// Moves the view and the pointer.
+#[allow(clippy::too_many_arguments)]
+fn look(d: &mut Desk, easel: &mut Easel, stage: &Stage, hud: &Hud, play: &Play, menu: &Menu, settings: &Settings, mouse: &(Res<AccumulatedMouseMotion>, Res<AccumulatedMouseScroll>, Res<ButtonInput<MouseButton>>), windows: &Query<&Window>, busy: bool, dt: f32) {
+    let pad = menu.device.is_pad();
+    let pace = settings.get("pan") * d.far * 0.95;
+    let mut go = Vec2::ZERO;
+    if !busy {
+        if pad {
+            let groups = play.held(GROUPS);
+            if !d.in_card && !groups {
+                // Slower over somebody, so that they are easy to hit.
+                let slow = if d.over.is_some() || matches!(d.under, Some(Under::Place(_) | Under::One(_))) { 1.0 - settings.get("aim_help") * 0.6 } else { 1.0 };
+                let s = play.sticks[0];
+                let quick = s * s.length().max(0.25) * 1.15 * settings.get("hand") * slow * dt;
+                let p = d.pointer + Vec2::new(quick.x, -quick.y * hud.area.x / hud.area.y.max(1.0));
+                // Pushed against the edge it takes the view along.
+                let over = p - p.clamp(Vec2::splat(0.01), Vec2::splat(0.99));
+                go += Vec2::new(over.x, over.y).signum() * Vec2::new((over.x != 0.0) as u8 as f32, (over.y != 0.0) as u8 as f32) * 0.8;
+                d.pointer = p.clamp(Vec2::splat(0.01), Vec2::splat(0.99));
+            }
+            let s = play.sticks[1];
+            if groups {
+                d.goal_far *= 1.0 - s.y * dt * 1.6;
+            } else {
+                go += Vec2::new(s.x, -s.y) * 1.15;
+            }
+        } else {
+            if let Some((win, at)) = windows.single().ok().and_then(|w| Some((w, w.cursor_position()?))) {
+                d.pointer = at / Vec2::new(win.width(), win.height()).max(Vec2::ONE);
+                if settings.on("edges") && win.focused && d.boxed.is_none() {
+                    let (px, size) = (at, Vec2::new(win.width(), win.height()));
+                    let edge = 5.0;
+                    go.x += (px.x > size.x - edge) as i32 as f32 - (px.x < edge) as i32 as f32;
+                    go.y += (px.y > size.y - edge) as i32 as f32 - (px.y < edge) as i32 as f32;
+                }
+            }
+            go += Vec2::new(play.step.x, -play.step.y);
+            if mouse.2.pressed(MouseButton::Middle) {
+                let k = d.far * (easel.fov * 0.5).tan() * 2.0 / hud.area.y.max(1.0);
+                d.goal -= mouse.0.delta * k * Vec2::new(1.0, 1.2);
+                d.focus = d.goal;
+            }
+            let turned = mouse.1.delta.y;
+            if turned != 0.0 {
+                // Towards what is under the pointer, away from the middle.
+                let new = (d.goal_far * (1.0 - turned.clamp(-3.0, 3.0) * 0.11)).clamp(NEAREST, FARTHEST);
+                if new < d.goal_far && d.under.is_none() {
+                    d.goal += (d.on_ground - d.goal) * (1.0 - new / d.goal_far);
+                }
+                d.goal_far = new;
+            }
+        }
+    }
+    // Quick to go, but not at once at full speed: small taps are small steps.
+    d.walk = if go == Vec2::ZERO { 0.0 } else { (d.walk + dt * 5.0).min(1.0) };
+    d.goal += go.clamp_length_max(1.3) * pace * (0.45 + 0.55 * d.walk) * dt;
+    d.goal = d.goal.clamp(Vec2::splat(2.0), Vec2::new(stage.lay.wide.max(8) as f32 - 2.0, stage.lay.tall.max(8) as f32 - 2.0));
+    d.goal_far = d.goal_far.clamp(NEAREST, FARTHEST);
+    d.focus += (d.goal - d.focus) * (dt * 18.0).min(1.0);
+    d.far += (d.goal_far - d.far) * (dt * 9.0).min(1.0);
+    let tilt = pitch(d.far);
+    let mid = Vec3::new(d.focus.x, 3.0, d.focus.y);
+    // (What is behind the panels at the bottom should not be the middle.)
+    let mid = mid + Vec3::Z * d.far * 0.045;
+    let eye = mid + Vec3::new(0.0, tilt.sin(), tilt.cos()) * d.far;
+    easel.eye = Transform::from_translation(eye).looking_at(mid, Vec3::Y);
+    easel.wider = WIDE - settings.get("fov");
+}
+
+/// Trouble and pings, as they are told.
+fn remember(d: &mut Desk, r: &Round, w: &Battle, dt: f32) {
+    for e in &r.events {
+        match e {
+            Event::Attacked { player, at, .. } if Some(*player) == r.me => {
+                d.alarms.retain(|a| a.0.distance(*at) > 12.0);
+                d.alarms.insert(0, (*at, 0.0));
+                d.alarm = 0;
+            }
+            Event::Ping { player, at } if r.me.is_none_or(|m| w.team(m) == w.team(*player)) => {
+                d.pings.push((*at, *player, 0.0));
+                d.alarms.insert(0, (*at, 0.0));
+                d.alarm = 0;
+            }
+            Event::Shown(at) => {
+                d.goal = *at;
+            }
+            _ => {}
+        }
+    }
+    d.alarms.iter_mut().for_each(|a| a.1 += dt);
+    d.alarms.retain(|a| a.1 < 60.0);
+    d.alarms.truncate(6);
+    d.pings.iter_mut().for_each(|p| p.2 += dt);
+    d.pings.retain(|p| p.2 < 4.0);
+    d.marks.iter_mut().for_each(|m| m.2 -= dt);
+    d.marks.retain(|m| m.2 > 0.0);
+    d.flash.iter_mut().for_each(|f| *f = (*f - dt * 5.0).max(0.0));
+}
+
+/// Whoever is under the pointer: those above others first.
+fn nearest(w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, pointer: Vec2, team: Option<u8>, part: f32) -> Option<u32> {
+    let at = pointer * hud.area;
+    let mut best: Option<(f32, u32)> = None;
+    for b in w.bodies.iter().filter(|b| b.alive() && team.is_none_or(|t| b.kind.is_land() && w.seen_at(t, b.at) > 0 || w.sees(t, b))) {
+        let mid = body_at(stage, b, part);
+        let Some(p) = hud.find(&easel.eye, easel.fov, mid) else { continue };
+        let Some(q) = hud.find(&easel.eye, easel.fov, mid + easel.eye.rotation * Vec3::X * b.radius().max(0.35)) else { continue };
+        let r = (q.x - p.x).abs() * hud.area.x * if b.kind.is_building() { 0.95 } else { 1.25 } + 4.0;
+        let far = (p * hud.area).distance(at);
+        if far < r {
+            let score = far / r + if b.kind.is_building() || b.kind.is_land() { 1.0 } else { 0.0 } - if b.flies() { 0.3 } else { 0.0 };
+            if best.is_none_or(|x| score < x.0) {
+                best = Some((score, b.id));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Those in the box, on the screen.
+fn inside(w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, a: Vec2, b: Vec2, part: f32) -> Vec<u32> {
+    let (lo, hi) = (a.min(b), a.max(b));
+    w.bodies.iter().filter(|b| b.alive() && !b.kind.is_land() && b.kind != Kind::Egg).filter(|b| hud.find(&easel.eye, easel.fov, body_at(stage, b, part)).is_some_and(|p| p.cmpge(lo).all() && p.cmple(hi).all())).map(|b| b.id).collect()
+}
+
+fn mine(w: &Battle, me: Option<u8>, b: &Body) -> bool {
+    me.is_none_or(|m| w.commands(m, b.owner)) && b.owner != NOBODY
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hands(d: &mut Desk, r: &mut Round, shell: &mut Shell, stage: &Stage, hud: &Hud, easel: &Easel, play: &Play, menu: &Menu, keys: &ButtonInput<KeyCode>, dt: f32) {
+    let Some(w) = r.world.take() else { return };
+    let (me, pad, part) = (r.me, menu.device.is_pad(), r.part);
+    let queue = play.held(QUEUE);
+    let mut todo: Vec<Press> = Vec::new();
+    // ---- The pad's two shifts: the card, and groups --------------------------------------------
+    let card = pad && play.held(CARD);
+    if card && !d.in_card {
+        d.mark = d.card.iter().position(Option::is_some).unwrap_or(0);
+        d.walk = 0.0;
+    }
+    if d.in_card && !card {
+        d.in_card = false;
+    }
+    d.in_card = card;
+    if d.in_card {
+        let nav = menu.nav;
+        let (x, y) = (nav.right as i32 - nav.left as i32, nav.down as i32 - nav.up as i32);
+        if x != 0 || y != 0 {
+            let (cx, cy) = ((d.mark as i32 % 5 + x).rem_euclid(5), (d.mark as i32 / 5 + y).rem_euclid(3));
+            d.mark = (cy * 5 + cx) as usize;
+        }
+        if play.hit(CHOOSE) {
+            press(d, d.mark, &mut todo);
+        }
+        if play.hit(CANCEL) {
+            cancel(d, r, &w, shell, false);
+        }
+    } else if pad && play.held(GROUPS) {
+        for (n, b) in [CHOOSE, ACT, ARMY, CANCEL, WORKER, NEXT, BASE, ALARM].into_iter().enumerate() {
+            if play.held(b) {
+                d.held[n] += dt;
+                if d.held[n] > 0.45 && d.held[n] - dt <= 0.45 {
+                    d.herds[n] = if queue { [d.herds[n].clone(), d.chosen.clone()].concat() } else { d.chosen.clone() };
+                    d.told.push(Told::Press);
+                }
+            } else {
+                if d.held[n] > 0.0 && d.held[n] <= 0.45 {
+                    recall(d, &w, n);
+                }
+                d.held[n] = 0.0;
+            }
+        }
+    } else {
+        d.held = [0.0; HERDS];
+        if !pad {
+            let set = play.held(GROUPS) || keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
+            for n in 0..HERDS {
+                if play.hit(group(n as u8)) {
+                    if set {
+                        d.herds[n] = d.chosen.clone();
+                        d.told.push(Told::Press);
+                    } else if queue {
+                        let more: Vec<u32> = d.chosen.iter().copied().filter(|c| !d.herds[n].contains(c)).collect();
+                        d.herds[n].extend(more);
+                        d.told.push(Told::Press);
+                    } else {
+                        recall(d, &w, n);
+                    }
+                }
+            }
+            for i in 0..PLACES {
+                if play.hit(slot(i as u8)) && !play.held(GROUPS) {
+                    press(d, i, &mut todo);
+                }
+            }
+        }
+        if play.hit(CANCEL) {
+            cancel(d, r, &w, shell, !pad);
+        }
+        shortcuts(d, &w, me, play);
+        if play.hit(PING) {
+            d.aim = Some(Aiming::Ping);
+        }
+        if play.hit(CHARGE) && !d.chosen.is_empty() && d.under.is_none() {
+            let want = target(&w, me, d.over).map_or(Want::Fight(d.on_ground), Want::Strike);
+            let at = d.on_ground;
+            d.mark(at, BAD);
+            give(d, r, &w, want, queue);
+        }
+        pointer(d, r, &w, stage, hud, easel, play, me, part, queue, &mut todo);
+    }
+    for p in todo {
+        carry_out(d, r, &w, p, queue);
+    }
+    r.world = Some(w);
+}
+
+/// Tells those chosen, and the ear what kind of answer to give.
+fn give(d: &mut Desk, r: &mut Round, w: &Battle, want: Want, queue: bool) {
+    if d.chosen.is_empty() {
+        return;
+    }
+    let kind = d.kinds(w).get(d.lead).map_or(Kind::Pike, |k| k.0);
+    d.told.push(if matches!(want, Want::Fight(_) | Want::Strike(_) | Want::Line(_, _, true)) { Told::Fight(kind) } else { Told::Go(kind) });
+    r.say(Cmd::Order { units: d.chosen.clone(), want, queue });
+}
+
+fn recall(d: &mut Desk, w: &Battle, n: usize) {
+    if d.herds[n].is_empty() {
+        return;
+    }
+    let again = d.tapped.1 == n as u8 && d.clock - d.tapped.0 < DOUBLE;
+    d.tapped = (d.clock, n as u8);
+    let who = d.herds[n].clone();
+    if again {
+        let all: Vec<Vec2> = who.iter().filter_map(|i| w.get(*i)).map(|b| b.at).collect();
+        // Where most of them are.
+        if let Some(p) = all.iter().max_by_key(|p| all.iter().filter(|q| q.distance(**p) < 8.0).count()) {
+            d.look_at(*p);
+        }
+    } else {
+        d.choose(w, who, false);
+    }
+}
+
+fn shortcuts(d: &mut Desk, w: &Battle, me: Option<u8>, play: &Play) {
+    let Some(m) = me else { return };
+    if play.hit(ARMY) {
+        let who: Vec<u32> = w.mine(m).filter(|b| b.done() && b.kind.is_army()).map(|b| b.id).collect();
+        let again = who == d.chosen && !who.is_empty();
+        if again && let Some(b) = who.iter().filter_map(|i| w.get(*i)).max_by_key(|b| who.iter().filter_map(|i| w.get(*i)).filter(|o| o.at.distance(b.at) < 8.0).count()) {
+            d.look_at(b.at);
+        }
+        d.choose(w, who, false);
+    }
+    if play.hit(WORKER) {
+        let idle: Vec<&Body> = w.mine(m).filter(|b| b.kind.is_worker() && b.idle()).collect();
+        if idle.is_empty() {
+            d.told.push(Told::No);
+        } else if play.held(QUEUE) {
+            d.choose(w, idle.iter().map(|b| b.id).collect(), false);
+        } else {
+            d.idle = (d.idle + 1) % idle.len();
+            let b = idle[d.idle];
+            d.look_at(b.at);
+            d.choose(w, vec![b.id], false);
+        }
+    }
+    if play.hit(NEXT) {
+        let n = d.kinds(w).len().max(1);
+        d.lead = (d.lead + if play.held(QUEUE) { n - 1 } else { 1 }) % n;
+        d.building = false;
+        d.told.push(Told::Press);
+    }
+    if play.hit(BASE) {
+        let all: Vec<&Body> = w.mine(m).filter(|b| b.kind.is_hq()).collect();
+        if !all.is_empty() {
+            d.base = (d.base + 1) % all.len();
+            let b = all[d.base];
+            d.look_at(b.at);
+            d.choose(w, vec![b.id], false);
+        }
+    }
+    if play.hit(ALARM) && !d.alarms.is_empty() {
+        d.look_at(d.alarms[d.alarm % d.alarms.len()].0);
+        d.alarm += 1;
+    }
+}
+
+/// Somebody who can be struck there.
+fn target(w: &Battle, me: Option<u8>, over: Option<u32>) -> Option<u32> {
+    let b = w.get(over?)?;
+    (b.owner != NOBODY && me.is_some_and(|m| w.hostile(m, b.owner))).then_some(b.id)
+}
+
+fn press(d: &mut Desk, i: usize, todo: &mut Vec<Press>) {
+    let Some(s) = &d.card[i] else { return };
+    d.flash[i] = 1.0;
+    if s.locked.is_some() {
+        d.told.push(Told::No);
+        return;
+    }
+    d.told.push(Told::Press);
+    todo.push(s.press.clone());
+}
+
+fn cancel(d: &mut Desk, r: &mut Round, w: &Battle, shell: &mut Shell, menu: bool) {
+    if d.aim.take().is_some() || std::mem::take(&mut d.building) || d.boxed.take().is_some() {
+        d.told.push(Told::Press);
+        return;
+    }
+    // The last thing ordered in what is chosen.
+    let last = d.kinds(w).get(d.lead).and_then(|k| k.1.iter().filter(|b| !b.queue.is_empty()).max_by_key(|b| b.queue.len()).map(|b| (b.id, b.queue.len() as u8 - 1)));
+    if let Some((id, job)) = last {
+        r.say(Cmd::Cancel { id, job: Some(job) });
+        d.told.push(Told::Press);
+    } else if menu {
+        shell.go(Page::Pause);
+    } else {
+        d.chosen.clear();
+    }
+}
+
+fn carry_out(d: &mut Desk, r: &mut Round, w: &Battle, p: Press, queue: bool) {
+    let lead: Vec<u32> = d.kinds(w).get(d.lead).map_or_else(Vec::new, |k| k.1.iter().map(|b| b.id).collect());
+    match p {
+        Press::Aim(a) => d.aim = Some(a),
+        Press::Tell(want) => give(d, r, w, want, queue),
+        // (Everyone chosen who can, not only the kind on the card.)
+        Press::Cast(skill) => r.say(Cmd::Cast { units: d.chosen.clone(), skill, at: Vec2::ZERO, who: 0, queue }),
+        Press::Make(kind) if d.kinds(w).get(d.lead).is_some_and(|k| k.0 == Kind::Gate) => d.aim = Some(Aiming::Project(kind)),
+        Press::Make(kind) => {
+            for _ in 0..if queue && lead.len() < 2 { 5 } else { 1 } {
+                r.say(Cmd::Make { from: lead.clone(), kind });
+            }
+        }
+        Press::Learn(study) => r.say(Cmd::Learn { from: lead, study }),
+        Press::Pages(on) => d.building = on,
+        Press::Undo(id) => r.say(Cmd::Cancel { id, job: None }),
+    }
+}
+
+/// The tile a building would be set on, with the pointer in its middle.
+pub fn site(kind: Kind, w: &Battle, at: Vec2) -> Spot {
+    let size = kind.def().size as f32;
+    if kind.is_tap() && let Some(v) = w.bodies.iter().filter(|b| b.kind == Kind::Vent).min_by(|a, b| a.at.distance_squared(at).total_cmp(&b.at.distance_squared(at))).filter(|v| v.at.distance(at) < 3.0) {
+        return (v.at.x as u16, v.at.y as u16);
+    }
+    let from = (at - size * 0.5).round().max(Vec2::ZERO);
+    let mid = from + (size / 2.0).floor();
+    (mid.x as u16, mid.y as u16)
+}
+
+/// The mouse, or the pad's own pointer: choosing, and telling where.
+#[allow(clippy::too_many_arguments)]
+fn pointer(d: &mut Desk, r: &mut Round, w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, play: &Play, me: Option<u8>, part: f32, queue: bool, todo: &mut Vec<Press>) {
+    let on_map = if let Some(Under::Map(p)) = d.under { Some(p) } else { None };
+    let ground = on_map.unwrap_or(d.on_ground);
+    if play.hit(CHOOSE) {
+        match (d.aim, d.under.clone()) {
+            (Some(a), None | Some(Under::Map(_))) if !(a == Aiming::Fight && on_map.is_none()) => aimed(d, r, w, a, ground, me, queue),
+            // (An attack can also be drawn as a line: told when the button is let go.)
+            (Some(Aiming::Fight), None) => (d.line, d.line_far) = (Some(ground), false),
+            (_, Some(Under::Place(i))) => press(d, i, todo),
+            (_, Some(Under::One(id))) => {
+                if queue {
+                    d.chosen.retain(|c| *c != id);
+                } else if play.held(GROUPS) {
+                    let kind = w.get(id).map(|b| b.kind);
+                    d.chosen.retain(|c| w.get(*c).map(|b| b.kind) == kind);
+                    d.lead = 0;
+                } else {
+                    d.choose(w, vec![id], false);
+                }
+            }
+            (_, Some(Under::Kind(n))) => (d.lead, d.building) = (n, false),
+            (_, Some(Under::Job(id, n))) => {
+                r.say(Cmd::Cancel { id, job: Some(n) });
+                d.told.push(Told::Press);
+            }
+            (_, Some(Under::Herd(n))) => recall(d, w, n),
+            (_, Some(Under::Idle)) => {
+                let mut p = Play::default();
+                p.press(WORKER);
+                shortcuts(d, w, me, &p);
+            }
+            (_, Some(Under::Army)) => {
+                let mut p = Play::default();
+                p.press(ARMY);
+                shortcuts(d, w, me, &p);
+            }
+            (None, None) => d.boxed = Some(d.pointer),
+            _ => {}
+        }
+    }
+    // The view follows the pointer over the small map while the button is down.
+    if play.held(CHOOSE) && let Some(p) = on_map && d.aim.is_none() && d.boxed.is_none() {
+        d.look_at(p);
+    }
+    if play.off(CHOOSE) {
+        if let Some(from) = d.boxed.take() {
+            release(d, w, stage, hud, easel, from, me, part, play.held(GROUPS), queue);
+        }
+        if let Some(from) = d.line.take().filter(|_| d.aim == Some(Aiming::Fight)) {
+            if from.distance(d.on_ground) > 1.4 && d.chosen.len() > 1 {
+                give(d, r, w, Want::Line(from, d.on_ground, true), queue);
+                d.aim = if queue { d.aim } else { None };
+            } else {
+                aimed(d, r, w, Aiming::Fight, from, me, queue);
+            }
+        }
+    }
+    // ---- The other button -----------------------------------------------------------------------
+    if play.hit(ACT) {
+        if d.aim.take().is_some() {
+            d.told.push(Told::Press);
+            return;
+        }
+        if d.boxed.take().is_some() || d.chosen.is_empty() || matches!(&d.under, Some(u) if !matches!(u, Under::Map(_))) {
+            return;
+        }
+        smart(d, r, w, ground, on_map.is_some(), me, queue, false);
+        if on_map.is_none() {
+            (d.line, d.line_far) = (Some(ground), false);
+        }
+    }
+    if let Some(from) = d.line {
+        d.line_far |= from.distance(d.on_ground) > 1.4;
+        if play.off(ACT) {
+            d.line = None;
+            if d.line_far && d.chosen.len() > 1 && from.distance(d.on_ground) > 1.0 {
+                let to = d.on_ground;
+                give(d, r, w, Want::Line(from, to, play.held(GROUPS)), queue);
+                d.mark(from, GO);
+                d.mark(to, GO);
+            } else if queue {
+                smart(d, r, w, from, false, me, true, true);
+            }
+        }
+    }
+}
+
+/// The right thing for what is there. With the queue held it waits for the button to come up,
+/// since it might still become a line.
+#[allow(clippy::too_many_arguments)]
+fn smart(d: &mut Desk, r: &mut Round, w: &Battle, at: Vec2, map: bool, me: Option<u8>, queue: bool, late: bool) {
+    if queue && !late && !map {
+        return;
+    }
+    let house = d.chosen.iter().filter_map(|i| w.get(*i)).all(|b| (b.kind.is_building() && !b.walks()) || b.kind == Kind::Egg);
+    let over = if map { None } else { d.over };
+    if house {
+        let from = d.chosen.clone();
+        r.say(Cmd::Rally { from, at, on: over.unwrap_or(0) });
+        d.mark(at, Vec3::new(1.0, 0.85, 0.3));
+        d.told.push(Told::Placed);
+        return;
+    }
+    let foe = target(w, me, over);
+    match over {
+        Some(id) if !d.chosen.contains(&id) || d.chosen.len() == 1 => {
+            let b = w.get(id);
+            let p = b.map_or(at, |b| b.at);
+            d.marks.push((p, if foe.is_some() { BAD } else { GO }, 0.45, true));
+            give(d, r, w, Want::Smart(id), queue);
+            if foe.is_some() && let Some(Told::Go(k)) = d.told.last().copied() {
+                d.told.pop();
+                d.told.push(Told::Fight(k));
+            }
+        }
+        _ => {
+            // Buildings that were seen there once are walked to and struck.
+            d.mark(at, GO);
+            give(d, r, w, Want::Move(at), queue);
+        }
+    }
+}
+
+fn aimed(d: &mut Desk, r: &mut Round, w: &Battle, a: Aiming, at: Vec2, me: Option<u8>, queue: bool) {
+    let over = if matches!(d.under, Some(Under::Map(_))) { None } else { d.over };
+    let mut keep = queue;
+    match a {
+        Aiming::Fight => {
+            let want = match over.and_then(|i| w.get(i)) {
+                Some(b) if b.owner != NOBODY && !d.chosen.contains(&b.id) => Want::Strike(b.id),
+                _ => Want::Fight(at),
+            };
+            d.mark(at, BAD);
+            give(d, r, w, want, queue);
+        }
+        Aiming::Walk => {
+            d.mark(at, GO);
+            give(d, r, w, Want::Move(at), queue);
+        }
+        Aiming::Patrol => {
+            d.mark(at, Vec3::new(0.4, 0.7, 1.0));
+            give(d, r, w, Want::Patrol(at), queue);
+        }
+        Aiming::Cast(skill) => {
+            let def = skill.def();
+            let who = over.unwrap_or(0);
+            if def.aim == Aim::Unit && who == 0 {
+                d.told.push(Told::No);
+                return;
+            }
+            d.mark(at, Vec3::new(0.8, 0.5, 1.0));
+            d.told.push(Told::Placed);
+            let at = if def.aim == Aim::Unit { w.get(who).map_or(at, |b| b.at) } else { at };
+            r.say(Cmd::Cast { units: d.chosen.clone(), skill, at, who, queue });
+        }
+        Aiming::Build(kind) => {
+            let spot = site(kind, w, at);
+            let owner = me.unwrap_or(0);
+            if w.obstacle(owner, kind, spot).is_some() {
+                d.told.push(Told::No);
+                keep = true;
+            } else {
+                d.told.push(Told::Placed);
+                d.mark(heart(spot, kind.def().size), GOOD);
+            }
+            // (Told in any case: the battle answers why not.)
+            r.say(Cmd::Build { units: d.chosen.clone(), kind, at: spot, queue });
+            d.building = keep;
+        }
+        Aiming::Project(kind) => {
+            r.say(Cmd::Project { kind, at });
+            d.told.push(Told::Placed);
+            // As long as there are gates ready, the next click sends the next.
+            keep = true;
+        }
+        Aiming::Ping => {
+            r.say(Cmd::Ping(at));
+            keep = false;
+        }
+    }
+    if !keep {
+        d.aim = None;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn release(d: &mut Desk, w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, from: Vec2, me: Option<u8>, part: f32, same: bool, more: bool) {
+    let small = ((d.pointer - from) * hud.area).length() < 7.0;
+    if small {
+        let Some(b) = d.over.and_then(|i| w.get(i)) else {
+            if !more {
+                d.chosen.clear();
+                d.building = false;
+            }
+            return;
+        };
+        let again = d.clock - d.clicked.0 < DOUBLE && w.get(d.clicked.1).is_some_and(|c| c.kind == b.kind);
+        d.clicked = (d.clock, b.id);
+        if (again || same) && mine(w, me, b) {
+            // Everyone like it in the picture.
+            let all = inside(w, stage, hud, easel, Vec2::ZERO, Vec2::ONE, part).into_iter().filter(|i| w.get(*i).is_some_and(|o| o.kind == b.kind && o.owner == b.owner)).collect();
+            d.choose(w, all, more);
+        } else {
+            d.choose(w, vec![b.id], more && mine(w, me, b));
+        }
+        return;
+    }
+    let all = inside(w, stage, hud, easel, from, d.pointer, part);
+    let own: Vec<&Body> = all.iter().filter_map(|i| w.get(*i)).filter(|b| mine(w, me, b)).collect();
+    let units: Vec<u32> = own.iter().filter(|b| !b.kind.is_building() || b.walks()).map(|b| b.id).collect();
+    let who = if units.is_empty() { own.iter().map(|b| b.id).collect() } else { units };
+    if !who.is_empty() || !more {
+        d.choose(w, who, more);
+    }
+}
+
+// ---- The card ------------------------------------------------------------------------------------
+
+fn plain(press: Press, name: &str, about: &str) -> Slot {
+    Slot { press, name: name.into(), about: about.into(), ore: 0, flux: 0, supply: 0, energy: 0.0, seconds: 0.0, icon: None, locked: None, poor: false, on: false }
+}
+
+/// What can be told to those the card is about.
+pub fn card(w: &Battle, d: &Desk, me: Option<u8>) -> [Option<Slot>; PLACES] {
+    let mut out: [Option<Slot>; PLACES] = Default::default();
+    let kinds = d.kinds(w);
+    let (Some((kind, all)), Some(me)) = (kinds.get(d.lead), me) else { return out };
+    let def = kind.def();
+    let Some(first) = all.first().filter(|b| w.commands(me, b.owner)) else { return out };
+    let owner = first.owner;
+    let p = &w.players[owner as usize];
+    if !all.iter().any(|b| b.done()) {
+        if kind.is_building() {
+            out[14] = Some(plain(Press::Undo(first.id), "TEAR DOWN", "THREE QUARTERS OF WHAT IT COST COMES BACK"));
+        }
+        return out;
+    }
+    let missing = |k: Kind| k.def().needs.iter().filter(|n| !w.has(owner, **n)).map(|n| n.def().name).collect::<Vec<_>>().join(" AND ");
+    let made = |k: Kind, press: Press| {
+        let q = k.def();
+        let (ore, flux) = w.cost(k);
+        let lack = missing(k);
+        Slot {
+            ore,
+            flux,
+            supply: q.supply as u32 * q.brood as u32,
+            seconds: q.seconds,
+            icon: Some(k),
+            locked: if !lack.is_empty() { Some(format!("NEEDS {lack}")) } else if !w.open_to(owner, k) { Some("NOT ON THIS MAP".into()) } else { None },
+            poor: !w.can_pay(owner, (ore, flux)),
+            on: matches!(d.aim, Some(Aiming::Build(a) | Aiming::Project(a)) if a == k),
+            ..plain(press, q.name, q.about)
+        }
+    };
+    if d.building && kind.is_worker() {
+        for (i, k) in buildings(def.people).iter().enumerate().take(PLACES - 1) {
+            out[i] = Some(made(*k, Press::Aim(Aiming::Build(*k))));
+        }
+        out[14] = Some(plain(Press::Pages(false), "BACK", ""));
+        return out;
+    }
+    let skills = |out: &mut [Option<Slot>; PLACES], from: usize| {
+        let mut i = from;
+        for s in def.skills {
+            let q = s.def();
+            // Only what makes sense right now.
+            let fits = match s {
+                Skill::Settle => all.iter().any(|b| b.walks()),
+                Skill::Uproot => all.iter().any(|b| !b.walks()),
+                Skill::Unload => all.iter().any(|b| !b.cargo.is_empty()),
+                _ => true,
+            };
+            if !fits {
+                continue;
+            }
+            while i < PLACES && out[i].is_some() {
+                i += 1;
+            }
+            if i >= PLACES {
+                break;
+            }
+            let locked = if let Some(study) = q.needs.filter(|n| !p.knows(*n)) {
+                Some(format!("LEARN {} FIRST", study.def().name))
+            } else if *s == Skill::Dig && !w.may_dig(owner, *kind) {
+                Some("LEARN BURROW FIRST".into())
+            } else if q.energy > 0.0 && !all.iter().any(|b| b.energy >= q.energy) {
+                Some(format!("NEEDS {:.0} ENERGY", q.energy))
+            } else {
+                None
+            };
+            let press = if q.aim == Aim::None { Press::Cast(*s) } else { Press::Aim(Aiming::Cast(*s)) };
+            let on = d.aim == Some(Aiming::Cast(*s)) || *s == Skill::Dig && all.iter().any(|b| b.dug()) || *s == Skill::Redline && all.iter().any(|b| b.haste > 0);
+            out[i] = Some(Slot { energy: q.energy, locked, on, ..plain(press, q.name, q.about) });
+        }
+    };
+    if kind.is_building() && !first.walks() {
+        for (i, k) in def.makes.iter().enumerate() {
+            out[i] = Some(made(*k, Press::Make(*k)));
+        }
+        let row = def.makes.len().div_ceil(5) * 5;
+        for (i, s) in def.studies.iter().enumerate() {
+            let q = s.def();
+            let level = p.level(*s);
+            if level >= q.levels {
+                continue;
+            }
+            let (ore, flux, seconds) = w.cost_of(owner, *s);
+            let going = w.bodies.iter().any(|b| b.owner == owner && b.queue.iter().any(|j| j.task == crate::world::Task::Learn(*s)));
+            let locked = if going { Some("BEING LEARNED".into()) } else { q.needs.filter(|n| !w.has(owner, *n)).map(|n| format!("NEEDS {}", n.def().name)) };
+            let name = if q.levels > 1 { format!("{} {}", q.name, level + 1) } else { q.name.into() };
+            out[(row + i).min(PLACES - 1)] = Some(Slot { ore, flux, seconds, locked, poor: !w.can_pay(owner, (ore, flux)), on: going, ..plain(Press::Learn(*s), &name, q.about) });
+        }
+        skills(&mut out, 10);
+        return out;
+    }
+    skills(&mut out, 0);
+    let aim = |a: Aiming, name: &str, about: &str| Some(Slot { on: d.aim == Some(a), ..plain(Press::Aim(a), name, about) });
+    out[5] = aim(Aiming::Fight, "ATTACK", "GO THERE AND FIGHT WHATEVER IS ON THE WAY. DRAG TO DRAW A LINE");
+    out[6] = Some(plain(Press::Tell(Want::Stop), "STOP", "FORGET ALL ORDERS"));
+    out[7] = Some(Slot { on: all.iter().all(|b| matches!(b.orders.front(), Some(Order::Hold))), ..plain(Press::Tell(Want::Hold), "HOLD", "STAND STILL AND SHOOT WHAT COMES IN REACH") });
+    out[8] = aim(Aiming::Patrol, "PATROL", "BACK AND FORTH BETWEEN HERE AND THERE");
+    out[9] = aim(Aiming::Walk, "MOVE", "GO THERE AND LOOK NEITHER LEFT NOR RIGHT");
+    for (i, k) in def.makes.iter().enumerate() {
+        out[10 + i] = Some(made(*k, Press::Make(*k)));
+    }
+    if kind.is_worker() {
+        out[14] = Some(plain(Press::Pages(true), "BUILD", "WHAT CAN BE PUT UP"));
+    }
+    out
+}
+
+// ---- What is drawn on the ground --------------------------------------------------------------------
+
+/// Rings under those chosen, bars over those hurt, ghosts of what is about to be built.
+#[allow(clippy::too_many_arguments)]
+pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<Easel>, play: Res<Play>, settings: Res<Settings>, room: Res<Room>, mut had: Local<bool>) {
+    if !*had {
+        *had = true;
+        let mut s = Sculpt::new();
+        s.plain().ring(Vec3::ZERO, Vec3::Y, 1.0, 0.035, Vec3::ONE);
+        easel.shape("mark", s);
+    }
+    let Some(w) = r.world.as_deref().filter(|_| room.playing()) else { return };
+    let team = r.me.map(|m| w.team(m));
+    let rim = |easel: &mut Easel, at: Vec3, radius: f32, color: Vec3| easel.put_light("mark", Transform::from_translation(at + Vec3::Y * 0.09).with_scale(Vec3::new(radius, 1.0, radius)), Paint::Light(color));
+    let face = easel.eye.rotation;
+    for b in w.bodies.iter().filter(|b| b.alive() && !b.kind.is_land() && b.at.distance_squared(d.focus) < (d.reach() + 3.0).powi(2)) {
+        let chosen = d.chosen.contains(&b.id);
+        let hover = d.over == Some(b.id);
+        let full = w.full(b.kind).max(1.0);
+        let hurt = b.hp < full - 0.5 || b.shield < b.kind.def().shield - 0.5;
+        if !(chosen || hover || hurt || !b.done() || settings.on("bars")) || team.is_some_and(|t| !w.sees(t, b)) {
+            continue;
+        }
+        let p = b.was.lerp(b.at, r.part);
+        let ground = stage.at(p);
+        let foe = r.me.is_some_and(|m| w.hostile(m, b.owner));
+        let friend = r.me.is_some_and(|m| m != b.owner) && !foe;
+        let color = if b.owner == NOBODY { Vec3::splat(0.7) } else if foe { BAD } else if friend { Vec3::new(1.0, 0.85, 0.3) } else { GOOD };
+        if chosen || hover {
+            let size = if b.kind.is_building() { b.size() as f32 * 0.66 } else { b.radius() * 1.25 + 0.06 };
+            rim(&mut easel, ground, size, color * if chosen { 1.0 } else { 0.45 });
+            if b.flies() {
+                easel.beam(ground + Vec3::Y * 0.1, ground + Vec3::Y * (FLIGHT - 0.3), 0.012, Paint::Light(color * 0.35));
+            }
+        }
+        if b.kind == Kind::Wreck || d.icons() && !chosen {
+            continue;
+        }
+        // Bars that face the eye.
+        let wide = if b.kind.is_building() { b.size() as f32 * 0.62 } else { (b.radius() * 1.9).max(0.7) };
+        let mut at = body_at(&stage, b, r.part) + Vec3::Y * (actors::tall(b.kind) * 0.62 + 0.3);
+        let thick = 0.075 * (d.far / USUAL).clamp(0.7, 1.4);
+        let mut bar = |k: f32, color: Vec3| {
+            let k = k.clamp(0.0, 1.0);
+            let side = face * Vec3::X;
+            easel.put_light("cube", Transform::from_translation(at - face * Vec3::Z * 0.02).with_rotation(face).with_scale(Vec3::new(wide + 0.06, thick + 0.05, 0.01)), Paint::Light(Vec3::splat(0.012)));
+            easel.put_light("cube", Transform::from_translation(at - side * wide * (1.0 - k) * 0.5).with_rotation(face).with_scale(Vec3::new(wide * k, thick, 0.02)), Paint::Light(color));
+            at += face * Vec3::Y * (thick + 0.045);
+        };
+        let k = b.hp / full;
+        bar(k, if foe { Vec3::new(0.95, 0.22, 0.14) } else { Vec3::new(1.0 - (k - 0.4).clamp(0.0, 0.5) * 1.7, (0.2 + k).min(0.85), 0.16) } * 0.9);
+        if b.kind.def().shield > 0.0 {
+            bar(b.shield / b.kind.def().shield, Vec3::new(0.25, 0.65, 1.0));
+        }
+        if !b.done() {
+            bar(b.built, Vec3::new(1.0, 0.8, 0.3));
+        } else if chosen && b.kind.def().energy > 0.0 && !b.kind.is_building() {
+            bar(b.energy / b.kind.def().energy, Vec3::new(0.75, 0.4, 1.0));
+        }
+    }
+    for (at, color, left, on) in &d.marks {
+        let k = left / 0.45;
+        let p = stage.at(*at);
+        rim(&mut easel, p, (0.25 + 0.75 * k) * if *on { 1.3 } else { 0.85 }, *color * (0.3 + k));
+        rim(&mut easel, p, 0.12 + 0.35 * k, *color * (0.3 + k));
+    }
+    for (at, who, age) in &d.pings {
+        let k = (age * 1.6).fract();
+        rim(&mut easel, stage.at(*at), 0.4 + k * 3.2, r.color(*who) * (1.4 - k));
+        easel.beam(stage.at(*at), stage.at(*at) + Vec3::Y * 7.0, 0.05, Paint::Light(r.color(*who) * (1.0 - age / 4.0)));
+    }
+    let chosen: Vec<&Body> = d.chosen.iter().filter_map(|i| w.get(*i)).filter(|b| r.me.is_none_or(|m| w.commands(m, b.owner))).collect();
+    // Ways: rally points always, orders while more of them are being added.
+    for b in chosen.iter().take(24) {
+        if let Some((to, _)) = b.rally.filter(|_| b.kind.is_building()) {
+            let c = Vec3::new(1.0, 0.85, 0.3);
+            easel.beam(stage.at(b.at) + Vec3::Y * 0.25, stage.at(to) + Vec3::Y * 0.25, 0.02, Paint::Light(c * 0.55));
+            rim(&mut easel, stage.at(to), 0.4, c);
+        }
+        if play.held(QUEUE) || b.orders.len() > 1 {
+            let mut from = b.was.lerp(b.at, r.part);
+            for o in b.orders.iter().take(12) {
+                let (to, c) = match o {
+                    Order::Move(p, _) => (*p, GO),
+                    Order::Fight(p, _) => (*p, BAD),
+                    Order::Patrol(p, _) => (*p, Vec3::new(0.4, 0.7, 1.0)),
+                    Order::Build(k, s) => (heart(*s, k.def().size), Vec3::new(1.0, 0.8, 0.3)),
+                    Order::Cast(_, p, 0) => (*p, Vec3::new(0.8, 0.5, 1.0)),
+                    Order::Strike(i) => match w.get(*i) { Some(t) => (t.at, BAD), None => continue },
+                    Order::Follow(i) | Order::Help(i) | Order::Board(i) => match w.get(*i) { Some(t) => (t.at, GO), None => continue },
+                    _ => continue,
+                };
+                easel.beam(stage.at(from) + Vec3::Y * 0.2, stage.at(to) + Vec3::Y * 0.2, 0.016, Paint::Light(c * 0.5));
+                from = to;
+            }
+        }
+        // Buildings to come, already ordered.
+        for o in &b.orders {
+            if let Order::Build(k, s) = o {
+                actors::ghost(&mut easel, *k, stage.at(heart(*s, k.def().size)), Paint::Haze(GOOD * 0.12));
+            }
+        }
+    }
+    // Being drawn: a line for them to stand on.
+    if let Some(from) = d.line.filter(|f| f.distance(d.on_ground) > 1.4 && d.chosen.len() > 1) {
+        let c = if d.aim == Some(Aiming::Fight) || play.held(GROUPS) { BAD } else { GO };
+        let n = d.chosen.len().min(40);
+        for i in 0..n {
+            rim(&mut easel, stage.at(from.lerp(d.on_ground, i as f32 / (n - 1).max(1) as f32)), 0.24, c);
+        }
+    }
+    match d.aim {
+        Some(Aiming::Build(kind)) if d.under.is_none() => {
+            let spot = site(kind, w, d.on_ground);
+            let size = kind.def().size;
+            let why = w.obstacle(r.me.unwrap_or(0), kind, spot);
+            let c = if why.is_none() { GOOD } else { BAD };
+            let at = stage.at(heart(spot, size));
+            actors::ghost(&mut easel, kind, at, Paint::Haze(c * 0.3));
+            let half = size as f32 * 0.5;
+            for (x, z, a, b) in [(0.0, half, size as f32, 0.05), (0.0, -half, size as f32, 0.05), (half, 0.0, 0.05, size as f32), (-half, 0.0, 0.05, size as f32)] {
+                easel.put_light("cube", Transform::from_translation(at + Vec3::new(x, 0.1, z)).with_scale(Vec3::new(a, 0.03, b)), Paint::Light(c));
+            }
+            let reach = kind.def().reach();
+            if reach > 0.0 {
+                rim(&mut easel, at, reach + half, Vec3::new(1.0, 0.5, 0.3));
+            }
+            if kind.def().people == People::Lattice {
+                power(&mut easel, w, &stage, r.me);
+                if kind == Kind::Node {
+                    rim(&mut easel, at, crate::world::NODE_REACH, Vec3::new(0.3, 0.8, 1.0) * 0.6);
+                }
+            }
+        }
+        Some(Aiming::Project(kind)) if d.under.is_none() => {
+            power(&mut easel, w, &stage, r.me);
+            let ok = r.me.is_some_and(|m| w.can_project(m, kind, d.on_ground).is_none());
+            actors::ghost(&mut easel, kind, stage.at(d.on_ground), Paint::Haze(if ok { GOOD } else { BAD } * 0.4));
+        }
+        Some(Aiming::Cast(skill)) if d.under.is_none() => {
+            let wide = match skill {
+                Skill::Barrier => 3.0,
+                Skill::Storm => 2.0,
+                Skill::Snare => 3.0,
+                _ => 0.5,
+            };
+            rim(&mut easel, stage.at(d.on_ground), wide, Vec3::new(0.8, 0.5, 1.0));
+            let range = skill.def().range;
+            if range < 30.0 && range > 1.0 {
+                for b in chosen.iter().filter(|b| b.kind.def().skills.contains(&skill)).take(6) {
+                    rim(&mut easel, stage.at(b.at), range, Vec3::new(0.5, 0.35, 0.8) * 0.6);
+                }
+            }
+        }
+        _ => {}
+    }
+    // The reach of guns that stand still.
+    for b in chosen.iter().filter(|b| b.done() && b.kind.def().armed() && (b.kind.is_building() || b.stance == Stance::Dug)).take(4) {
+        let reach = (0..b.kind.def().arms.len()).filter(|i| b.kind.def().arms[*i].dug != Some(false) || !b.dug()).map(|i| w.range(b, i)).fold(0.0, f32::max);
+        rim(&mut easel, stage.at(b.at), reach + b.radius(), Vec3::new(1.0, 0.5, 0.3) * 0.5);
+    }
+}
+
+/// Where the lattice carries.
+fn power(easel: &mut Easel, w: &Battle, stage: &Stage, me: Option<u8>) {
+    for (_, at) in w.nodes.iter().filter(|n| Some(n.0) == me) {
+        easel.put_light("mark", Transform::from_translation(stage.at(*at) + Vec3::Y * 0.12).with_scale(Vec3::new(crate::world::NODE_REACH, 1.0, crate::world::NODE_REACH)), Paint::Light(Vec3::new(0.3, 0.8, 1.0) * 0.6));
+    }
+}

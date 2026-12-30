@@ -199,9 +199,9 @@ pub fn fighters() -> Vec<Kind> {
     Kind::ALL.iter().copied().filter(|k| k.is_army() && k.def().armed() && k.def().people != People::Wild && !matches!(k, Kind::Grub | Kind::Burr | Kind::Warden)).collect()
 }
 
-/// A whole game between bots. Who won (255: nobody in time), after how many seconds, and the world.
-pub fn game(land: Arc<Land>, sides: &[(People, Level, u8)], seed: u64, most_minutes: u32) -> (u8, f32, World) {
-    let seats: Vec<Option<Seat>> = sides.iter().enumerate().map(|(i, (p, l, plan))| Some(Seat { people: *p, team: i as u8 % 2, start: i as u8, bot: Some((*l, *plan)) })).collect();
+/// A whole game between bots; `swapped`: the first starts where the second would. Who won (255: nobody in time), after how many seconds, and the world.
+pub fn game(land: Arc<Land>, sides: &[(People, Level, u8)], swapped: bool, seed: u64, most_minutes: u32) -> (u8, f32, World) {
+    let seats: Vec<Option<Seat>> = sides.iter().enumerate().map(|(i, (p, l, plan))| Some(Seat { people: *p, team: i as u8 % 2, start: i as u8 ^ swapped as u8, bot: Some((*l, *plan)) })).collect();
     let mut w = World::new(land, &seats, seed, Mode::Battle);
     while w.over.is_none() && w.tick < most_minutes * 60 * TICKS {
         w.step(Vec::new());

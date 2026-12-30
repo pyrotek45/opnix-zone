@@ -29,7 +29,7 @@ const FLUX_LOAD: u8 = 4;
 const DIG_SECONDS: f32 = 2.0;
 const DRAW_SECONDS: f32 = 1.6;
 /// How far from a node a building still works.
-pub const POWER: f32 = 6.5;
+pub const NODE_REACH: f32 = 6.5;
 /// A unit projected into the field needs this long to be there.
 const PROJECT_SECONDS: f32 = 4.0;
 /// Seconds without being hit until shields come back, and how fast.
@@ -725,7 +725,7 @@ impl World {
     // ---- Where buildings go ----------------------------------------------------------------------
 
     pub fn powered(&self, player: u8, at: Vec2) -> bool {
-        self.nodes.iter().any(|(o, p)| *o == player && p.distance(at) <= POWER)
+        self.nodes.iter().any(|(o, p)| *o == player && p.distance(at) <= NODE_REACH)
     }
     /// Lattice buildings only work near a node.
     pub fn works(&self, b: &Body) -> bool {

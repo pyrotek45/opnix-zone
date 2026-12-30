@@ -58,7 +58,7 @@ impl Do {
 }
 
 /// (As many as fit in the masks below.)
-const MOST: usize = 32;
+const MOST: usize = 64;
 static EVERY: [Do; MOST] = {
     let mut all = [Do(0); MOST];
     let mut i = 0;
@@ -94,9 +94,9 @@ pub struct Play {
     pub look: Vec2,
     /// The left and the right stick as they are pushed, for games that point with them.
     pub sticks: [Vec2; 2],
-    held: u32,
-    hit: u32,
-    off: u32,
+    held: u64,
+    hit: u64,
+    off: u64,
 }
 
 impl Play {
@@ -113,11 +113,11 @@ impl Play {
     }
     /// For tests and bots.
     pub fn press(&mut self, action: Do) {
-        self.held |= 1 << action.0;
-        self.hit |= 1 << action.0;
+        self.held |= 1u64 << action.0;
+        self.hit |= 1u64 << action.0;
     }
     pub fn hold(&mut self, action: Do) {
-        self.held |= 1 << action.0;
+        self.held |= 1u64 << action.0;
     }
 }
 
@@ -214,10 +214,10 @@ pub fn read(
     }
     let hands = Hands { keys: Some((&keys, &mouse)), pads: &all };
     let map = &settings.controls;
-    let (mut held, mut hit) = (0, 0);
+    let (mut held, mut hit) = (0u64, 0u64);
     for action in Do::ALL.iter().filter(|a| deed(**a).is_some()) {
-        held |= (map.pressed(*action, hands) as u32) << action.0;
-        hit |= (map.just_pressed(*action, hands) as u32) << action.0;
+        held |= (map.pressed(*action, hands) as u64) << action.0;
+        hit |= (map.just_pressed(*action, hands) as u64) << action.0;
     }
     let walk = Vec2::new(map.axis(Do::LEFT, Do::RIGHT, hands), map.axis(Do::BACK, Do::FORWARD, hands)).normalize_or_zero();
     let stick = push(false);
