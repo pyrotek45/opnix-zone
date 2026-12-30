@@ -59,7 +59,7 @@ impl Card {
 /// taken for a flat one if it has a single layer, and for the sides of cubes if they come in sixes,
 /// whatever it says: then nothing is seen of it. One layer more, never looked at, tells it apart.
 pub fn layers(many: usize) -> usize {
-    if many <= 1 || many.is_multiple_of(6) { many + 1 } else { many }
+    if many <= 1 { 2 } else if many.is_multiple_of(6) { many + 1 } else { many }
 }
 
 #[cfg(test)]

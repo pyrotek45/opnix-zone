@@ -135,7 +135,10 @@ mod tests {
         let maps: Vec<_> = Surface::ALL.iter().map(|s| generate(*s).detail).collect();
         let image = array_image(&maps, false);
         let per_layer: usize = (0..=SIZE.trailing_zeros()).map(|l| (SIZE >> l) * (SIZE >> l) * 4).sum();
-        assert_eq!(image.data.as_ref().unwrap().len(), per_layer * Surface::ALL.len());
+        // (And perhaps one more, that nothing looks at.)
+        let layers = oz_shell::card::layers(Surface::ALL.len());
+        assert_eq!(image.data.as_ref().unwrap().len(), per_layer * layers);
+        assert_eq!(image.texture_descriptor.size.depth_or_array_layers as usize, layers);
         assert_eq!(image.texture_descriptor.mip_level_count, SIZE.trailing_zeros() + 1);
         // Every lit paint picks a layer the array holds.
         for paint in Paint::ALL {
