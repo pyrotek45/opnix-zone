@@ -963,7 +963,9 @@ impl Look<'_> {
                 let words: Vec<&str> = s.name.split([' ', '/']).filter(|w| !w.is_empty()).take(3).collect();
                 let tone = if s.energy > 0.0 { Vec3::new(0.82, 0.6, 1.0) } else if matches!(s.press, desk::Press::Learn(_)) { GOLD } else { INK } * if gone { 0.4 } else { 1.0 };
                 for (n, word) in words.iter().enumerate() {
-                    self.hud.word(At::BottomRight, off + Vec2::new(PLACE - 8.0, 28.0 + (n as f32 - (words.len() - 1) as f32 * 0.5) * 12.0 + 3.0), 11.0, tone, word.chars().take(8).collect::<String>());
+                    // (A long name is written smaller, to stay inside.)
+                    let size = 11.0 * (7.0 / word.chars().count().clamp(7, 10) as f32);
+                    self.hud.word(At::BottomRight, off + Vec2::new(PLACE - 8.0, 28.0 + (n as f32 - (words.len() - 1) as f32 * 0.5) * 12.0 + 6.0), size, tone, word.chars().take(10).collect::<String>());
                 }
             }
             if lit > 0.0 {
