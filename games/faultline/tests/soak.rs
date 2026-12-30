@@ -75,7 +75,7 @@ fn watch(land: std::sync::Arc<faultline::land::Land>, a: People, b: People, seed
         }
         for p in 0..2u8 {
             let ore = w.players[p as usize].ore;
-            if w.over.is_none() && ore > 4000 && now % 30 == 0 && w.players[p as usize].used < 180 {
+            if w.over.is_none() && ore > 4000 && now.is_multiple_of(30) && w.players[p as usize].used < 180 {
                 wrong.push(format!("{a:?} at {}:{:02}: player {p} sits on {ore} ore, room {}/{}", now / 60, now % 60, w.players[p as usize].used, w.players[p as usize].room));
             }
         }

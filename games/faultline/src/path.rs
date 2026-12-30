@@ -12,10 +12,18 @@ const FAR: u16 = u16::MAX;
 const KEPT: usize = 160;
 
 struct Field {
+    /// (With a border of one tile around the map, like `Paths::open`.)
     far: Vec<u16>,
+    /// Tiles still to look at, by how far they are, and how far has been looked at so far.
+    heaps: [Vec<u32>; HEAPS],
+    waiting: usize,
+    now: u16,
     used: u32,
     version: u32,
 }
+
+/// Steps cost at most 9, so ten heaps, one for each distance, are enough.
+const HEAPS: usize = 10;
 
 /// What stands in the way right now, and the fields made so far.
 #[derive(Default)]
@@ -25,6 +33,9 @@ pub struct Paths {
     pub hard: Vec<bool>,
     /// Buildings and ore on each tile.
     pub held: Vec<u8>,
+    /// For each tile, with a border of one around all of them: 0 if nobody can go there, 1 if they
+    /// can, 3 next to a wall (two dearer).
+    open: Vec<u8>,
     version: u32,
     fields: HashMap<(i16, i16, u8), Field>,
     clock: u32,
@@ -37,12 +48,32 @@ const WAYS: [(i32, i32, u16); 8] = [(1, 0, 5), (0, 1, 5), (-1, 0, 5), (0, -1, 5)
 
 impl Paths {
     pub fn new(lay: &Lay) -> Self {
-        Self { wide: lay.wide as i32, tall: lay.tall as i32, hard: lay.hard.clone(), held: vec![0; lay.hard.len()], ..Default::default() }
+        Self { wide: lay.wide as i32, tall: lay.tall as i32, hard: lay.hard.clone(), held: vec![0; lay.hard.len()], ..Default::default() }.surveyed()
     }
 
     /// The same ground and the same things on it, with no ways found yet.
     pub fn like(&self) -> Self {
-        Self { wide: self.wide, tall: self.tall, hard: self.hard.clone(), held: self.held.clone(), ..Default::default() }
+        Self { wide: self.wide, tall: self.tall, hard: self.hard.clone(), held: self.held.clone(), ..Default::default() }.surveyed()
+    }
+
+    fn surveyed(mut self) -> Self {
+        self.open = vec![0; ((self.wide + 2) * (self.tall + 2)) as usize];
+        self.survey(IVec2::ZERO, IVec2::new(self.wide, self.tall));
+        self
+    }
+    /// Looks again at where one can go, from one corner to the other.
+    fn survey(&mut self, from: IVec2, to: IVec2) {
+        for y in from.y.max(0)..to.y.min(self.tall) {
+            for x in from.x.max(0)..to.x.min(self.wide) {
+                let near = WAYS[..4].iter().any(|(wx, wy, _)| !self.free(x + wx, y + wy));
+                let i = self.inner(x, y);
+                self.open[i] = if !self.free(x, y) { 0 } else if near { 3 } else { 1 };
+            }
+        }
+    }
+    /// Where a tile is among those with a border.
+    fn inner(&self, x: i32, y: i32) -> usize {
+        ((y + 1) * (self.wide + 2) + x + 1) as usize
     }
 
     pub fn index(&self, x: i32, y: i32) -> Option<usize> {
@@ -64,6 +95,8 @@ impl Paths {
                 }
             }
         }
+        let all = IVec2::splat(size as i32 + 1);
+        self.survey(from - 1, from + all);
         self.version += 1;
     }
 
@@ -108,70 +141,77 @@ impl Paths {
         })
     }
 
-    fn field(&mut self, from: IVec2, size: u8) -> &Field {
+    /// The field around a square, worked out at least as far as to the one who asks.
+    fn field(&mut self, from: IVec2, size: u8, asker: usize) -> &Field {
         let key = (from.x as i16, from.y as i16, size);
         self.clock += 1;
         let (clock, version) = (self.clock, self.version);
-        if self.fields.get(&key).is_none_or(|f| f.version != version) {
-            if self.fields.len() >= KEPT && let Some(old) = self.fields.iter().min_by_key(|(k, f)| (f.used, **k)).map(|(k, _)| *k) {
-                self.fields.remove(&old);
+        let mut field = match self.fields.remove(&key) {
+            Some(f) if f.version == version => f,
+            _ => {
+                if self.fields.len() >= KEPT && let Some(old) = self.fields.iter().min_by_key(|(k, f)| (f.used, **k)).map(|(k, _)| *k) {
+                    self.fields.remove(&old);
+                }
+                self.made += 1;
+                self.sown(from, size)
             }
-            let far = self.flood(from, size);
-            self.made += 1;
-            self.fields.insert(key, Field { far, used: clock, version });
-        }
-        let field = self.fields.entry(key).or_insert_with(|| Field { far: Vec::new(), used: 0, version });
+        };
+        self.flood(&mut field, asker);
         field.used = clock;
+        self.fields.entry(key).insert_entry(field).into_mut()
+    }
+
+    /// A field of which only the square itself is known.
+    fn sown(&self, from: IVec2, size: u8) -> Field {
+        let mut field = Field { far: vec![FAR; self.open.len()], heaps: Default::default(), waiting: 0, now: 0, used: 0, version: self.version };
+        for y in from.y..from.y + size.max(1) as i32 {
+            for x in from.x..from.x + size.max(1) as i32 {
+                if self.index(x, y).is_some() {
+                    let i = self.inner(x, y);
+                    field.far[i] = 0;
+                    field.heaps[0].push(i as u32);
+                    field.waiting += 1;
+                }
+            }
+        }
         field
     }
 
-    /// How far every tile is from this square, walking.
-    fn flood(&self, from: IVec2, size: u8) -> Vec<u16> {
-        let mut far = vec![FAR; self.hard.len()];
-        /// Steps cost at most 9, so ten heaps, one for each distance, are enough.
-        const HEAPS: usize = 10;
-        let mut heaps: [Vec<u32>; HEAPS] = Default::default();
-        let mut waiting = 0;
-        for y in from.y..from.y + size.max(1) as i32 {
-            for x in from.x..from.x + size.max(1) as i32 {
-                if let Some(i) = self.index(x, y) {
-                    far[i] = 0;
-                    heaps[0].push(i as u32);
-                    waiting += 1;
-                }
-            }
-        }
-        let mut now = 0u16;
-        while waiting > 0 {
-            let heap = std::mem::take(&mut heaps[now as usize % HEAPS]);
-            waiting -= heap.len();
-            for i in heap {
+    /// Works out how far tiles are from the square, walking, until that is certain for the one who
+    /// asks. (Then it is certain for all that are nearer, too, and nobody looks at others.)
+    fn flood(&self, field: &mut Field, asker: usize) {
+        let row = self.wide as isize + 2;
+        let ways = WAYS.map(|(dx, dy, cost)| (dx as isize, dy as isize * row, cost));
+        let open = &self.open;
+        while field.waiting > 0 && field.far[asker] >= field.now && field.now <= FAR - 20 {
+            let now = field.now;
+            let mut heap = std::mem::take(&mut field.heaps[now as usize % HEAPS]);
+            field.waiting -= heap.len();
+            for i in heap.drain(..) {
                 let i = i as usize;
-                if far[i] != now {
+                if field.far[i] != now {
                     continue;
                 }
-                let (x, y) = (i as i32 % self.wide, i as i32 / self.wide);
-                for (dx, dy, cost) in WAYS {
-                    if !self.free(x + dx, y + dy) || dx != 0 && dy != 0 && (!self.free(x + dx, y) || !self.free(x, y + dy)) {
+                // (Whoever begins in a building at the border has no tiles beyond it.)
+                let at = |by: isize| i.wrapping_add_signed(by);
+                for (dx, dy, cost) in ways {
+                    let j = at(dx + dy);
+                    let ground = open[j];
+                    if ground == 0 || dx != 0 && dy != 0 && (open[at(dx)] == 0 || open[at(dy)] == 0) {
                         continue;
                     }
-                    let j = ((y + dy) * self.wide + x + dx) as usize;
-                    // (Keeping off the walls is worth a little.)
-                    let near = WAYS[..4].iter().any(|(wx, wy, _)| !self.free(x + dx + wx, y + dy + wy));
-                    let d = now.saturating_add(cost).saturating_add(near as u16 * 2).min(FAR - 1);
-                    if d < far[j] {
-                        far[j] = d;
-                        heaps[d as usize % HEAPS].push(j as u32);
-                        waiting += 1;
+                    let d = now + cost + ground as u16 - 1;
+                    if d < field.far[j] {
+                        field.far[j] = d;
+                        field.heaps[d as usize % HEAPS].push(j as u32);
+                        field.waiting += 1;
                     }
                 }
             }
-            if now > FAR - 20 {
-                break;
-            }
-            now += 1;
+            // (Its room is used again.)
+            field.heaps[now as usize % HEAPS] = heap;
+            field.now += 1;
         }
-        far
     }
 
     /// Where to walk to next, on the way from `at` to a square of tiles (or a point: size 1).
@@ -180,23 +220,25 @@ impl Paths {
             return goal;
         }
         let here = IVec2::new(at.x.floor() as i32, at.y.floor() as i32);
-        let Some(mut i) = self.index(here.x, here.y) else { return goal };
-        let across = self.wide;
+        if self.index(here.x, here.y).is_none() {
+            return goal;
+        }
+        let mut i = self.inner(here.x, here.y);
+        let row = self.wide + 2;
         // The way ahead, tile by tile.
         let mut ahead = [Vec2::ZERO; 12];
         let mut n = 0;
-        self.field(from, size);
+        self.field(from, size, i);
         let Some(field) = self.fields.get(&(from.x as i16, from.y as i16, size)) else { return goal };
         while n < ahead.len() && field.far[i] != 0 {
-            let (x, y) = (i as i32 % across, i as i32 / across);
+            let at = |by: i32| i.wrapping_add_signed(by as isize);
             let mut best = (field.far[i], i);
             for (dx, dy, _) in WAYS {
-                if dx != 0 && dy != 0 && (!self.free(x + dx, y) || !self.free(x, y + dy)) {
+                if dx != 0 && dy != 0 && (self.open[at(dx)] == 0 || self.open[at(dy * row)] == 0) {
                     continue;
                 }
-                if let Some(j) = self.index(x + dx, y + dy)
-                    && field.far[j] < best.0
-                {
+                let j = at(dx + dy * row);
+                if field.far[j] < best.0 {
                     best = (field.far[j], j);
                 }
             }
@@ -204,7 +246,7 @@ impl Paths {
                 break;
             }
             i = best.1;
-            ahead[n] = Vec2::new((i as i32 % across) as f32 + 0.5, (i as i32 / across) as f32 + 0.5);
+            ahead[n] = Vec2::new((i as i32 % row) as f32 - 0.5, (i as i32 / row) as f32 - 0.5);
             n += 1;
         }
         if n == 0 {
@@ -221,9 +263,11 @@ impl Paths {
 
     /// How long the way is, in tiles; nothing if there is none.
     pub fn length(&mut self, at: Vec2, goal: Vec2) -> Option<f32> {
-        let i = self.index(at.x.floor() as i32, at.y.floor() as i32)?;
+        let here = IVec2::new(at.x.floor() as i32, at.y.floor() as i32);
+        self.index(here.x, here.y)?;
+        let i = self.inner(here.x, here.y);
         let g = IVec2::new(goal.x.floor() as i32, goal.y.floor() as i32);
-        let d = self.field(g, 1).far[i];
+        let d = self.field(g, 1, i).far[i];
         (d != FAR).then_some(d as f32 / 5.0)
     }
 
