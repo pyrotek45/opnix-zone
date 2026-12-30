@@ -531,6 +531,7 @@ fn names(session: &Session, queue: &[u8], g: &Game) -> Vec<String> {
 
 #[derive(Resource, Default)]
 pub struct Tables {
+    visit: u32,
     picked: Option<u8>,
     eight: Option<u8>,
     sure: Option<(Hit, f32)>,
@@ -555,6 +556,9 @@ impl Tables {
 pub fn play(time: Res<Time>, mouse: Res<ButtonInput<MouseButton>>, menu: Res<Menu>, desk: Res<Desk>, mut t: ResMut<Tables>, mut me: ResMut<Me>, mut session: ResMut<Session>, mut sound: ResMut<Sound>) {
     let (t, session, sound) = (&mut *t, &mut *session, &mut *sound);
     let now = time.elapsed_secs();
+    if t.visit != session.visit {
+        *t = Tables { visit: session.visit, ..default() };
+    }
     // Taken away, or no longer this player's: up again.
     if let Some(id) = me.desk
         && session.studio.things.get(&id).is_none_or(|t| t.shared.is_none())

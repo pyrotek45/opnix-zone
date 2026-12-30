@@ -88,7 +88,7 @@ cargo run --release -p nightpatch
 
 Steps: `pad south 0.5`, `stick lx ly rx ry` (a made-up controller), `midi 176 21 90`, `wait`, `ready` (until everything
 is there to be drawn: use it before a picture or `bench`), `bench 20 name`, `look x y z turn tilt width`, `free`, `key`, `hold`, `type`, `move`, `press`, `release`,
-`shot`. `NIGHTPATCH_START` picks one of the first studios, `NIGHTPATCH_OUTSIDE` a place to look at
+`shot`, `start 1` (into another of the first studios, from inside this one). `NIGHTPATCH_START` picks one of the first studios, `NIGHTPATCH_OUTSIDE` a place to look at
 from an empty room, and `NIGHTPATCH_WGSL` a shader file to try without building again.
 
 ## Fast enough for anybody

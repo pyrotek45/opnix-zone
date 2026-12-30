@@ -1234,6 +1234,7 @@ enum Drag {
 
 #[derive(Resource, Default)]
 pub struct Desk {
+    visit: u32,
     id: Option<Id>,
     drag: Option<Drag>,
     back: Vec<Op>,
@@ -1315,6 +1316,10 @@ fn with(rest: &Part, tones: &[Tone]) -> Part {
 pub fn work(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mouse: Res<ButtonInput<MouseButton>>, wheel: Res<bevy::input::mouse::AccumulatedMouseScroll>, menu: Res<Menu>, mut desk: ResMut<Desk>, mut me: ResMut<Me>, mut session: ResMut<Session>, mut sound: ResMut<Sound>) {
     use KeyCode::*;
     let (desk, me, session, sound) = (&mut *desk, &mut *me, &mut *session, &mut *sound);
+    if desk.visit != session.visit {
+        // (What was copied may be pasted in the next studio.)
+        *desk = Desk { visit: session.visit, clip: std::mem::take(&mut desk.clip), ..default() };
+    }
     let heard = std::mem::take(&mut session.heard);
     let Some(id) = me.desk.filter(|id| song_of(session, *id).is_some()) else {
         if let Some(old) = desk.id.take() {

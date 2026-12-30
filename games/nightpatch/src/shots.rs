@@ -121,7 +121,7 @@ fn settle(mut script: ResMut<Script>, warm: Res<oz_engine::warmup::Warmup>, work
     }
 }
 
-fn play(mut commands: Commands, mut script: ResMut<Script>, mut keys: ResMut<ButtonInput<KeyCode>>, mut mouse: ResMut<ButtonInput<MouseButton>>, mut exit: MessageWriter<AppExit>, mut windows: Query<(Entity, &mut Window)>, mut typed: MessageWriter<KeyboardInput>, midi: Res<crate::midi::Midi>, mut pads: Query<&mut Gamepad>, mut bench: ResMut<Bench>, mut sound: ResMut<crate::sound::Sound>) {
+fn play(mut commands: Commands, mut script: ResMut<Script>, mut keys: ResMut<ButtonInput<KeyCode>>, mut mouse: ResMut<ButtonInput<MouseButton>>, mut exit: MessageWriter<AppExit>, mut windows: Query<(Entity, &mut Window)>, mut typed: MessageWriter<KeyboardInput>, midi: Res<crate::midi::Midi>, mut pads: Query<&mut Gamepad>, mut bench: ResMut<Bench>, mut sound: ResMut<crate::sound::Sound>, mut session: ResMut<crate::session::Session>) {
     for mut p in &mut pads {
         for b in script.pads.iter_mut().filter_map(|b| { b.1 = b.1.saturating_sub(1); (b.1 == 0).then_some(b.0) }) {
             p.digital_mut().release(b);
@@ -161,6 +161,8 @@ fn play(mut commands: Commands, mut script: ResMut<Script>, mut keys: ResMut<But
             sound.paused = true;
         }
         "free" => script.nailed = None,
+        // (From inside the one before, as the menu does it.)
+        "start" => if let Some((_, make)) = crate::starts::ALL.get(num(1).unwrap_or(0.0) as usize) { session.enter(make(), 0, &mut sound) },
         "key" | "hold" => {
             let key = oz_core_key(step.get(1).map_or("", |s| s));
             keys.press(key);

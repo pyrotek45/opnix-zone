@@ -356,6 +356,7 @@ struct Flight {
 
 #[derive(Resource, Default)]
 pub struct Air {
+    visit: u32,
     all: Vec<Flight>,
     solids: (u32, Vec<Id>, Vec<Solid>),
     /// When others were last told what this player holds.
@@ -384,6 +385,9 @@ pub fn let_fly(air: &mut Air, id: Id, item: &Item, at: &Transform, speed: Vec3, 
 pub fn fly(time: Res<Time>, mut air: ResMut<Air>, me: Res<Me>, mut session: ResMut<Session>, mut sound: ResMut<Sound>, mut stage: ResMut<Stage>) {
     let (air, session, sound) = (&mut *air, &mut *session, &mut *sound);
     let dt = time.delta_secs().min(0.05);
+    if air.visit != session.visit {
+        *air = Air { visit: session.visit, ..default() };
+    }
     for op in std::mem::take(&mut session.flung) {
         let Op::Fly { id, who, at, turn, speed, spin, held } = op else { continue };
         let Some(item) = session.studio.things.get(&id).and_then(|t| find(&t.key)) else { continue };

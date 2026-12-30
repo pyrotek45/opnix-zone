@@ -808,7 +808,7 @@ pub fn run(
     // Whatever happened to the others.
     if session.moved_in {
         session.moved_in = false;
-        me.let_go(session, sound);
+        // (Nothing is put back: what was in hand is of the studio before.)
         let yaw = me.yaw;
         *me = Me::default();
         me.yaw = yaw;

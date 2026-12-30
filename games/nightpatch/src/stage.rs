@@ -44,7 +44,8 @@ pub struct Moves(pub Motion, pub Id);
 struct Shown {
     entity: Entity,
     at: Transform,
-    color: u8,
+    /// What it is, and in which color: if either changes, another is put up.
+    is: (String, u8),
     on: bool,
 }
 
@@ -59,6 +60,8 @@ struct Line {
 #[derive(Resource, Default)]
 pub struct Stage {
     version: Option<u32>,
+    /// Which studio all this is of: see [`Session::visit`].
+    visit: u32,
     room: Option<Room>,
     things: HashMap<Id, Shown>,
     cables: HashMap<(Id, u8), Line>,
@@ -81,6 +84,19 @@ pub struct Stage {
 }
 
 impl Stage {
+    /// Takes everything down. The things of another studio have the same numbers, and would be
+    /// taken for these, only moved.
+    fn clear(&mut self, commands: &mut Commands) {
+        for e in self.things.drain().map(|t| t.1.entity).chain(self.cables.drain().map(|l| l.1.entity)) {
+            commands.entity(e).despawn();
+        }
+        self.carried.clear();
+        self.lifted.clear();
+        self.bright.clear();
+        self.turning.clear();
+        self.version = None;
+    }
+
     /// Shows the cables that are wanted, and lets those be pointed at.
     fn show_cables(&mut self, commands: &mut Commands, reach: &mut Reach) {
         self.thinned = Some(self.thin);
@@ -140,6 +156,10 @@ pub fn follow(time: Res<Time>, mut commands: Commands, session: Res<Session>, mu
     let (meshes, materials, images) = (&mut *shops.0, &mut *shops.1, &mut *shops.2);
     let stage = &mut *stage;
     let studio = &session.studio;
+    if stage.visit != session.visit {
+        stage.visit = session.visit;
+        stage.clear(&mut commands);
+    }
     if stage.room.as_ref() != Some(&studio.room) || quality.is_changed() {
         shells.iter().for_each(|e| commands.entity(e).despawn());
         room::raise(&mut commands, &studio.room, &looks, meshes, materials, images, &mut air, quality.0);
@@ -181,7 +201,7 @@ pub fn follow(time: Res<Time>, mut commands: Commands, session: Res<Session>, mu
     stage.version = Some(session.version);
     reach.update(studio);
     // Things.
-    let gone: Vec<Id> = stage.things.iter().filter(|(id, s)| studio.things.get(id).is_none_or(|t| t.color != s.color)).map(|(id, _)| *id).collect();
+    let gone: Vec<Id> = stage.things.iter().filter(|(id, s)| studio.things.get(id).is_none_or(|t| (&t.key, t.color) != (&s.is.0, s.is.1))).map(|(id, _)| *id).collect();
     for id in gone {
         if let Some(s) = stage.things.remove(&id) {
             commands.entity(s.entity).despawn();
@@ -208,7 +228,7 @@ pub fn follow(time: Res<Time>, mut commands: Commands, session: Res<Session>, mu
         }
         let entity = spawn(&mut commands, stage, &mut plates, &looks, (meshes, materials, images), *id, item, thing.color, at);
         commands.entity(entity).insert(Switched(thing.on));
-        stage.things.insert(*id, Shown { entity, at, color: thing.color, on: thing.on });
+        stage.things.insert(*id, Shown { entity, at, is: (thing.key.clone(), thing.color), on: thing.on });
     }
     // Cables.
     let ends = |to: (Id, u8), c: &Cable| Some([reach::jack(studio, c.from.0, Spot::Out(c.from.1 as usize))?, reach::jack(studio, to.0, Spot::In(to.1 as usize))?]);
@@ -614,4 +634,43 @@ pub fn wander(time: Res<Time>, session: Res<Session>, mut parts: Query<(&Moves, 
         }
     }
     rest.retain(|e, _| who.contains(*e));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{sound::Sound, starts};
+
+    /// From every first studio into every other, without leaving the program in between: what stands
+    /// there is what the studio says, where it says so, and nothing is left of the one before.
+    #[test]
+    fn another_studio_starts_from_nothing() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<Mesh>().init_asset::<Image>().init_asset::<StandardMaterial>();
+        app.init_resource::<Session>().init_resource::<Stage>().init_resource::<Plates>().init_resource::<Reach>().init_resource::<Air>().insert_resource(Quality(1));
+        app.add_systems(Startup, crate::shape::setup).add_systems(Update, follow);
+        let mut sound = Sound::open(256, true);
+        let mut before: Vec<Entity> = vec![];
+        for n in [0, 1, 2, 3, 4, 1, 0, 3, 1, 4, 2, 0] {
+            let (name, make) = starts::ALL[n];
+            app.world_mut().resource_mut::<Session>().enter(make(), 0, &mut sound);
+            app.update();
+            let world = app.world_mut();
+            for e in before.drain(..) {
+                assert!(world.get_entity(e).is_err(), "{name}: something is left of the studio before");
+            }
+            let mut bodies = world.query::<(Entity, &Body, &Transform)>();
+            let bodies: Vec<_> = bodies.iter(world).map(|(e, b, t)| (e, b.id, *t)).collect();
+            let (session, stage) = (world.resource::<Session>(), world.resource::<Stage>());
+            assert_eq!(bodies.len(), session.studio.things.len(), "{name}");
+            assert_eq!(stage.cables.len(), session.studio.cables.len(), "{name}");
+            for (e, id, at) in bodies {
+                assert_eq!(stage.things[&id].is.0, session.studio.things[&id].key, "{name}");
+                assert_eq!(Some(at), reach::place(&session.studio, id), "{name}: {}", session.studio.things[&id].key);
+                before.push(e);
+            }
+            before.extend(stage.cables.values().map(|l| l.entity));
+        }
+    }
 }
