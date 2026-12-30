@@ -1074,7 +1074,19 @@ fn extras(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, w: &Battle, b:
         let off = sparks.way() * d.radius * 0.6;
         sparks.add(Spark { at: at + off + Vec3::Y * chest(b.kind), vel: Vec3::Y * 1.5, color: if d.people == People::Toll { FIRE } else { EMBERS } * 1.5, size: 0.14, grow: -0.6, life: 0.4, fall: -1.0, ..default() });
     }
-    if b.chill > 0 && b.slow == 0 && !b.solid() {
+    // Stung by somebody's dome: gold sparks jump up at whoever wades in it.
+    let stung = !b.flies() && b.kind.is_unit() && w.zones.iter().any(|z| z.what == What::Dome && z.at.distance(b.at) < z.reach && w.hostile(z.owner, b.owner));
+    if stung && sparks.rng.chance(dt * 9.0) {
+        let gold = v(1.3, 1.0, 0.45);
+        let off = sparks.way() * d.radius;
+        let foot = at + v(off.x, 0.05, off.z);
+        let knee = foot + v(-off.x * 0.5, 0.35, off.z * 0.4);
+        let top = at + Vec3::Y * chest(b.kind);
+        a.beam(foot, knee, gold * 1.6, 0.025, 0.1, true);
+        a.beam(knee, top, gold * 1.6, 0.025, 0.1, true);
+        sparks.burst(top, gold * 1.4, 2, 1.6);
+    }
+    if b.chill > 0 && b.slow == 0 && !stung && !b.solid() {
         // Threads and ropes around the legs.
         let r = d.radius * 1.05;
         for i in 0..5 {
