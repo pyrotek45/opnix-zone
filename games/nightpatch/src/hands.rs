@@ -1167,9 +1167,8 @@ pub fn hold(input: Input, mut menu: ResMut<Menu>, mut session: ResMut<Session>, 
                     }
                 };
                 sound.fx(if item.key == "tape" && matches!(place, Place::Rack { .. }) { Fx::Clunk } else { Fx::Put }, Some(c.at.translation), if ok { 0.6 } else { 0.1 });
-                if ok && c.id.is_none() && !shift {
-                    if let Some(new) = session.newest(&c.thing.key) { placed(me, new, session, sound) }
-                }
+                if ok && c.id.is_none() && !shift
+                    && let Some(new) = session.newest(&c.thing.key) { placed(me, new, session, sound) }
                 // Several of the same: hold shift.
                 if c.id.is_none() && shift {
                     me.grip = Grip::Carry(c);
