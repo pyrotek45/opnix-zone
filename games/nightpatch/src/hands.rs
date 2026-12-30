@@ -4,6 +4,7 @@
 
 use crate::{
     cords,
+    lead::{self, Lead, Now},
     midi::{self, Heard, Link, Midi},
     pad::Pad,
     build,
@@ -37,15 +38,10 @@ const ARM: f32 = 2.6;
 const FAR: f32 = 9.0;
 const WALK: f32 = 2.3;
 const RUN: f32 = 4.6;
+/// How far apart the plugs of several cables are held, in metres.
+const PLUG_APART: f32 = 0.018;
 /// How long the arm goes back for the furthest throw, in seconds.
 const WIND: f32 = 0.9;
-
-/// The end of a cable that is in a jack.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum End {
-    Out(Id, u8),
-    In(Id, u8),
-}
 
 /// Something carried to where it should stand.
 #[derive(Clone, Debug)]
@@ -86,7 +82,7 @@ pub enum Grip {
     Press { id: Id, param: usize },
     /// Drawing across a row of steps: they all become like the first.
     Steps { value: f32, back: Vec<Op> },
-    Cable { from: End, color: u8, back: Vec<Op>, since: f32, dragged: bool },
+    Cable(Box<Lead>),
     Key { id: Id, note: u8 },
     /// In the air over an instrument played without touching it.
     Air { id: Id, near: [f32; 2] },
@@ -178,7 +174,7 @@ impl Me {
             Grip::Key { id, note } => drop(session.act(Op::Note { id, note, on: false, vel: 0.0 }, sound)),
             Grip::Air { id, .. } => drop(session.act(Op::Near { id, near: [9.0, 1.0] }, sound)),
             Grip::Knob { back, .. } | Grip::Steps { back, .. } => session.keep(back),
-            Grip::Cable { back, .. } => session.keep(back),
+            Grip::Cable(mut lead) => lead.put_back(session, sound),
             Grip::Carry(_) | Grip::None => {}
         }
         for (_, id, note) in std::mem::take(&mut self.keys) {
@@ -187,7 +183,7 @@ impl Me {
     }
     pub fn pose(&self) -> Pose {
         let hand = match &self.grip {
-            Grip::Cable { color, .. } => self.cable_ends.map_or(Hand::Free, |(a, b)| Hand::Cable { from: a.to_array(), to: b.to_array(), color: *color }),
+            Grip::Cable(lead) => self.cable_ends.map_or(Hand::Free, |(a, b)| Hand::Cable { from: a.to_array(), to: b.to_array(), color: lead.color() }),
             Grip::Knob { .. } | Grip::Press { .. } | Grip::Steps { .. } | Grip::Key { .. } | Grip::Air { .. } => Hand::At(self.touch.to_array()),
             _ => Hand::Free,
         };
@@ -420,7 +416,8 @@ pub fn walk(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mouse: Res<ButtonI
         me.yaw = (me.yaw + moved.delta.x * k).rem_euclid(TAU);
         me.pitch = (me.pitch - moved.delta.y * k * if settings.upside_down { -1.0 } else { 1.0 }).clamp(-1.5, 1.5);
     }
-    let zoom = !busy && !me.free && me.desk.is_none() && mouse.pressed(MouseButton::Right) && matches!(me.grip, Grip::None | Grip::Knob { .. });
+    // (Whatever is grabbed meanwhile; only what is carried is spun with that button.)
+    let zoom = !busy && !me.free && me.desk.is_none() && mouse.pressed(MouseButton::Right) && !matches!(me.grip, Grip::Carry(_));
     me.zoom += (zoom as u8 as f32 - me.zoom) * (1.0 - (-dt * 14.0).exp());
 
     let axis = |a: KeyCode, b: KeyCode| keys.pressed(a) as i8 as f32 - keys.pressed(b) as i8 as f32;
@@ -435,7 +432,7 @@ pub fn walk(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mouse: Res<ButtonI
             me.at.y = 0.0;
         }
     if me.seat.is_none() {
-        let speed = if me.crouch { WALK * 0.5 } else if keys.pressed(KeyCode::ShiftLeft) && !matches!(me.grip, Grip::Cable { .. }) { RUN } else { WALK };
+        let speed = if me.crouch { WALK * 0.5 } else if keys.pressed(KeyCode::ShiftLeft) && !matches!(me.grip, Grip::Cable(_)) { RUN } else { WALK };
         let way = Quat::from_rotation_y(-me.yaw) * Vec3::new(go.x, 0.0, -go.y) * speed;
         if go != Vec2::ZERO {
             me.at = squeeze(&session.studio, &reach, me.at + way * dt);
@@ -702,7 +699,7 @@ pub fn hold(input: Input, mut menu: ResMut<Menu>, mut session: ResMut<Session>, 
     {
         (me.from, me.dir) = (ray.origin, *ray.direction);
     }
-    let pulling = matches!(me.grip, Grip::Cable { .. });
+    let pulling = matches!(me.grip, Grip::Cable(_));
     if !matches!(me.grip, Grip::Knob { .. } | Grip::Press { .. } | Grip::Air { .. }) {
         me.look = reach.look(me.from, me.dir, if pulling { ARM + 1.0 } else { ARM }, pulling);
     }
@@ -795,7 +792,7 @@ pub fn hold(input: Input, mut menu: ResMut<Menu>, mut session: ResMut<Session>, 
                 }
             }
             if down {
-                take_hold(me, looked, session, sound, &reach);
+                take_hold(me, looked, shift, session, sound, &reach);
             }
         }
         Grip::Knob { id, param, mut t, back } => {
@@ -863,41 +860,37 @@ pub fn hold(input: Input, mut menu: ResMut<Menu>, mut session: ResMut<Session>, 
                 me.grip = Grip::Air { id, near };
             }
         }
-        Grip::Cable { from, color, mut back, since, mut dragged } => {
-            let near = match looked { Some(Hit::Spot { id, spot, .. }) => Some((id, spot)), _ => None };
-            let same = match (from, near) {
-                (End::Out(a, n), Some((b, Spot::Out(m)))) | (End::In(a, n), Some((b, Spot::In(m)))) => a == b && n as usize == m,
-                _ => false,
-            };
-            dragged |= !same;
-            let plug = match (from, near) {
-                (End::Out(a, n), Some((b, Spot::In(m)))) => Some(((a, n), (b, m as u8))),
-                (End::In(b, m), Some((a, Spot::Out(n)))) => Some(((a, n as u8), (b, m))),
-                _ => None,
-            };
-            let cancel = mouse.just_pressed(MouseButton::Right) || tap(KeyCode::Escape) || tap(KeyCode::KeyX);
-            // Dragged and let go, or a click for each end: both work.
-            let act = down || up && dragged && me.clock - since > 0.12;
-            if cancel || act && plug.is_none() && !same {
-                session.keep(back);
+        Grip::Cable(mut lead) => {
+            let near = match looked { Some(Hit::Spot { id, spot: spot @ (Spot::In(_) | Spot::Out(_)), .. }) => Some((id, spot)), _ => None };
+            // (A thing with the other end in it may be taken away meanwhile.)
+            lead.ends.retain(|e| session.studio.things.contains_key(&e.0));
+            if notch != 0.0 {
+                let was = lead.only;
+                lead.choose(notch.signum() as i32, session, sound);
+                if lead.only != was { sound.fx(Fx::Tick, None, 0.3) }
+            }
+            if tap(KeyCode::KeyV) && !ctrl {
+                lead.repaint();
+            }
+            if tap(KeyCode::Escape) {
+                lead.put_back(session, sound);
+                lead::heard(&Now::Gone, me.touch, sound);
+            } else if tap(KeyCode::KeyX) || tap(KeyCode::Delete) {
+                lead.throw(session);
                 sound.fx(Fx::PlugOut, None, 0.25);
-            } else if let (true, Some((a, b))) = (act, plug) {
-                let op = Op::Plug { from: a, to: b, color };
-                back.splice(0..0, session.studio.undo(&op));
-                if session.act(op, sound) {
-                    sound.fx(Fx::PlugIn, Some(me.touch), 0.6);
-                }
-                session.keep(back);
-                me.cable_color = (color + 1) % panel::CABLES.len() as u8;
-                // One more from the same jack.
-                if let (true, End::Out(..)) = (shift, from) {
-                    me.grip = Grip::Cable { from, color, back: vec![], since: me.clock, dragged: true };
-                }
-            } else if act && same && dragged {
-                session.keep(back);
             } else {
-                let color = if tap(KeyCode::KeyV) { (color + 1) % panel::CABLES.len() as u8 } else { color };
-                me.grip = Grip::Cable { from, color, back, since, dragged };
+                let color = lead.color();
+                let now = lead.hold(near, down, up, me.clock, session, sound);
+                lead::heard(&now, me.touch, sound);
+                match now {
+                    Now::Held => me.grip = Grip::Cable(lead),
+                    Now::Landed => {
+                        me.cable_color = (color + 1) % panel::CABLES.len() as u8;
+                        // One more from the same jack.
+                        if shift && let Some(more) = lead.another(me.clock) { me.grip = Grip::Cable(Box::new(more)) }
+                    }
+                    Now::Gone => {}
+                }
             }
         }
         Grip::Carry(mut c) => {
@@ -1056,11 +1049,10 @@ pub fn hold(input: Input, mut menu: ResMut<Menu>, mut session: ResMut<Session>, 
         }
     }
     me.cable_ends = match &me.grip {
-        Grip::Cable { from, .. } => {
-            let (id, spot) = match *from { End::Out(id, n) => (id, Spot::Out(n as usize)), End::In(id, n) => (id, Spot::In(n as usize)) };
+        Grip::Cable(lead) => {
             let there = match looked { Some(Hit::Spot { id, spot, .. }) => reach::jack(&session.studio, id, spot).map(|j| j.0 + j.1 * 0.03), _ => None };
             me.touch = there.unwrap_or(me.from + me.dir * me.look.map_or(0.7, |l| (l.0 - 0.06).clamp(0.25, 0.8)));
-            reach::jack(&session.studio, id, spot).map(|j| (j.0, me.touch))
+            lead.ends.iter().filter_map(|e| Some((reach::jack(&session.studio, e.0, e.1)?.0, me.touch))).next()
         }
         _ => None,
     };
@@ -1173,7 +1165,8 @@ fn learn(me: &mut Me, session: &mut Session, sound: &mut Sound) {
 const KEYS: u16 = u16::MAX;
 
 /// The left button goes down on something.
-fn take_hold(me: &mut Me, looked: Option<Hit>, session: &mut Session, sound: &mut Sound, reach: &Reach) {
+/// `fresh`: a new cable, also from a jack that has some.
+fn take_hold(me: &mut Me, looked: Option<Hit>, fresh: bool, session: &mut Session, sound: &mut Sound, reach: &Reach) {
     let Some(hit) = looked else { return };
     let at = me.from + me.dir * me.look.map_or(0.5, |l| l.0);
     me.touch = at;
@@ -1206,33 +1199,19 @@ fn take_hold(me: &mut Me, looked: Option<Hit>, session: &mut Session, sound: &mu
                 }
             }
         }
-        Hit::Spot { id, spot: Spot::Out(n), .. } => {
-            me.grip = Grip::Cable { from: End::Out(id, n as u8), color: me.cable_color, back: vec![], since: me.clock, dragged: false };
-            sound.fx(Fx::PlugIn, Some(at), 0.3);
-        }
-        Hit::Spot { id, spot: Spot::In(n), .. } => {
-            let to = (id, n as u8);
-            if let Some(c) = session.studio.cables.get(&to).copied() {
-                let op = Op::Unplug { to };
-                let back = session.studio.undo(&op);
-                if session.act(op, sound) {
-                    me.grip = Grip::Cable { from: End::Out(c.from.0, c.from.1), color: c.color, back, since: me.clock, dragged: true };
-                    sound.fx(Fx::PlugOut, Some(at), 0.5);
-                }
-            } else {
-                me.grip = Grip::Cable { from: End::In(id, n as u8), color: me.cable_color, back: vec![], since: me.clock, dragged: false };
-                sound.fx(Fx::PlugIn, Some(at), 0.3);
+        Hit::Spot { id, spot: spot @ (Spot::In(_) | Spot::Out(_)), .. } => {
+            if let Some(lead) = Lead::press(id, spot, fresh, me.cable_color, me.clock, session, sound) {
+                if lead.all.is_empty() { sound.fx(Fx::PlugIn, Some(at), 0.3) } else { sound.fx(Fx::PlugOut, Some(at), 0.5) }
+                me.grip = Grip::Cable(Box::new(lead));
             }
         }
         Hit::Cable { to, near } => {
             // Pulled out at the nearer end, the other stays in.
             let Some(c) = session.studio.cables.get(&to).copied() else { return };
-            let op = Op::Unplug { to };
-            let back = session.studio.undo(&op);
-            if session.act(op, sound) {
-                let from = if near { End::Out(c.from.0, c.from.1) } else { End::In(to.0, to.1) };
-                me.grip = Grip::Cable { from, color: c.color, back, since: me.clock, dragged: true };
+            let home = if near { (to.0, Spot::In(to.1 as usize)) } else { (c.from.0, Spot::Out(c.from.1 as usize)) };
+            if let Some(lead) = Lead::pull(vec![(to, c)], home, me.clock, session, sound) {
                 sound.fx(Fx::PlugOut, Some(at), 0.5);
+                me.grip = Grip::Cable(Box::new(lead));
             }
         }
         Hit::Spot { id, spot: Spot::Well(n), .. } => {
@@ -1351,7 +1330,7 @@ fn short_keys(me: &mut Me, keys: &ButtonInput<KeyCode>, shift: bool, ctrl: bool,
         let looked = target.filter(|id| session.studio.things.get(id).is_some_and(|t| t.key == "phones"));
         wear(me, looked.or(near), session, sound);
     }
-    if tap(KeyK) && matches!(me.grip, Grip::None | Grip::Cable { .. }) && let Some(id) = target {
+    if tap(KeyK) && matches!(me.grip, Grip::None | Grip::Cable(_)) && let Some(id) = target {
         let mut ops = turn_round(&session.studio, id);
         if !session.may(2) {
             ops.truncate(1);
@@ -1496,7 +1475,7 @@ pub fn shades(mut commands: Commands, mut shades: ResMut<Shades>, me: Res<Me>, m
     }
     // What a cable joins, lit up: the one looked at, those of the jack looked at, the one looked for.
     stage.bright.clear();
-    if !menu.busy() && !matches!(me.grip, Grip::Cable { .. } | Grip::Carry(_)) {
+    if !menu.busy() && !matches!(me.grip, Grip::Cable(_) | Grip::Carry(_)) {
         match me.look {
             Some((_, Hit::Cable { to, .. })) => stage.bright.push(to),
             Some((_, Hit::Spot { id, spot: Spot::In(n), .. })) => stage.bright.push((id, n as u8)),
@@ -1525,10 +1504,19 @@ pub fn shades(mut commands: Commands, mut shades: ResMut<Shades>, me: Res<Me>, m
     }
     // The cable.
     let had = shades.cord.take();
-    if let (Some((a, b)), Grip::Cable { color, from, .. }) = (me.cable_ends, &me.grip) {
-        let out = match *from { End::Out(id, n) => reach::jack(&session.studio, id, Spot::Out(n as usize)), End::In(id, n) => reach::jack(&session.studio, id, Spot::In(n as usize)) }.map_or(Vec3::Z, |j| j.1);
+    if let (Some((_, b)), Grip::Cable(lead)) = (me.cable_ends, &me.grip) {
         let back = match me.look { Some((_, Hit::Spot { id, spot: spot @ (Spot::In(_) | Spot::Out(_)), .. })) => reach.side(id, spot).map_or(-me.dir, |p| p.out()), _ => -me.dir };
-        let mesh = meshes.add(panel::cable((a, out), (b - back * 0.03, back), &cords::hang((a, out), (b - back * 0.03, back), 0.0), &[], crate::ink::hex(panel::CABLES[*color as usize % panel::CABLES.len()])));
+        // Several are held like a bunch of flowers.
+        let side = back.cross(Vec3::Y).normalize_or(Vec3::X) * PLUG_APART;
+        let middle = (lead.ends.len() as f32 - 1.0) * 0.5;
+        let mut mesh: Option<Mesh> = None;
+        for (n, (id, spot, color)) in lead.ends.iter().enumerate() {
+            let Some(a) = reach::jack(&session.studio, *id, *spot) else { continue };
+            let b = (b - back * 0.03 + side * (n as f32 - middle), back);
+            let one = panel::cable(a, b, &cords::hang(a, b, 0.0), &[], crate::ink::hex(panel::CABLES[*color as usize % panel::CABLES.len()]));
+            match &mut mesh { Some(all) => drop(all.merge(&one)), None => mesh = Some(one) }
+        }
+        let mesh = meshes.add(mesh.unwrap_or_else(|| Shape::default().raw()));
         let e = had.unwrap_or_else(|| commands.spawn((Transform::IDENTITY, MeshMaterial3d(looks.finish[Satin as usize].clone()), AsItIs)).id());
         commands.entity(e).insert(Mesh3d(mesh));
         shades.cord = Some(e);
@@ -1659,10 +1647,12 @@ pub fn words(me: &Me, session: &Session) -> Option<(String, String)> {
     let id = hit.id();
     let thing = studio.things.get(&id)?;
     let item = find(&thing.key)?;
-    if let Grip::Cable { from, .. } = &me.grip {
-        let from = match *from { End::Out(id, n) => jack_name(id, Spot::Out(n as usize)), End::In(id, n) => jack_name(id, Spot::In(n as usize)) }.unwrap_or_default();
-        let to = match hit { Hit::Spot { id, spot, .. } => jack_name(id, spot), _ => None };
-        return Some((to.map_or(from.clone(), |to| format!("{from}  >  {to}")), "LET GO OR CLICK ON A JACK   V: COLOUR   K: TURN IT ROUND   RIGHT CLICK: NEVER MIND".into()));
+    if let Grip::Cable(lead) = &me.grip {
+        let from = match lead.ends.as_slice() { [one] => jack_name(one.0, one.1).unwrap_or_default(), more => format!("{} CABLES", more.len()) };
+        let to = match hit { Hit::Spot { id, spot, .. } => jack_name(id, spot).filter(|_| lead.fits(spot)), _ => None };
+        let which = if lead.all.len() > 1 { "WHEEL: WHICH OF THEM   " } else { "" };
+        let back = if lead.all.is_empty() { "ESC: NEVER MIND" } else { "ESC: PUT IT BACK   X: TAKE IT AWAY" };
+        return Some((to.map_or(from.clone(), |to| format!("{from}  >  {to}")), format!("CLICK: PLUG IT IN   {which}{back}   V: COLOUR   K: TURN IT ROUND")));
     }
     Some(match hit {
         Hit::Spot { spot: spot @ Spot::Param(n), .. } => {
@@ -1679,17 +1669,17 @@ pub fn words(me: &Me, session: &Session) -> Option<(String, String)> {
         Hit::Spot { spot: spot @ Spot::In(n), .. } => {
             let from = studio.cables.get(&(id, n as u8)).and_then(|c| jack_name(c.from.0, Spot::Out(c.from.1 as usize)));
             match from {
-                Some(from) => (format!("{}  <  {from}", jack_name(id, spot)?), "DRAG: PULL IT OUT".into()),
-                None => (format!("{}  (IN)", jack_name(id, spot)?), "DRAG A CABLE FROM HERE".into()),
+                Some(from) => (format!("{}  <  {from}", jack_name(id, spot)?), "CLICK: TAKE IT OUT".into()),
+                None => (format!("{}  (IN)", jack_name(id, spot)?), "CLICK: START A CABLE".into()),
             }
         }
         Hit::Spot { spot: spot @ Spot::Out(n), .. } => {
             let to: Vec<String> = studio.cables.iter().filter(|(_, c)| c.from == (id, n as u8)).filter_map(|(to, _)| jack_name(to.0, Spot::In(to.1 as usize))).take(3).collect();
-            (format!("{}  (OUT){}", jack_name(id, spot)?, if to.is_empty() { String::new() } else { format!("  >  {}", to.join(", ")) }), "DRAG A CABLE FROM HERE   SHIFT: KEEP PULLING MORE".into())
+            (format!("{}  (OUT){}", jack_name(id, spot)?, if to.is_empty() { String::new() } else { format!("  >  {}", to.join(", ")) }), if to.is_empty() { "CLICK: START A CABLE" } else { "CLICK: TAKE IT OUT   SHIFT + CLICK: ONE MORE CABLE" }.into())
         }
         Hit::Cable { to, .. } => {
             let c = studio.cables.get(&to)?;
-            (format!("{}  >  {}", jack_name(c.from.0, Spot::Out(c.from.1 as usize))?, jack_name(to.0, Spot::In(to.1 as usize))?), "DRAG: PULL THIS END OUT   V: COLOUR   X: AWAY   L: TIDY".into())
+            (format!("{}  >  {}", jack_name(c.from.0, Spot::Out(c.from.1 as usize))?, jack_name(to.0, Spot::In(to.1 as usize))?), "CLICK: TAKE THIS END OUT   V: COLOUR   X: AWAY   L: TIDY".into())
         }
         Hit::Spot { spot: Spot::Well(n), .. } => {
             let tape = studio.things.values().find(|t| t.key == "tape" && matches!(t.place, Place::Rack { rack, x, .. } if rack == id && x as usize == n));
@@ -1788,7 +1778,7 @@ mod tests {
         r.update(&s.studio);
         let (from, dir) = look_at(&s, 1);
         let (_, hit) = r.look(from, dir, 3.0, false).unwrap();
-        take_hold(&mut me, Some(hit), &mut s, &mut sound, &r);
+        take_hold(&mut me, Some(hit), false, &mut s, &mut sound, &r);
         let Grip::Carry(c) = &me.grip else { panic!("nothing in the hand: {hit:?}") };
         assert_eq!(c.id, Some(3));
         let (from, dir) = look_at(&s, 2);

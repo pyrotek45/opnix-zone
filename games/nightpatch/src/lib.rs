@@ -16,6 +16,7 @@ pub mod ink;
 pub mod cords;
 mod loud;
 mod menu;
+pub mod lead;
 pub mod light;
 pub mod midi;
 pub mod more;

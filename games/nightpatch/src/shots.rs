@@ -8,6 +8,7 @@ use bevy::{
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     time::TimeUpdateStrategy,
 };
+use oz_rack::face::Spot;
 use std::{collections::VecDeque, path::PathBuf, time::Duration};
 
 #[derive(Resource)]
@@ -121,7 +122,7 @@ fn settle(mut script: ResMut<Script>, warm: Res<oz_engine::warmup::Warmup>, work
     }
 }
 
-fn play(mut commands: Commands, mut script: ResMut<Script>, mut keys: ResMut<ButtonInput<KeyCode>>, mut mouse: ResMut<ButtonInput<MouseButton>>, mut exit: MessageWriter<AppExit>, mut windows: Query<(Entity, &mut Window)>, mut typed: MessageWriter<KeyboardInput>, midi: Res<crate::midi::Midi>, mut pads: Query<&mut Gamepad>, mut bench: ResMut<Bench>, mut sound: ResMut<crate::sound::Sound>, mut session: ResMut<crate::session::Session>) {
+fn play(mut commands: Commands, mut script: ResMut<Script>, mut keys: ResMut<ButtonInput<KeyCode>>, mut mouse: ResMut<ButtonInput<MouseButton>>, mut exit: MessageWriter<AppExit>, mut windows: Query<(Entity, &mut Window)>, mut typed: MessageWriter<KeyboardInput>, midi: Res<crate::midi::Midi>, mut pads: Query<&mut Gamepad>, mut bench: ResMut<Bench>, mut sound: ResMut<crate::sound::Sound>, mut session: ResMut<crate::session::Session>, mut me: ResMut<crate::hands::Me>) {
     for mut p in &mut pads {
         for b in script.pads.iter_mut().filter_map(|b| { b.1 = b.1.saturating_sub(1); (b.1 == 0).then_some(b.0) }) {
             p.digital_mut().release(b);
@@ -199,8 +200,21 @@ fn play(mut commands: Commands, mut script: ResMut<Script>, mut keys: ResMut<But
         }
         // Three bytes from a MIDI keyboard or controller.
         "midi" => midi.pretend(&[1, 2, 3].map(|n| num(n).unwrap_or(0.0) as u8)),
-        "press" => mouse.press(MouseButton::Left),
-        "release" => mouse.release(MouseButton::Left),
+        "press" => mouse.press(if step.get(1).is_some_and(|b| b == "right") { MouseButton::Right } else { MouseButton::Left }),
+        "release" => mouse.release(if step.get(1).is_some_and(|b| b == "right") { MouseButton::Right } else { MouseButton::Left }),
+        // Walks up to a jack with a cable in it, counted from 0 (`jack 3 out`: where that cable comes from), and looks at it.
+        "jack" => {
+            script.nailed = None;
+            let at = session.studio.cables.iter().nth(num(1).unwrap_or(0.0) as usize).and_then(|(to, c)| {
+                let (id, spot) = if step.get(2).is_some_and(|s| s == "out") { (c.from.0, Spot::Out(c.from.1 as usize)) } else { (to.0, Spot::In(to.1 as usize)) };
+                crate::reach::jack(&session.studio, id, spot)
+            });
+            if let Some((p, out)) = at {
+                me.at = (p + out * 0.9).with_y(0.0);
+                let d = p - me.eyes();
+                (me.yaw, me.pitch) = (d.x.atan2(-d.z), (d.y / d.length()).asin());
+            }
+        }
         "shot" => {
             let path = script.dir.join(format!("{}.png", step.get(1).map_or("shot", |s| s)));
             script.wait = 3;

@@ -133,7 +133,7 @@ pub fn tell(
     let beat = sound.view.lock().map_or(0.0, |v| v.beat);
     let s = &session.studio;
     let look = if menu.busy() && menu.chatting().is_none() { None } else { hands::words(&me, &session) };
-    let quiet = settings.hints || matches!(me.grip, Grip::Carry(_) | Grip::Cable { .. });
+    let quiet = settings.hints || matches!(me.grip, Grip::Carry(_) | Grip::Cable(_));
     // Bare walls and furniture say nothing unless hints are wanted.
     for (part, mut text) in &mut texts {
         let want = match part {

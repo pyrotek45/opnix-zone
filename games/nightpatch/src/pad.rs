@@ -154,10 +154,14 @@ pub fn outs(b: G, way: Way, more: bool, sharp: bool) -> Vec<Out> {
         },
         Way::Cable => match b {
             G::South | G::RightTrigger2 => vec![left],
-            G::East => vec![right],
-            G::North | G::West => vec![Key(KeyV)],
-            G::LeftTrigger2 | G::LeftThumb => vec![Key(ShiftLeft)],
+            G::East => vec![Key(Escape)],
+            G::West => vec![Key(KeyX)],
+            G::North => vec![Key(KeyV)],
+            G::LeftTrigger2 => vec![right],
+            G::LeftThumb => vec![Key(ShiftLeft)],
             G::RightThumb => vec![Key(KeyK)],
+            G::DPadLeft => vec![Wheel(-1)],
+            G::DPadRight => vec![Wheel(1)],
             _ => vec![],
         },
         Way::Knob => match b {
@@ -241,6 +245,7 @@ impl Pad {
             "M" => more(G::RightTrigger),
             "K" => more(G::RightThumb),
             "SHIFT" => self.label(G::LeftTrigger2).into(),
+            "SHIFT + CLICK" => more(G::RightTrigger2),
             "CLICK" => self.label(G::South).into(),
             "RIGHT CLICK" => self.label(G::East).into(),
             "MIDDLE CLICK" => self.label(G::RightThumb).into(),
@@ -260,6 +265,9 @@ impl Pad {
                     "HOLD" | "HOLD AND MOVE: PLAY" if pad => return part.replacen("HOLD", &format!("HOLD {a}"), 1),
                     "CLICK" if pad => return a.into(),
                     "K: TURN IT ROUND" if pad && holding => return format!("{}: TURN IT ROUND", self.label(G::RightThumb)),
+                    "ESC: NEVER MIND" | "ESC: PUT IT BACK" if pad => return part.replacen("ESC", self.label(G::East), 1),
+                    "X: TAKE IT AWAY" if pad && holding => return format!("{}: TAKE IT AWAY", self.label(G::West)),
+                    "WHEEL: WHICH OF THEM" if pad => return format!("{} {}: WHICH OF THEM", self.label(G::DPadLeft), self.label(G::DPadRight)),
                     "V: COLOUR" if pad && holding => return format!("{}: COLOUR", self.label(G::North)),
                     _ if pad && part.starts_with("(OR PLUG") => return part.into(),
                     _ => {}
@@ -424,7 +432,7 @@ fn read(
     let way = if in_menu { Way::Menu } else if me.arcade.is_some() { Way::Arcade } else if me.desk.is_some() { Way::Desk } else if let Some(id) = me.play {
         if session.studio.things.get(&id).and_then(|t| keyboard(&t.key)).is_some_and(|k| k.2) { Way::Pads } else { Way::Keys }
     } else {
-        match me.grip { Grip::Carry(_) => Way::Carry, Grip::Cable { .. } => Way::Cable, Grip::None => Way::Free, _ => Way::Knob }
+        match me.grip { Grip::Carry(_) => Way::Carry, Grip::Cable(_) => Way::Cable, Grip::None => Way::Free, _ => Way::Knob }
     };
     let (more, sharp) = (map.pressed(p, G::LeftTrigger), map.pressed(p, G::LeftTrigger2));
     let mut clicks = 0;

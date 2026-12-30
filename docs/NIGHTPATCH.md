@@ -25,6 +25,7 @@ Zone framework; players are Iron Town's television-headed robots.
 |---|---|
 | `crates/oz_rack` | Pure Rust, no Bevy, no sound card: module catalogue, DSP, patch graph, tape reels, speakers in a room, headphones |
 | `games/nightpatch/src/studio.rs` | The studio as data: room, things, cables, players; every change is an `Op` |
+| `games/nightpatch/src/lead.rs` | Cables in the hand: taken out of a jack, plugged in, put back or taken away |
 | `games/nightpatch/src/session.rs` | Hosting, joining by code, late joiners |
 | `games/nightpatch/src/sound.rs` | The sound card and what the engine is told |
 | `games/nightpatch/src/things.rs` | The catalogue: adding a piece of furniture is one line here and a shape in `build.rs` or `more.rs` |
@@ -87,7 +88,7 @@ cargo run --release -p nightpatch
 ```
 
 Steps: `pad south 0.5`, `stick lx ly rx ry` (a made-up controller), `midi 176 21 90`, `wait`, `ready` (until everything
-is there to be drawn: use it before a picture or `bench`), `bench 20 name`, `look x y z turn tilt width`, `free`, `key`, `hold`, `type`, `move`, `press`, `release`,
+is there to be drawn: use it before a picture or `bench`), `bench 20 name`, `look x y z turn tilt width`, `free`, `key`, `hold`, `type`, `move`, `press`, `release` (`press right`), `jack 3` (up to a jack with a cable in it; `jack 3 out`),
 `shot`, `start 1` (into another of the first studios, from inside this one). `NIGHTPATCH_START` picks one of the first studios, `NIGHTPATCH_OUTSIDE` a place to look at
 from an empty room, and `NIGHTPATCH_WGSL` a shader file to try without building again.
 

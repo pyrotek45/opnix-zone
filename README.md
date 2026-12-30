@@ -934,7 +934,8 @@ at once.
 | | |
 |---|---|
 | WASD, Shift, C, Space | walk, run, crouch, jump |
-| Left button | turn, press, pull or plug a cable; right button looks closer |
+| Left button | turn, press, take a cable out or plug it in; right button looks closer, also with a cable in hand |
+| With a cable in hand: Escape, X, wheel | put it back, take it away, which of several. Shift + click on an output starts one more |
 | Tab | loose pointer, for a long stay at the rack |
 | B, G, N, V, X | catalogue, move, one more, colour, take away |
 | Holding something: F, right button, X, G | throw (hold for further), spin it, tip it over, drop it |
