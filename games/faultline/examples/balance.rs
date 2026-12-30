@@ -1,6 +1,6 @@
 //! Prints how units and peoples do against each other: the numbers in `data.rs` are tuned by it.
 //!
-//! `cargo run --release -p faultline --example balance -- [duels|full|games|maps|KIND KIND]`
+//! `cargo run --release -p faultline --example balance -- [duels|full|games|levels|step|mirror|odd|tale|maps|watch]`
 
 use faultline::{data::{Kind, People}, maps, mind::Level, plans, proving::*, world::World};
 

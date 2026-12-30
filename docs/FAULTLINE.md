@@ -94,6 +94,7 @@ make its answer better or its cost felt; take from its strength last.
 ### Holding the rules
 
 ```bash
+cargo run --release -p faultline --example balance levels  # does each strength of bot beat the one below?
 cargo run --release -p faultline --example balance odd 3
 cargo run --release -p faultline --example balance tale 0 1 2 1
 cargo test -p faultline --test cheats

@@ -70,6 +70,7 @@ impl Level {
         match self {
             Level::Easy => (200.0 + 130.0 * minutes).min(2600.0),
             Level::Medium => (300.0 + 230.0 * minutes).min(5200.0),
+            Level::Hard => (300.0 + 270.0 * minutes).min(7500.0),
             _ => f32::INFINITY,
         }
     }
@@ -78,6 +79,7 @@ impl Level {
         match self {
             Level::Easy => 1.7,
             Level::Medium => 1.3,
+            Level::Hard => 1.1,
             _ => 1.0,
         }
     }
