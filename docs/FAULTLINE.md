@@ -88,7 +88,7 @@ between systems), and random numbers only from the world's own.
 | `odds.rs`, `proving.rs` | who beats whom, and battles fought only to find out |
 | `round.rs`, `table.rs` | keeping machines in step, replays, the lobby |
 | `desk.rs`, `panel.rs`, `pages.rs` | the player's hands, what stands around the picture, menus |
-| `stage.rs`, `actors.rs`, `models.rs`, `heard.rs` | ground and light, everybody on it, their shapes, sounds and songs |
+| `stage.rs`, `actors.rs`, `models.rs`, `toll.rs`, `gale.rs`, `heard.rs` | ground and light, everybody on it, their shapes, sounds and songs |
 | `editor.rs` | the map maker |
 
 ## Keeping it fair

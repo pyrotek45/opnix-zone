@@ -501,7 +501,7 @@ fn onlooker(w: &Battle, d: &Desk, r: &Round) -> [Option<Slot>; PLACES] {
         };
         out[i + 5] = Some(Slot { on: d.book == b, ..plain(Press::Book(b), b.name(), about) });
     }
-    out[10] = Some(Slot { on: d.follow, ..plain(Press::Follow, "FOLLOW THE FIGHT", "THE VIEW GOES WHERE THE FIGHTING IS. IT STOPS WHEN YOU MOVE IT YOURSELF") });
+    out[10] = Some(Slot { on: d.follow, ..plain(Press::Follow, "FOLLOW", "THE VIEW GOES WHERE THE FIGHTING IS. IT STOPS WHEN YOU MOVE IT YOURSELF") });
     out
 }
 

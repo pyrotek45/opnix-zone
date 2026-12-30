@@ -314,6 +314,24 @@ fn guns_in_someone_elses_base_need_a_house_there() {
 }
 
 #[test]
+fn idle_friends_help_and_those_who_hold_do_not() {
+    let mut w = field(People::Anvil, People::Anvil);
+    w.open = true;
+    put(&mut w, Kind::Foundry, 0, 9.5, 24.5);
+    put(&mut w, Kind::Foundry, 1, 54.5, 24.5);
+    // The gun reaches the first of them only; the others stand too far back to see to it themselves.
+    let gun = put(&mut w, Kind::Longbore, 1, 38.0, 24.0);
+    put(&mut w, Kind::Bulwark, 0, 32.5, 24.0);
+    let idle = put(&mut w, Kind::Bulwark, 0, 29.0, 23.0);
+    let holds = put(&mut w, Kind::Bulwark, 0, 29.0, 26.0);
+    w.step(vec![(0, Cmd::Order { units: vec![holds], want: Want::Hold, queue: false }), (1, Cmd::Order { units: vec![gun], want: Want::Hold, queue: false })]);
+    let (a, b) = (w.get(idle).unwrap().at, w.get(holds).unwrap().at);
+    run(&mut w, 2.0);
+    assert!(w.get(idle).unwrap().at.distance(a) > 1.0, "it let its friend be shot");
+    assert!(w.get(holds).unwrap().at.distance(b) < 0.3, "it was told to hold");
+}
+
+#[test]
 fn the_dead_pay_once() {
     let mut w = field(People::Toll, People::Anvil);
     let id = put(&mut w, Kind::Belfry, 0, 14.5, 24.5);

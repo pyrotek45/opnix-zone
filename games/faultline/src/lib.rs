@@ -183,7 +183,7 @@ fn script(words: &mut oz_arcade::script::Words) {
     words.0.push(("map", |w, n| {
         w.resource_scope(|w, mut t: Mut<table::Table>| {
             let i = n.first().map_or(0, |k| *k as usize) % t.maps();
-            t.sort = table::Sort::ALL.into_iter().find(|s| t.fitting(*s).contains(&i)).unwrap_or_default();
+            t.sort = table::Sort::ALL.into_iter().find(|s| *s != table::Sort::Practice && t.fitting(*s).contains(&i)).unwrap_or_default();
             t.map = i;
             t.fill(w.resource::<oz_arcade::room::Room>());
         });

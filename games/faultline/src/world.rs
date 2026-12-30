@@ -74,6 +74,8 @@ const KNELL_ENERGY: f32 = 8.0;
 const TITHE_MOST: u16 = 10;
 /// Ticks between two looks at who stands near a lamp, a flag or a mire.
 const AURA_EVERY: u32 = 10;
+/// Tiles within which idle friends come to help whoever is struck.
+const CALL: f32 = 6.0;
 /// Seconds between two warnings that a base is under attack.
 const WARN_EVERY: u32 = 8 * TICKS;
 
@@ -2404,6 +2406,7 @@ impl World {
         let tick = self.tick;
         let b = &mut self.bodies[i];
         let before = b.hp;
+        let first = b.hurt + ticks(0.5) < tick;
         b.shield = shield;
         b.hp -= flesh;
         (b.hurt, b.hurt_by) = (tick, by);
@@ -2413,6 +2416,23 @@ impl World {
             b.target = by;
         }
         let fell = before > 0.0 && b.hp <= 0.0;
+        // And so do idle friends beside them. (Who was told to hold, or anything else, does that.)
+        if first && by != 0 {
+            let team = self.team(victim);
+            let mut near = Vec::new();
+            self.near.around(at, CALL, |n| {
+                let f = &self.bodies[n];
+                if n != i && f.idle() && f.target == 0 && f.alive() && f.done() && f.kind.def().armed() && f.kind.is_unit() && !f.kind.is_worker() && f.stance == Stance::Up && self.team(f.owner) == team {
+                    near.push(n);
+                }
+            });
+            if let Some(foe) = self.place(by).filter(|k| self.team(self.bodies[*k].owner) != team && self.sees(team, &self.bodies[*k])) {
+                near.retain(|n| self.arm_for(&self.bodies[*n], &self.bodies[foe]).is_some());
+                for n in near {
+                    self.bodies[n].target = by;
+                }
+            }
+        }
         self.events.push(Event::Struck(id));
         if let Some(p) = self.players.get_mut(victim as usize) && p.warned + WARN_EVERY < tick {
             p.warned = tick;

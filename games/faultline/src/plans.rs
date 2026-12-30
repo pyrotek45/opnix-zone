@@ -85,7 +85,7 @@ pub static PLANS: &[Plan] = &[
     Plan {
         name: "ALL THOSE WINGS", people: People::Bloom, push: 480, about: "GNATS IN AND OUT OF EVERY MINERAL LINE UNTIL THEY STOP LEAVING HOME. THEN THE GROUND IS YOURS. PIKES IN NUMBERS ARE THE CURE.",
         steps: &[(13, Put(K::Sporecap)), (17, Expand), (18, Put(K::Den)), (18, Put(K::Siphon)), (20, Put(K::Sporecap)), (20, Have(K::Nurse, 2)), (22, Have(K::Skitter, 4)), (24, Put(K::Vat)), (26, Put(K::Siphon)), (29, Put(K::Aerie)), (32, Put(K::Sporecap)), (34, Put(K::Pit)), (38, Have(K::Gnat, 5)), (44, Put(K::Siphon)), (48, Expand), (54, Put(K::Thicket))],
-        army: &[(K::Gnat, 5), (K::Spitter, 5), (K::Barb, 2), (K::Skitter, 3), (K::Lamprey, 1), (K::Puffer, 1)],
+        army: &[(K::Gnat, 3), (K::Spitter, 4), (K::Barb, 4), (K::Skitter, 5), (K::Lamprey, 1), (K::Puffer, 1)],
     },
     Plan {
         name: "HARROW HILL", people: People::Bloom, push: 760, about: "FOUR HIVES, THORNBACKS IN THE PATHS, AND BEHEMOTHS WHEN THE SKY TURNS RED. SLOW. DO NOT LET IT HAPPEN.",
@@ -116,7 +116,7 @@ pub static PLANS: &[Plan] = &[
     Plan {
         name: "SAINTS", people: People::Lattice, push: 500, about: "HALOS FROM TWO SPIRES, BURNING THROUGH ARMOR AND BASES. PIKES AND BARBS IN NUMBERS BRING THEM DOWN, SO BRING SENTINELS.",
         steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (16, Put(K::Tap)), (19, Put(K::Focus)), (20, Expand), (21, Put(K::Tap)), (22, Put(K::Node)), (23, Have(K::Prism, 2)), (25, Put(K::Gate)), (26, Put(K::Spire)), (27, Have(K::Sentinel, 2)), (28, Put(K::Beamer)), (30, Have(K::Halo, 1)), (32, Put(K::Tap)), (34, Put(K::Gate)), (36, Put(K::Spire)), (38, Put(K::Archive)), (44, Have(K::Halo, 3)), (52, Expand)],
-        army: &[(K::Halo, 4), (K::Sentinel, 7), (K::Prism, 3)],
+        army: &[(K::Halo, 3), (K::Sentinel, 6), (K::Prism, 5), (K::Pendulum, 1)],
     },
     Plan {
         name: "GLASS VALLEY", people: People::Lattice, push: 520, about: "FAST SENTINELS IN FRONT, THE CHORUS BEHIND, DISCORD OVER ALL OF IT. SWARMS DIE BY THE DOZEN. SPREAD OUT AND SNIPE THE CHORUS.",
@@ -126,7 +126,7 @@ pub static PLANS: &[Plan] = &[
     Plan {
         name: "NO BELL IN IT", people: People::Lattice, push: 700, about: "BEAMERS AND PATIENCE UNTIL THE FIRST CATHEDRAL RISES. THEN THREE. LANCES AND LAMPREYS ARE THE ONLY GOOD ANSWER.",
         steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (17, Put(K::Tap)), (20, Expand), (20, Put(K::Focus)), (22, Put(K::Node)), (23, Have(K::Prism, 2)), (24, Put(K::Tap)), (26, Put(K::Gate)), (28, Put(K::Beamer)), (30, Have(K::Sentinel, 4)), (32, Put(K::Spire)), (34, Put(K::Gate)), (36, Put(K::Node)), (40, Have(K::Halo, 2)), (46, Expand), (48, Put(K::Obelisk)), (54, Put(K::Tap)), (58, Put(K::Spire)), (64, Have(K::Cathedral, 1)), (66, Put(K::Archive)), (70, Learn(Study::Arms))],
-        army: &[(K::Cathedral, 4), (K::Halo, 2), (K::Sentinel, 6), (K::Prism, 4)],
+        army: &[(K::Cathedral, 4), (K::Halo, 2), (K::Sentinel, 6), (K::Prism, 5), (K::Arc, 1)],
     },
     // ---- Toll -------------------------------------------------------------------------------
     Plan {
@@ -142,7 +142,7 @@ pub static PLANS: &[Plan] = &[
     Plan {
         name: "FIVE RIDERS", people: People::Toll, push: 400, about: "REVENANTS THAT LIVE ON WHAT THEY CUT. AROUND THE FRONT, THROUGH THE GUNS, HOME AGAIN. ROPES, THREADS AND WALLS STOP A HORSE.",
         steps: &[(14, Put(K::Lantern)), (16, Put(K::Crypt)), (16, Put(K::Well)), (19, Have(K::Watchman, 2)), (20, Expand), (21, Put(K::Stable)), (22, Put(K::Lantern)), (25, Have(K::Revenant, 2)), (28, Put(K::Well)), (30, Put(K::Register)), (32, Put(K::Stable)), (34, Put(K::Lantern)), (36, Have(K::Revenant, 5)), (40, Put(K::Chapel)), (44, Learn(Study::Hunger)), (50, Expand)],
-        army: &[(K::Revenant, 6), (K::Watchman, 3), (K::Linesman, 4), (K::Gallows, 1), (K::Lampbearer, 1)],
+        army: &[(K::Revenant, 5), (K::Watchman, 3), (K::Linesman, 6), (K::Gallows, 1), (K::Lampbearer, 1)],
     },
     Plan {
         name: "THE WARM NIGHT", people: People::Toll, push: 520, about: "PYRES BEHIND A LINE THAT GETS UP AGAIN. WHAT STANDS STILL BURNS. WHAT FLIES, OR COMES ROUND THE BACK, WINS.",
@@ -178,7 +178,7 @@ pub static PLANS: &[Plan] = &[
     Plan {
         name: "BLACK WINGS", people: People::Gale, push: 440, about: "STORMCROWS PICK THE WORKERS OFF WHILE THE TOWN GROWS, AND THE STORM COMES AFTER THEM. ANYTHING THAT SHOOTS UP IN NUMBERS ENDS IT.",
         steps: &[(14, Put(K::Mast)), (16, Put(K::Deck)), (16, Put(K::Bellows)), (19, Have(K::Skiff, 2)), (20, Expand), (22, Put(K::Bellows)), (22, Put(K::Nest)), (24, Put(K::Mast)), (28, Have(K::Stormcrow, 3)), (32, Put(K::Loft)), (34, Put(K::Nest)), (36, Put(K::Mast)), (38, Put(K::Deck)), (42, Put(K::Weatherhouse)), (48, Have(K::Thunderhead, 1)), (54, Expand)],
-        army: &[(K::Stormcrow, 5), (K::Thunderhead, 2), (K::Skiff, 4), (K::Bola, 3), (K::Tusker, 2)],
+        army: &[(K::Stormcrow, 4), (K::Thunderhead, 2), (K::Skiff, 5), (K::Bola, 4), (K::Tusker, 2)],
     },
     Plan {
         name: "THE THIRD DOOR", people: People::Gale, push: 540, about: "A FOGHORN, A PIPER AND THE LIGHTNING. THEIR GUNS CANNOT SEE, THEIR BLADES ARE THROWN BACK, AND THE SKY COMES DOWN ON THEM. NEEDS HANDS.",

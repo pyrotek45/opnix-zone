@@ -397,7 +397,12 @@ fn far_off(land: &Land, lay: &Lay, look: &Look) -> Sculpt {
                 let top = lay.corners[y as usize * (lay.wide + 1) + x as usize].max(lay.corners[(y as usize + 1) * (lay.wide + 1) + x as usize + 1]);
                 let (r, c) = (rng.range(0.4, 0.85), rock * rng.range(0.8, 1.2));
                 let mid = edge + away * rng.range(0.15, 0.5);
-                s.of(Surface::Stone).rod(mid - Vec3::Y * 2.6, mid + Vec3::Y * (top - rng.range(0.25, 0.8)), r * 1.25, r * 0.8, c).ball(mid + Vec3::Y * (top - rng.range(0.3, 0.7)), v(r, r * 0.55, r * 0.9), c * 1.1);
+// Broken slabs, each leaning its own way, the lower ones farther out.
+                for k in 0..3 {
+                    let lean = Quat::from_euler(EulerRot::YXZ, rng.range(0.0, 3.0), rng.range(-0.32, 0.32), rng.range(-0.32, 0.32));
+                    let at = mid + away * k as f32 * 0.16 + Vec3::Y * (top - 0.45 - k as f32 * 0.75 - rng.range(0.0, 0.35));
+                    s.of(Surface::Stone).block_at(Transform::from_translation(at).with_rotation(lean), v(r * rng.range(1.1, 1.9), rng.range(0.5, 1.1), r * rng.range(1.0, 1.6)), c * (1.1 - k as f32 * 0.16));
+                }
                 if rng.chance(0.35) {
                     let r = rng.range(0.16, 0.36);
                     s.ball(edge - away * r * 0.6 + Vec3::Y * (top + r * 0.15), v(r, r * 0.75, r * 0.9), c * 1.25);
@@ -710,8 +715,10 @@ fn litter(s: &mut Sculpt, m: Mood, l: &Look, sort: usize) {
             s.glow(0.7).gem(v(0.1, 0.1, 0.05), v(0.08, 0.3, 0.08), l.glow);
         }
         (Mood::Frost, 1 | 2) => {
-            for (p, k) in spots(3, 0.6) {
-                s.of(Surface::Soil).ball(p, v(0.75 + k * 0.35, 0.05 + k * 0.035, 0.5), v(0.60, 0.66, 0.74));
+            // Stones with snow on them.
+            for (p, k) in spots(3, 0.7) {
+                let r = 0.09 + k * 0.13;
+                s.of(Surface::Stone).ball(p + Vec3::Y * r * 0.2, v(r, r * 0.7, r * 0.85), v(0.2, 0.23, 0.29)).of(Surface::Soil).ball(p + Vec3::Y * r * 0.55, v(r * 0.86, r * 0.45, r * 0.72), v(0.66, 0.72, 0.8));
             }
             spots(4, 0.9).into_iter().for_each(|(p, k)| tuft(s, p, 5, 0.2 + k * 0.14, v(0.5, 0.56, 0.55)));
         }
