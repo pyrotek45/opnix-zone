@@ -343,7 +343,7 @@ pub fn draw(time: Res<Time>, session: Res<Session>, sound: Res<Sound>, game: Res
                 p.base = Canvas::new(p.canvas.w, p.canvas.h, Vec3::ZERO);
             }
             let _ = s;
-            let beat = sound.view.lock().map_or(0.0, |v| v.beat);
+            let beat = session.time(p.id).beat;
             let dirty = p.screen.paint(&mut p.base, &mut p.canvas, song, &view, &info, &computer::live(&session, &sound, p.id, beat, now));
             if dirty.is_empty() {
                 continue;
@@ -383,12 +383,13 @@ pub fn draw(time: Res<Time>, session: Res<Session>, sound: Res<Sound>, game: Res
             }
             if p.key == "tape" { label(&mut p.canvas, &words) } else { board(&mut p.canvas, &words, p.key == "stand_music") }
         } else {
-            let (look, beat, per) = sound.view.lock().map_or((None, 0.0, false), |v| (sound.patch.slot(p.id).and_then(|s| v.looks.get(s)).map(|l| (l.leds[0], l.leds[1], l.leds[2], l.screen)), v.beat, session.studio.playing));
+            let look = sound.view.lock().ok().and_then(|v| sound.patch.slot(p.id).and_then(|s| v.looks.get(s)).map(|l| (l.leds[0], l.leds[1], l.leds[2], l.screen)));
+            let (beat, per) = (sound.now.beat, sound.now.playing);
             let beat = if per { beat as f32 } else { now * 1.6 };
             match p.key {
                 k if crate::arcade::is_arcade(k) => game.draw(&mut p.canvas, p.id, &session, &me, pad.device.is_pad(), now),
                 "dancefloor" => tiles(&mut p.canvas, beat, thing.is_none_or(|t| t.on), thing.map_or(11, |t| t.color)),
-                "clock_beat" => counter(&mut p.canvas, beat, session.studio.bpm, session.studio.playing),
+                "clock_beat" => counter(&mut p.canvas, beat, if per { sound.now.bpm } else { session.studio.bpm }, per),
                 "laptop" => roll(&mut p.canvas, beat),
                 _ => {
                     let set = |n: usize, or: f32| thing.and_then(|t| t.params.get(n)).copied().unwrap_or(or);

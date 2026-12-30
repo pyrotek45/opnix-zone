@@ -68,7 +68,7 @@ pub fn all() -> Vec<Def> {
     let with = |list: &[&[Ctl]]| list.concat();
     const L8: [Ctl; 8] = [led("1", Tint::Red), led("2", Tint::Red), led("3", Tint::Red), led("4", Tint::Red), led("5", Tint::Red), led("6", Tint::Red), led("7", Tint::Red), led("8", Tint::Red)];
     vec![
-        def("studio", "STUDIO CLOCK", Seq, "The studio's own heartbeat: starts, stops and speeds up with the transport, for everybody at once. Patch this into sequencers to keep the whole room together.", &[
+        def("studio", "STUDIO CLOCK", Seq, "The heartbeat of a rack, with a play button. Patch it into sequencers and into the SYNC of other machines, and all of them keep together.", &[
             led("BEAT", Tint::Green), led("RUN", Tint::Amber), amt("SWING", 0.0).big(), out("1/4"), out("1/8"), out("1/16"), out("1/32"), out("1/8 T"), out("BAR"), out("RUN"), out("START"),
         ], |mk| {
             let (sr, mut start, mut was) = (mk.sr, 0.0f32, false);
@@ -97,7 +97,7 @@ pub fn all() -> Vec<Def> {
                 io.leds[1] = io.beat.playing as u8 as f32;
             })
         }),
-        def("clock", "FREE CLOCK", Seq, "A clock of your own, off the studio's grid, with divided outputs.", &[
+        def("clock", "FREE CLOCK", Seq, "A clock of your own, that never stops, with divided outputs.", &[
             led("TICK", Tint::Green), knob("TEMPO", 20.0, 300.0, 120.0).unit("bpm").big(), amt("WIDTH", 0.5), tog("RUN", true), inp("TEMPO"), RESET, out("X4"), out("X1"), out("/2"), out("/4"),
         ], |mk| {
             let (inv, mut e) = (1.0 / mk.sr, Edge::default());
@@ -139,7 +139,7 @@ pub fn all() -> Vec<Def> {
                 io.led(0, 0.0);
             })
         }),
-        def("seq8", "8 STEPS", Seq, "Eight knobs, eight notes, in semitones. Press a button under one to skip that step. With nothing in CLOCK it walks along with the studio.", &with(&[&L8, &NOTE, &[steps("SKIP", 8)], &[
+        def("seq8", "8 STEPS", Seq, "Eight knobs, eight notes, in semitones. Press a button under one to skip that step. With nothing in CLOCK it walks by itself when it plays.", &with(&[&L8, &NOTE, &[steps("SKIP", 8)], &[
             knob("LENGTH", 1.0, 8.0, 8.0), sw("WAY", &["FORWARD", "BACK", "TO & FRO", "RANDOM"], 0), secs("GLIDE", 0.001, 0.5, 0.001), RUN, RESET, inp("SHIFT"), out("PITCH"), out("GATE"), out("END"),
         ]]), |mk| {
             let (sr, seed, mut w, mut v) = (mk.sr, mk.seed, Walk::new(), 0.0f32);

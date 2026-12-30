@@ -32,6 +32,7 @@ Zone framework; players are Iron Town's television-headed robots.
 | `games/nightpatch/src/{panel,build,more,room}.rs` | Panels, furniture, the room |
 | `games/nightpatch/src/outside.{rs,wesl}` | The nine places outside: shapes, and a shader for sky, city, ground, water and leaves |
 | `games/nightpatch/src/show.rs` | Living pictures (televisions, boards, the dance floor), stage lights, the mirror ball |
+| `crates/oz_rack/src/time.rs` | Which modules have a tempo and a play button, SYNC jacks, following a clock that is only a voltage |
 | `crates/oz_rack/src/{score,modules/computer}.rs` | A song: patterns, tracks and what they do to their notes, and the box of jacks that plays it |
 | `games/nightpatch/src/computer.rs` | The studio computer's screen and working at it. Every button is an entry in `buttons()`: drawn from it and hit by it |
 | `games/nightpatch/src/shared.rs` | What people do together at one thing: a song, a game, a cabinet, and whose turn it is |
@@ -46,6 +47,17 @@ Zone framework; players are Iron Town's television-headed robots.
 
 Signals are volts, as on real racks: audio about 5 V each way, pitch 1 V per octave from C4,
 gates 0 or 8 V.
+
+## Time and power
+
+There is no clock for the whole room. Every module that has a tempo has a `Beat` of its own in the
+engine, set by `Op::Run` (one machine) or `Op::Play` (all that have power, from the top, in one go).
+A cable in SYNC or CLOCK hands over the beat of what it comes from, exactly, down a chain; ticks from
+anything else are counted. `Studio::starter` says whose play button counts for a thing. The host sends
+where the beats are twice a second (`Down::Beats`) and guests lean a little faster or slower.
+
+`Op::Switch` is power: 12 ms of fading, then the module costs nothing. Modules hang on the switch of
+their case (`Studio::powered`).
 
 ## The studio computer
 

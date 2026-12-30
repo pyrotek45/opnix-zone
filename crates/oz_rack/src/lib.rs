@@ -7,6 +7,7 @@
 //! * [`graph`]: a patch being edited, and the running [`graph::Engine`] that plays it
 //! * [`crew`]: the patch played on as many processors as it needs
 //! * [`space`]: loudspeakers in a room, heard from where somebody stands
+//! * [`time`]: every machine's own clock, and how a cable keeps two of them together
 //! * [`reel`]: recordings that the sound thread and everyone else can share
 //!
 //! Signals are volts: audio about 5 V each way, pitch 1 V per octave from C4, gates 0 or 8 V.
@@ -21,6 +22,7 @@ pub mod modules;
 pub mod reel;
 pub mod score;
 pub mod space;
+pub mod time;
 
 pub use crew::Crew;
 pub use def::{Ctl, Def, Form, Group, Io, Make, Run};

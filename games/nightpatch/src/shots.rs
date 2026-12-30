@@ -167,6 +167,9 @@ fn play(mut commands: Commands, mut script: ResMut<Script>, mut keys: ResMut<But
         "key" | "hold" => {
             let key = oz_core_key(step.get(1).map_or("", |s| s));
             keys.press(key);
+            if key == KeyCode::Enter && let Some((window, _)) = windows.iter().next() {
+                typed.write(KeyboardInput { key_code: key, logical_key: Key::Enter, state: ButtonState::Pressed, text: None, repeat: false, window });
+            }
             let long = (num(2).unwrap_or(0.0) * 30.0) as u32 + 2;
             script.held.push((key, long));
         }
@@ -215,6 +218,24 @@ fn play(mut commands: Commands, mut script: ResMut<Script>, mut keys: ResMut<But
                 (me.yaw, me.pitch) = (d.x.atan2(-d.z), (d.y / d.length()).asin());
             }
         }
+        // Walks up to a machine and looks at its switch, its play button or the middle: `gear boomer play`.
+        "gear" => {
+            script.nailed = None;
+            let key = step.get(1).cloned().unwrap_or_default();
+            let place = session.studio.things.iter().find(|t| t.1.key == key).and_then(|(id, t)| {
+                let p = crate::reach::place(&session.studio, *id)?;
+                let f = &crate::reach::faces()[crate::things::find(&t.key)?.module()?];
+                let want = match step.get(2).map(|s| s.as_str()) { Some("play") => Some(Spot::Play), Some("power") => Some(Spot::Power), _ => None };
+                Some((*id, p, want.filter(|w| f.places.iter().any(|q| q.spot == *w))))
+            });
+            if let Some((id, p, want)) = place {
+                let at = want.and_then(|w| crate::reach::jack(&session.studio, id, w)).map_or(p.translation, |j| j.0);
+                let back = p.rotation * Vec3::Z;
+                me.at = (at + back.with_y(0.0).normalize_or_zero() * num(3).unwrap_or(0.7)).with_y(0.0);
+                let d = at - me.eyes();
+                (me.yaw, me.pitch) = (d.x.atan2(-d.z), (d.y / d.length()).asin());
+            }
+        }
         "shot" => {
             let path = script.dir.join(format!("{}.png", step.get(1).map_or("shot", |s| s)));
             script.wait = 3;
@@ -233,7 +254,7 @@ fn oz_core_key(name: &str) -> KeyCode {
     use KeyCode::*;
     match name {
         "Tab" => Tab, "Escape" => Escape, "Enter" => Enter, "Space" => Space, "Up" => ArrowUp, "Down" => ArrowDown, "Left" => ArrowLeft, "Right" => ArrowRight,
-        "A" => KeyA, "B" => KeyB, "C" => KeyC, "D" => KeyD, "E" => KeyE, "F" => KeyF, "G" => KeyG, "H" => KeyH, "M" => KeyM, "K" => KeyK, "L" => KeyL, "N" => KeyN, "P" => KeyP, "Q" => KeyQ, "R" => KeyR, "S" => KeyS, "T" => KeyT, "V" => KeyV, "W" => KeyW, "X" => KeyX, "Z" => KeyZ,
+        "A" => KeyA, "B" => KeyB, "C" => KeyC, "D" => KeyD, "E" => KeyE, "F" => KeyF, "G" => KeyG, "H" => KeyH, "M" => KeyM, "K" => KeyK, "L" => KeyL, "N" => KeyN, "O" => KeyO, "P" => KeyP, "Q" => KeyQ, "R" => KeyR, "S" => KeyS, "T" => KeyT, "V" => KeyV, "W" => KeyW, "X" => KeyX, "Z" => KeyZ,
         "F1" => F1, "F2" => F2, "F5" => F5, "1" => Digit1, "2" => Digit2, _ => F24,
     }
 }

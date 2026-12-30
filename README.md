@@ -907,6 +907,10 @@ at once.
 * **Instruments.** More than a hundred rack modules (oscillators, filters, envelopes, sequencers,
   drums, effects, scopes), whole synths and groove machines for the desk, pianos, pads, a drum kit,
   a theremin. Play them with the mouse, the computer's keys (F), a controller or a MIDI keyboard.
+* **Every machine by itself.** Each has a power switch, and what can play alone has a play button and a
+  tempo of its own, so everybody in the room can be busy with something else. Nothing is in time by
+  itself: run a cable from one machine's SYNC OUT (or a clock) to the SYNC of the next to tie them
+  together. A new instrument is in your hands as soon as it stands: put it down and play.
 * **Your own gear.** Plug in MIDI keyboards and controllers at any time. Keys play the instrument
   you look at or played last. Look at a knob, switch or fader in the studio, press M and move one
   on your controller: from then on it follows. M at an instrument gives it a keyboard of its own.
@@ -940,7 +944,9 @@ at once.
 | B, G, N, V, X | catalogue, move, one more, colour, take away |
 | Holding something: F, right button, X, G | throw (hold for further), spin it, tip it over, drop it |
 | E, F, H | use, sit or pick up, play with the keyboard, headphones |
-| P, [ and ] | start or stop the clock, tempo |
+| P, [ and ] | start or stop the machine you look at, its tempo |
+| Shift + P | start or stop everything at once |
+| O | power of what you look at |
 | R, L | record, thin out the cables |
 | T, Q, 1-8 | talk, point something out to everybody, wave and dance |
 | F2, F3, F5, Ctrl+Z | photo, how fast it runs and what holds it up, see yourself, take back |

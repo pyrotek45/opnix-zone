@@ -342,7 +342,7 @@ pub fn all() -> Vec<Def> {
                 x * gain(d + io.p[1] * 22.0) * io.p[3] * 1.7
             })
         }).deck(4.4, 6.8),
-        def("pd_shake", "TREMOLO PEDAL", Pedal, "Louder, softer, louder. IN TIME ties it to the studio's clock; SHAPE goes from a wave to a chopper.", &[lit, on, knob("SPEED", 0.5, 14.0, 5.0).unit("Hz").big(), amt("DEPTH", 0.7), amt("SHAPE", 0.2), sw("IN TIME", &["FREE", "1/4", "1/8", "1/8 T", "1/16"], 0), i, o], |mk| {
+        def("pd_shake", "TREMOLO PEDAL", Pedal, "Louder, softer, louder. IN TIME ties it to the beat in SYNC; SHAPE goes from a wave to a chopper.", &[lit, on, knob("SPEED", 0.5, 14.0, 5.0).unit("Hz").big(), amt("DEPTH", 0.7), amt("SHAPE", 0.2), sw("IN TIME", &["FREE", "1/4", "1/8", "1/8 T", "1/16"], 0), i, o], |mk| {
             let sr = mk.sr;
             let (mut w, mut v) = (Phase(0.0), One(1.0));
             pedal(mk, move |io, s, x| {

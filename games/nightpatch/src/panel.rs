@@ -105,6 +105,9 @@ struct Small {
     glow_cap: HashMap<u8, Handle<Mesh>>,
     slider: Handle<Mesh>,
     word: Handle<Mesh>,
+    /// What is lit on the power switch and the play button.
+    power: Handle<Mesh>,
+    play: Handle<Mesh>,
 }
 
 /// Middle of a spot on a panel, in metres from the panel's own middle.
@@ -237,8 +240,13 @@ fn print(def: &Def, f: &Face, st: &Style) -> (Canvas, Canvas) {
     if !unit {
     c.slab(Vec2::new(fw * 0.5, d * 0.36), Vec2::new(fw - d * 0.62, d * 0.44), d * 0.1, st.accent * 0.75, 0.95);
     e.slab(Vec2::new(fw * 0.5, d * 0.36), Vec2::new(fw - d * 0.62, d * 0.44), d * 0.1, st.accent * 0.42, 1.0);
-    c.text(Vec2::new(fw * 0.5, d * 0.36), def.name, d * 0.27, fw - d * 0.8, Side::Middle, name_ink);
-    e.text(Vec2::new(fw * 0.5, d * 0.36), def.name, d * 0.27, fw - d * 0.8, Side::Middle, Vec3::ZERO);
+    // (Between the power switch and the play button.)
+    let has = |spot: Spot| f.places.iter().any(|p| p.spot == spot);
+    let (left, right) = (if has(Spot::Power) { 0.86 } else { 0.4 }, if has(Spot::Play) { 0.8 } else { 0.4 });
+    let mid = Vec2::new((fw + (left - right) * d) * 0.5, d * 0.36);
+    let room = fw - (left + right) * d;
+    c.text(mid, def.name, d * 0.27, room, Side::Middle, name_ink);
+    e.text(mid, def.name, d * 0.27, room, Side::Middle, Vec3::ZERO);
     }
     if let Some([x, y, pw, ph]) = f.plate {
         c.slab(Vec2::new(x, y) * d, Vec2::new(pw, ph) * d, d * 0.14, st.accent * 0.5 + 0.1, 0.9);
@@ -251,6 +259,12 @@ fn print(def: &Def, f: &Face, st: &Style) -> (Canvas, Canvas) {
         let (kx, ky) = knob_mid(p);
         let k = Vec2::new(kx, ky) * d;
         let low = Vec2::new(at.x, (p.y + p.h * 0.5 - 0.13) * d);
+        if matches!(p.spot, Spot::Power | Spot::Play) {
+            c.disc(at, 0.3 * d, hex(0x08080a), 1.0);
+            e.disc(at, 0.3 * d, Vec3::ZERO, 1.0);
+            c.ring(at, 0.28 * d, 0.035 * d, hex(0x8c9098), 0.8);
+            continue;
+        }
         match p.ctl {
             Ctl::Knob { name, min, max, big, .. } => {
                 let r = if big { 0.83 } else { 0.42 } * d;
@@ -391,6 +405,8 @@ impl Plates {
                 }
             } else {
                 for (x, y) in [(0.22, 0.22), (f.w - 0.22, 0.22), (0.22, f.h - 0.16), (f.w - 0.22, f.h - 0.16)] {
+                    // (Where a button is there is no screw.)
+                    if f.places.iter().any(|p| matches!(p.spot, Spot::Power | Spot::Play) && p.holds(x, y)) { continue }
                     screw(&mut s, on_panel(&f, x, y, cell), cell);
                 }
             }
@@ -468,11 +484,25 @@ impl Plates {
                 slider.slab(Satin, Vec3::Z * 0.14, Vec3::new(0.44, 0.24, 0.2), 0.05, hex(0x25272e));
                 slider.slab(Glow, Vec3::Z * 0.245, Vec3::new(0.4, 0.035, 0.02), 0.005, hex(0xfff2dd));
                 let word = Rectangle::new(0.88, 0.34).mesh().build();
+                // A ring, open at the top where the bar is.
+                let mut power = Shape::default();
+                let bend: Vec<Vec3> = (0..=18).map(|k| { let a = 0.7 + k as f32 / 18.0 * (std::f32::consts::TAU - 1.4); Vec3::new(a.sin() * 0.15, a.cos() * 0.15, 0.03) }).collect();
+                power.tube(Glow, &bend, |_| 0.026, 5, tint(Tint::Red));
+                power.tube(Glow, &[Vec3::new(0.0, 0.05, 0.03), Vec3::new(0.0, 0.2, 0.03)], |_| 0.026, 5, tint(Tint::Red));
+                // A triangle, of ever shorter bars.
+                let mut play = Shape::default();
+                const BARS: usize = 9;
+                for k in 0..BARS {
+                    let t = (k as f32 + 0.5) / BARS as f32;
+                    play.slab(Glow, Vec3::new(-0.11 + 0.27 * t, 0.0, 0.03), Vec3::new(0.27 / BARS as f32 + 0.002, 0.34 * (1.0 - t), 0.03), 0.0, tint(Tint::Green));
+                }
                 Small {
                     led,
                     glow_cap: HashMap::default(),
                     slider: slider.one(meshes),
                     word: meshes.add(word),
+                    power: power.one(meshes),
+                    play: play.one(meshes),
                 }
             })
             .clone()
@@ -521,6 +551,10 @@ pub struct Module {
     /// Piano keys and pads: number, entity, how it rests.
     pub keys: Vec<(u8, Entity, Transform)>,
     pub down: [u64; 2],
+    /// The lights of its switch and its play button, and how bright they are.
+    pub power: Option<(Entity, u8)>,
+    pub play: Option<(Entity, u8)>,
+    pub powered: bool,
 }
 
 pub struct Moving {
@@ -562,7 +596,7 @@ pub fn spawn(commands: &mut Commands, plates: &mut Plates, looks: &Looks, stores
     commands.spawn((Mesh3d(quad), MeshMaterial3d(print), NotShadowCaster, ChildOf(root)));
     fixed.spawn(commands, looks, root);
     let params = def.counts().params;
-    let mut m = Module { id, def: def_at & !BEHIND, cell, face: face.clone(), knobs: vec![], leds: vec![], words: vec![], screen: None, keys: vec![], down: [0; 2] };
+    let mut m = Module { id, def: def_at & !BEHIND, cell, face: face.clone(), knobs: vec![], leds: vec![], words: vec![], screen: None, keys: vec![], down: [0; 2], power: None, play: None, powered: true };
     let satin = &looks.finish[Satin as usize];
     let mut put = |mesh: Handle<Mesh>, material: Handle<StandardMaterial>, t: Transform, shadow: bool| {
         let mut e = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), t, ChildOf(root)));
@@ -601,6 +635,11 @@ pub fn spawn(commands: &mut Commands, plates: &mut Plates, looks: &Looks, stores
             (Ctl::Switch { .. }, Spot::Param(n)) => {
                 let e = put(small.word.clone(), default(), Transform::from_translation(at + Vec3::Z * 0.0012).with_scale(Vec3::splat(cell)), false);
                 m.words.push((n, e, params[n].opts));
+            }
+            (_, Spot::Power | Spot::Play) => {
+                let play = p.spot == Spot::Play;
+                let e = put(if play { small.play.clone() } else { small.power.clone() }, looks.glow[0].clone(), Transform::from_translation(at).with_scale(Vec3::splat(cell)), false);
+                *(if play { &mut m.play } else { &mut m.power }) = Some((e, u8::MAX));
             }
             (Ctl::Led(_, t), Spot::Led(_)) => {
                 let e = put(small.led[t as usize].clone(), looks.glow[0].clone(), Transform::from_translation(at + Vec3::Z * 0.03 * cell).with_scale(Vec3::splat(cell)), false);

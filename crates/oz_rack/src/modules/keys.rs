@@ -376,7 +376,7 @@ pub fn all() -> Vec<Def> {
                 }
             })
         }).deck(8.4, 10.6),
-        def("beatbox", "BEAT MACHINE", Keys, "Eight drums, sixteen steps, one great evening. Runs with the studio's clock; every drum has its own way out.", &[
+        def("beatbox", "BEAT MACHINE", Keys, "Eight drums, sixteen steps, one great evening. Plays by itself, or by what is in SYNC; every drum has its own way out.", &[
             &grid[..],
             &[sw("KIT", &["MACHINE", "WOOD", "TINY", "GIANT"], 0), amt("SWING", 0.0), semi("TUNE", 12.0), amt("KICK", 0.9), amt("SNARE", 0.7), amt("HATS", 0.5), amt("REST", 0.6), knob("LEVEL", 0.0, 1.5, 0.9), amt("SPEAKER", 0.4), out("LEFT"), out("RIGHT"), out("KICK"), out("SNARE"), out("HAT"), out("OPEN"), out("CLAP"), out("TOM"), out("RIM"), out("PERC")],
         ].concat(), |mk| {

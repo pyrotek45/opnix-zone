@@ -25,7 +25,7 @@ use std::time::Duration;
 
 pub const PORT: u16 = 27_680;
 /// Goes up when old and new games would not understand each other.
-const VERSION: u16 = 3;
+const VERSION: u16 = 4;
 pub const MOST: usize = 8;
 /// What the local network is asked for.
 pub const GAME: &str = " NIGHTPATCH";
@@ -65,8 +65,8 @@ pub enum Down {
     People(Vec<Person>),
     Poses(Vec<(u8, Pose)>),
     Say { by: u8, name: String, text: String },
-    /// Where the music is, right now, over there.
-    Beat(f64),
+    /// Where the music of every machine that plays by its own clock is, right now, over there.
+    Beats(Vec<(Id, f64)>),
     Tape(Tape),
     Rights(u8),
 }
@@ -116,6 +116,8 @@ pub enum Standing {
 
 #[derive(Resource)]
 pub struct Session {
+    /// What time it is on every machine.
+    pub clocks: std::collections::HashMap<Id, crate::sound::Clock>,
     /// What plugged-in keyboards and controllers play and turn here.
     pub links: Vec<Link>,
     pub studio: Studio,
@@ -157,7 +159,7 @@ pub struct Session {
     told_pose: f32,
     told_beat: f32,
     told_people: f32,
-    steer: i8,
+    steer: HashMap<Id, i8>,
     pub code: Option<String>,
     pub invite: Option<String>,
     pub reply: Option<String>,
@@ -167,7 +169,7 @@ impl Default for Session {
     fn default() -> Self {
         Self {
             links: vec![], studio: Studio::default(), version: 0, visit: 0, edits: 0, me: 0, name: "PLAYER".into(), style: Style::default(), people: vec![], poses: vec![], talk: vec![], notes: vec![], rights: 2, heard: vec![], flung: vec![], held: HashMap::default(), standing: Standing::Alone, moved_in: false,
-            line: SyncCell::new(Line::Alone), next: 1, undo: vec![], redo: vec![], waiting: HashMap::default(), clock: 0.0, told_pose: 0.0, told_beat: 0.0, told_people: 0.0, steer: 0, code: None, invite: None, reply: None,
+            line: SyncCell::new(Line::Alone), next: 1, undo: vec![], redo: vec![], waiting: HashMap::default(), clock: 0.0, told_pose: 0.0, told_beat: 0.0, told_people: 0.0, steer: HashMap::default(), clocks: default(), code: None, invite: None, reply: None,
         }
     }
 }
@@ -210,7 +212,8 @@ impl Session {
         self.redo.clear();
         self.waiting.clear();
         self.held.clear();
-        self.steer = 0;
+        self.steer.clear();
+        self.clocks.clear();
         self.moved_in = true;
         self.people = vec![Person { who: me, name: self.name.clone(), style: self.style, ping: 0 }];
         self.poses.clear();
@@ -223,6 +226,20 @@ impl Session {
         }
         self.next += 1;
         self.next - 1
+    }
+
+    /// The first of what was last given numbers by [`Session::new_id`], if a cassette came with it or not.
+    pub fn newest(&self, key: &str) -> Option<Id> {
+        self.studio.things.iter().filter(|(id, t)| **id < self.next && *id / BLOCK == self.next / BLOCK && t.key == key).map(|(id, _)| *id).next_back()
+    }
+
+    /// What time it is on a machine. One that goes by its own clock has done what it was told already.
+    pub fn time(&self, id: Id) -> crate::sound::Clock {
+        let heard = self.clocks.get(&id).copied().unwrap_or_default();
+        match self.studio.things.get(&id) {
+            Some(t) if self.studio.clocked_by(id).is_none() => crate::sound::Clock { playing: t.playing && self.studio.powered(id), bpm: t.bpm, ..heard },
+            _ => heard,
+        }
     }
 
     pub fn clock(&self) -> f32 {
@@ -506,6 +523,8 @@ impl Session {
 
     pub fn tick(&mut self, dt: f32, pose: &Pose, sound: &mut Sound) {
         self.clock += dt;
+        self.clocks = sound.clocks(&self.studio);
+        sound.now = self.studio.things.keys().filter(|id| self.studio.clocked_by(**id).is_none()).find_map(|id| self.clocks.get(id).filter(|c| c.playing && crate::studio::time_of(&self.studio.things[id].key).runs())).copied().unwrap_or_default();
         let mut line = std::mem::take(self.line.get());
         match &mut line {
             Line::Alone => {}
@@ -644,12 +663,13 @@ impl Session {
             let m = Down::Poses(all);
             h.peers.iter().filter(|p| p.who.is_some()).for_each(|p| h.lobby.host.send_latest(p.id, &m));
         }
-        if self.studio.playing && self.clock - self.told_beat > 0.5 {
+        if self.clock - self.told_beat > 0.5 && self.studio.plays() {
             self.told_beat = self.clock;
-            let beat = sound.view.lock().map_or(0.0, |v| v.beat);
+            let clocks = sound.clocks(&self.studio);
+            let beats: Vec<_> = self.studio.things.iter().filter(|(id, t)| t.playing && self.studio.clocked_by(**id).is_none()).filter_map(|(id, _)| clocks.get(id).filter(|c| c.playing).map(|c| (*id, *c))).collect();
             for p in h.peers.iter().filter(|p| p.who.is_some()) {
                 let late = h.lobby.host.round_trip(p.id).map_or(0.0, |d| d.as_secs_f64() * 0.5);
-                h.lobby.host.send(p.id, &Down::Beat(beat + late * self.studio.bpm as f64 / 60.0));
+                h.lobby.host.send(p.id, &Down::Beats(beats.iter().map(|(id, c)| (*id, c.beat + late * c.bpm as f64 / 60.0)).collect()));
             }
         }
         h.lobby.host.flush();
@@ -760,7 +780,12 @@ impl Session {
                 self.poses = all.into_iter().filter(|p| p.0 != me && p.1.is_sound()).take(MOST).collect();
             }
             Down::Say { name, text, .. } => self.hear_say(tidy(&name), clean(&text)),
-            Down::Beat(there) => self.keep_time(there, sound),
+            Down::Beats(all) => {
+                let clocks = sound.clocks(&self.studio);
+                for (id, there) in all {
+                    if let Some(here) = clocks.get(&id) { self.keep_time(id, there, here.beat, sound) }
+                }
+            }
             Down::Tape(t) => {
                 if let Some(r) = sound.reel(t.id) {
                     save::wind(&r, &t);
@@ -775,22 +800,20 @@ impl Session {
 
     /// Two clocks never run quite alike: a little faster or slower until they agree, a jump only
     /// when they are far apart.
-    fn keep_time(&mut self, there: f64, sound: &mut Sound) {
-        if !self.studio.playing || !there.is_finite() || !(0.0..1e9).contains(&there) {
-            return;
-        }
-        let here = sound.view.lock().map_or(0.0, |v| v.beat);
+    fn keep_time(&mut self, id: Id, there: f64, here: f64, sound: &mut Sound) {
+        let Some(slot) = sound.patch.slot(id) else { return };
+        let Some(bpm) = self.studio.things.get(&id).filter(|t| t.playing).map(|t| t.bpm).filter(|_| there.is_finite() && (0.0..1e9).contains(&there)) else { return };
         let off = there - here;
-        let bpm = self.studio.bpm;
+        let steer = self.steer.entry(id).or_default();
         if off.abs() > 0.5 {
-            self.steer = 0;
-            sound.send(Cmd::Play { playing: true, bpm, beat: Some(there) });
+            *steer = 0;
+            sound.send(Cmd::Time { slot, playing: true, bpm, beat: Some(there) });
             return;
         }
-        let want = if off > 0.012 { 1 } else if off < -0.012 { -1 } else if off.abs() < 0.004 { 0 } else { self.steer };
-        if want != self.steer {
-            self.steer = want;
-            sound.send(Cmd::Play { playing: true, bpm: bpm * (1.0 + 0.008 * want as f32), beat: None });
+        let want = if off > 0.012 { 1 } else if off < -0.012 { -1 } else if off.abs() < 0.004 { 0 } else { *steer };
+        if want != *steer {
+            *steer = want;
+            sound.send(Cmd::Time { slot, playing: true, bpm: bpm * (1.0 + 0.008 * want as f32), beat: None });
         }
     }
 }
@@ -878,7 +901,12 @@ mod tests {
         until(&mut [&mut a, &mut b, &mut c], "heard what CY said", |s| s.iter().all(|s| s.s.talk.last().is_some_and(|t| t.0 == "CY" && t.1 == "lovely")));
         // And in time with each other.
         run(&mut [&mut a, &mut b, &mut c], 200);
-        let beat = |s: &Seat| s.sound.view.lock().unwrap().beat;
+        assert!(!a.s.studio.plays(), "it is quiet until somebody plays");
+        let clock = *a.s.studio.things.iter().find(|t| t.1.key == "studio").unwrap().0;
+        assert!(b.s.act(Op::Run { id: clock, playing: true, bpm: 97.0 }, &mut b.sound));
+        run(&mut [&mut a, &mut b, &mut c], 300);
+        assert!([&a, &b, &c].iter().all(|s| s.s.studio.things[&clock].playing && s.s.time(clock).bpm == 97.0));
+        let beat = |s: &Seat| s.s.clocks[&clock].beat;
         assert!((beat(&a) - beat(&b)).abs() < 0.3, "{} {}", beat(&a), beat(&b));
 
         // Only listening: nothing they do comes through, and their knob goes back.

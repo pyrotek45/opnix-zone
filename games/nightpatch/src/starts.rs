@@ -239,7 +239,12 @@ pub fn night() -> Studio {
     s.plug(slow, ladder, "TRI > CUTOFF", VIOLET);
     s.set(slow, &[("RATE", 0.07), ("DEPTH", 0.6)]);
     s.set(ladder, &[("CUTOFF", 720.0), ("RESONANCE", 0.3), ("CV", 0.35)]);
-    s.plug(ladder, chorus, "LOW 24 > LEFT", BLUE);
+    // (Swelling with every bar, and gone when the clock stops.)
+    s.plug(chords, env, "GATE > GATE", MINT);
+    s.set(env, &[("ATTACK", 0.25), ("SUSTAIN", 0.8), ("RELEASE", 1.6)]);
+    s.plug(ladder, vca2, "LOW 24 > IN", BLUE);
+    s.plug(env, vca2, "ENV > CV", MINT);
+    s.plug(vca2, chorus, "OUT > LEFT", BLUE);
     s.plug(chorus, lead, "LEFT > IN 2", BLUE);
     s.plug(chorus, lead, "RIGHT > IN 3", BLUE);
 
@@ -274,7 +279,7 @@ pub fn night() -> Studio {
     s.plug(chaos, orbit, "X > X", VIOLET);
     s.plug(chaos, orbit, "Y > Y", VIOLET);
     s.plug(clock, life, "1/8 > CLOCK", WHITE);
-    let _ = (burst, wob, swarm, sub_osc, fm, mallet, vowel, noise, shaker, bell, svf, lpg, env, vca2, random, mult, harm);
+    let _ = (burst, wob, swarm, sub_osc, fm, mallet, vowel, noise, shaker, bell, svf, lpg, random, mult, harm);
 
     // Over to the desk, where people mix.
     for (n, (from, names, pan)) in [(duck, "LEFT > 1", -0.8), (duck, "RIGHT > 2", 0.8), (comp, "LEFT > 3", -0.6), (comp, "RIGHT > 4", 0.6)].into_iter().enumerate() {
@@ -333,7 +338,6 @@ pub fn night() -> Studio {
     s.studio.apply(&Op::Move { id: shelf, place: Place::Room { at: [4.48, 0.0, 1.05], yaw: -std::f32::consts::FRAC_PI_2 } });
     s.on("turntable", shelf, 0.3, 0.0, 0.0);
     s.on("books", shelf, -0.5, 0.0, 10.0);
-    s.studio.playing = true;
     s.done()
 }
 
@@ -395,7 +399,6 @@ pub fn lounge() -> Studio {
     s.put("plant_palm", [4.9, 0.0, 3.7], 0.0);
     s.put("plant_split", [-5.0, 0.0, 3.7], 0.0);
     s.put("whiteboard", [-5.5, 1.75, 2.0], 90.0);
-    s.studio.playing = true;
     s.done()
 }
 
@@ -617,7 +620,6 @@ pub fn big_room() -> Studio {
     s.put("lamp_pendant", [3.6, 3.4, 0.6], 0.0);
     s.put("plant_split", [5.2, 0.0, 4.1], 0.0);
     s.put("guitars", [-5.6, 0.0, 0.6], 90.0);
-    s.studio.playing = true;
     s.done()
 }
 
@@ -690,9 +692,41 @@ mod tests {
         }
     }
 
+    /// Somebody who comes in hears a room, not a band: machines wait to be played.
+    #[test]
+    fn a_room_is_quiet_until_something_plays() {
+        let mut loudest = (0.0, "");
+        for (name, make) in ALL {
+            let mut sound = crate::sound::Sound::open(0, true);
+            sound.kept = Some(vec![]);
+            let s = make();
+            sound.load(&s);
+            sound.ears(bevy::math::Vec3::new(0.2, 1.2, 0.0), bevy::math::Quat::IDENTITY);
+            for _ in 0..150 { sound.pump(1.0 / 50.0) }
+            let kept = sound.kept.take().unwrap();
+            let tail = &kept[kept.len() / 2..];
+            let loud = (tail.iter().map(|v| v * v).sum::<f32>() / tail.len().max(1) as f32).sqrt();
+            println!("QUIET {name}: {loud:.4}");
+            if loud > 0.004 {
+                let v = sound.view.lock().unwrap();
+                for ((to, n), c) in &s.cables {
+                    if !matches!(s.things[to].key.as_str(), "desk" | "console" | "monitor" | "amp" | "master") { continue }
+                    let l = v.looks[sound.patch.slot(c.from.0).unwrap()].outs[c.from.1 as usize];
+                    println!("  {} {} -> {} {n}: {l:.3}", c.from.0, s.things[&c.from.0].key, s.things[to].key);
+                }
+            }
+            loudest = if loud > loudest.0 { (loud, name) } else { loudest };
+            assert!(!s.plays());
+        }
+        assert!(loudest.0 < 0.004, "{loudest:?}");
+    }
+
     fn sounds_right(name: &str, s: &Studio) {
         let mut sound = crate::sound::Sound::open(0, true);
         sound.kept = Some(vec![]);
+        let mut s = s.clone();
+        assert!(s.apply(&Op::Play { playing: true }) && s.plays());
+        let s = &s;
         sound.load(s);
         sound.ears(bevy::math::Vec3::new(0.2, 1.2, -1.7), bevy::math::Quat::IDENTITY);
         for _ in 0..400 {

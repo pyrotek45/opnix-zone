@@ -24,7 +24,7 @@ use std::sync::OnceLock;
 /// The whole catalogue, in the order it is shown.
 pub fn all() -> &'static [Def] {
     static ALL: OnceLock<Vec<Def>> = OnceLock::new();
-    ALL.get_or_init(|| [sources::all(), drums::all(), filters::all(), modulation::all(), seq::all(), tools::all(), fx::all(), keys::all(), boxes::all(), computer::all(), beats::all(), tapes::all(), gear::all(), units::all(), outboard::all(), amps::all()].into_iter().flatten().map(listening).collect())
+    ALL.get_or_init(|| [sources::all(), drums::all(), filters::all(), modulation::all(), seq::all(), tools::all(), fx::all(), keys::all(), boxes::all(), computer::all(), beats::all(), tapes::all(), gear::all(), units::all(), outboard::all(), amps::all()].into_iter().flatten().map(listening).map(timed).collect())
 }
 
 /// Whatever has keys, pads or knobs worth moving also takes MIDI: notes and settings come in
@@ -36,6 +36,13 @@ fn listening(mut d: Def) -> Def {
     if d.key != "computer" && d.key != "keys" && (played || gear || d.group == Group::Machine) {
         d.ctls.push(Ctl::In(MIDI));
     }
+    d
+}
+
+/// What keeps time says so, and has a jack to be kept in time by.
+fn timed(mut d: Def) -> Def {
+    d.time = crate::time::of(&d);
+    crate::time::jacks(&mut d);
     d
 }
 

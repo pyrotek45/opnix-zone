@@ -121,6 +121,7 @@ pub struct Live {
 impl Info {
     pub fn of(session: &Session, id: Id, desk: Option<&Desk>) -> Self {
         let s = &session.studio;
+        let time = session.time(id);
         let shared = s.things.get(&id).and_then(|t| t.shared.as_ref());
         let queue = shared.map_or(vec![], |s| s.queue.clone());
         let track = shared.and_then(|s| s.song()).map_or(0, |v| v.1.track as usize);
@@ -135,8 +136,8 @@ impl Info {
             names: queue.iter().map(|w| name_of(session, *w)).collect(),
             mine: queue.first() == Some(&session.me),
             here: queue.contains(&session.me),
-            playing: s.playing,
-            bpm: s.bpm,
+            playing: time.playing,
+            bpm: time.bpm,
             picked: desk.map_or(vec![], |d| d.picked.clone()),
             frame: desk.and_then(|d| if let Some(Drag::Frame { from }) = &d.drag { Some((*from, d.cursor?)) } else { None }),
             cursor: desk.and_then(|d| d.cursor),
@@ -1334,8 +1335,10 @@ pub fn work(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mouse: Res<ButtonI
     };
     desk.id = Some(id);
     let info = Info::of(session, id, Some(desk));
+    // (Plugged into a clock, its buttons are that clock's.)
+    let starter = session.studio.starter(id).unwrap_or(id);
     let Some((song, view)) = song_of(session, id) else { return };
-    let beat = sound.view.lock().map_or(0.0, |v| v.beat);
+    let beat = session.time(id).beat;
     if info.mine {
         record(desk, id, &heard, &song, &view, &info, beat, session, sound);
     }
@@ -1574,24 +1577,24 @@ pub fn work(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mouse: Res<ButtonI
     match act {
         None => {}
         Some(Hit::Play) => {
-            session.act(Op::Play { playing: !info.playing, bpm: info.bpm }, sound);
+            session.act(Op::Run { id: starter, playing: !info.playing, bpm: info.bpm }, sound);
         }
         Some(Hit::Home) => {
             // (Stopping and starting is what brings everything back to the first beat.)
             if info.playing {
-                session.act(Op::Play { playing: false, bpm: info.bpm }, sound);
-                session.act(Op::Play { playing: true, bpm: info.bpm }, sound);
+                session.act(Op::Run { id: starter, playing: false, bpm: info.bpm }, sound);
+                session.act(Op::Run { id: starter, playing: true, bpm: info.bpm }, sound);
             }
             next.page = 0;
         }
         Some(Hit::Rec) => {
             next.rec = !view.rec;
             if next.rec && !info.playing {
-                session.act(Op::Play { playing: true, bpm: info.bpm }, sound);
+                session.act(Op::Run { id: starter, playing: true, bpm: info.bpm }, sound);
             }
         }
         Some(Hit::Bpm(d)) => {
-            session.act(Op::Play { playing: info.playing, bpm: (info.bpm + d as f32 * if shift { 10.0 } else { 1.0 }).clamp(30.0, 300.0) }, sound);
+            session.act(Op::Run { id: starter, playing: info.playing, bpm: (info.bpm + d as f32 * if shift { 10.0 } else { 1.0 }).clamp(30.0, 300.0) }, sound);
         }
         Some(Hit::Tap) => {
             desk.taps.retain(|q| clock - q < 6.0);
@@ -1600,7 +1603,7 @@ pub fn work(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mouse: Res<ButtonI
             let n = desk.taps.len();
             if n > 2 {
                 let bpm = 60.0 * (n - 1) as f32 / (desk.taps[n - 1] - desk.taps[0]).max(0.1);
-                session.act(Op::Play { playing: info.playing, bpm: bpm.round().clamp(30.0, 300.0) }, sound);
+                session.act(Op::Run { id: starter, playing: info.playing, bpm: bpm.round().clamp(30.0, 300.0) }, sound);
             }
         }
         Some(Hit::Mode) => {
@@ -1876,7 +1879,7 @@ pub fn work(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mouse: Res<ButtonI
         Some(Hit::From) => {
             desk.edit(id, Edit::Cue { song: true, from: row as u16, bar: over, now }, session, sound);
             if !info.playing {
-                session.act(Op::Play { playing: true, bpm: info.bpm }, sound);
+                session.act(Op::Run { id: starter, playing: true, bpm: info.bpm }, sound);
             }
         }
         Some(Hit::Next) => {
@@ -2108,7 +2111,7 @@ mod tests {
         s.enter(starts::big_room(), 0, &mut sound);
         let id = *s.studio.things.iter().find(|t| t.1.key == "computer").unwrap().0;
         s.act(Op::At { id, say: Say::Sit(0) }, &mut sound);
-        s.studio.playing = true;
+        s.act(Op::Run { id, playing: true, bpm: 118.0 }, &mut sound);
         let song = song_of(&s, id).unwrap().0;
         for (n, v, cursor) in [(0, View { track: 2, pattern: 1, low: 64, zoom: 2, ..View::default() }, Vec2::new(700.0, 607.0)), (1, View { track: 1, pattern: 1, lane: 1, low: 52, zoom: 4, ..View::default() }, Vec2::new(1090.0, 160.0)), (2, View { pattern: 1, zoom: 2, ..View::default() }, Vec2::new(500.0, 300.0)), (3, View { tab: 1, row: 1, pattern: 1, ..View::default() }, Vec2::new(500.0, 200.0)), (4, View { tab: 2, track: 1, ..View::default() }, Vec2::new(300.0, 560.0))] {
             s.act(Op::At { id, say: Say::View(v) }, &mut sound);

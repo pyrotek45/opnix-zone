@@ -173,5 +173,5 @@ pub fn all() -> Vec<Def> {
             io.mem[0] = if play { now as f64 } else { -1.0 };
             io.mem[1] = song.and_then(|s| s.at(now)).map_or(-1.0, |a| a.end as f64 * BAR as f64);
         })
-    }).deck(8.4, 8.2)]
+    }).deck(8.4, 8.4)]
 }

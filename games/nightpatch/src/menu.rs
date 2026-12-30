@@ -28,6 +28,9 @@ use oz_input::{bind::Bind, pad::Family};
 use oz_net::lan::Finder;
 use std::sync::Mutex;
 
+/// Heard at once, from a speaker of their own.
+const READY: [&str; 12] = ["poly", "stage", "organ", "glassbox", "leadbox", "beatbox", "boomer", "crunchbox", "groovebox", "acidbox", "drumkit", "loopads"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Studio,
@@ -279,7 +282,7 @@ impl Menu {
 
     pub fn keep(&mut self, session: &Session, sound: &Sound, wait: bool) {
         let Some(slug) = self.slug.clone().filter(|_| !session.is_guest()) else { return };
-        save::store(&slug, &Studio { playing: false, ..session.studio.clone() });
+        save::store(&slug, &session.studio);
         save::store_links(&slug, &session.links);
         self.saved = session.edits;
         if self.tapes.as_ref().is_none_or(|t| t.is_finished()) || wait {
@@ -330,11 +333,13 @@ fn shelf_color(s: Shelf) -> u32 {
     }
 }
 
-const HELP: [(&str, &str); 15] = [
-    ("GETTING ABOUT", "W A S D WALK. SHIFT RUNS, SPACE JUMPS, C CROUCHES. TAB FREES THE POINTER, WHICH IS HANDY AT A RACK: THEN DRAG WITH THE RIGHT BUTTON TO LOOK ROUND. HOLD THE RIGHT BUTTON TO ZOOM IN."),
+const HELP: [(&str, &str); 17] = [
+    ("GETTING ABOUT", "W A S D WALK. SHIFT RUNS, SPACE JUMPS, C CROUCHES. TAB FREES THE POINTER: THE KEYS ALONG THE BOTTOM CAN THEN BE CLICKED, AND IT IS HANDY AT A RACK: THEN DRAG WITH THE RIGHT BUTTON TO LOOK ROUND. HOLD THE RIGHT BUTTON TO ZOOM IN."),
     ("KNOBS AND SWITCHES", "DRAG A KNOB UP OR DOWN, OR ROLL THE WHEEL OVER IT. SHIFT IS FINER. THE MIDDLE BUTTON PUTS IT BACK THE WAY IT CAME."),
     ("CABLES", "CLICK A JACK TO TAKE ITS CABLE OUT, OR TO START ONE. IT STAYS IN YOUR HAND UNTIL YOU CLICK ANOTHER JACK; DRAGGING WORKS TOO. ESC PUTS IT BACK, X TAKES IT AWAY. AN OUTPUT CAN FEED AS MANY INPUTS AS YOU LIKE: SHIFT AND CLICK STARTS ONE MORE, AND THE WHEEL PICKS ONE OF SEVERAL. LOOK AT A JACK OR A CABLE AND BOTH ENDS LIGHT UP. L TIDIES ALL CABLES ALONG THE EDGES, THINS THEM OUT OR HIDES THEM. THE MENU HAS A LIST OF THEM. SOUND HAS TO REACH A SPEAKER OR A HEADPHONE BOX BEFORE YOU HEAR IT."),
-    ("PLAYING", "CLICK KEYS AND PADS, OR PRESS F AT AN INSTRUMENT AND PLAY WITH YOUR COMPUTER'S KEYBOARD: Z TO M IS ONE OCTAVE, Q TO U THE NEXT. A MIDI KEYBOARD JUST WORKS: PLUG IT IN AND PLAY. TO TURN A KNOB HERE WITH ONE ON YOUR CONTROLLER, LOOK AT IT, PRESS M AND MOVE YOURS. P STARTS AND STOPS THE CLOCK, [ AND ] CHANGE THE TEMPO."),
+    ("PLAYING", "CLICK KEYS AND PADS, OR PRESS F AT AN INSTRUMENT AND PLAY WITH YOUR COMPUTER'S KEYBOARD: Z TO M IS ONE OCTAVE, Q TO U THE NEXT. A MIDI KEYBOARD JUST WORKS: PLUG IT IN AND PLAY. TO TURN A KNOB HERE WITH ONE ON YOUR CONTROLLER, LOOK AT IT, PRESS M AND MOVE YOURS. CLICKING THE FRONT OF AN INSTRUMENT WHERE THERE IS NO KNOB DOES THE SAME AS F, AND SPACE STARTS ITS OWN BEAT."),
+    ("POWER AND PLAY", "EVERY MACHINE HAS A POWER SWITCH AND, IF IT CAN PLAY BY ITSELF, A PLAY BUTTON AND A TEMPO OF ITS OWN. LOOK AT IT: P STARTS AND STOPS IT, O IS ITS POWER, [ AND ] ITS TEMPO. A CASE OF MODULES HAS ONE SWITCH FOR ALL OF THEM. SHIFT + P STARTS OR STOPS EVERYTHING AT ONCE."),
+    ("IN TIME", "NOTHING RUNS IN TIME BY ITSELF. PUT A CABLE FROM THE SYNC OUT OF ONE MACHINE, OR FROM A CLOCK, INTO THE SYNC OF THE NEXT: IT THEN STARTS, STOPS AND WALKS WITH THE FIRST. ONE CAN LEAD ANOTHER, AND THAT ONE THE NEXT."),
     ("BUILDING", "B OPENS THE CATALOGUE. CLICK A THING AND PUT IT DOWN. G MOVES WHAT YOU LOOK AT, N MAKES ONE MORE, V CHANGES ITS COLOUR, X TAKES IT AWAY. CTRL + Z TAKES ANYTHING BACK."),
     ("IN YOUR HANDS", "SMALL THINGS: E OR G PICKS THEM UP. CLICK PUTS THEM DOWN, G DROPS THEM, F THROWS: HOLD IT LONGER TO THROW FURTHER. HOLD THE RIGHT BUTTON AND MOVE THE MOUSE TO SPIN WHAT YOU HOLD, X TIPS IT OVER, THE WHEEL TURNS IT. ESC PUTS IT BACK WHERE IT WAS. FURNITURE MOVES OVER WHEN THERE IS SOMETHING IN ITS WAY."),
     ("WIDE RACKS", "STUDIO GEAR GOES IN A 19 INCH RACK, AND MOST OF IT HAS ITS PLUGS BEHIND. K TURNS THE WHOLE RACK ROUND, ALSO WITH A CABLE IN YOUR HAND, AND K TURNS IT BACK."),
@@ -395,6 +400,10 @@ impl Menu {
                 blocks.push(head("LATELY"));
                 blocks.push(Block::Cards(self.recent.iter().filter_map(|k| card(k)).collect()));
             }
+            if self.shelf.is_none() {
+                blocks.push(head("PLUG IN AND PLAY: THESE NEED NOTHING ELSE"));
+                blocks.push(Block::Cards(READY.iter().filter_map(|k| card(k)).collect()));
+            }
             for s in Shelf::all().into_iter().filter(|s| self.shelf.is_none_or(|o| o == *s)) {
                 if self.shelf.is_none() {
                     blocks.push(head(s.name()));
@@ -441,7 +450,7 @@ impl Menu {
                     out.push(field("THIS ONE", &session.studio.name, Field::Studio));
                     out.push(button("KEEP A COPY OF HOW IT IS NOW", "THEN GO ON WITHOUT FEAR", Act::Snapshot));
                 }
-                out.push(slider("TEMPO", Dial::Tempo));
+                out.push(slider("TEMPO OF EVERYTHING", Dial::Tempo));
                 out.push(head("START A NEW ONE"));
                 out.push(Block::Row(starts::ALL.iter().enumerate().map(|(n, s)| (s.0.to_string(), Act::New(n), false)).collect()));
                 let mine = save::list();
@@ -715,7 +724,7 @@ pub fn run(
         if menu.typing.is_some_and(|f| !matches!(f, Field::Search | Field::Chat | Field::Board)) { menu.typing = None } else { acts.push(Act::Close) }
         menu.ate = true;
     }
-    if keys.just_pressed(KeyCode::KeyR) && !menu.busy() && me.play.is_none() && me.arcade.is_none() && me.desk.is_none() && matches!(me.grip, crate::hands::Grip::None) {
+    if (keys.just_pressed(KeyCode::KeyR) || me.asked.take_if(|k| *k == KeyCode::KeyR).is_some()) && !menu.busy() && me.play.is_none() && me.arcade.is_none() && me.desk.is_none() && matches!(me.grip, crate::hands::Grip::None) {
         acts.push(Act::Record);
     }
     if keys.just_pressed(KeyCode::F11) {
@@ -758,8 +767,7 @@ pub fn run(
             Dial::Tempo => {
                 let bpm = v.round();
                 if bpm != session.studio.bpm {
-                    let playing = session.studio.playing;
-                    session.act(Op::Play { playing, bpm }, sound);
+                    session.act(Op::Pace(bpm), sound);
                 }
             }
         }
@@ -915,7 +923,7 @@ impl Menu {
                 s.apply(&Op::Name(format!("{} COPY", s.name.chars().take(19).collect::<String>())));
                 let slug = save::new_slug(&s.name);
                 self.keep(session, sound, true);
-                save::store(&slug, &Studio { playing: false, ..s });
+                save::store(&slug, &s);
                 save::store_links(&slug, &session.links);
                 let reels = session.studio.things.keys().filter_map(|id| Some((*id, sound.reel(*id)?))).collect();
                 save::store_tapes(&slug, reels);

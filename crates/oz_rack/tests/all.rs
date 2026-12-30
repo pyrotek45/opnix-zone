@@ -112,7 +112,7 @@ fn every_panel_fits_and_nothing_overlaps() {
         let here = behind || !oz_rack::face::plugs_behind(d);
         assert_eq!(jacks, if here { c.ins.len() + c.outs.len() } else { 0 }, "{}", d.key);
         for (n, a) in f.places.iter().enumerate() {
-            assert!(a.x - a.w / 2.0 > -0.01 && a.x + a.w / 2.0 < f.w + 0.01 && a.y - a.h / 2.0 > if matches!(d.form, Form::Unit { .. }) { -0.01 } else { 0.6 } && a.y + a.h / 2.0 < f.h + 0.01, "{}: {:?} hangs over the edge of {}x{}", d.key, a, f.w, f.h);
+            assert!(a.x - a.w / 2.0 > -0.01 && a.x + a.w / 2.0 < f.w + 0.01 && a.y - a.h / 2.0 > if matches!(d.form, Form::Unit { .. }) || matches!(a.spot, oz_rack::face::Spot::Play | oz_rack::face::Spot::Power) { -0.01 } else { 0.6 } && a.y + a.h / 2.0 < f.h + 0.01, "{}: {:?} hangs over the edge of {}x{}", d.key, a, f.w, f.h);
             for b in &f.places[n + 1..] {
                 assert!((a.x - b.x).abs() > (a.w + b.w) / 2.0 - 0.02 || (a.y - b.y).abs() > (a.h + b.h) / 2.0 - 0.02, "{}: {:?} lies over {:?}", d.key, a, b);
             }
@@ -401,7 +401,7 @@ fn everybody_hears_the_same_and_a_late_guest_catches_up() {
     let mut late = build();
     let view = a.engine.view.lock().unwrap();
     let mem = Box::new(view.looks[a.patch.slot(2).unwrap()].mem);
-    let beat = view.beat;
+    let beat = view.looks[a.patch.slot(1).unwrap()].beat;
     drop(view);
     late.engine.apply(Cmd::Mem { slot: late.patch.slot(2).unwrap(), mem });
     late.engine.apply(Cmd::Play { playing: true, bpm: 120.0, beat: Some(beat) });
@@ -540,4 +540,105 @@ fn everything_that_plays_notes_hears_them_by_cable() {
         let (with, without) = (loud(true), loud(false));
         assert!(with > without * 1.3 + 0.001, "{} stays silent: {with} {without}", d.key);
     }
+}
+
+/// Every machine has a play button of its own, and a cable is what keeps two of them together.
+#[test]
+fn machines_play_by_themselves_and_together_by_cable() {
+    let mut b = Bench::new();
+    for (id, key) in [(1, "boomer"), (2, "crunchbox"), (3, "groovebox")] {
+        b.add(id, key);
+    }
+    let slot = |b: &Bench, id: u32| b.patch.slot(id).unwrap();
+    let looks = |b: &Bench, id: u32| { let v = b.engine.view.lock().unwrap(); let l = &v.looks[b.patch.slot(id).unwrap()]; (l.beat, l.playing) };
+    b.play(0.5);
+    assert!((1..4).all(|id| !looks(&b, id).1), "nothing plays before it is told to");
+    let one = slot(&b, 1);
+    b.engine.apply(Cmd::Time { slot: one, playing: true, bpm: 90.0, beat: Some(0.0) });
+    b.play(1.0);
+    assert!(looks(&b, 1).1 && !looks(&b, 2).1);
+    assert!((looks(&b, 1).0 - 1.5).abs() < 0.02, "{:?}", looks(&b, 1));
+    // The next has its own tempo.
+    let two = slot(&b, 2);
+    b.engine.apply(Cmd::Time { slot: two, playing: true, bpm: 150.0, beat: Some(0.0) });
+    b.play(1.0);
+    assert!((looks(&b, 1).0 - 3.0).abs() < 0.02 && (looks(&b, 2).0 - 2.5).abs() < 0.02);
+    // One after another down a line of cables: all where the first is, whatever they were told.
+    let jack = |b: &Bench, id: u32, out: bool| { let c = b.patch.def(id).unwrap().counts(); (id, if out { c.outs.iter().position(|n| *n == oz_rack::time::SYNC_OUT) } else { c.ins.iter().position(|n| *n == oz_rack::time::SYNC) }.unwrap() as u8) };
+    b.plug(jack(&b, 1, true), jack(&b, 2, false));
+    b.plug(jack(&b, 2, true), jack(&b, 3, false));
+    b.play(0.5);
+    assert!(looks(&b, 3).1 && looks(&b, 1).0 == looks(&b, 2).0 && looks(&b, 1).0 == looks(&b, 3).0);
+    b.engine.apply(Cmd::Time { slot: one, playing: false, bpm: 90.0, beat: None });
+    b.play(0.1);
+    assert!((1..4).all(|id| !looks(&b, id).1));
+}
+
+/// A clock that is only a voltage does as well.
+#[test]
+fn ticks_from_anywhere_keep_time() {
+    let mut b = Bench::new();
+    b.add(1, "clock");
+    b.add(2, "boomer");
+    b.set(1, "TEMPO", 100.0);
+    let sync = b.patch.def(2).unwrap().counts().ins.iter().position(|n| *n == oz_rack::time::SYNC).unwrap() as u8;
+    b.plug((1, 0), (2, sync));
+    b.play(3.0);
+    let v = b.engine.view.lock().unwrap();
+    let l = &v.looks[b.patch.slot(2).unwrap()];
+    assert!(l.playing && (l.bpm - 100.0).abs() < 1.0, "{} {}", l.playing, l.bpm);
+}
+
+#[test]
+fn switched_off_it_is_silent_without_a_click() {
+    let mut b = Bench::new();
+    b.add(1, "vco");
+    b.add(2, "phones");
+    b.plug((1, 2), (2, 0));
+    b.engine.apply(Cmd::Phones(b.patch.slot(2)));
+    b.play(0.5);
+    let slot = b.patch.slot(1).unwrap();
+    let usual = sharpest(&b.play(0.2));
+    b.engine.apply(Cmd::Power { slot, on: false });
+    let going = b.play(0.2);
+    assert!(sharpest(&going) < usual * 1.6, "{} {usual}", sharpest(&going));
+    assert!(rms(&b.play(0.1)) < 1e-4);
+    b.engine.apply(Cmd::Power { slot, on: true });
+    let coming = b.play(0.2);
+    assert!(sharpest(&coming) < usual * 1.6 && rms(&coming) > 0.01);
+}
+
+/// Whatever is wider for its SYNC jack would run into its neighbour in a rack that was saved before.
+#[test]
+fn a_jack_for_time_makes_nothing_wider() {
+    let without: Vec<_> = all().iter().filter(|d| d.time != oz_rack::time::Time::None && !d.ctls.iter().any(|c| matches!(c, oz_rack::Ctl::In("CLOCK" | "SYNC")))).map(|d| d.key).collect();
+    println!("no room for one: {without:?}");
+    for d in all().iter().filter(|d| d.ctls.contains(&oz_rack::Ctl::In(oz_rack::time::SYNC))) {
+        let mut old = d.clone();
+        old.ctls.retain(|c| !matches!(c, oz_rack::Ctl::In(n) | oz_rack::Ctl::Out(n) if n.starts_with("SYNC")));
+        let (a, b) = (oz_rack::face::face(d), oz_rack::face::face(&old));
+        assert!(a.w <= b.w && a.h <= b.h.max(oz_rack::face::ROWS), "{}: {} x {} was {} x {}", d.key, a.w, a.h, b.w, b.h);
+    }
+}
+
+/// Out of the box, on a table, play pressed: there has to be something to hear.
+#[test]
+fn what_plays_by_itself_has_something_to_play() {
+    let mut silent = vec![];
+    for d in all().iter().filter(|d| d.time.runs() && d.form != Form::Module && !matches!(d.key, "computer" | "loopads")) {
+        let mut b = Bench::new();
+        b.add(1, d.key);
+        b.add(2, "phones");
+        // (Steps are for people to light.)
+        for p in d.counts().params.iter().filter(|p| p.name == "KICK 1" || p.name == "SNARE 5") { b.set(1, &p.name, 1.0) }
+        let out = d.counts().outs.iter().position(|n| matches!(*n, "LEFT" | "OUT" | "MIX" | "ALL")).unwrap_or(0) as u8;
+        b.plug((1, out), (2, 0));
+        b.engine.apply(Cmd::Phones(b.patch.slot(2)));
+        let slot = b.patch.slot(1).unwrap();
+        b.engine.apply(Cmd::Time { slot, playing: true, bpm: 120.0, beat: Some(0.0) });
+        let level = rms(&b.play(4.0));
+        println!("{}: {level:.4}", d.key);
+        if level < 0.002 { silent.push(d.key) }
+    }
+    assert!(silent.is_empty(), "{silent:?}");
 }
