@@ -427,6 +427,17 @@ pub fn quantize(volts: f32, scale: usize, root: f32) -> f32 {
     (octave * 12.0 + best + root) / 12.0
 }
 
+/// Tiny numbers that never quite reach zero make a processor crawl; this rounds them off, on this thread.
+pub fn no_dust() {
+    #[cfg(target_arch = "x86_64")]
+    #[allow(deprecated)]
+    // SAFETY: only sets how this thread rounds very small numbers.
+    unsafe {
+        use std::arch::x86_64::{_mm_getcsr, _mm_setcsr};
+        _mm_setcsr(_mm_getcsr() | 0x8040);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,16 +471,5 @@ mod tests {
             }
         }
         assert!(late < 0.001, "{late}");
-    }
-}
-
-/// Tiny numbers that never quite reach zero make a processor crawl; this rounds them off, on this thread.
-pub fn no_dust() {
-    #[cfg(target_arch = "x86_64")]
-    #[allow(deprecated)]
-    // SAFETY: only sets how this thread rounds very small numbers.
-    unsafe {
-        use std::arch::x86_64::{_mm_getcsr, _mm_setcsr};
-        _mm_setcsr(_mm_getcsr() | 0x8040);
     }
 }

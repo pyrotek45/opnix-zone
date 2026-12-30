@@ -4589,7 +4589,6 @@ dependencies = [
  "hush",
  "iron_town",
  "nightpatch",
- "oz_arcade",
  "oz_client",
  "oz_core",
  "oz_engine",

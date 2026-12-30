@@ -15,7 +15,6 @@ slipstone = { path = "../slipstone", default-features = false }
 nightpatch = { path = "../nightpatch", default-features = false }
 hush = { path = "../hush", default-features = false }
 sluice = { path = "../../tools/sluice", default-features = false }
-oz_arcade.workspace = true
 oz_core.workspace = true
 oz_engine.workspace = true
 oz_input.workspace = true

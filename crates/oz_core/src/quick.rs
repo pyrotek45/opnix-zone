@@ -30,7 +30,7 @@ pub fn log2(x: f32) -> f32 {
     let part = f32::from_bits(bits & 0x7f_ffff | 0x3f80_0000);
     let t = (part - 1.0) / (part + 1.0);
     let q = t * t;
-    whole as f32 + t * (2.885_390_1 + q * (0.961_796_7 + q * (0.577_078 + q * 0.434)))
+    whole as f32 + t * (2.885_39 + q * (0.961_796_7 + q * (0.577_078 + q * 0.434)))
 }
 
 /// `1 - e^-x` of something not negative: how much of the way anything that fades goes.

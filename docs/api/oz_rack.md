@@ -11,6 +11,7 @@ Generated from the source by `cargo run -p api_docs`; do not edit by hand.
 * [`modules`]: the catalogue; adding a module is one entry there
 * [`dsp`]: oscillators, filters, envelopes and delays the modules share
 * [`graph`]: a patch being edited, and the running [`graph::Engine`] that plays it
+* [`crew`]: the patch played on as many processors as it needs
 * [`space`]: loudspeakers in a room, heard from where somebody stands
 * [`reel`]: recordings that the sound thread and everyone else can share
 
@@ -46,6 +47,35 @@ pub const GATE: f32 = 8.0;
 ```rust
 pub const C4: f32 = 261.625_58;
 ```
+
+
+## `oz_rack::crew`
+
+Many processors on one patch.
+
+Modules that do not listen to one another can play at the same time. The sound thread lays out
+what there is to do ([`Crew::play`]) and does it itself, with as many hands beside it as were
+hired: whoever is free takes the next piece all of whose sources are done. Nobody is ever waited
+for that has nothing in hand, and nothing is locked or allocated, so should every hand be busy
+elsewhere the sound thread simply plays it all alone.
+
+```rust
+pub struct Order { /* private fields */ }
+```
+
+What has to be done before what.
+
+* `pub fn new(after: &[Vec<usize>]) -> Self` - `after[n]`: what piece `n` needs done first, each once and none twice; all of it comes earlier.
+
+```rust
+pub struct Crew { /* private fields */ }
+```
+
+The hands beside the sound thread.
+
+* `pub fn new(hands: usize, begin: fn()) -> Self` - Hires so many. `begin` is the first thing each of them does.
+* `pub fn hands(&self) -> usize`
+* `pub fn play(&self, order: &Order, work: &(dyn Fn(usize) + Sync))` - Does `work` for every piece, each after those it needs, on this thread and the hands. All of it is done when this returns.
 
 
 ## `oz_rack::def`
@@ -353,42 +383,6 @@ pub const fn sw(name: &'static str, opts: &'static [&'static str], def: u8) -> C
 The pieces modules are made of.
 
 ```rust
-pub fn floor(x: f32) -> f32
-```
-
-`x.floor()` for anything a sound is made of. (The real one is a call to elsewhere on ordinary
-processors, and these are asked a million times a second.)
-
-```rust
-pub fn exp2(x: f32) -> f32
-```
-
-Two to the power of `x`, right to a few parts in ten million.
-
-```rust
-pub fn gone(x: f32) -> f32
-```
-
-`1 - e^-x` of something not negative: how much of the way anything that fades goes.
-
-```rust
-pub fn tan(x: f32) -> f32
-```
-
-The tangent, for anything up to nearly a quarter turn, right to a hundred-thousandth.
-
-```rust
-pub trait Quick {
-    /// Two to the power of it.
-    fn two(self) -> Self;
-    /// `e` to the power of it.
-    fn fade(self) -> Self;
-}
-```
-
-[`exp2`] and its like, to be written where the slow ones would be.
-
-```rust
 pub fn hz(volts: f32) -> f32
 ```
 
@@ -558,6 +552,12 @@ pub fn quantize(volts: f32, scale: usize, root: f32) -> f32
 
 The nearest note of a scale, in volts.
 
+```rust
+pub fn no_dust()
+```
+
+Tiny numbers that never quite reach zero make a processor crawl; this rounds them off, on this thread.
+
 
 ## `oz_rack::face`
 
@@ -692,7 +692,7 @@ pub const NONE: u8 = 255;
 (No setting has this number: no module has as many.)
 
 ```rust
-pub struct Plan(Vec<Step>);
+pub struct Plan { /* private fields */ }
 ```
 
 The order modules run in and what each input reads.
@@ -782,6 +782,8 @@ pub struct Engine {
 ```
 
 * `pub fn new(sr: f32) -> Self`
+* `pub fn hire(&mut self, hands: usize, begin: fn())` - Lets so many more processors help when a patch is much work. `begin` is the first thing each does.
+* `pub fn is_helped(&self) -> bool` - Whether other processors are helping just now.
 * `pub fn apply(&mut self, cmd: Cmd) -> Option<Trash>`
 * `pub fn render(&mut self, out: &mut [f32], mut trash: impl FnMut(Trash))` - Fills interleaved stereo. `trash` takes sounds that ended.
 

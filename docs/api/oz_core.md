@@ -2361,6 +2361,70 @@ pub fn value3(p: Vec3) -> f32
 Value noise in `[-1, 1]` through space, one feature per unit.
 
 
+## `oz_core::quick`
+
+Mathematics for what is asked a million times a second: sound above all.
+
+On ordinary processors `floor`, `round`, `fract`, `exp` and `log` are not instructions but calls
+to a library, twenty to fifty times as slow as an addition, and the compiler cannot work on
+four of them at once. These are a handful of additions each. Programs are built for every
+processor there is, so this holds on a new machine as well as on an old one.
+
+```rust
+pub fn floor(x: f32) -> f32
+```
+
+`x.floor()` of anything below two thousand million.
+
+```rust
+pub fn exp2(x: f32) -> f32
+```
+
+Two to the power of `x`, right to a few parts in ten million.
+
+```rust
+pub fn log2(x: f32) -> f32
+```
+
+The logarithm to base two of something above nought, right to a few hundred-thousandths.
+
+```rust
+pub fn gone(x: f32) -> f32
+```
+
+`1 - e^-x` of something not negative: how much of the way anything that fades goes.
+
+```rust
+pub fn tan(x: f32) -> f32
+```
+
+The tangent, for anything up to nearly a quarter turn, right to a hundred-thousandth.
+
+```rust
+pub trait Quick: Sized {
+    /// `floor`.
+    fn down(self) -> Self;
+    /// `fract`.
+    fn part(self) -> Self;
+    /// `round`.
+    fn near(self) -> Self;
+}
+```
+
+The same, to be written where the slow ones would be.
+
+```rust
+pub trait Power {
+    /// Two to the power of it.
+    fn two(self) -> Self;
+    /// `e` to the power of it.
+    fn fade(self) -> Self;
+}
+```
+
+Powers, where a sound is made of them.
+
+
 ## `oz_core::rng`
 
 Small, fast, deterministic RNG (splitmix64). Same seed, same world - on every machine.
@@ -2383,7 +2447,7 @@ pub struct Rng(u64);
 
 The robot with a television for a head, as painted parts.
 
-Iron Town's operators and LEDGE's runners are the same robot: each game moves the joints its
+The same robot for every game that has one (Iron Town's operators): each moves the joints its
 own way. A part is drawn around the joint it hangs from: +Y up, -Z ahead.
 
 ```rust

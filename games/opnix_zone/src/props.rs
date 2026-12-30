@@ -2,7 +2,6 @@
 //! marbles, plus lamps and embers. And what makes them move.
 
 use bevy::{ecs::system::SystemParam, light::NotShadowCaster, prelude::*};
-use oz_arcade::easel::{self, Easel};
 use oz_client::{
     art::{AnimPart, Art, ArtPlugin, Baked},
     avatar::{Pose, RobotParts, animate_rigs, bake_robots, spawn_robot},
@@ -68,13 +67,6 @@ impl Props<'_, '_> {
         let entity = self.commands.spawn((at, ChildOf(root))).id();
         let rig = spawn_robot(&mut self.commands, &self.art, &self.robots, entity, team, gun.as_ref());
         self.commands.entity(entity).insert((rig, Pose { stance: if crouched { stance::CROUCH } else { stance::STAND }, aiming: !crouched, ..default() }, Motion::Watch(at.rotation.to_euler(EulerRot::YXZ).0)));
-    }
-
-    /// Something a game of the arcade shell can draw, of its own.
-    pub fn drawn(&mut self, root: Entity, draw: impl FnOnce(&mut Easel), at: Transform) -> Entity {
-        let entity = self.commands.spawn((at, Visibility::default(), ChildOf(root))).id();
-        easel::still(draw, entity, &mut self.commands, &mut self.meshes, &mut self.materials, &mut self.images);
-        entity
     }
 
     /// Something sculpted with `oz_engine`: what takes the light, and what gives it.

@@ -14,6 +14,7 @@ use crate::{
     studio::{Cable, Id, Room},
     things::{COLORS, DECK_CELL, GLOWS, Item, What, find},
 };
+use oz_engine::lod::AsItIs;
 use std::f32::consts::PI;
 use bevy::{light::NotShadowCaster, platform::collections::HashMap, prelude::*};
 use oz_rack::{Ctl, face::Spot, modules};
@@ -226,8 +227,9 @@ pub fn follow(time: Res<Time>, mut commands: Commands, session: Res<Session>, mu
         let line = if tidy { cords::end(studio, cable.from.0, Spot::Out(cable.from.1 as usize)).zip(cords::end(studio, to.0, Spot::In(to.1 as usize))) } else { None };
         let (points, ties) = line.map_or_else(|| (cords::hang(a, b, swing), vec![]), |(a, b)| cords::tidy(&a, &b, number));
         let mesh = panel::cable(a, b, &points, &ties, hex(panel::CABLES[cable.color as usize % panel::CABLES.len()]));
+        // (As it is from afar as well: a cable is thinner than what is left out there, and would come apart.)
         let cord = stage.cord(cable.color, 0, materials);
-        let entity = commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(cord), Transform::IDENTITY)).id();
+        let entity = commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(cord), Transform::IDENTITY, AsItIs)).id();
         stage.cables.insert(*to, Line { entity, cable: *cable, ends: [a.0, b.0], glow: 0, points });
     }
     stage.show_cables(&mut commands, &mut reach);

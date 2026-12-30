@@ -115,7 +115,7 @@ pub fn lens(mut commands: Commands, quality: Res<Quality>, eyes: Query<Entity, W
         let mut e = commands.entity(e);
         // Without light beyond white there is no glow around lamps, and a third less to carry about.
         if quality.0 == 0 { e.remove::<(Hdr, Bloom)>() } else { e.insert((Hdr, Bloom { intensity: 0.13, max_mip_dimension: 256, ..Bloom::NATURAL })) };
-        if quality.0 == 2 { e.remove::<Fxaa>().insert(Msaa::Sample4) } else { e.insert((Fxaa::default(), Msaa::Off)) };
+        if quality.0 > 0 { e.remove::<Fxaa>().insert(Msaa::Sample4) } else { e.insert((Fxaa::default(), Msaa::Off)) };
     }
 }
 

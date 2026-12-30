@@ -20,7 +20,7 @@ game could want it, add it to the engine (see `AGENTS.md`).
 * [`oz_arcade::robot`](oz_arcade.md#oz_arcaderobot): Iron Town's robot for any arcade game: its shapes, and how it runs, leaps, slides and waves.
 * [`oz_arcade::room`](oz_arcade.md#oz_arcaderoom): Playing together, straight from one computer to another - or alone, which is hosting with nobody else in the room. A game never asks which: it [`Room::say`]s what its player did, the host [`Room::hear`]s it, [`Room::tell`]s everyone what came of it, and [`Room::publish`]es all it knows a few times a second.
 * [`oz_arcade::save`](oz_arcade.md#oz_arcadesave): What is kept between sessions: settings, and how far a player has got. Plain text files, each replaced whole so a crash never leaves half of one.
-* [`oz_arcade::script`](oz_arcade.md#oz_arcadescript): Drives a game from a script, for pictures and for checking it without hands: `OZ_SCRIPT="wait 1; key Enter; shot title" OZ_SHOTS=dir reflex`. One frame is a thirtieth of a second here however long it takes to draw. A game adds words of its own with [`Words`].
+* [`oz_arcade::script`](oz_arcade.md#oz_arcadescript): Drives a game from a script, for pictures and for checking it without hands: `OZ_SCRIPT="wait 1; key Enter; shot title" OZ_SHOTS=dir game`. One frame is a thirtieth of a second here however long it takes to draw. A game adds words of its own with [`Words`].
 * [`oz_arcade::sfx`](oz_arcade.md#oz_arcadesfx): What sound effects are made of: decaying tones, bells, moving noise, and the place they are heard in.
 * [`oz_arcade::shell`](oz_arcade.md#oz_arcadeshell): The screens around a game: title, rooms, settings, controls, pause. Each is a [`View`] made anew every frame from what is true, and drawn again only when it came out different.
 * [`oz_arcade::sky`](oz_arcade.md#oz_arcadesky): Skies and what they are made of: noise, stars, cube maps to look at and the light they cast. A game says what is seen in a direction ([`sky_maps`]); everything else follows.
@@ -155,6 +155,7 @@ game could want it, add it to the engine (see `AGENTS.md`).
 * [`oz_core::material`](oz_core.md#oz_corematerial): Surface properties shared by map collision and combat.
 * [`oz_core::model`](oz_core.md#oz_coremodel): Block models: every visual asset in the game is a list of painted primitives.
 * [`oz_core::noise`](oz_core.md#oz_corenoise): Smooth chance: value noise over a plane ([`value`], [`fbm`]) and through space ([`value3`]), and [`smooth`], the curve under it.
+* [`oz_core::quick`](oz_core.md#oz_corequick): Mathematics for what is asked a million times a second: sound above all.
 * [`oz_core::rng`](oz_core.md#oz_corerng): Small, fast, deterministic RNG (splitmix64). Same seed, same world - on every machine.
 * [`oz_core::robot`](oz_core.md#oz_corerobot): The robot with a television for a head, as painted parts.
 * [`oz_core::robot::face`](oz_core.md#oz_corerobotface): Facial expressions, in the order they are baked.
@@ -234,6 +235,7 @@ creatures, words and sound. It knows nothing of any game, nor of shooting: the s
 
 `oz_rack` - a modular studio as plain Rust: no engine, no sound card, no window.
 
+* [`oz_rack::crew`](oz_rack.md#oz_rackcrew): Many processors on one patch.
 * [`oz_rack::def`](oz_rack.md#oz_rackdef): What a module is.
 * [`oz_rack::dsp`](oz_rack.md#oz_rackdsp): The pieces modules are made of.
 * [`oz_rack::face`](oz_rack.md#oz_rackface): Where everything sits on a panel. Nobody places a knob by hand: the entry says what there is and in what order, and it is laid out the same way every time: name, lights, screen, knobs, then inputs, then outputs at the bottom.
@@ -249,6 +251,7 @@ What makes Opnix Zone one program: every game and the shelf share one window ([`
 one loading screen between them ([`curtain`]), one lettering for both ([`typeface`]) and the
 settings that are about the player rather than a game ([`shared`]).
 
+* [`oz_shell::card`](oz_shell.md#oz_shellcard): What draws the picture: a graphics card of its own, one that is part of the processor, an old one, or no card at all. A game knows from it how much to ask for before the first frame.
 * [`oz_shell::curtain`](oz_shell.md#oz_shellcurtain): The way from one place to the next: the picture goes dark, the loading screen says where to, and it opens again once everything there can be drawn. The same screen stands on both sides of the change, so it reads as one.
 * [`oz_shell::frame`](oz_shell.md#oz_shellframe): The one window, and what is in it now.
 * [`oz_shell::shared`](oz_shell.md#oz_shellshared): What a player sets once for every game: their name, how loud it is, and the window.

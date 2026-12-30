@@ -70,7 +70,7 @@ mod tests {
     fn layers_are_never_taken_for_cubes() {
         for n in 0..40 {
             let l = layers(n);
-            assert!(l >= n && l > 1 && l % 6 != 0);
+            assert!(l >= n && l > 1 && !l.is_multiple_of(6));
         }
     }
 

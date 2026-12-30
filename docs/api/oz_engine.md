@@ -354,10 +354,29 @@ Bevy's under every `StandardMaterial` ([`LeanPlugin`]) and under [`crate::surfac
 A material of one's own imports `oz_engine::lean::painted` for its light.
 
 A lamp's `radius` is how soft its middle is: nothing nearer than that gets much brighter.
+One below nothing ([`GLEAM`]) is for a lamp whose light is in an irradiance volume already: it then
+gives no more than its highlight, and costs next to nothing on what is dull.
 
-What it leaves out: normal, roughness and occlusion pictures on a `StandardMaterial`,
+A picture of bumps needs no tangents on the mesh.
+
+What it leaves out: roughness and occlusion pictures on a `StandardMaterial`,
 transmission, clear coat, anisotropy and light maps. Irradiance volumes it has, and of an
 `EnvironmentMapLight` on the eye what shiny things mirror (never what it gives to dull ones).
+
+```rust
+pub fn finish(rough: f32, metallic: f32, pictured: bool) -> f32
+```
+
+The alpha of a mesh's corner (`Mesh::ATTRIBUTE_COLOR`) that says what it is made of there, in place
+of the material: so a thing of wood, metal and plastic is one mesh, and drawn in one go. `rough`
+is held between 0.05 and 0.95. `pictured`: the material's picture is meant for it too. All corners
+of a triangle say the same. For materials nobody sees through; an alpha of 0 to 1 is what it always was.
+
+```rust
+pub const GLEAM: f32 = -0.05;
+```
+
+The `radius` of a lamp that only shows in what is shiny.
 
 ```rust
 pub struct LeanPlugin;

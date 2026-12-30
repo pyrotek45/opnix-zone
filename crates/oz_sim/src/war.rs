@@ -912,14 +912,14 @@ mod tests {
         let work = Work { id: 1, kind: WorkKind::Crate, team: 0, owner: 0, at: Vec3::new(0.0, 0.0, 20.0), turn: 0, hp: 255, built: 100 };
         let mut app = App::new();
         app.insert_resource(world(10)).insert_resource(MatchState::default()).add_systems(Update, sync_works);
-        app.world_mut().resource_mut::<MatchState>().war.works.push(work.clone());
+        app.world_mut().resource_mut::<MatchState>().war.works.push(work);
         app.update();
         let own = work.boxes().count();
         assert_eq!(app.world().resource::<Statics>().0.len(), 10 + own);
         for (many, works) in [(30, 0), (20, 1), (40, 1)] {
             app.insert_resource(world(many)).insert_resource(MatchState::default());
             for _ in 0..works {
-                app.world_mut().resource_mut::<MatchState>().war.works.push(work.clone());
+                app.world_mut().resource_mut::<MatchState>().war.works.push(work);
             }
             app.update();
             app.update();

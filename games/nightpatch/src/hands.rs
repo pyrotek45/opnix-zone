@@ -29,6 +29,7 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 use oz_rack::{Ctl, def::Param, face::Spot, modules};
+use oz_engine::lod::AsItIs;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// How far an arm reaches: generous, this is a game.
@@ -1528,7 +1529,7 @@ pub fn shades(mut commands: Commands, mut shades: ResMut<Shades>, me: Res<Me>, m
         let out = match *from { End::Out(id, n) => reach::jack(&session.studio, id, Spot::Out(n as usize)), End::In(id, n) => reach::jack(&session.studio, id, Spot::In(n as usize)) }.map_or(Vec3::Z, |j| j.1);
         let back = match me.look { Some((_, Hit::Spot { id, spot: spot @ (Spot::In(_) | Spot::Out(_)), .. })) => reach.side(id, spot).map_or(-me.dir, |p| p.out()), _ => -me.dir };
         let mesh = meshes.add(panel::cable((a, out), (b - back * 0.03, back), &cords::hang((a, out), (b - back * 0.03, back), 0.0), &[], crate::ink::hex(panel::CABLES[*color as usize % panel::CABLES.len()])));
-        let e = had.unwrap_or_else(|| commands.spawn((Transform::IDENTITY, MeshMaterial3d(looks.finish[Satin as usize].clone()))).id());
+        let e = had.unwrap_or_else(|| commands.spawn((Transform::IDENTITY, MeshMaterial3d(looks.finish[Satin as usize].clone()), AsItIs)).id());
         commands.entity(e).insert(Mesh3d(mesh));
         shades.cord = Some(e);
     } else if let Some(e) = had {

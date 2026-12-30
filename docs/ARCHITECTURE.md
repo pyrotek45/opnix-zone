@@ -42,6 +42,10 @@ closes**. `oz_shell` is what they share:
   shaders there are ready. Nothing can be pressed meanwhile.
 * **What is about the player** (`shared`): name, volume, fullscreen and vsync are one file,
   `shared.txt`. Each game lays it over its own settings on loading and puts it back on saving.
+* **What draws** (`draw`, `card`): the card is chosen here for every game. One from before Vulkan is
+  spoken to in OpenGL, without the glow round lamps, where before the processor drew it all.
+  `card::Card::of` says what kind it is, for a game to begin with the right settings;
+  a picture of many layers takes `card::layers` of them.
 * A game on `oz_engine` has all of this from `start::EnginePlugin`; it only has to leave with
   `Leave::Home`, and to put `oz_input`'s `GatherInput` after `oz_shell::Deaf`.
 * `launched()` and `quit_label()`: whether there is a shelf to go back to, and what to call the
@@ -290,10 +294,13 @@ wide screen. HUSH uses them. The shooter still has its own way of doing this in 
   `Closely` holds back the plainer copies of things made of thin pieces.
 * **`lean`**: one short lighting shader for every `StandardMaterial`, in place
   of Bevy's. It asks nothing of a lamp that does not reach, or of what the fog
-  hides. It has no normal, roughness, emissive or occlusion pictures, no glass,
+  hides. It has no roughness or occlusion pictures, no glass,
   clear coat or light maps: a game that wants those must not add
   `SurfacesPlugin`. It finds baked light (`IrradianceVolume`) by itself, because
-  Bevy loses it according to how many lamps are lit.
+  Bevy loses it according to how many lamps are lit; a lamp that is in there already and has the
+  `radius` `GLEAM` gives only its highlights. `finish` says at a mesh's corners what they are made
+  of, so that a thing of many materials is drawn in one go.
+* **`pace::Share`**: how large a picture a game can have, found out while it runs; full size first.
 * **`retro`**: put a `Palette` in as a resource to hold the picture to a few
   colours. The nearest of them to every colour is worked out once, on loading.
 
