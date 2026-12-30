@@ -332,6 +332,26 @@ fn idle_friends_help_and_those_who_hold_do_not() {
 }
 
 #[test]
+fn who_is_dug_in_and_sent_to_fight_shoots_before_getting_up() {
+    let mut w = field(People::Bloom, People::Anvil);
+    w.open = true;
+    put(&mut w, Kind::Hive, 0, 9.5, 24.5);
+    put(&mut w, Kind::Foundry, 1, 54.5, 24.5);
+    let id = put(&mut w, Kind::Thornback, 0, 30.0, 24.0);
+    let prey = put(&mut w, Kind::Titan, 1, 36.0, 24.0);
+    w.step(vec![(0, Cmd::Cast { units: vec![id], skill: Skill::Dig, at: Vec2::ZERO, who: 0, queue: false })]);
+    run(&mut w, 2.0);
+    let before = w.get(prey).unwrap().hp;
+    for _ in 0..6 {
+        // (A bot says so again and again.)
+        w.step(vec![(0, Cmd::Order { units: vec![id], want: Want::Fight(Vec2::new(50.0, 24.0)), queue: false })]);
+        run(&mut w, 0.5);
+    }
+    assert!(w.get(id).is_none_or(|b| b.dug()), "it got up in front of its prey");
+    assert!(w.get(prey).unwrap().hp < before, "it never fired");
+}
+
+#[test]
 fn the_dead_pay_once() {
     let mut w = field(People::Toll, People::Anvil);
     let id = put(&mut w, Kind::Belfry, 0, 14.5, 24.5);

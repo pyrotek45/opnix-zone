@@ -44,7 +44,7 @@ pub static PLANS: &[Plan] = &[
     Plan {
         name: "THE POST IS HERE", people: People::Anvil, push: 330, about: "WASPS AMONG THEIR WORKERS WHILE YOU TAKE BASES. EVERY MINUTE THEY SPEND AT HOME IS YOURS. A SPINE OR TWO STOPS IT.",
         steps: &[(14, Put(K::Hab)), (16, Put(K::Muster)), (16, Put(K::Smelter)), (19, Have(K::Pike, 1)), (20, Expand), (21, Put(K::Shop)), (22, Put(K::Hab)), (26, Have(K::Wasp, 4)), (30, Put(K::Armory)), (32, Put(K::Hab)), (34, Learn(Study::Drives)), (36, Put(K::Shop)), (38, Put(K::Smelter)), (44, Expand)],
-        army: &[(K::Wasp, 5), (K::Howitzer, 3), (K::Bulwark, 2), (K::Burr, 1), (K::Pike, 2)],
+        army: &[(K::Wasp, 4), (K::Howitzer, 3), (K::Bulwark, 2), (K::Burr, 1), (K::Pike, 5)],
     },
     Plan {
         name: "DEAF CREWS", people: People::Anvil, push: 560, about: "GUNS THAT DIG IN, BURRS ON THE PATHS, AND ONE SLOW STEP AFTER ANOTHER. WALKS OVER THE GROUND, WEAK AGAINST THE SKY.",
@@ -137,7 +137,7 @@ pub static PLANS: &[Plan] = &[
     Plan {
         name: "LET THEM OUT", people: People::Toll, push: 200, about: "TWO CRYPTS AND HOUNDS AT THEIR WORKERS WHILE THE KETTLE IS STILL COLD. A WALL AND TWO GUNS SEND THEM HOME.",
         steps: &[(14, Put(K::Lantern)), (15, Put(K::Crypt)), (17, Put(K::Crypt)), (18, Have(K::Hound, 3)), (20, Put(K::Lantern)), (24, Have(K::Hound, 5)), (26, Have(K::Watchman, 3)), (28, Expand), (29, Put(K::Well)), (32, Put(K::Lantern)), (36, Put(K::Register)), (40, Put(K::Chapel))],
-        army: &[(K::Hound, 5), (K::Watchman, 6), (K::Linesman, 3), (K::Revenant, 1)],
+        army: &[(K::Hound, 4), (K::Watchman, 5), (K::Linesman, 5), (K::Revenant, 2)],
     },
     Plan {
         name: "FIVE RIDERS", people: People::Toll, push: 400, about: "REVENANTS THAT LIVE ON WHAT THEY CUT. AROUND THE FRONT, THROUGH THE GUNS, HOME AGAIN. ROPES, THREADS AND WALLS STOP A HORSE.",
@@ -152,7 +152,7 @@ pub static PLANS: &[Plan] = &[
     Plan {
         name: "SMALL LIGHTS", people: People::Toll, push: 450, about: "MOTHS IN EVERY MINERAL LINE, THEN CENSERS OVER THE ARMY THAT COMES TO COMPLAIN. NOTHING OF IT LIKES MUSKETS OR LONG BOLTS.",
         steps: &[(14, Put(K::Lantern)), (16, Put(K::Crypt)), (16, Put(K::Well)), (19, Have(K::Linesman, 2)), (20, Expand), (22, Put(K::Lantern)), (23, Put(K::Well)), (24, Put(K::Dovecote)), (28, Have(K::Moth, 3)), (32, Put(K::Register)), (34, Put(K::Lantern)), (36, Put(K::Dovecote)), (38, Put(K::Crypt)), (42, Have(K::Censer, 2)), (48, Learn(Study::Vigil)), (52, Expand)],
-        army: &[(K::Moth, 4), (K::Censer, 3), (K::Linesman, 5), (K::Watchman, 4)],
+        army: &[(K::Moth, 3), (K::Censer, 2), (K::Linesman, 7), (K::Watchman, 4), (K::Gallows, 1)],
     },
     Plan {
         name: "LONG LIVE THE KING", people: People::Toll, push: 740, about: "WATCHFIRES AND PATIENCE UNTIL THE THRONE STANDS. THEN HE WALKS OUT IN FRONT AND EVERYONE HE MEETS JOINS HIM.",
@@ -168,7 +168,7 @@ pub static PLANS: &[Plan] = &[
     Plan {
         name: "PIGS IN THE PARLOR", people: People::Gale, push: 235, about: "THREE DECKS OF TUSKERS AND ONE LONG RUN AT THE FRONT DOOR. THE FIRST BLOW DECIDES IT. SPREAD OUT, OR BE SOMEWHERE ELSE.",
         steps: &[(14, Put(K::Mast)), (15, Put(K::Deck)), (17, Put(K::Deck)), (19, Have(K::Tusker, 1)), (20, Put(K::Mast)), (23, Put(K::Deck)), (26, Have(K::Tusker, 4)), (30, Put(K::Mast)), (32, Expand), (34, Put(K::Bellows)), (38, Put(K::Loft)), (42, Put(K::Charthouse))],
-        army: &[(K::Tusker, 6), (K::Skiff, 4), (K::Bola, 1)],
+        army: &[(K::Tusker, 5), (K::Skiff, 5), (K::Bola, 2), (K::Whaler, 1)],
     },
     Plan {
         name: "WEDDING DAY", people: People::Gale, push: 480, about: "CRACKER CARTS AND WHALERS BEHIND TUSKERS: ROCKETS FOR THE MANY, HARPOONS FOR THE LARGE. SLOW TO TURN AROUND, SO TURN IT AROUND.",
@@ -183,7 +183,7 @@ pub static PLANS: &[Plan] = &[
     Plan {
         name: "THE THIRD DOOR", people: People::Gale, push: 540, about: "A FOGHORN, A PIPER AND THE LIGHTNING. THEIR GUNS CANNOT SEE, THEIR BLADES ARE THROWN BACK, AND THE SKY COMES DOWN ON THEM. NEEDS HANDS.",
         steps: &[(14, Put(K::Mast)), (16, Put(K::Deck)), (16, Put(K::Bellows)), (19, Have(K::Skiff, 2)), (20, Expand), (22, Put(K::Loft)), (23, Put(K::Mast)), (25, Put(K::Bellows)), (27, Have(K::Bola, 3)), (30, Put(K::Deck)), (32, Put(K::Weatherhouse)), (34, Have(K::Piper, 1)), (36, Put(K::Nest)), (38, Put(K::Mast)), (42, Have(K::Foghorn, 1)), (46, Put(K::Charthouse)), (50, Have(K::Thunderhead, 1)), (54, Learn(Study::Conductor)), (58, Expand)],
-        army: &[(K::Bola, 5), (K::Tusker, 3), (K::Skiff, 3), (K::Foghorn, 2), (K::Piper, 1), (K::Thunderhead, 2)],
+        army: &[(K::Bola, 4), (K::Tusker, 3), (K::Skiff, 5), (K::Whaler, 1), (K::Foghorn, 1), (K::Piper, 1), (K::Thunderhead, 2)],
     },
     Plan {
         name: "ALL ABOARD", people: People::Gale, push: 760, about: "BOLTMASTS AROUND THE MASTS, A THIRD TOWN, AND THEN MILLSTONES BELOW AND CLIPPERS ABOVE. DO NOT LET THE BAND START PLAYING.",

@@ -2528,6 +2528,11 @@ impl World {
             return;
         };
         if b.dug() && !matches!(order, Order::Hold | Order::Cast(..)) {
+            // Who is sent to fight and has somebody in range from down there sees to them first.
+            // (It looks round every few ticks only, and does not get up before it has.)
+            if armed && matches!(order, Order::Fight(..)) && (self.guard(b, 0.0, false) || self.tick % 4 != b.id % 4) {
+                return;
+            }
             // Digging was the last word: whoever wants to walk gets up first.
             if matches!(order, Order::Move(..) | Order::Fight(..) | Order::Follow(_) | Order::Patrol(..)) && b.kind != Kind::Howitzer && b.kind != Kind::Burr {
                 b.stance = Stance::Rising(self.digs_in(b.owner, b.kind).1);

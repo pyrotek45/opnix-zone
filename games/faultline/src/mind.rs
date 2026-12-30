@@ -1412,7 +1412,8 @@ impl Mind {
         for b in &army {
             let Some((far, foe)) = nearest(b) else {
                 // Only buildings left: guns dig in for those too.
-                if b.kind == Kind::Howitzer && b.stance == Stance::Up && near(b.at, 11.0).any(|f| f.kind.is_building()) {
+                let reach = if b.kind == Kind::Howitzer { 11.0 } else { 8.5 };
+                if matches!(b.kind, Kind::Howitzer | Kind::Thornback) && b.stance == Stance::Up && near(b.at, reach).any(|f| f.kind.is_building()) {
                     line.push(b.id);
                 }
                 continue;
