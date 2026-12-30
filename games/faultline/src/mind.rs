@@ -241,6 +241,70 @@ impl Mind {
         self.met.values().filter(|m| m.kind.is_army()).map(|m| m.kind.def().worth()).sum()
     }
 
+    /// Their army as far as it is known, by how well it suits what would be sent against it.
+    fn menace(&self, army: &[&Body]) -> f32 {
+        let all: f32 = army.iter().map(|b| b.kind.def().worth()).sum();
+        let mut mine: BTreeMap<Kind, f32> = BTreeMap::new();
+        for b in army {
+            *mine.entry(b.kind).or_default() += b.kind.def().worth() / all.max(1.0);
+        }
+        self.met.values().filter(|m| m.kind.is_army() || m.kind == m.kind.def().people.guard()).map(|m| {
+            let suits = if m.kind.def().armed() && !mine.is_empty() { mine.iter().map(|(k, part)| odds(m.kind, *k).min(2.0) * part).sum::<f32>() } else { 1.0 };
+            m.kind.def().worth() * suits.sqrt().max(0.4)
+        }).sum()
+    }
+
+    /// More is known of their army than there is of ours.
+    fn behind(&self, v: &View) -> bool {
+        /// By how much, and how much is not worth a thought.
+        const MORE: f32 = 1.15;
+        const LITTLE: f32 = 80.0;
+        let ours: f32 = v.mine.iter().filter(|b| b.kind.is_army()).map(|b| b.kind.def().worth()).sum();
+        self.level.skilled() && self.their_army() > ours * MORE + LITTLE
+    }
+
+    /// Puts up what is missing for a unit that suits what they have far better than anything
+    /// that can be made now.
+    fn answer(&mut self, v: &mut View) -> bool {
+        /// How much better it has to be, and how much of an army is worth answering.
+        const BETTER: f32 = 1.3;
+        const CROWD: f32 = 700.0;
+        let w = v.w;
+        let mut seen: BTreeMap<Kind, f32> = BTreeMap::new();
+        for m in self.met.values().filter(|m| m.kind.is_army() && m.kind.def().armed()) {
+            *seen.entry(m.kind).or_default() += m.kind.def().worth();
+        }
+        let all: f32 = seen.values().sum();
+        if all < CROWD {
+            return false;
+        }
+        let there = |v: &View, k: Kind| {
+            let mut line: Vec<Kind> = k.def().needs.to_vec();
+            line.extend(made_by(k).filter(|m| m.is_building()));
+            let mut n = 0;
+            while n < line.len() {
+                line.extend(line[n].def().needs);
+                n += 1;
+            }
+            line.into_iter().filter(|b| v.count(*b) == 0).collect::<Vec<_>>()
+        };
+        let (mut have, mut want) = (0.0f32, (0.0f32, Vec::new()));
+        for k in crate::data::units(v.people).filter(|k| k.is_army() && k.def().armed() && *k != Kind::Grub && made_by(*k).is_some_and(|m| m.is_building())) {
+            let good = seen.iter().map(|(o, n)| odds(k, *o).min(2.5) * n).sum::<f32>() / all;
+            let missing = there(v, k);
+            if missing.is_empty() {
+                have = have.max(good);
+            } else if missing.len() < 3 && good > want.0 {
+                want = (good, missing);
+            }
+        }
+        if want.0 < have * BETTER {
+            return false;
+        }
+        let Some(b) = want.1.into_iter().find(|b| w.open_to(v.me, *b)) else { return false };
+        if v.can(w.cost(b)) { self.put(v, b) } else { false }
+    }
+
     // ---- Workers ----------------------------------------------------------------------------------
 
     fn hands(&mut self, v: &mut View) {
@@ -339,7 +403,9 @@ impl Mind {
         // Workers come first, always.
         let want = (bases * 21 + 3).min(self.level.hands());
         let room = |v: &View, k: Kind| w.players[v.me as usize].used + k.def().supply as u32 * k.def().brood as u32 <= me.room;
-        if workers < want && room(v, v.people.worker()) {
+        // (Unless what is at the door is more than there is to meet it: then all goes into that.)
+        let siege = self.level.skilled() && workers > 15 && self.threatened(v) && self.behind(v);
+        if workers < want && !siege && room(v, v.people.worker()) {
             let k = v.people.worker();
             let hqs: Vec<u32> = v.hqs().filter(|b| b.done() && (v.people == People::Bloom && b.eggs > 0 || b.queue.len() < 1 + (b.queue.first().is_some_and(|j| j.left < 40.0)) as usize)).map(|b| b.id).collect();
             // (A hive's eggs are for its army too: not all of them become workers once there is one to build.)
@@ -382,8 +448,17 @@ impl Mind {
         }
         let planned = (self.step as usize) < plan.steps.len();
         let pressed = self.threatened(v);
-        if waits && pressed {
-            // Not while they are at the door.
+        let behind = self.behind(v);
+        // Early on a gun or two by the workers is the cheapest way to live through it.
+        let (gun, bases_now) = (v.people.guard(), bases.max(1));
+        if behind && w.tick < ticks(420.0) && v.count(gun) < bases_now + 1 && !v.pending(gun) && w.open_to(v.me, gun) {
+            (v.ore, v.flux) = (w.players[v.me as usize].ore as i32, w.players[v.me as usize].flux as i32);
+            if v.can(w.cost(gun)) {
+                self.put(v, gun);
+            }
+        }
+        if waits && (pressed || behind) {
+            // Not while they are at the door, or could be with more than there is to meet them.
             let me = &w.players[v.me as usize];
             (v.ore, v.flux) = (me.ore as i32, me.flux as i32);
         }
@@ -488,6 +563,9 @@ impl Mind {
                 }
                 return;
             }
+        }
+        if self.level.skilled() && self.answer(v) {
+            return;
         }
         // A new base when the old ones are full, or run dry.
         let dry = v.hqs().filter(|h| w.bodies.iter().filter(|o| o.kind == Kind::Ore && o.alive() && o.at.distance(h.at) < 11.0).count() >= 4).count();
@@ -940,7 +1018,8 @@ impl Mind {
         match self.mood {
             Mood::Home => {
                 let first = if self.pushes == 0 { ticks(plan.push as f32 * if self.level <= Level::Medium { 1.25 } else { 1.0 }) } else { self.next_push };
-                let theirs = self.their_army();
+                // (Guns that would eat what walks up to them count for more than they cost.)
+                let theirs = if self.level.skilled() { self.menace(&army) } else { self.their_army() };
                 let strong = worth > theirs * if self.level >= Level::Brutal { 1.1 } else { 1.0 } + 250.0 + self.pushes.min(6) as f32 * 120.0;
                 // (An easy one waits until it has a good many, and then comes anyway.)
                 if w.tick > first && (strong && army.len() >= 5 || used > 180 || worth > 5000.0) {
@@ -1199,7 +1278,7 @@ impl Mind {
             let share = b.hp / w.full(b.kind);
             match b.kind {
                 Kind::Pike | Kind::Longbore if me.knows(Study::Redline) && b.rest == 0 && b.haste == 0 && far < w.range(b, 0) + 1.0 && share > 0.6 && fighting.len() > 2 => v.cast(b.id, Skill::Redline, b.at, 0),
-                Kind::Howitzer if b.stance == Stance::Up && !foe.flies() && far < 11.5 && far > 3.0 && !matches!(b.orders.front(), Some(Order::Move(..))) => line.push(b.id),
+                Kind::Howitzer if b.stance == Stance::Up && !foe.flies() && far < 10.5 && far > 3.0 && !matches!(b.orders.front(), Some(Order::Move(..))) => line.push(b.id),
                 Kind::Thornback if b.stance == Stance::Up && !foe.flies() && far < 7.5 => line.push(b.id),
                 Kind::Warden if b.energy >= 50.0 && b.rest == 0 && far < 8.0 && fighting.iter().filter(|f| f.kind.def().reach() > 2.0 && f.at.distance(b.at) < 11.0).count() >= 3 => {
                     let covered = w.zones.iter().any(|z| z.what == crate::world::What::Dome && z.at.distance(b.at) < 3.0 && w.team(z.owner) == v.team);

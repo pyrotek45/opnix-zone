@@ -21,6 +21,8 @@ pub const CROWD: u32 = 400;
 /// Jobs waiting in one building.
 pub const LINE: usize = 5;
 /// Eggs a hive has by itself, at most; and with its surge.
+/// What an airlift brings.
+pub const CRATE_ORE: u32 = 120;
 const EGGS: u8 = 3;
 const EGGS_MOST: u8 = 12;
 const EGG_SECONDS: f32 = 8.5;
@@ -1231,7 +1233,7 @@ impl World {
                 if skill == Skill::Surge {
                     self.bodies[i].eggs = (self.bodies[i].eggs + 3).min(EGGS_MOST);
                 } else {
-                    self.players[owner as usize].ore += 175;
+                    self.players[owner as usize].ore += CRATE_ORE;
                     self.events.push(Event::Crate(at));
                 }
                 self.events.push(Event::Used { skill, owner, from: at, to: at });

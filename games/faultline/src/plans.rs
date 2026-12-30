@@ -68,8 +68,8 @@ pub static PLANS: &[Plan] = &[
         army: &[(K::Spitter, 6), (K::Barb, 5), (K::Skitter, 3)],
     },
     Plan {
-        name: "BEFORE BREAKFAST", people: People::Bloom, push: 125, about: "A DEN AT TWELVE AND SKITTERS AT THEIR DOOR BEFORE THE FIRST GUN IS OUT. ALL OR NOTHING. A BULWARK IN THE DOOR ENDS IT.",
-        steps: &[(12, Put(K::Den)), (13, Put(K::Sporecap)), (14, Have(K::Skitter, 8)), (18, Have(K::Skitter, 14)), (22, Expand), (24, Put(K::Siphon)), (26, Learn(Study::Quicksilver)), (30, Put(K::Pit))],
+        name: "BEFORE BREAKFAST", people: People::Bloom, push: 135, about: "A DEN AT TWELVE AND SKITTERS AT THEIR DOOR BEFORE THE FIRST GUN IS OUT. ALL OR NOTHING. A BULWARK IN THE DOOR ENDS IT.",
+        steps: &[(12, Put(K::Den)), (13, Put(K::Sporecap)), (14, Have(K::Skitter, 8)), (18, Have(K::Skitter, 12)), (22, Expand), (24, Put(K::Siphon)), (26, Learn(Study::Quicksilver)), (30, Put(K::Pit))],
         army: &[(K::Skitter, 8), (K::Spitter, 3)],
     },
     Plan {
@@ -79,7 +79,7 @@ pub static PLANS: &[Plan] = &[
     },
     Plan {
         name: "THE STONE MOVES", people: People::Bloom, push: 400, about: "MANTIDS THAT WAIT IN THE GROUND AND LEAP INTO THE GUNS BEHIND THE LINE. EATS HOWITZERS, LONGBORES AND PRISMS. BULWARKS AND FLIERS LAUGH AT IT.",
-        steps: &[(13, Put(K::Sporecap)), (17, Expand), (18, Put(K::Den)), (18, Put(K::Siphon)), (20, Put(K::Sporecap)), (20, Have(K::Nurse, 2)), (24, Put(K::Vat)), (28, Put(K::Siphon)), (30, Put(K::Mantle)), (32, Put(K::Sporecap)), (34, Learn(Study::Burrow)), (38, Have(K::Mantid, 6)), (46, Put(K::Pit)), (50, Expand)],
+        steps: &[(13, Put(K::Sporecap)), (17, Expand), (18, Put(K::Den)), (18, Put(K::Siphon)), (20, Put(K::Sporecap)), (20, Have(K::Nurse, 2)), (22, Have(K::Skitter, 6)), (24, Put(K::Vat)), (27, Put(K::Siphon)), (28, Put(K::Mantle)), (32, Put(K::Sporecap)), (34, Learn(Study::Burrow)), (38, Have(K::Mantid, 6)), (46, Put(K::Pit)), (50, Expand)],
         army: &[(K::Mantid, 6), (K::Spitter, 4), (K::Skitter, 3)],
     },
     Plan {
@@ -89,7 +89,7 @@ pub static PLANS: &[Plan] = &[
     },
     Plan {
         name: "HARROW HILL", people: People::Bloom, push: 760, about: "FOUR HIVES, THORNBACKS IN THE PATHS, AND BEHEMOTHS WHEN THE SKY TURNS RED. SLOW. DO NOT LET IT HAPPEN.",
-        steps: &[(13, Put(K::Sporecap)), (17, Expand), (18, Put(K::Den)), (18, Put(K::Siphon)), (20, Put(K::Sporecap)), (20, Have(K::Nurse, 2)), (28, Put(K::Pit)), (30, Expand), (32, Put(K::Vat)), (34, Put(K::Siphon)), (36, Put(K::Sporecap)), (40, Put(K::Thicket)), (44, Put(K::Root)), (46, Put(K::Siphon)), (48, Learn(Study::Plate)), (54, Have(K::Thornback, 2)), (62, Have(K::Behemoth, 1)), (66, Learn(Study::Fever)), (70, Expand)],
+        steps: &[(13, Put(K::Sporecap)), (17, Expand), (18, Put(K::Den)), (18, Put(K::Siphon)), (20, Put(K::Sporecap)), (20, Have(K::Nurse, 2)), (26, Put(K::Pit)), (28, Put(K::Spine)), (32, Have(K::Spitter, 4)), (34, Expand), (36, Put(K::Vat)), (37, Put(K::Siphon)), (38, Put(K::Sporecap)), (42, Put(K::Thicket)), (44, Put(K::Root)), (46, Put(K::Siphon)), (48, Learn(Study::Plate)), (54, Have(K::Thornback, 2)), (62, Have(K::Behemoth, 1)), (66, Learn(Study::Fever)), (70, Expand)],
         army: &[(K::Behemoth, 4), (K::Barb, 4), (K::Thornback, 2), (K::Matriarch, 1), (K::Spitter, 3)],
     },
     // ---- Lattice ----------------------------------------------------------------------------
@@ -115,7 +115,7 @@ pub static PLANS: &[Plan] = &[
     },
     Plan {
         name: "SAINTS", people: People::Lattice, push: 500, about: "HALOS FROM TWO SPIRES, BURNING THROUGH ARMOR AND BASES. PIKES AND BARBS IN NUMBERS BRING THEM DOWN, SO BRING SENTINELS.",
-        steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (16, Put(K::Tap)), (19, Put(K::Focus)), (20, Expand), (21, Put(K::Tap)), (22, Put(K::Node)), (23, Have(K::Prism, 1)), (26, Put(K::Spire)), (30, Have(K::Halo, 1)), (32, Put(K::Tap)), (34, Put(K::Spire)), (38, Put(K::Archive)), (40, Put(K::Beamer)), (44, Have(K::Halo, 4)), (50, Put(K::Gate)), (54, Expand)],
+        steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (16, Put(K::Tap)), (19, Put(K::Focus)), (20, Expand), (21, Put(K::Tap)), (22, Put(K::Node)), (23, Have(K::Prism, 2)), (25, Put(K::Gate)), (26, Put(K::Spire)), (30, Have(K::Halo, 1)), (32, Put(K::Tap)), (34, Put(K::Spire)), (38, Put(K::Archive)), (40, Put(K::Beamer)), (44, Have(K::Halo, 4)), (50, Put(K::Gate)), (54, Expand)],
         army: &[(K::Halo, 6), (K::Sentinel, 5), (K::Prism, 2)],
     },
     Plan {
@@ -124,8 +124,8 @@ pub static PLANS: &[Plan] = &[
         army: &[(K::Sentinel, 8), (K::Chorus, 3), (K::Glint, 3), (K::Prism, 2)],
     },
     Plan {
-        name: "NO BELL IN IT", people: People::Lattice, push: 860, about: "BEAMERS AND PATIENCE UNTIL THE FIRST CATHEDRAL RISES. THEN THREE. LANCES AND LAMPREYS ARE THE ONLY GOOD ANSWER.",
-        steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (17, Put(K::Tap)), (20, Expand), (20, Put(K::Focus)), (21, Put(K::Tap)), (22, Put(K::Node)), (24, Have(K::Prism, 2)), (26, Put(K::Archive)), (28, Put(K::Spire)), (30, Put(K::Beamer)), (34, Put(K::Tap)), (36, Put(K::Beamer)), (38, Have(K::Halo, 2)), (42, Put(K::Obelisk)), (46, Put(K::Node)), (50, Expand), (54, Put(K::Spire)), (60, Have(K::Cathedral, 1)), (66, Learn(Study::Arms))],
+        name: "NO BELL IN IT", people: People::Lattice, push: 760, about: "BEAMERS AND PATIENCE UNTIL THE FIRST CATHEDRAL RISES. THEN THREE. LANCES AND LAMPREYS ARE THE ONLY GOOD ANSWER.",
+        steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (17, Put(K::Tap)), (20, Expand), (20, Put(K::Focus)), (21, Put(K::Tap)), (22, Put(K::Node)), (24, Have(K::Prism, 2)), (26, Put(K::Beamer)), (28, Put(K::Gate)), (30, Put(K::Spire)), (32, Have(K::Sentinel, 4)), (34, Put(K::Tap)), (36, Put(K::Beamer)), (37, Put(K::Archive)), (38, Have(K::Halo, 2)), (42, Put(K::Obelisk)), (46, Put(K::Node)), (50, Expand), (54, Put(K::Spire)), (60, Have(K::Cathedral, 1)), (66, Learn(Study::Arms))],
         army: &[(K::Cathedral, 5), (K::Halo, 2), (K::Sentinel, 4), (K::Prism, 3)],
     },
 ];

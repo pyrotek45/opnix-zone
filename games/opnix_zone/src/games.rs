@@ -282,9 +282,10 @@ fn faultline(props: &mut Props, root: Entity) {
     for k in 0..9 {
         let z = k as f32 * 0.62 - 2.5;
         let x = (k as f32 * 1.9).sin() * 0.22;
-        ground = ground.cube(Paint::Glow, [x, 0.12, z], [0.34, 0.05, 0.66]);
+        ground = ground.cube(Paint::Glow, [x, 0.15, z], [0.5, 0.05, 0.66]);
         for side in [-1.0, 1.0] {
-            ground = ground.shard(Paint::Rock, [x + side * 0.42, 0.16, z], [0.5, 0.42, 0.7]);
+            // (Low enough for the light to be seen over them.)
+            ground = ground.shard(Paint::Rock, [x + side * 0.5, 0.12, z], [0.5, 0.2, 0.7]);
         }
     }
     props.model(root, &ground, Transform::IDENTITY);

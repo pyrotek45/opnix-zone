@@ -11,7 +11,7 @@ fn main() {
         Some("games") => games(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(2)),
         Some("watch") => watch(&args[1..]),
         Some("sides") => sides(),
-        Some("mirror") => mirror(),
+        Some("mirror") => mirror(args.get(1).and_then(|a| a.parse().ok()).unwrap_or(5)),
         Some("corners") => corners(),
         Some("full") => duels(true),
         _ => duels(false),
@@ -67,6 +67,9 @@ fn duels(studied: bool) {
     }
 }
 
+/// How long a game may take, so that all of them are done in a minute or two.
+const MINUTES: u32 = 15;
+
 fn games(rounds: u64) {
     let fields: Vec<_> = maps::all().iter().filter(|m| m.land.starts.len() == 2 && m.mode == faultline::rules::Mode::Battle).map(|m| m.land.clone()).collect();
     let mut jobs = Vec::new();
@@ -74,7 +77,8 @@ fn games(rounds: u64) {
         for b in People::ALL {
             for x in 0..plans::of(a).count() as u8 {
                 for n in 0..rounds {
-                    let y = ((x as u64 * 5 + n * 3 + 1) % plans::of(b).count() as u64) as u8;
+                    // (Everyone meets different ones, the same each time this is run.)
+                    let y = ((x as u64 * 5 + n * 3 + a as u64 * 2 + b as u64 * 7 + 1) % plans::of(b).count() as u64) as u8;
                     jobs.push((a, x, b, y, n));
                 }
             }
@@ -82,7 +86,10 @@ fn games(rounds: u64) {
     }
     let out = spread(&jobs, |(a, x, b, y, n)| {
         let land = fields[(*n as usize + *x as usize) % fields.len()].clone();
-        let (won, s, w) = game(land, &[(*a, Level::Brutal, *x), (*b, Level::Brutal, *y)], (n + *x as u64) % 2 == 1, n * 77 + *x as u64 * 13 + *y as u64, 25);
+        let (won, s, w) = game(land, &[(*a, Level::Brutal, *x), (*b, Level::Brutal, *y)], (n + *x as u64) % 2 == 1, n * 77 + *x as u64 * 13 + *y as u64, MINUTES);
+        // (Nobody won in time: whoever has clearly more of an army would have.)
+        let army = [0, 1].map(|p| w.players[p].tale.line.last().map_or(0, |l| l.0));
+        let won = if won < 2 { won } else if army[0] > army[1] * 3 / 2 { 0 } else if army[1] > army[0] * 3 / 2 { 1 } else { won };
         (won, s, [0, 1].map(|p| w.players[p].tale.clone()))
     });
     let mut table = std::collections::BTreeMap::<(String, String), (f32, u32)>::new();
@@ -173,9 +180,8 @@ fn sides() {
     println!("in all {:.0}", all * 100.0 / fighters().len() as f32);
 }
 
-/// The same bot in both corners of every map: what each has gathered after some minutes.
 /// The same people with the same build order on both sides: is one corner better than the other?
-fn mirror() {
+fn mirror(seed: u64) {
     let fields: Vec<_> = maps::all().iter().filter(|m| m.land.starts.len() == 2 && m.mode == faultline::rules::Mode::Battle).map(|m| m.land.clone()).collect();
     let mut jobs = Vec::new();
     for f in 0..fields.len() {
@@ -187,7 +193,11 @@ fn mirror() {
             }
         }
     }
-    let out = spread(&jobs, |(f, p, x, swapped)| game(fields[*f].clone(), &[(*p, Level::Brutal, *x), (*p, Level::Brutal, *x)], *swapped, *x as u64 + 5, 20).0);
+    let out = spread(&jobs, |(f, p, x, swapped)| {
+        let (won, _, w) = game(fields[*f].clone(), &[(*p, Level::Brutal, *x), (*p, Level::Brutal, *x)], *swapped, *x as u64 + seed, 10);
+        // (After ten minutes the bigger army is as good as the winner here.)
+        if won < 2 { won } else { (w.army(1) > w.army(0)) as u8 }
+    });
     let mut table = std::collections::BTreeMap::<String, [f32; 3]>::new();
     for ((f, p, _, swapped), won) in jobs.iter().zip(&out) {
         let seat = match won { 0 => 1.0, 1 => 0.0, _ => 0.5 };
@@ -201,6 +211,7 @@ fn mirror() {
     }
 }
 
+/// The same bot in both corners of every map: what each has gathered after some minutes.
 fn corners() {
     for m in maps::all().iter().filter(|m| m.land.starts.len() == 2 && m.mode == faultline::rules::Mode::Battle) {
         for people in People::ALL {
