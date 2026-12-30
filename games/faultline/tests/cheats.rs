@@ -461,6 +461,48 @@ fn a_graft_never_costs_health() {
     assert!(w.get(glutton).unwrap().hp > 500.0, "{}", w.get(glutton).unwrap().hp);
 }
 
+/// Nets and tusks do nothing to the feet of a bulwark, and all to those of a pike.
+#[test]
+fn the_steady_are_not_slowed() {
+    for (kind, slowed) in [(Kind::Bulwark, false), (Kind::Wrecker, false), (Kind::Pike, true)] {
+        let mut w = field(People::Gale, People::Anvil);
+        put(&mut w, Kind::Bola, 0, 28.0, 24.0);
+        let who = put(&mut w, kind, 1, 31.0, 24.0);
+        w.step(vec![(1, Cmd::Order { units: vec![who], want: Want::Hold, queue: false })]);
+        let mut was = false;
+        for _ in 0..60 {
+            w.step(Vec::new());
+            was |= w.get(who).is_some_and(|b| b.chill > 0);
+        }
+        assert_eq!(was, slowed, "{kind:?}");
+    }
+}
+
+/// A dome stings enemies who wade into it and nobody else, and two are no worse than one.
+#[test]
+fn a_dome_stings_only_enemies() {
+    let lost = |domes: usize, owner: u8| {
+        let mut w = field(People::Lattice, People::Lattice);
+        let who = put(&mut w, Kind::Behemoth, owner, 31.0, 24.0);
+        w.step(vec![(owner, Cmd::Order { units: vec![who], want: Want::Hold, queue: false })]);
+        for n in 0..domes {
+            let warden = put(&mut w, Kind::Warden, 0, 23.0, 22.0 + n as f32);
+            w.step(vec![(0, Cmd::Cast { units: vec![warden], skill: Skill::Barrier, at: Vec2::new(31.0, 24.0), who: 0, queue: false })]);
+            run(&mut w, 1.0);
+            // (It would shoot, too.)
+            w.get_mut(warden).unwrap().hp = 0.0;
+        }
+        assert_eq!(w.zones.len(), domes);
+        let whole = w.get(who).unwrap().hp;
+        run(&mut w, 5.0);
+        whole - w.get(who).unwrap().hp
+    };
+    let (none, one, two) = (lost(0, 1), lost(1, 1), lost(2, 1));
+    assert!(one > none + 10.0, "{none} {one}");
+    assert!((one - two).abs() < 4.0, "{one} {two}");
+    assert_eq!(lost(1, 0), 0.0);
+}
+
 /// A crowd sent to a place that is walled in settles down before it instead of dancing there for ever.
 #[test]
 fn who_cannot_get_nearer_has_arrived() {

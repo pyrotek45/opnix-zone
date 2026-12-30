@@ -66,6 +66,15 @@ maker too, can be done without a mouse.
 
 All of it can be changed in the settings.
 
+### Who is chosen, who is struck
+
+Whoever is chosen stands on a bright ring with a faint disc in it, and the kind whose orders the card
+shows is brightest; fliers have theirs at the height they fly at. While a box is drawn, everyone it would
+take is already marked. Health just lost stays pale on the bar for a moment. Shots leave a streak in the
+color of whoever fired them, and red corners stand around everybody the chosen units are shooting at:
+**MARK WHO IS SHOT AT** in the settings turns those off. An order to strike blinks around the one it is
+meant for.
+
 ## The map maker
 
 Paint three levels of ground, ramps and the fault; set starts, bases, ore, vents, units and
@@ -102,7 +111,7 @@ cargo run --release -p faultline --example balance duels
 
 lets every unit fight every other for the same price. `games 2` has the bots play every build order, twice against each
 people (some minutes). `mirror` plays each build order against itself to see whether a seat or a corner is better.
-`watch 0 1 1 2` tells one game as it goes.
+`watch 0 1 1 2` tells one game as it goes. `games 5 AG` plays only the Anvil against the Gale (A, B, L, T, G).
 
 What it is tuned for: **no build order far from even over all, but single duels lopsided.** A unit that is
 even with everything is dull. Each should have something it wrecks and something it must not
@@ -116,6 +125,7 @@ cargo run --release -p faultline --example balance levels  # does each strength 
 cargo run --release -p faultline --example balance odd 3
 cargo run --release -p faultline --example balance tale 0 1 2 1
 cargo test -p faultline --test cheats
+cargo test --release -p faultline --test soak
 ```
 
 `odd` lets players with one strange idea (`oddities.rs`: all workers into their base, towers at their
@@ -125,7 +135,8 @@ all buildings, and why the bot could not do what it wanted.
 
 `tests/cheats.rs` plays the cheat: orders for others' units, orders for things that are not there or not seen,
 being paid back twice, looking through the dark by trying to build, and so on. A new order or skill
-belongs in there. What the rules say on what is not a matter of taste:
+belongs in there. `tests/soak.rs` plays whole games between bots and looks for anyone stuck, in a wall, or with
+numbers that cannot be. What the rules say on what is not a matter of taste:
 
 * An order counts only for one's own, living, finished units, only at what one can see, and at most
   128 of them in a step (`round.rs`). Everything in it is checked by `Cmd::tidy` first.

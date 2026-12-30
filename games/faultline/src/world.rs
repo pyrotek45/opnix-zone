@@ -1608,7 +1608,7 @@ impl World {
     /// Throws someone away from a place, as far as there is ground. Not the huge, nor who is dug in.
     fn throw(&mut self, i: usize, from: Vec2, far: f32) {
         let b = &self.bodies[i];
-        if b.solid() || b.dug() || b.kind.is_pod() || b.tags() & tag::HUGE != 0 || !b.alive() {
+        if b.solid() || b.dug() || b.kind.is_pod() || b.tags() & tag::HUGE != 0 || b.kind.def().steady || !b.alive() {
             return;
         }
         let far = far * if b.tags() & tag::HEAVY != 0 { 0.7 } else { 1.0 };
@@ -1772,7 +1772,7 @@ impl World {
                     Boon::Mend(much) if o.kind.is_unit() => o.hp = (o.hp + much * AURA_EVERY as f32 / TICKS as f32).min(whole).max(o.hp),
                     Boon::Haste(much) if o.kind.is_unit() => o.brisk = (much, until),
                     Boon::Guard(much) => o.guarded = (much, until),
-                    Boon::Mire if o.kind.is_unit() && !o.flies() => o.chill = o.chill.max(AURA_EVERY as u16 + 2),
+                    Boon::Mire if o.kind.is_unit() && !o.flies() && !o.kind.def().steady => o.chill = o.chill.max(AURA_EVERY as u16 + 2),
                     _ => {}
                 }
             }
@@ -2332,6 +2332,7 @@ impl World {
         if kind == Kind::Popper && t.kind.is_building() {
             one += 55.0;
         }
+        one += a.braced * t.wind;
         one * (1.0 + 0.1 * level as f32) * Self::times(self.tweak(kind).map(|t| t.damage))
     }
     pub fn armor(&self, t: &Body) -> f32 {
@@ -2361,7 +2362,7 @@ impl World {
         }
         // What stays with whoever is hit.
         if self.bodies[i].kind.is_unit() {
-            if a.chill > 0.0 {
+            if a.chill > 0.0 && !self.bodies[i].kind.def().steady {
                 self.bodies[i].chill = self.bodies[i].chill.max(ticks(a.chill) as u16);
             }
             if a.push > 0.0 && let Some(from) = self.get(by).map(|b| b.at) {
@@ -3053,6 +3054,8 @@ impl World {
         const DISCORD: f32 = 80.0 / 3.0;
         const SQUALL: f32 = 15.0;
         const FIRE: f32 = 9.0;
+        /// What a dome does to enemies who wade into it.
+        const STING: f32 = 5.0;
         /// How fast a whirlwind goes, and how far it looks.
         const WANDERS: f32 = 1.9;
         const LOOKS: f32 = 9.0;
@@ -3064,6 +3067,8 @@ impl World {
         }
         // (Two on the same place are no worse than one.)
         let mut burnt: Vec<usize> = Vec::new();
+        // (Nor two domes; but a dome does not keep a fire off.)
+        let mut stung: Vec<usize> = Vec::new();
         for n in 0..self.zones.len() {
             if self.zones[n].what == What::Squall {
                 let (at, owner) = (self.zones[n].at, self.zones[n].owner);
@@ -3076,7 +3081,8 @@ impl World {
             }
             let z = self.zones[n].clone();
             let harm = match z.what {
-                What::Dome | What::Mist => continue,
+                What::Mist => continue,
+                What::Dome => STING,
                 What::Snare => 0.0,
                 What::Storm => DISCORD,
                 What::Squall => SQUALL,
@@ -3095,11 +3101,20 @@ impl World {
                 match z.what {
                     What::Snare if !self.bodies[i].flies() && foe => self.bodies[i].slow = 6,
                     What::Snare => {}
+                    What::Dome if !foe || self.bodies[i].flies() => {}
                     What::Fire if self.bodies[i].flies() => {}
                     What::Fire | What::Squall if !foe => {}
-                    _ if burnt.contains(&i) => {}
+                    What::Dome if stung.contains(&i) => {}
+                    _ if z.what != What::Dome && burnt.contains(&i) => {}
                     _ => {
-                        burnt.push(i);
+                        if z.what == What::Dome {
+                            stung.push(i);
+                            if !self.bodies[i].kind.def().steady {
+                                self.bodies[i].chill = self.bodies[i].chill.max(6);
+                            }
+                        } else {
+                            burnt.push(i);
+                        }
                         let all = harm / TICKS as f32 * EVERY as f32;
                         let shield = self.bodies[i].shield;
                         self.wound(i, (shield - all).max(0.0), (all - shield).max(0.0), z.owner, 0);

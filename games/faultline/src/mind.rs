@@ -783,10 +783,6 @@ impl Mind {
                     wish *= paid(&w.players[v.me as usize].tale, k).powi(2);
                 }
             }
-            // A dome is for shots from afar: whom claws come for has no use for it.
-            if k == Kind::Warden && all > 0.0 {
-                wish *= (seen.iter().filter(|(o, _)| o.def().reach() > 2.0).map(|x| x.1).sum::<f32>() / all * 1.5).min(1.0);
-            }
             // Some of these are enough.
             let most = match k {
                 Kind::Fieldhand => 4,
@@ -1441,7 +1437,7 @@ impl Mind {
                 Kind::Pike | Kind::Longbore if me.knows(Study::Redline) && b.rest == 0 && b.haste == 0 && far < w.range(b, 0) + 1.0 && share > 0.6 && fighting.len() > 2 => v.cast(b.id, Skill::Redline, b.at, 0),
                 Kind::Howitzer if b.stance == Stance::Up && !foe.flies() && far < 10.5 && far > 3.0 && !matches!(b.orders.front(), Some(Order::Move(..))) => line.push(b.id),
                 Kind::Thornback if b.stance == Stance::Up && !foe.flies() && far < 9.5 => line.push(b.id),
-                Kind::Warden if b.energy >= 50.0 && b.rest == 0 && far < 8.0 && fighting.iter().filter(|f| f.kind.def().reach() > 2.0 && f.at.distance(b.at) < 11.0).count() >= 3 => {
+                Kind::Warden if b.energy >= 50.0 && b.rest == 0 && far < 8.0 && fighting.iter().filter(|f| f.at.distance(b.at) < if f.kind.def().reach() > 2.0 { 11.0 } else { 6.0 }).count() >= 3 => {
                     let covered = w.zones.iter().any(|z| z.what == crate::world::What::Dome && z.at.distance(b.at) < 3.0 && w.team(z.owner) == v.team);
                     let friends: Vec<Vec2> = army.iter().filter(|a| a.at.distance(b.at) < 6.0 && !a.flies()).map(|a| a.at).collect();
                     if !covered && friends.len() >= 3 {
