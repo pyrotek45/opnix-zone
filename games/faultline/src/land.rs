@@ -180,6 +180,52 @@ impl Land {
         }
     }
 
+    /// The same map with more or less around it: the middle stays the middle.
+    pub fn resized(&self, wide: u16, tall: u16) -> Self {
+        let mut new = Self { wide, tall, level: vec![], ramp: vec![], skin: vec![], ..self.clone() };
+        let (dx, dy) = ((wide as i32 - self.wide as i32) / 2, (tall as i32 - self.tall as i32) / 2);
+        for y in 0..tall as i32 {
+            for x in 0..wide as i32 {
+                // (New ground goes on as the edge was.)
+                let from = self.index((x - dx).clamp(0, self.wide as i32 - 1), (y - dy).clamp(0, self.tall as i32 - 1)).unwrap_or(0);
+                new.level.push(self.level[from]);
+                new.ramp.push(self.ramp[from]);
+                new.skin.push(self.skin[from]);
+            }
+        }
+        let fits = |s: &mut Spot| {
+            let (x, y) = (s.0 as i32 + dx, s.1 as i32 + dy);
+            *s = (x.max(0) as u16, y.max(0) as u16);
+            x >= 2 && y >= 2 && x < wide as i32 - 2 && y < tall as i32 - 2
+        };
+        new.starts.retain_mut(fits);
+        new.ores.retain_mut(|o| fits(&mut o.0));
+        new.vents.retain_mut(fits);
+        new.props.retain_mut(|p| fits(&mut p.1));
+        new.placed.retain_mut(|p| fits(&mut p.at));
+        // (Rules speak of regions by their number, so none is lost.)
+        for r in &mut new.regions {
+            fits(&mut r.at);
+            r.at = (r.at.0.min(wide - 1), r.at.1.min(tall - 1));
+        }
+        new
+    }
+    /// Takes a region away; rules that spoke of a later one still do.
+    pub fn drop_region(&mut self, n: usize) {
+        self.regions.remove(n);
+        let fix = |r: &mut u8| *r -= (*r as usize > n) as u8;
+        for rule in &mut self.rules {
+            if let When::Enters(_, r) = &mut rule.when {
+                fix(r);
+            }
+            for t in &mut rule.then {
+                if let Then::Spawn { region, .. } | Then::Show(region) = t {
+                    fix(region);
+                }
+            }
+        }
+    }
+
     pub fn index(&self, x: i32, y: i32) -> Option<usize> {
         (x >= 0 && y >= 0 && x < self.wide as i32 && y < self.tall as i32).then(|| y as usize * self.wide as usize + x as usize)
     }
@@ -449,6 +495,20 @@ mod tests {
             wrong[i] ^= 0x55;
             let _ = Land::read(&wrong);
         }
+    }
+
+    #[test]
+    fn a_map_can_grow_and_shrink() {
+        let mut land = Land::blank(64, 64);
+        land.level[32 * 64 + 32] = 3;
+        land.starts.push((32, 32));
+        land.starts.push((3, 3));
+        let more = land.resized(96, 80);
+        assert_eq!((more.starts[0], more.level[40 * 96 + 48]), ((48, 40), 3));
+        assert!(more.sound());
+        let less = more.resized(64, 64);
+        assert_eq!(less, land);
+        assert_eq!(land.resized(48, 48).starts.len(), 1);
     }
 
     #[test]

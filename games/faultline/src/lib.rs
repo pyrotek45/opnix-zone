@@ -161,7 +161,8 @@ pub fn run() {
             .init_resource::<panel::Panel>()
             .init_resource::<panel::Portraits>()
             .init_resource::<pages::Shown>()
-            .add_systems(Update, (table::run, round::run.run_if(playing), round::demo, desk::run, stage::build, actors::draw, desk::marks, panel::show, panel::paint, pages::pictures, heard::play).chain().in_set(GameSet));
+            .init_resource::<editor::Editor>()
+            .add_systems(Update, (table::run, round::run.run_if(playing), round::demo, desk::run, editor::run, stage::build, actors::draw, desk::marks, panel::show, panel::paint, pages::pictures, heard::play).chain().in_set(GameSet));
         let mut words = oz_arcade::script::Words::default();
         script(&mut words);
         app.insert_resource(words);
@@ -196,6 +197,8 @@ fn script(words: &mut oz_arcade::script::Words) {
             p.who = table::Who::Bot(mind::Level::ALL[n.get(1).map_or(1, |k| *k as usize) % 5]);
         }
     }));
+    // Any act of the game's own, as if pressed: `own 7`.
+    words.0.push(("own", |w, n| pages::act(w, n.first().map_or(0, |k| *k as u16), n.get(1).map_or(0, |k| *k as i32))));
     words.0.push(("both", |w, _| {
         let mut r = w.resource_mut::<round::Round>();
         if let (Some(m), Some(b)) = (r.me, r.world.as_mut()) {

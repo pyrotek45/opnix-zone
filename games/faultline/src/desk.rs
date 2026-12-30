@@ -160,7 +160,7 @@ impl Default for Desk {
             chosen: Vec::new(),
             lead: 0,
             herds: Default::default(),
-            pointer: Vec2::splat(0.5),
+            pointer: Vec2::new(0.5, 0.4),
             on_ground: Vec2::ZERO,
             over: None,
             under: None,
@@ -205,6 +205,10 @@ impl Desk {
     pub fn look_at(&mut self, p: Vec2) {
         (self.focus, self.goal) = (p, p);
     }
+    /// Not at once: the view glides there.
+    pub fn go_to(&mut self, p: Vec2) {
+        self.goal = p;
+    }
     pub fn far_from(&mut self, far: f32) {
         (self.far, self.goal_far) = (far, far);
     }
@@ -245,7 +249,7 @@ impl Desk {
 }
 
 /// From the eye through a place on the screen.
-fn ray(easel: &Easel, area: Vec2, p: Vec2) -> (Vec3, Vec3) {
+pub fn ray(easel: &Easel, area: Vec2, p: Vec2) -> (Vec3, Vec3) {
     let t = (easel.fov * 0.5).tan();
     let ratio = area.x / area.y.max(1.0);
     let way = Vec3::new((p.x - 0.5) * 2.0 * t * ratio, (0.5 - p.y) * 2.0 * t, -1.0);
@@ -303,6 +307,10 @@ pub fn run(
         d.look_at(home);
     }
     remember(d, &r, &w, dt);
+    // (Whoever only watches has no kinds to go through: it is the speed then.)
+    if let Some(quick) = &mut r.watching && play.hit(NEXT) {
+        *quick = match *quick { q if q < 1.0 => 1.0, q if q >= 8.0 => 0.5, q => q * 2.0 };
+    }
     // Those who are gone are no longer chosen. (An egg becomes what hatches from it by itself.)
     let me = r.me;
     let team = me.map(|m| w.team(m));
@@ -355,7 +363,7 @@ fn behind(d: &mut Desk, r: &Round, easel: &mut Easel, stage: &mut Stage, setting
 
 /// Moves the view and the pointer.
 #[allow(clippy::too_many_arguments)]
-fn look(d: &mut Desk, easel: &mut Easel, stage: &Stage, hud: &Hud, play: &Play, menu: &Menu, settings: &Settings, mouse: &(Res<AccumulatedMouseMotion>, Res<AccumulatedMouseScroll>, Res<ButtonInput<MouseButton>>), windows: &Query<&Window>, busy: bool, dt: f32) {
+pub fn look(d: &mut Desk, easel: &mut Easel, stage: &Stage, hud: &Hud, play: &Play, menu: &Menu, settings: &Settings, mouse: &(Res<AccumulatedMouseMotion>, Res<AccumulatedMouseScroll>, Res<ButtonInput<MouseButton>>), windows: &Query<&Window>, busy: bool, dt: f32) {
     let pad = menu.device.is_pad();
     let pace = settings.get("pan") * d.far * 0.95;
     let mut go = Vec2::ZERO;

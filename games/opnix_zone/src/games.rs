@@ -102,6 +102,17 @@ pub const GAMES: &[Game] = &[
         call: || clip(&starbreak::heard::SOUNDS[starbreak::heard::S::PULSE as usize]),
     },
     Game {
+        id: "faultline",
+        title: "FAULTLINE",
+        blurb: "Three peoples at a crack in the world. Build, scout and strike: real-time strategy.",
+        players: "SOLO, OR UP TO 6 ONLINE: AGAINST EACH OTHER OR TOGETHER",
+        accent: [1.0, 0.62, 0.22],
+        play: faultline::run,
+        serve: None,
+        scene: faultline,
+        call: || clip(&faultline::heard::SOUNDS[faultline::heard::S::BUILT_ANVIL as usize]),
+    },
+    Game {
         id: "hush",
         title: "HUSH",
         blurb: "A town that does not dream, and a stair under its well. Swords, spells and things that listen.",
@@ -262,6 +273,27 @@ fn starbreak(props: &mut Props, root: Entity) {
     props.commands.entity(foe).insert(Motion::Bob { base: 2.9, by: 0.2, speed: 0.9 });
     props.lamp(root, Vec3::new(1.2, 2.6, -0.4), Vec3::new(1.0, 0.70, 0.30), 120_000.0);
     props.lamp(root, Vec3::new(-0.6, 3.0, 2.4), Vec3::new(0.75, 0.90, 1.0), 260_000.0);
+}
+
+/// One of each people at the edge of the fault, and what glows in it.
+fn faultline(props: &mut Props, root: Entity) {
+    let mut ground = BlockModel::new().cylinder(Paint::Dark, [0.0, 0.05, 0.0], [5.9, 0.1, 5.9]);
+    // The crack between them, with light at the bottom.
+    for k in 0..9 {
+        let z = k as f32 * 0.62 - 2.5;
+        let x = (k as f32 * 1.9).sin() * 0.22;
+        ground = ground.cube(Paint::Glow, [x, 0.12, z], [0.34, 0.05, 0.66]);
+        for side in [-1.0, 1.0] {
+            ground = ground.shard(Paint::Rock, [x + side * 0.42, 0.16, z], [0.5, 0.42, 0.7]);
+        }
+    }
+    props.model(root, &ground, Transform::IDENTITY);
+    props.drawn(root, |e| faultline::actors::portrait(e, faultline::data::Kind::Titan, 1), Transform::from_xyz(-1.35, 0.12, 0.35).with_rotation(Quat::from_rotation_y(0.75)).with_scale(Vec3::splat(0.74)));
+    props.drawn(root, |e| faultline::actors::portrait(e, faultline::data::Kind::Behemoth, 3), Transform::from_xyz(1.5, 0.12, 0.75).with_rotation(Quat::from_rotation_y(-0.8)).with_scale(Vec3::splat(0.62)));
+    let flyer = props.drawn(root, |e| faultline::actors::portrait(e, faultline::data::Kind::Cathedral, 0), Transform::from_xyz(0.75, 2.5, -1.3).with_rotation(Quat::from_rotation_y(-0.35)).with_scale(Vec3::splat(0.5)));
+    props.commands.entity(flyer).insert(Motion::Bob { base: 2.5, by: 0.14, speed: 0.9 });
+    props.lamp(root, Vec3::new(0.0, 0.8, 0.4), Vec3::new(1.0, 0.42, 0.12), 110_000.0);
+    props.lamp(root, Vec3::new(-0.4, 3.4, 2.6), Vec3::new(1.0, 0.86, 0.68), 240_000.0);
 }
 
 /// The well by candlelight: someone with a lamp, and something on its way up to them.

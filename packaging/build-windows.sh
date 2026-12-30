@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 TARGET=x86_64-pc-windows-gnu
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 mkdir -p dist
-for pair in opnix_zone:OpnixZone: iron_town:IronTown:iron_server slipstone:Slipstone: nightpatch:Nightpatch: reflex:Reflex: ledge:Ledge: starbreak:Starbreak: hush:Hush: gapworks:Gapworks: sluice:Sluice:; do
+for pair in opnix_zone:OpnixZone: iron_town:IronTown:iron_server slipstone:Slipstone: nightpatch:Nightpatch: reflex:Reflex: ledge:Ledge: starbreak:Starbreak: faultline:Faultline: hush:Hush: gapworks:Gapworks: sluice:Sluice:; do
   IFS=: read -r game name server <<< "$pair"
   if [ $# -gt 0 ] && [[ " $* " != *" $game "* ]]; then continue; fi
   cargo build --release --target $TARGET -p "$game" --bins

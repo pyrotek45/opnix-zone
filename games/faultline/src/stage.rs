@@ -33,6 +33,8 @@ pub const FLIGHT: f32 = 3.2;
 
 struct Look {
     ground: [Vec3; 4],
+    /// What grows or lies on it in patches.
+    moss: Vec3,
     cliff: Vec3,
     glow: Vec3,
     crust: Vec3,
@@ -46,10 +48,10 @@ const fn v(x: f32, y: f32, z: f32) -> Vec3 {
 
 fn look(m: Mood) -> Look {
     match m {
-        Mood::Dusk => Look { ground: [v(0.34, 0.25, 0.19), v(0.44, 0.33, 0.22), v(0.24, 0.20, 0.19), v(0.30, 0.29, 0.30)], cliff: v(0.26, 0.17, 0.15), glow: v(1.0, 0.30, 0.06), crust: v(0.10, 0.02, 0.01), lamp: v(1.0, 0.65, 0.3), air: || Air { name: "faultline dusk".into(), sky: |d| sky(d, v(0.16, 0.10, 0.22), v(0.95, 0.42, 0.18), v(0.05, 0.025, 0.03)), sun_from: v(-0.55, 0.62, -0.42), sun: v(1.0, 0.72, 0.48), lux: 7200.0, fill: 1.5, fog: v(0.20, 0.10, 0.11), fog_far: 190.0, shadow_far: 95.0 } },
-        Mood::Jungle => Look { ground: [v(0.13, 0.22, 0.15), v(0.18, 0.29, 0.15), v(0.16, 0.17, 0.13), v(0.22, 0.24, 0.24)], cliff: v(0.13, 0.17, 0.16), glow: v(0.15, 0.95, 0.65), crust: v(0.0, 0.07, 0.06), lamp: v(0.4, 1.0, 0.75), air: || Air { name: "faultline jungle".into(), sky: |d| sky(d, v(0.03, 0.07, 0.15), v(0.12, 0.42, 0.42), v(0.01, 0.03, 0.03)), sun_from: v(0.45, 0.75, -0.35), sun: v(0.62, 0.82, 1.0), lux: 4600.0, fill: 2.1, fog: v(0.03, 0.12, 0.13), fog_far: 170.0, shadow_far: 95.0 } },
-        Mood::Frost => Look { ground: [v(0.52, 0.58, 0.66), v(0.66, 0.71, 0.77), v(0.34, 0.40, 0.48), v(0.36, 0.39, 0.44)], cliff: v(0.25, 0.31, 0.41), glow: v(0.12, 0.5, 1.0), crust: v(0.01, 0.04, 0.12), lamp: v(1.0, 0.75, 0.42), air: || Air { name: "faultline frost".into(), sky: |d| sky(d, v(0.16, 0.26, 0.46), v(0.75, 0.62, 0.72), v(0.05, 0.08, 0.13)), sun_from: v(-0.6, 0.55, 0.35), sun: v(1.0, 0.86, 0.72), lux: 5600.0, fill: 1.5, fog: v(0.26, 0.34, 0.48), fog_far: 180.0, shadow_far: 95.0 } },
-        Mood::Ember => Look { ground: [v(0.17, 0.15, 0.16), v(0.23, 0.19, 0.18), v(0.12, 0.10, 0.11), v(0.24, 0.22, 0.22)], cliff: v(0.12, 0.10, 0.11), glow: v(1.0, 0.40, 0.05), crust: v(0.09, 0.01, 0.0), lamp: v(1.0, 0.45, 0.15), air: || Air { name: "faultline ember".into(), sky: |d| sky(d, v(0.07, 0.04, 0.06), v(0.70, 0.20, 0.06), v(0.10, 0.02, 0.01)), sun_from: v(0.5, 0.7, 0.35), sun: v(1.0, 0.58, 0.38), lux: 5200.0, fill: 2.2, fog: v(0.15, 0.05, 0.035), fog_far: 150.0, shadow_far: 95.0 } },
+        Mood::Dusk => Look { ground: [v(0.25, 0.22, 0.24), v(0.45, 0.32, 0.20), v(0.19, 0.17, 0.20), v(0.30, 0.29, 0.31)], moss: v(0.17, 0.21, 0.15), cliff: v(0.24, 0.16, 0.16), glow: v(1.0, 0.30, 0.06), crust: v(0.10, 0.02, 0.01), lamp: v(1.0, 0.65, 0.3), air: || Air { name: "faultline dusk".into(), sky: |d| sky(d, v(0.16, 0.10, 0.22), v(0.95, 0.42, 0.18), v(0.05, 0.025, 0.03)), sun_from: v(-0.55, 0.62, -0.42), sun: v(1.0, 0.72, 0.48), lux: 8600.0, fill: 2.6, fog: v(0.20, 0.10, 0.11), fog_far: 190.0, shadow_far: 95.0 } },
+        Mood::Jungle => Look { ground: [v(0.13, 0.22, 0.15), v(0.18, 0.29, 0.15), v(0.16, 0.17, 0.13), v(0.22, 0.24, 0.24)], moss: v(0.10, 0.24, 0.25), cliff: v(0.13, 0.17, 0.16), glow: v(0.15, 0.95, 0.65), crust: v(0.0, 0.07, 0.06), lamp: v(0.4, 1.0, 0.75), air: || Air { name: "faultline jungle".into(), sky: |d| sky(d, v(0.03, 0.07, 0.15), v(0.12, 0.42, 0.42), v(0.01, 0.03, 0.03)), sun_from: v(0.45, 0.75, -0.35), sun: v(0.62, 0.82, 1.0), lux: 5600.0, fill: 2.8, fog: v(0.03, 0.12, 0.13), fog_far: 170.0, shadow_far: 95.0 } },
+        Mood::Frost => Look { ground: [v(0.52, 0.58, 0.66), v(0.66, 0.71, 0.77), v(0.34, 0.40, 0.48), v(0.36, 0.39, 0.44)], moss: v(0.30, 0.40, 0.50), cliff: v(0.25, 0.31, 0.41), glow: v(0.12, 0.5, 1.0), crust: v(0.01, 0.04, 0.12), lamp: v(1.0, 0.75, 0.42), air: || Air { name: "faultline frost".into(), sky: |d| sky(d, v(0.16, 0.26, 0.46), v(0.75, 0.62, 0.72), v(0.05, 0.08, 0.13)), sun_from: v(-0.6, 0.55, 0.35), sun: v(1.0, 0.86, 0.72), lux: 6000.0, fill: 2.2, fog: v(0.26, 0.34, 0.48), fog_far: 180.0, shadow_far: 95.0 } },
+        Mood::Ember => Look { ground: [v(0.17, 0.15, 0.16), v(0.23, 0.19, 0.18), v(0.12, 0.10, 0.11), v(0.24, 0.22, 0.22)], moss: v(0.24, 0.13, 0.09), cliff: v(0.12, 0.10, 0.11), glow: v(1.0, 0.40, 0.05), crust: v(0.09, 0.01, 0.0), lamp: v(1.0, 0.45, 0.15), air: || Air { name: "faultline ember".into(), sky: |d| sky(d, v(0.07, 0.04, 0.06), v(0.70, 0.20, 0.06), v(0.10, 0.02, 0.01)), sun_from: v(0.5, 0.7, 0.35), sun: v(1.0, 0.58, 0.38), lux: 6400.0, fill: 3.0, fog: v(0.15, 0.05, 0.035), fog_far: 150.0, shadow_far: 95.0 } },
     }
 }
 
@@ -99,6 +101,11 @@ impl Stage {
     /// How dark it is there, 0 to 1.
     pub fn dark(&self, p: Vec2) -> f32 {
         if self.shade.is_empty() { 0.0 } else { self.shade[self.lay.tile(p)][0] }
+    }
+    /// Other things stand about, but the ground is the same: nothing is built again.
+    pub fn things(&mut self, land: Arc<Land>) {
+        self.stands = Some(land.clone());
+        self.land = Some(land);
     }
     /// Where a line of sight meets the ground.
     pub fn hit(&self, from: Vec3, way: Vec3) -> Vec2 {
@@ -154,6 +161,8 @@ fn surface(land: &Land, lay: &Lay, look: &Look) -> (Vec<f32>, Vec<Vec3>, Vec<boo
                 3 => look.ground[3],
                 _ => look.ground[0].lerp(look.ground[1], (broad * 0.9 + 0.35).clamp(0.0, 1.0)),
             };
+            let patch = fbm(33, px * 0.19 + 40.0, py * 0.19, 3) * 1.5 + 0.35;
+            color = color.lerp(look.moss, (patch.clamp(0.0, 1.0) * (0.45 + fleck * 0.6)).min(0.85));
             color *= 0.72 + fleck * 0.3 + broad * 0.18;
             // Higher ground is a little paler, which tells the levels apart at a glance.
             color *= 0.86 + (h / 6.0).clamp(0.0, 1.0) * 0.38;
@@ -219,7 +228,7 @@ fn raise(easel: &mut Easel, stage: &mut Stage, land: &Arc<Land>) {
                     }
                 }
                 if !idx.is_empty() {
-                    s.of(if rock { Surface::Stone } else { Surface::Ground }).add(mesh(p, n, c, idx), Transform::IDENTITY, Vec3::ONE);
+                    s.of(if rock { Surface::Stone } else { Surface::Soil }).add(mesh(p, n, c, idx), Transform::IDENTITY, Vec3::ONE);
                 }
             }
             easel.build(s);
@@ -339,11 +348,11 @@ pub fn veil(stage: &mut Stage, images: &mut Assets<Image>, w: Option<&Battle>, t
         s[0] += (dark - s[0]) * k;
         s[1] += (grown - s[1]) * k * 0.4;
         let (x, y) = ((i % wide) as f32, (i / wide) as f32);
-        let vein = 1.0 - (fbm(41, x * 0.45, y * 0.45, 2) * 4.5).abs().min(1.0);
-        let growth = if s[1] < 0.01 { 0.0 } else { s[1] * (0.72 + 0.2 * value(6, x * 0.9, y * 0.9)) };
+        let growth = if s[1] < 0.01 { 0.0 } else { s[1] * (0.70 + 0.2 * fbm(6, x * 0.23, y * 0.23, 2)) };
+        let vein = if growth > 0.0 { (0.5 + fbm(41, x * 0.17, y * 0.17, 2) * 1.4).clamp(0.0, 1.0) } else { 0.0 };
         let all = 1.0 - (1.0 - growth) * (1.0 - s[0]);
         let part = if all > 0.001 { growth * (1.0 - s[0]) / all } else { 0.0 };
-        let c = Vec3::new(0.42 + vein * 0.34, 0.17 + vein * 0.12, 0.40 + vein * 0.12) * part;
+        let c = Vec3::new(0.27 + vein * 0.17, 0.12 + vein * 0.05, 0.28 + vein * 0.05) * part;
         data[i * 4..i * 4 + 4].copy_from_slice(&[(c.x * 255.0) as u8, (c.y * 255.0) as u8, (c.z * 255.0) as u8, (all * 255.0) as u8]);
     }
 }

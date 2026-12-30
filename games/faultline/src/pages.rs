@@ -144,7 +144,8 @@ pub fn page(world: &World, n: u8) -> View<Act> {
         RESULT => result(world),
         PLAYERS => players(world),
         UNITS => book(world),
-        _ => orders(world),
+        ORDERS => orders(world),
+        _ => crate::editor::page(world, n),
     }
 }
 
@@ -284,6 +285,9 @@ fn result(world: &World) -> View<Act> {
         v.items.push(Item::new("AGAIN", Act::Begin));
     }
     v.items.push(Item::new(if room.online() { "BACK TO THE ROOM" } else { "CHANGE SOMETHING" }, Act::Back));
+    if world.resource::<Table>().trying.is_some() {
+        v.items.push(Item::new("BACK TO THE MAP", Act::Own(crate::editor::GO_ON)));
+    }
     if !room.online() && Tape::there() {
         v.items.push(Item::new("WATCH IT AGAIN", Act::Own(WATCH_ACT)));
     }
@@ -389,12 +393,16 @@ pub fn act(world: &mut World, n: u16, by: i32) {
         s.people = if by.abs() > 100 { (s.people as i32 % of + by.signum()).rem_euclid(of) as usize } else { (by - 1).clamp(0, of - 1) as usize };
         return;
     }
+    if n >= crate::editor::ACTS {
+        return crate::editor::act(world, n, by);
+    }
     let by = if by == 0 { 1 } else { by.signum() };
     if n == WATCH_ACT {
         return watch(world);
     }
     if n == EDIT_ACT {
-        return crate::editor::open(world);
+        world.resource_mut::<Shell>().go(Page::Game(crate::editor::SHELF));
+        return;
     }
     let turn = |v: usize, of: usize| (v as i32 + by).rem_euclid(of.max(1) as i32) as usize;
     world.resource_scope(|world, mut t: Mut<Table>| {

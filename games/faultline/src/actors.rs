@@ -188,7 +188,7 @@ fn put(easel: &mut Easel, k: Kind, p: &Pose, seed: f32) {
             Motion::Brace(d) => t.translation.y += d * l.down,
         }
         let paint = p.paint.unwrap_or_else(|| {
-            let base = if part.team { p.color } else { Vec3::ONE };
+            let base = if part.team { livery(p.color) } else { Vec3::ONE };
             let hot = 1.0 + (l.flash * 3.0).round() / 3.0 * 1.6;
             if !part.team && hot == 1.0 && p.dim > 0.99 { Paint::Own } else { Paint::Tint(base * p.dim * hot) }
         });
@@ -227,7 +227,7 @@ pub fn draw(
         easel.shape("stain", {
             let mut s = Sculpt::new();
             let edge: Vec<Vec3> = (0..11).map(|i| { let t = i as f32 / 11.0 * TAU; v(t.cos(), 0.0, -t.sin()) * (0.75 + (i * 7 % 5) as f32 * 0.09) }).collect();
-            s.of(oz_arcade::easel::Surface::Ground).plate(&edge, Vec3::splat(0.03));
+            s.of(oz_arcade::easel::Surface::Soil).plate(&edge, Vec3::splat(0.03));
             s
         });
     }
@@ -378,6 +378,14 @@ pub fn draw(
     zones(a, &mut easel, &mut sparks, &stage, w);
     leftovers(a, &mut easel, &mut sparks, &stage, dt);
     a.shake = (a.shake - dt * 1.9).max(0.0);
+    if a.shake > 0.0 && room.playing() {
+        // (Squared: small ones hardly, large ones at once.) In parts of how far the eye is away.
+        let k = a.shake * a.shake * settings.get("shake") * SHAKEN * desk.far;
+        let t = a.clock * 23.0;
+        let by = Vec3::new((t * 1.31).sin() + (t * 2.17).sin() * 0.5, (t * 1.73).cos() * 0.6, (t * 1.57).sin()) * k;
+        easel.eye.translation += by;
+        easel.eye.rotate_local_z((t * 1.1).sin() * k * 0.012);
+    }
     a.heat = (a.heat - dt * 0.12).max(0.0);
 }
 
@@ -435,6 +443,14 @@ fn rise(easel: &mut Easel, sparks: &mut Sparks, p: &Pose, b: &Body, dt: f32) {
         }
     }
     put(easel, b.kind, &Pose { root, life: p.life, paint: None, ..*p }, 0.0);
+}
+
+/// How far the hardest blow throws the eye, in parts of its distance.
+const SHAKEN: f32 = 0.011;
+
+/// A player's color as paint: deeper than on the screen, for the sun bleaches it.
+fn livery(c: Vec3) -> Vec3 {
+    c.powf(2.0) * 0.72
 }
 
 fn steam(sparks: &mut Sparks, at: Vec3, dt: f32) {
@@ -1034,6 +1050,18 @@ fn leftovers(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, stage: &Sta
         }
     }
     a.thorns.retain(|t| t.1 < 0.45);
+}
+
+/// One of them by itself, in the color of this place in [`crate::GAME`]: for the shelf.
+pub fn portrait(easel: &mut Easel, k: Kind, color: usize) {
+    crate::models::shapes(easel);
+    stand(easel, k, Vec3::ZERO, livery(crate::GAME.colors[color]), 0.0);
+}
+
+/// Somebody or something as it stands, with nothing going on.
+pub fn stand(easel: &mut Easel, k: Kind, at: Vec3, color: Vec3, turn: f32) {
+    let life = Life::default();
+    put(easel, k, &Pose { life: &life, root: Transform::from_translation(at).with_rotation(Quat::from_rotation_y(turn)), clock: 0.0, moving: 0.0, color, paint: None, dim: 1.0, shadow: true }, 0.0);
 }
 
 /// Something that is not there yet.

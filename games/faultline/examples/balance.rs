@@ -11,6 +11,7 @@ fn main() {
         Some("games") => games(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(2)),
         Some("watch") => watch(&args[1..]),
         Some("sides") => sides(),
+        Some("mirror") => mirror(),
         Some("corners") => corners(),
         Some("full") => duels(true),
         _ => duels(false),
@@ -173,6 +174,33 @@ fn sides() {
 }
 
 /// The same bot in both corners of every map: what each has gathered after some minutes.
+/// The same people with the same build order on both sides: is one corner better than the other?
+fn mirror() {
+    let fields: Vec<_> = maps::all().iter().filter(|m| m.land.starts.len() == 2 && m.mode == faultline::rules::Mode::Battle).map(|m| m.land.clone()).collect();
+    let mut jobs = Vec::new();
+    for f in 0..fields.len() {
+        for p in People::ALL {
+            for x in 0..plans::of(p).count() as u8 {
+                for swapped in [false, true] {
+                    jobs.push((f, p, x, swapped));
+                }
+            }
+        }
+    }
+    let out = spread(&jobs, |(f, p, x, swapped)| game(fields[*f].clone(), &[(*p, Level::Brutal, *x), (*p, Level::Brutal, *x)], *swapped, *x as u64 + 5, 20).0);
+    let mut table = std::collections::BTreeMap::<String, [f32; 3]>::new();
+    for ((f, p, _, swapped), won) in jobs.iter().zip(&out) {
+        let seat = match won { 0 => 1.0, 1 => 0.0, _ => 0.5 };
+        for key in ["ALL".to_string(), fields[*f].name.clone(), p.name().to_string()] {
+            let e = table.entry(key).or_default();
+            *e = [e[0] + seat, e[1] + if *swapped { 1.0 - seat } else { seat }, e[2] + 1.0];
+        }
+    }
+    for (k, [seat, corner, n]) in table {
+        println!("{k:16} first seat {:>3.0}%  first corner {:>3.0}%  of {n}", seat / n * 100.0, corner / n * 100.0);
+    }
+}
+
 fn corners() {
     for m in maps::all().iter().filter(|m| m.land.starts.len() == 2 && m.mode == faultline::rules::Mode::Battle) {
         for people in People::ALL {

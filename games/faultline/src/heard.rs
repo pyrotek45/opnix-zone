@@ -53,7 +53,7 @@ fn throat(m: &mut Mix, from: f32, long: f32, hz: f32, bend: f32, gain: f32) {
             let near = |c: f32| (-((hf - c) / 260.0).powi(2)).exp();
             s += (phase * h as f32).sin() * (near(620.0 + 500.0 * k) + near(1500.0 - 300.0 * k) * 0.7 + 0.06);
         }
-        s * gain * (k * std::f32::consts::PI).sin().powf(0.6)
+        s * gain * (k * std::f32::consts::PI).sin().max(0.0).powf(0.6)
     });
 }
 

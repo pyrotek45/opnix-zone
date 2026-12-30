@@ -127,7 +127,9 @@ fn around(mut hud: ResMut<Hud>, room: Res<Room>, settings: Res<Settings>, play: 
         }
     }
     if settings.on("show_song") && song.1 > 0.0 && let Some(s) = game().songs.get(song.0) {
-        hud.write(At::BottomRight, Vec2::new(-24.0, -24.0), 15.0, Vec3::splat(0.8), song.1.min(1.0), s.name, false);
+        // (Games with a pointer keep what is pressed down there.)
+        let (at, by) = if game().pointer { (At::TopRight, Vec2::new(-14.0, 44.0)) } else { (At::BottomRight, Vec2::splat(-24.0)) };
+        hud.write(at, by, 15.0, Vec3::splat(0.8), song.1.min(1.0), s.name, false);
     }
     if settings.on("show_fps") {
         let ping = room.seat(room.me).map_or(0, |s| s.ping);

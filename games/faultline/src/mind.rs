@@ -401,9 +401,11 @@ impl Mind {
         let coming = v.count(k) - v.of(k).filter(|b| b.done()).count();
         let makers = v.mine.iter().filter(|b| b.kind.is_building() && !b.kind.def().makes.is_empty()).count() as u32;
         // (While the build order still says when, only what would otherwise stand still.)
-        let margin = if self.step < 5 { 2 } else if v.people == People::Bloom { 4 + v.hqs().count() as u32 * 4 } else { 2 + makers * 2 };
+        let margin = if self.step < 5 { 2 } else if v.people == People::Bloom { 4 + v.hqs().count() as u32 * 5 } else { 2 + makers * 3 };
+        // (With money lying about it is not room that should be waited for.)
+        let margin = margin + (v.ore.max(0) as u32 / 250).min(8);
         let room = me.room / 2 + coming as u32 * 8 + v.hqs().filter(|b| !b.done() && b.built > 0.6).count() as u32 * 14;
-        if used + margin >= room && room < 200 && used >= 13 && coming < 1 + used as usize / 40 && v.can(w.cost(k)) {
+        if used + margin >= room && room < 200 && used >= 13 && coming < 1 + used as usize / 30 + (v.ore > 900) as usize && v.can(w.cost(k)) {
             self.put(v, k);
         }
     }
@@ -507,14 +509,16 @@ impl Mind {
         // More of what makes the army, as many as can be fed.
         let makers: Vec<Kind> = plan.army.iter().filter_map(|(k, _)| made_by(*k)).filter(|m| m.is_building() && !m.is_hq()).collect();
         let there: usize = v.mine.iter().filter(|b| b.kind.is_building() && !b.kind.is_hq() && !b.kind.def().makes.is_empty()).count();
-        if v.ore > 300 && there < bases * 4 && !makers.is_empty() {
+        // (What lies about unspent asks for more of them, and at once.)
+        let rich = (v.ore.max(0) / 500).min(5) as usize;
+        if v.ore > 300 && there < bases * 4 + rich && !makers.is_empty() {
             let k = makers[(self.chance() * makers.len() as f32) as usize % makers.len()];
-            if w.open_to(v.me, k) && v.can(w.cost(k)) && !v.pending(k) && v.count(k) < 7 {
+            if w.open_to(v.me, k) && v.can(w.cost(k)) && (!v.pending(k) || v.ore > 700) && v.count(k) < 7 + rich {
                 self.put(v, k);
             }
         }
         // Bloom: another hive in the base when the eggs run out.
-        if v.people == People::Bloom && v.ore > 800 && v.of(Kind::Hive).all(|h| h.eggs == 0) && !v.pending(Kind::Hive) {
+        if v.people == People::Bloom && v.ore > 500 && v.of(Kind::Hive).all(|h| h.eggs < 2) && !v.pending(Kind::Hive) {
             self.expand(v);
         }
         // Studies: what the army has use for, and the general ones.

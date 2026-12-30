@@ -48,11 +48,11 @@ const WARN: Vec3 = Vec3::new(1.0, 0.42, 0.25);
 const GOLD: Vec3 = Vec3::new(1.0, 0.82, 0.35);
 
 /// Along each side of the small map, and of a place on the card, and between them.
-const MAP: f32 = 196.0;
-const PLACE: f32 = 57.0;
-const HIGH: f32 = 176.0;
-const RIM: f32 = 8.0;
-const CARD: f32 = PLACE * 5.0 + RIM * 2.0;
+pub const MAP: f32 = 196.0;
+pub const PLACE: f32 = 57.0;
+pub const HIGH: f32 = 176.0;
+pub const RIM: f32 = 8.0;
+pub const CARD: f32 = PLACE * 5.0 + RIM * 2.0;
 const KIND: f32 = 48.0;
 const ONE: f32 = 33.0;
 const HERD: f32 = 44.0;
@@ -86,7 +86,7 @@ pub fn paint(mut p: ResMut<Portraits>, mut images: ResMut<Assets<Image>>) {
     for _ in 0..2 {
         let Some((k, c)) = p.wanted.pop() else { return };
         let colors = crate::GAME.colors;
-        let image = images.add(models::portrait(k, 64, colors[c as usize % colors.len()]));
+        let image = images.add(models::portrait(k, 128, colors[c as usize % colors.len()]));
         p.done.insert((k, c), image);
     }
 }
@@ -118,7 +118,7 @@ fn map_at(w: &Battle) -> Vec2 {
     let s = map_box(w);
     Vec2::new(RIM + (MAP - s.x) * 0.5, -RIM - MAP + (MAP - s.y) * 0.5)
 }
-fn place_at(i: usize) -> Vec2 {
+pub fn place_at(i: usize) -> Vec2 {
     Vec2::new(-CARD + RIM + (i % 5) as f32 * PLACE, -HIGH - RIM * 0.5 + RIM + (i / 5) as f32 * PLACE)
 }
 /// The panel in the middle: where it begins, and how wide it is.
@@ -240,7 +240,7 @@ fn wrap(text: &str, most: usize) -> Vec<String> {
     out
 }
 
-fn board(hud: &mut Hud, at: At, off: Vec2, size: Vec2) {
+pub fn board(hud: &mut Hud, at: At, off: Vec2, size: Vec2) {
     hud.plate(at, off, size, BACK, 0.86, 7.0);
     hud.frame(at, off, size, EDGE, 0.9, 7.0, 1.5);
 }
@@ -408,7 +408,7 @@ pub fn show(
     r: Res<Round>,
     d: Res<Desk>,
     world: (Res<Actors>, Res<Stage>, Res<Easel>, Res<Room>),
-    menu: Res<Menu>,
+    (menu, editor): (Res<Menu>, Res<crate::editor::Editor>),
     settings: Res<Settings>,
     time: Res<Time>,
 ) {
@@ -419,7 +419,9 @@ pub fn show(
         return;
     }
     let Some(w) = r.world.as_deref() else {
-        hud.loud(At::Middle, Vec2::ZERO, 30.0, INK, "SETTING THE FIELD...");
+        if !editor.open() {
+            hud.loud(At::Middle, Vec2::ZERO, 30.0, INK, "SETTING THE FIELD...");
+        }
         return;
     };
     let dt = time.delta_secs();
@@ -921,7 +923,7 @@ impl Look<'_> {
             };
             self.hud.loud(at, Vec2::new(0.0, 32.0), 16.0, GOLD, text);
         }
-        if self.settings.on("show_tips") && self.w.seconds() < 40.0 && self.r.watching.is_none() && self.r.me.is_some() {
+        if self.settings.on("show_tips") && self.w.seconds() < 40.0 && self.r.me.is_some() && d.aim.is_none() {
             let pad = self.menu.device.is_pad();
             let (choose, act, queue) = (self.prompt(desk::CHOOSE), self.prompt(desk::ACT), self.prompt(desk::QUEUE));
             let text = if pad { format!("{choose}: CHOOSE, HOLD FOR A BOX   {act}: GO, GATHER, STRIKE   {}: ATTACK THERE", self.prompt(desk::CHARGE)) } else { format!("{choose}: CHOOSE   {act}: GO, GATHER, STRIKE   {queue}: ONE AFTER ANOTHER   WHEEL: NEARER") };

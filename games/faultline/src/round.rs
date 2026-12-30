@@ -184,7 +184,7 @@ impl Round {
 }
 
 /// Makes the battle go on.
-pub fn run(mut r: ResMut<Round>, mut room: ResMut<Room>, table: Res<Table>, time: Res<Time>, mut shell: Option<ResMut<Shell>>, mut profile: ResMut<Profile>) {
+pub fn run(mut r: ResMut<Round>, mut room: ResMut<Room>, table: Res<Table>, editor: Res<crate::editor::Editor>, time: Res<Time>, mut shell: Option<ResMut<Shell>>, mut profile: ResMut<Profile>) {
     let r = &mut *r;
     r.events.clear();
     r.still = false;
@@ -195,6 +195,9 @@ pub fn run(mut r: ResMut<Round>, mut room: ResMut<Room>, table: Res<Table>, time
     if r.no != room.round() {
         let (last, watch) = (r.last.take(), if room.hosting() && !room.online() { table.tape.clone() } else { None });
         *r = Round { no: room.round(), last, ..default() };
+        if editor.open() {
+            return;
+        }
         if let Some(tape) = watch {
             if let Some(deal) = tape.deal.clone() {
                 r.begin(deal, 250);
@@ -208,6 +211,9 @@ pub fn run(mut r: ResMut<Round>, mut room: ResMut<Room>, table: Res<Table>, time
             let deal = table.deal(&room, crate::seed().unwrap_or(seed));
             room.tell(&Down::Deal(Box::new(deal)));
         }
+    }
+    if editor.open() {
+        return;
     }
     if let Some(quick) = r.watching {
         watch(r, dt * quick);

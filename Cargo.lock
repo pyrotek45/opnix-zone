@@ -4560,6 +4560,7 @@ name = "opnix_zone"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "faultline",
  "gapworks",
  "hush",
  "iron_town",
