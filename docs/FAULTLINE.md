@@ -16,6 +16,9 @@ bots: EASY, MEDIUM, HARD, BRUTAL, and UNFAIR, which gathers 40% more. Friends jo
 **Practice** is the one place where a build order stands beside the picture, step by step. Take the bot
 away under **SIT WHERE** to have the field to yourself; nothing ends then until you leave.
 
+**Troops with nothing to do** shoot at what comes near, and go to help when somebody beside them is hit. Whoever is
+told to HOLD stays where they are.
+
 **Looking on.** Set **YOU** to LOOK ON and somebody else, a friend or a bot, gets the place; whoever joins a full
 room looks on by themselves. Alone it is a game between bots. Onlookers see the whole field or what one player
 sees, both armies on a pair of scales, everyone's income, and one of four books: armies, what is in the works, what was
