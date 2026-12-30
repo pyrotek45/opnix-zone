@@ -116,7 +116,7 @@ impl Director {
         if n >= 5 {
             wave.push((Kind::Broodling, (n - 3) * strength * 2 / 3));
         }
-        if n % 5 == 0 {
+        if n.is_multiple_of(5) {
             wave.push((Kind::Colossus, (n / 5) * strength.div_ceil(2)));
         }
         // From one side at first, from everywhere later.

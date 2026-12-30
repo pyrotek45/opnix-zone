@@ -146,7 +146,7 @@ fn watch(args: &[String]) {
                 *no.entry((*player, *why)).or_default() += 1;
             }
         }
-        if w.tick % 600 == 0 {
+        if w.tick.is_multiple_of(600) {
             for p in 0..2u8 {
                 let x = &w.players[p as usize];
                 let mut c = std::collections::BTreeMap::<&str, u32>::new();

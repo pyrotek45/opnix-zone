@@ -465,6 +465,7 @@ pub fn page(world: &World, n: u8) -> View<Act> {
                 own("RULES", TO_RULES).value(e.land.rules.len().to_string()),
                 own("UNITS WITH OTHER NUMBERS", TO_TWEAKS).value(e.land.tweaks.len().to_string()),
                 own("WHICH UNIT TO PUT DOWN", TO_KINDS).value(e.unit().def().name),
+                Item::new("SETTINGS", Act::Go(Page::Settings(0))),
                 own("SAVE", SAVE).value(if e.changed { "NOT SAVED" } else { "SAVED" }),
                 own("DELETE THIS MAP", DROP_MAP),
                 own("LEAVE", LEAVE),
@@ -893,6 +894,10 @@ pub fn run(
         }
         return;
     }
+    // (There is no battle to pause: here that button shows what can be done with the map.)
+    if e.open() && shell.page() == Some(Page::Pause) {
+        shell.show(&[Page::Game(MENU)]);
+    }
     if e.state == State::Away {
         return;
     }
@@ -959,7 +964,7 @@ pub fn run(
 }
 
 const WIDTH: f32 = 560.0;
-const TALL_PANEL: f32 = 96.0;
+const TALL_PANEL: f32 = 114.0;
 
 #[allow(clippy::too_many_arguments)]
 fn hands(e: &mut Editor, d: &mut Desk, play: &Play, menu: &Menu, hud: &mut Hud, shell: &mut Shell, tile: (i32, i32), over: Option<usize>, blocked: bool) {
@@ -1201,7 +1206,8 @@ fn show(e: &Editor, d: &Desk, stage: &Stage, easel: &mut Easel, hud: &mut Hud, m
     }
     hints.push(format!("{} {}: ANOTHER", prompt(WORKER), prompt(NEXT)));
     hud.word(At::Bottom, Vec2::new(0.0, -TALL_PANEL + 66.0), 13.0, soft, hints.join("    "));
-    hud.word(At::Bottom, Vec2::new(0.0, -TALL_PANEL + 84.0), 13.0, soft, format!("{}: UNDO    {}: REDO    {}: MIRROR {}    {}: MAP, RULES, TRY IT", prompt(BASE), prompt(ALARM), prompt(PING), e.mirror.name(), prompt(CANCEL)));
+    hud.word(At::Bottom, Vec2::new(0.0, -TALL_PANEL + 84.0), 13.0, soft, format!("{}: UNDO    {}: REDO", prompt(BASE), prompt(ALARM)));
+    hud.word(At::Bottom, Vec2::new(0.0, -TALL_PANEL + 102.0), 13.0, soft, format!("{}: MIRROR {}    {}: MAP, RULES, TRY IT", prompt(PING), e.mirror.name(), prompt(CANCEL)));
     // Everything the hand can take.
     board(hud, At::BottomRight, Vec2::new(-CARD, -HIGH - RIM), Vec2::new(CARD, HIGH + RIM));
     let pad = menu.device.is_pad();

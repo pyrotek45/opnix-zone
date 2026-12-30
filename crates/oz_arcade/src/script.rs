@@ -174,12 +174,13 @@ fn step(world: &mut World, script: &mut Script) {
             script.pad = Some(gamepad);
             script.wait = 2;
         }
-        "button" => {
+        // (`press` goes on at once, so that something else can be pressed meanwhile.)
+        "button" | "press" => {
             if let (Some(pad), Some(b)) = (script.pad, oz_input::pad::button_named(word(1))) {
                 world.write_message(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(pad, b, 1.0)));
                 let frames = (number(2) * 30.0) as u32 + 1;
                 script.lift.push((b, frames));
-                script.wait = frames + 1;
+                script.wait = if word(0) == "press" { 2 } else { frames + 1 };
             } else {
                 error!("no pad, or no button called {}", word(1));
             }

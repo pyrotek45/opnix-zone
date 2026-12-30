@@ -176,7 +176,7 @@ fn put(easel: &mut Easel, k: Kind, p: &Pose, seed: f32) {
                 t.rotation = Quat::from_rotation_y(l.turret - l.turn);
                 t.translation += t.rotation * v(0.0, 0.0, l.kick * l.kick * 0.2);
             }
-            Motion::Spin(w) if w == 0.0 => t.rotation = Quat::from_rotation_x(-l.gait * 7.0),
+            Motion::Spin(0.0) => t.rotation = Quat::from_rotation_x(-l.gait * 7.0),
             Motion::Spin(w) => t.rotation = Quat::from_rotation_y((p.clock * w + seed) % TAU),
             Motion::Flap(side, quick) => t.rotation = Quat::from_rotation_z(side * (0.12 + (p.clock * quick + seed).sin() * 0.55)),
             Motion::Float(h) => t.translation.y += (p.clock * 1.7 + seed + part.at.x * 4.0).sin() * h,

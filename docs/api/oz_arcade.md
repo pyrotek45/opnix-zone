@@ -85,15 +85,13 @@ An action, by number.
 * `pub const fn first(n: u8) -> Do` - The game's nth own action.
 
 ```rust
-pub const COMMON: [Deed; 7];
-```
-
-```rust
 pub struct Play {
     /// Right, forward: as long as the stick is pushed, at most 1.
     pub step: Vec2,
     /// Radians this frame: right, up.
     pub look: Vec2,
+    /// The left and the right stick as they are pushed, for games that point with them.
+    pub sticks: [Vec2; 2],
     // and private fields
 }
 ```
@@ -190,6 +188,8 @@ A shape put together from simple ones, each with a color, a surface, or its own 
 * `pub fn parts<'a>(&mut self, parts: impl IntoIterator<Item = &'a oz_core::model::Part>) -> &mut Self` - Parts painted the way Opnix Zone's other games paint them.
 * `pub fn plate(&mut self, corners: &[Vec3], tint: Vec3) -> &mut Self` - A flat plate in the plane of these corners, seen from both sides.
 * `pub fn both(&mut self, make: impl Fn(&mut Sculpt)) -> &mut Self` - The same shape on the other side of the YZ plane too.
+* `pub fn portrait(&self, size: usize, turn: f32) -> Image` - A small picture of it with nothing behind, for buttons and lists: seen from in front, above and one side, `turn` radians round. Drawn without the graphics chip.
+* `pub fn pieces(&self) -> Vec<(Mesh, bool)>` - What it is made of so far as plain meshes, and which of them shine: to put it into another.
 
 ```rust
 pub enum Paint {
@@ -364,6 +364,10 @@ pub struct Game {
     /// Players in a room.
     pub most: usize,
     pub accent: Vec3,
+    /// Walking, pausing and talking: [`crate::controls::COMMON`], or the same seven on other keys.
+    pub common: &'static [Deed; 7],
+    /// The mouse stays a pointer while playing (a game seen from above) instead of turning the view.
+    pub pointer: bool,
     /// What the game does, beside the [`crate::controls`] every game has.
     pub deeds: &'static [Deed],
     /// Its own settings; tab 0 is theirs.
@@ -449,6 +453,10 @@ pub struct Hud {
 * `pub fn diamond(&mut self, at: At, off: Vec2, radius: f32, ink: Vec3, alpha: f32)` - A square standing on its corner, by its middle.
 * `pub fn tick(&mut self, at: At, off: Vec2, size: Vec2, ink: Vec3, alpha: f32, turn: f32)` - A bar by its middle, turned.
 * `pub fn bar(&mut self, at: At, off: Vec2, size: Vec2, k: f32, ink: Vec3)`
+* `pub fn picture(&mut self, at: At, off: Vec2, size: Vec2, image: &Handle<Image>, ink: Vec3, alpha: f32)` - A picture by its top left corner, its colors times `ink`.
+* `pub fn frame(&mut self, at: At, off: Vec2, size: Vec2, ink: Vec3, alpha: f32, round: f32, thick: f32)` - An outline by its top left corner, this thick.
+* `pub fn spot(&self, at: At, off: Vec2) -> Vec2` - Where on the screen (in the units of [`Hud::area`]) a thing hung there begins, for the mouse.
+* `pub fn grown(&self) -> f32` - How much larger than written everything is drawn: the player's setting.
 * `pub fn flash(&mut self, ink: Vec3, strength: f32)` - The whole screen lights up for a moment.
 * `pub fn toast(&mut self, text: impl Into<String>, ink: Vec3)` - A line that stays a few seconds in the middle of the screen.
 * `pub fn hush(&mut self)`
@@ -833,6 +841,8 @@ pub enum Field {
     Name,
     Code,
     Chat,
+    /// Something the game asked for; it finds what was typed in [`Shell::written`].
+    Own(u8),
 }
 ```
 
@@ -870,6 +880,10 @@ pub enum Act {
 pub struct Shell {
     /// A page of the game's own that comes up when this round is over.
     pub results: Option<u8>,
+    /// What was typed for the game: which field, and the words. For it to take.
+    pub written: Option<(u8, String)>,
+    /// What a field of the game's own is called.
+    pub asks: String,
     pub accent: Vec3,
     // and private fields
 }
@@ -883,6 +897,7 @@ pub struct Shell {
 * `pub fn show(&mut self, pages: &[Page])` - These, one behind the other.
 * `pub fn back(&mut self)`
 * `pub fn say(&mut self, note: impl Into<String>)`
+* `pub fn at(&self) -> usize` - Which choice of the page is marked: for pages that tell more about it.
 * `pub fn told(&self) -> String` - For scripts: where we are and what is on it.
 
 ```rust
@@ -1255,6 +1270,8 @@ pub struct Line {
     pub loud: bool,
     /// 0..1: a bar instead of words.
     pub bar: Option<f32>,
+    /// A picture instead of words, as tall as `size`.
+    pub image: Option<Handle<Image>>,
 }
 ```
 
@@ -1280,6 +1297,12 @@ pub fn gap() -> Line
 ```rust
 pub fn bar(k: f32, color: Vec3) -> Line
 ```
+
+```rust
+pub fn image(picture: Handle<Image>, size: f32) -> Line
+```
+
+A square picture among the words.
 
 ```rust
 pub struct View<A> {

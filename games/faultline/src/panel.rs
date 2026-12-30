@@ -446,6 +446,7 @@ pub fn show(
     look.top(p, dt);
     look.small_map(p);
     look.herds();
+    look.grouping();
     look.chosen();
     look.card(p);
     look.coach(p);
@@ -498,7 +499,8 @@ fn news(p: &mut Panel, l: &mut Look, dt: f32) {
     for (i, (text, color, left)) in p.said.iter().enumerate() {
         l.hud.write(At::Top, Vec2::new(0.0, 84.0 + i as f32 * 25.0), 20.0, *color, left.min(1.0), text.clone(), true);
     }
-    if p.why.1 > 0.0 {
+    // (With something in the hand the pointer already says it.)
+    if p.why.1 > 0.0 && !matches!(l.d.aim, Some(Aiming::Build(_) | Aiming::Project(_))) {
         l.hud.write(At::Bottom, Vec2::new(0.0, -HIGH - 66.0), 21.0, WARN, p.why.1.min(1.0), p.why.0.clone(), true);
     }
     if r.over > 0.0 {
@@ -618,7 +620,15 @@ impl Look<'_> {
         }
         for (off, act) in [(IDLE_AT, desk::WORKER), (ARMY_AT, desk::ARMY)] {
             let key = self.prompt(act);
-            self.hud.word(At::BottomLeft, off + Vec2::new(7.0, 14.0), 12.0, INK, key.chars().take(3).collect::<String>());
+            // (There is room for three letters: the D-pad shows which way.)
+            let short = match key.as_str() {
+                "D-PAD LEFT" => "D<".to_string(),
+                "D-PAD RIGHT" => "D>".to_string(),
+                "D-PAD UP" => "D^".to_string(),
+                "D-PAD DOWN" => "DV".to_string(),
+                _ => key.chars().take(3).collect(),
+            };
+            self.hud.word(At::BottomLeft, off + Vec2::new(7.0, 14.0), 12.0, INK, short);
         }
     }
 
@@ -631,6 +641,33 @@ impl Look<'_> {
             self.hud.loud(At::BottomLeft, off + Vec2::new(6.0, 13.0), 15.0, GOLD, ((h + 1) % 10).to_string());
             self.hud.word(At::BottomLeft, off + Vec2::new(22.0, 13.0), 13.0, DIM, self.d.herds[h].len().to_string());
         }
+    }
+
+    /// While a pad's button for groups is held: which button is which group.
+    fn grouping(&mut self) {
+        const ROW: f32 = 34.0;
+        const WIDE: f32 = 520.0;
+        if !self.d.grouping {
+            return;
+        }
+        let rows = desk::GROUP_KEYS.len().div_ceil(2);
+        let high = rows as f32 * ROW + 62.0;
+        let from = Vec2::new(-WIDE * 0.5, -high * 0.5);
+        board(self.hud, At::Middle, from, Vec2::new(WIDE, high));
+        self.hud.loud(At::Middle, from + Vec2::new(WIDE * 0.5, 20.0), 17.0, GOLD, "GROUPS: PRESS TO CALL, HOLD TO KEEP");
+        for (n, act) in desk::GROUP_KEYS.into_iter().enumerate() {
+            let at = from + Vec2::new(8.0 + (n % 2) as f32 * WIDE * 0.5, 38.0 + (n / 2) as f32 * ROW);
+            let size = Vec2::new(WIDE * 0.5 - 16.0, ROW - 5.0);
+            let many = self.d.herds[n].len();
+            self.hud.plate(At::Middle, at, size, EDGE, if many > 0 { 0.5 } else { 0.18 }, 5.0);
+            // How long it has to be held yet.
+            let kept = (self.d.held[n] / desk::KEEP).min(1.0);
+            self.hud.plate(At::Middle, at, Vec2::new(size.x * kept, size.y), GOLD, 0.45, 5.0);
+            let key = self.prompt(act);
+            let text = if many > 0 { format!("{key}: {many} IN GROUP {}", n + 1) } else { format!("{key}: EMPTY") };
+            self.hud.word(At::Middle, at + size * 0.5, 15.0, if many > 0 { INK } else { DIM }, text);
+        }
+        self.hud.word(At::Middle, from + Vec2::new(WIDE * 0.5, high - 13.0), 13.0, DIM, "RIGHT STICK: NEARER AND FARTHER");
     }
 
     fn chosen(&mut self) {
@@ -926,6 +963,9 @@ impl Look<'_> {
         if self.settings.on("show_tips") && self.w.seconds() < 40.0 && self.r.me.is_some() && d.aim.is_none() {
             let pad = self.menu.device.is_pad();
             let (choose, act, queue) = (self.prompt(desk::CHOOSE), self.prompt(desk::ACT), self.prompt(desk::QUEUE));
+            if d.grouping {
+                return;
+            }
             let text = if pad { format!("{choose}: CHOOSE, HOLD FOR A BOX   {act}: GO, GATHER, STRIKE   {}: ATTACK THERE", self.prompt(desk::CHARGE)) } else { format!("{choose}: CHOOSE   {act}: GO, GATHER, STRIKE   {queue}: ONE AFTER ANOTHER   WHEEL: NEARER") };
             self.hud.word(At::Bottom, Vec2::new(0.0, -HIGH - 92.0), 14.0, Vec3::splat(0.8), text);
         }

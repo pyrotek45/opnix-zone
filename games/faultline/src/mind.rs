@@ -905,7 +905,7 @@ impl Mind {
             let at = heart(spot, size);
             let score = match k {
                 // Nodes far from each other, so that much is near one.
-                Kind::Node => v.of(Kind::Node).map(|n| n.at.distance(at)).fold(12.0, f32::min) * -1.0 + off.length() * 0.3,
+                Kind::Node => -v.of(Kind::Node).map(|n| n.at.distance(at)).fold(12.0, f32::min) + off.length() * 0.3,
                 _ if guard => {
                     let ore = rocks.iter().map(|o| o.distance(at)).fold(20.0, f32::min);
                     ore - off.dot(front) * 0.2

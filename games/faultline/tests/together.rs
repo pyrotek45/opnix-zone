@@ -95,7 +95,7 @@ fn whoever_drifts_apart_is_put_right_and_whoever_leaves_is_stood_in_for() {
     go(&mut pair, |p| tick(&p.guest) > 40);
     pair.guest.resource_mut::<Round>().world.as_mut().unwrap().players[0].ore += 777;
     assert!(!both_same(&pair));
-    go(&mut pair, |p| both_same(p));
+    go(&mut pair, both_same);
     // The guest goes; a bot takes over what is theirs.
     pair.guest.resource_mut::<Room>().leave();
     go(&mut pair, |p| p.host.resource::<Round>().world.as_ref().unwrap().players[1].bot.is_some());

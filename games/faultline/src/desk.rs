@@ -35,6 +35,8 @@ pub const fn group(n: u8) -> Do {
     Do::first(28 + n)
 }
 pub const HERDS: usize = 10;
+/// On a pad, with [`GROUPS`] held: what calls each group.
+pub const GROUP_KEYS: [Do; 8] = [CHOOSE, ACT, ARMY, CANCEL, WORKER, NEXT, BASE, ALARM];
 
 const NEAREST: f32 = 17.0;
 const FARTHEST: f32 = 74.0;
@@ -45,6 +47,8 @@ const MARKS_FROM: f32 = 58.0;
 const WIDE: f32 = 46.0;
 /// Seconds between two clicks that count as one double click.
 const DOUBLE: f32 = 0.34;
+/// Seconds a button is held on a pad to keep a group.
+pub const KEEP: f32 = 0.45;
 const GOOD: Vec3 = Vec3::new(0.35, 1.0, 0.45);
 const BAD: Vec3 = Vec3::new(1.0, 0.28, 0.18);
 const GO: Vec3 = Vec3::new(0.4, 0.95, 0.55);
@@ -121,10 +125,12 @@ pub struct Desk {
     /// The place marked with the pad.
     pub mark: usize,
     pub in_card: bool,
+    /// On a pad: groups are being called or kept.
+    pub grouping: bool,
     flash: [f32; PLACES],
     clicked: (f32, u32),
     tapped: (f32, u8),
-    held: [f32; HERDS],
+    pub held: [f32; HERDS],
     clock: f32,
     /// Trouble lately: where, when.
     pub alarms: Vec<(Vec2, f32)>,
@@ -172,6 +178,7 @@ impl Default for Desk {
             card: Default::default(),
             mark: 0,
             in_card: false,
+            grouping: false,
             flash: [0.0; PLACES],
             clicked: (-9.0, 0),
             tapped: (-9.0, 0),
@@ -520,21 +527,23 @@ fn hands(d: &mut Desk, r: &mut Round, shell: &mut Shell, stage: &Stage, hud: &Hu
             cancel(d, r, &w, shell, false);
         }
     } else if pad && play.held(GROUPS) {
-        for (n, b) in [CHOOSE, ACT, ARMY, CANCEL, WORKER, NEXT, BASE, ALARM].into_iter().enumerate() {
+        d.grouping = true;
+        for (n, b) in GROUP_KEYS.into_iter().enumerate() {
             if play.held(b) {
                 d.held[n] += dt;
-                if d.held[n] > 0.45 && d.held[n] - dt <= 0.45 {
+                if d.held[n] > KEEP && d.held[n] - dt <= KEEP {
                     d.herds[n] = if queue { [d.herds[n].clone(), d.chosen.clone()].concat() } else { d.chosen.clone() };
                     d.told.push(Told::Press);
                 }
             } else {
-                if d.held[n] > 0.0 && d.held[n] <= 0.45 {
+                if d.held[n] > 0.0 && d.held[n] <= KEEP {
                     recall(d, &w, n);
                 }
                 d.held[n] = 0.0;
             }
         }
     } else {
+        d.grouping = false;
         d.held = [0.0; HERDS];
         if !pad {
             let set = play.held(GROUPS) || keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);

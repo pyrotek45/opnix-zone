@@ -85,11 +85,15 @@ pub fn own(world: &World) -> Vec<Item<Act>> {
     if let Some(c) = color {
         yours = yours.color(c);
     }
-    vec![
+    let mut out = vec![
         yours,
         Item::new("BUILD ORDER TO FOLLOW", Act::Own(PLAN_ACT)).turns(plan_name(p.people, p.plan)),
         Item::new("WHO SITS WHERE", Act::Go(Page::Game(PLAYERS))).value(sides(t)),
-    ]
+    ];
+    if t.trying.is_some() {
+        out.push(Item::new("BACK TO THE MAP", Act::Own(crate::editor::GO_ON)));
+    }
+    out
 }
 
 /// "2 AGAINST 2".

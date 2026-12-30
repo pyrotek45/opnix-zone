@@ -72,7 +72,7 @@ impl Surface {
         Surface::Plain, Surface::Brick, Surface::Concrete, Surface::Corroded, Surface::Sheet, Surface::Tread, Surface::Panel,
         Surface::Grime, Surface::Planks, Surface::Ground, Surface::Plaster, Surface::Chipped, Surface::Tiles, Surface::Fabric,
         Surface::Foliage, Surface::Stone, Surface::Sandstone, Surface::Glyphs, Surface::Asphalt, Surface::Sand, Surface::Lino,
-        Surface::Grain, Surface::Enamel, Surface::Paper, Surface::Soil,
+        Surface::Grain, Surface::Enamel, Surface::Soil, Surface::Paper,
     ];
 
     /// Its layer in the texture array.

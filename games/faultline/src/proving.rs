@@ -58,7 +58,7 @@ fn arena() -> Arc<Land> {
 pub fn battle(a: &Crowd, b: &Crowd, how: Trial) -> Outcome {
     let land = arena();
     let people = |c: &Crowd| c.first().map_or(People::Anvil, |x| x.0.def().people);
-    let seats = [a, b].map(|c| people(c)).into_iter().enumerate().map(|(i, p)| Some(Seat { people: if p == People::Wild { People::Anvil } else { p }, team: i as u8, start: 9, bot: None })).collect::<Vec<_>>();
+    let seats = [a, b].map(people).into_iter().enumerate().map(|(i, p)| Some(Seat { people: if p == People::Wild { People::Anvil } else { p }, team: i as u8, start: 9, bot: None })).collect::<Vec<_>>();
     let mut w = World::new(land, &seats, how.seed, Mode::Story);
     w.open = true;
     if how.studied {
