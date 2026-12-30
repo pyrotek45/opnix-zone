@@ -71,7 +71,7 @@ pub static GAME: Game = Game {
     id: "faultline",
     tagline: "THREE PEOPLES, ONE CRACK IN THE WORLD, AND EVERYTHING IN IT",
     port: 27_681,
-    version: 2,
+    version: 3,
     most: 6,
     accent: Vec3::new(1.0, 0.62, 0.22),
     common: &COMMON,

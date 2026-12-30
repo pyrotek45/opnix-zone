@@ -11,6 +11,8 @@ fn main() {
         Some("games") => games(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(2)),
         Some("watch") => watch(&args[1..]),
         Some("sides") => sides(),
+        Some("levels") => levels(),
+        Some("step") => step(),
         Some("mirror") => mirror(args.get(1).and_then(|a| a.parse().ok()).unwrap_or(5)),
         Some("corners") => corners(),
         Some("tale") => tale(&args[1..]),
@@ -235,6 +237,50 @@ fn sides() {
 }
 
 /// The same people with the same build order on both sides: is one corner better than the other?
+/// The last step of the ladder with more games: Brutal against Hard, from both corners.
+fn step() {
+    let land = maps::all()[1].land.clone();
+    let mut jobs = Vec::new();
+    for p in People::ALL {
+        for x in 0..plans::of(p).count() as u8 {
+            for (seed, swapped) in [(7, false), (7, true), (19, false), (19, true)] {
+                jobs.push((p, x, People::ALL[(x as usize + p as usize + seed as usize / 12) % 3], seed, swapped));
+            }
+        }
+    }
+    let won = spread(&jobs, |(p, x, q, seed, swapped)| game(land.clone(), &[(*p, Level::Brutal, *x), (*q, Level::Hard, *x % plans::of(*q).count() as u8)], *swapped, *seed + *x as u64, 25).0 == 0);
+    println!("BRUTAL over HARD {} of {}", won.iter().filter(|w| **w).count(), won.len());
+}
+
+/// Whether each strength of bot beats the next weaker one, whatever it plays; and those games it lost.
+fn levels() {
+    let land = maps::all()[1].land.clone();
+    let mut jobs = Vec::new();
+    for pair in [(Level::Medium, Level::Easy), (Level::Hard, Level::Medium), (Level::Brutal, Level::Hard), (Level::Brutal, Level::Easy)] {
+        for p in People::ALL {
+            for x in 0..plans::of(p).count() as u8 {
+                jobs.push((pair, p, x, People::ALL[(x as usize + p as usize) % 3]));
+            }
+        }
+    }
+    let out = spread(&jobs, |((strong, weak), p, x, q)| {
+        let other = *x % plans::of(*q).count() as u8;
+        let (won, seconds, w) = game(land.clone(), &[(*p, *strong, *x), (*q, *weak, other)], x % 2 == 1, *x as u64 + 3, 25);
+        (won, seconds, w.army(0), w.army(1))
+    });
+    let mut table = std::collections::BTreeMap::<String, [u32; 2]>::new();
+    for (((strong, weak), p, x, q), (won, seconds, a, b)) in jobs.iter().zip(&out) {
+        let e = table.entry(format!("{} over {}", strong.name(), weak.name())).or_default();
+        *e = [e[0] + (*won == 0) as u32, e[1] + 1];
+        if *won != 0 {
+            println!("{} LOST to {}: {} {} against {}, {seconds:.0}s, army {a}/{b}, winner {won}", strong.name(), weak.name(), p.name(), plans::of(*p).nth(*x as usize).map_or("", |p| p.name), q.name());
+        }
+    }
+    for (k, [won, n]) in table {
+        println!("{k:20} {won} of {n}");
+    }
+}
+
 fn mirror(seed: u64) {
     let fields: Vec<_> = maps::all().iter().filter(|m| m.land.starts.len() == 2 && m.mode == faultline::rules::Mode::Battle).map(|m| m.land.clone()).collect();
     let mut jobs = Vec::new();

@@ -44,7 +44,7 @@ impl Level {
         match self {
             Level::Easy => 50,
             Level::Medium => 24,
-            Level::Hard => 12,
+            Level::Hard => 18,
             _ => 6,
         }
     }
@@ -53,7 +53,7 @@ impl Level {
         match self {
             Level::Easy => 24,
             Level::Medium => 40,
-            Level::Hard => 58,
+            Level::Hard => 48,
             _ => 66,
         }
     }
@@ -62,6 +62,31 @@ impl Level {
             Level::Easy => 2,
             Level::Medium => 3,
             _ => 5,
+        }
+    }
+    /// The most its army may be worth after so many minutes. Without this a weak one, that trains few
+    /// workers, stands there with more soldiers than a careful player has.
+    fn host(self, minutes: f32) -> f32 {
+        match self {
+            Level::Easy => (200.0 + 130.0 * minutes).min(2600.0),
+            Level::Medium => (300.0 + 230.0 * minutes).min(5200.0),
+            _ => f32::INFINITY,
+        }
+    }
+    /// How much later than its build order says it comes for the first time.
+    fn late(self) -> f32 {
+        match self {
+            Level::Easy => 1.7,
+            Level::Medium => 1.3,
+            _ => 1.0,
+        }
+    }
+    /// Seconds it stays at home after an attack.
+    fn rest(self) -> f32 {
+        match self {
+            Level::Easy => 110.0,
+            Level::Medium | Level::Hard => 70.0,
+            _ => 35.0,
         }
     }
     fn skilled(self) -> bool {
@@ -734,6 +759,9 @@ impl Mind {
     /// What to make now, by the build order's army and what the enemy has shown.
     fn recruit(&mut self, v: &mut View, plan: &Plan) {
         let w = v.w;
+        if w.army(v.me) as f32 >= self.level.host(w.seconds() / 60.0) {
+            return;
+        }
         let seen = self.faced();
         let all: f32 = seen.values().sum();
         let mut wishes: Vec<(f32, Kind)> = Vec::new();
@@ -1115,12 +1143,12 @@ impl Mind {
         let used = w.players[v.me as usize].used / 2;
         match self.mood {
             Mood::Home => {
-                let first = if self.pushes == 0 { ticks(plan.push as f32 * if self.level <= Level::Medium { 1.25 } else { 1.0 }) } else { self.next_push };
+                let first = if self.pushes == 0 { ticks(plan.push as f32 * self.level.late()) } else { self.next_push };
                 // (Guns that would eat what walks up to them count for more than they cost.)
                 let theirs = if self.level.skilled() { self.menace(&army) } else { self.their_army() };
                 let strong = worth > theirs * if self.level >= Level::Brutal { 1.1 } else { 1.0 } + 250.0 + self.pushes.min(6) as f32 * 120.0;
-                // (An easy one waits until it has a good many, and then comes anyway.)
-                if w.tick > first && (strong && army.len() >= 5 || used > 180 || worth > 5000.0) {
+                // (An easy one does not weigh it up: it comes with the few it has, and learns nothing from it.)
+                if w.tick > first && ((strong || self.level == Level::Easy) && army.len() >= 5 || used > 180 || worth > 5000.0) {
                     let at = self.staging(v, foe);
                     self.mood = Mood::Gather(at);
                     self.mood_since = w.tick;
@@ -1159,7 +1187,7 @@ impl Mind {
                 if army.is_empty() || worth < 150.0 || theirs > 100.0 && ours < theirs * brave && used < 185 {
                     self.mood = Mood::Home;
                     self.pushes += 1;
-                    self.next_push = w.tick + ticks(if self.level >= Level::Brutal { 35.0 } else { 70.0 });
+                    self.next_push = w.tick + ticks(self.level.rest());
                     let post = self.post(v);
                     let ids: Vec<u32> = army.iter().map(|b| b.id).collect();
                     self.up(v, &ids);
