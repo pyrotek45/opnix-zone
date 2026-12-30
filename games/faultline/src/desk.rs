@@ -131,6 +131,8 @@ pub struct Desk {
     pub grouping: bool,
     /// For films: nothing is drawn around the picture.
     pub bare: bool,
+    /// For films: the mouse is drawn too, as a camera would not see it.
+    pub hand: bool,
     /// For films: the view is led.
     pub rail: Option<Rail>,
     flash: [f32; PLACES],
@@ -187,6 +189,7 @@ impl Default for Desk {
             in_card: false,
             grouping: false,
             bare: false,
+            hand: false,
             rail: None,
             flash: [0.0; PLACES],
             clicked: (-9.0, 0),

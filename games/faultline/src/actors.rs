@@ -365,12 +365,6 @@ pub fn draw(
             }
             s
         });
-        easel.shape("stain", {
-            let mut s = Sculpt::new();
-            let edge: Vec<Vec3> = (0..11).map(|i| { let t = i as f32 / 11.0 * TAU; v(t.cos(), 0.0, -t.sin()) * (0.75 + (i * 7 % 5) as f32 * 0.09) }).collect();
-            s.of(oz_arcade::easel::Surface::Soil).plate(&edge, Vec3::splat(0.03));
-            s
-        });
     }
     let dt = if r.still { 0.0 } else { time.delta_secs().min(0.1) };
     a.clock += dt;
@@ -1338,6 +1332,8 @@ fn shots(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, stage: &Stage, 
     }
 }
 
+/// Burnt ground.
+const SOOT: Vec3 = Vec3::new(0.012, 0.01, 0.009);
 /// How long a snare holds, as the rules have it.
 const SNARE_TICKS: f32 = 100.0;
 
@@ -1450,9 +1446,19 @@ fn leftovers(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, stage: &Sta
         easel.lamp(g.at, g.color, g.power * (g.life / g.long).clamp(0.0, 1.0), 3.5 + g.power.sqrt() * 0.4);
     }
     a.glows.retain(|g| g.life > 0.0);
+    let spots: Vec<(Vec3, f32)> = a.stains.iter().map(|s| (s.0, s.1)).collect();
     for s in &mut a.stains {
         s.2 -= dt;
-        easel.put_light("stain", Transform::from_translation(s.0).with_rotation(Quat::from_rotation_y(s.0.x * 3.0)).with_scale(Vec3::splat(s.1 * (s.2 / s.3 * 4.0).min(1.0))), Paint::Own);
+        // (Where many fell the ground is burnt once, not black as a hole.)
+        let near = spots.iter().filter(|o| o.0.distance_squared(s.0) < (o.1 + s.1).powi(2) * 0.6).count();
+        let share = 1.0 / (near.max(1) as f32).powf(0.8);
+        // One wide and faint, two small and dark beside its middle, so that no two look the same.
+        let k = (s.2 / s.3 * 3.0).min(1.0);
+        sparks.mark(s.0, s.1 * 2.2, SOOT, 0.7 * k * share);
+        for i in 0..2 {
+            let t = s.0.x * 7.0 + s.0.z * 3.0 + i as f32 * 2.6;
+            sparks.mark(s.0 + v(t.cos(), 0.02, t.sin()) * s.1 * 0.55, s.1 * 1.1, SOOT, 0.6 * k * share);
+        }
     }
     a.stains.retain(|s| s.2 > 0.0);
     let many = a.stains.len().saturating_sub(90);

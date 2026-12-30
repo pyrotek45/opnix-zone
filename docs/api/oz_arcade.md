@@ -305,6 +305,41 @@ pub struct EaselPlugin;
 ```
 
 
+## `oz_arcade::film`
+
+Films made by a script: `roll name` keeps every frame from here on and `cut` ends it. The
+frames go to `name.rgb`, one after the other without a header (which may be a pipe that an
+encoder reads), and what the [`Speaker`] played goes to `name.wav`, frame for frame, however
+long each frame took to draw. Music is left out: it would jump at every cut.
+
+```rust
+pub const FRAMES: u32 = 30;
+```
+
+Frames in a second of film.
+
+```rust
+pub struct Film { /* private fields */ }
+```
+
+What is being filmed.
+
+* `pub fn roll(dir: &Path, name: &str) -> Self`
+* `pub fn shoot(&mut self, commands: &mut Commands)` - One more frame.
+* `pub fn cut(self) -> JoinHandle<()>` - Writes what was heard. The frames are all there when the thread this gives back is done.
+
+```rust
+pub fn listen(
+    film: Option<ResMut<Film>>,
+    speaker: Res<Speaker>,
+    easel: Res<Easel>,
+    settings: Res<Settings>,
+)
+```
+
+Writes down what the [`Speaker`] is about to play.
+
+
 ## `oz_arcade::face`
 
 The lettering of the arcade games: strokes on a small grid, thickened and leaned over in code.
@@ -1153,6 +1188,7 @@ pub struct Sparks {
 * `pub fn blast(&mut self, at: Vec3, color: Vec3, size: f32)` - Fire, smoke and pieces.
 * `pub fn hoop(&mut self, at: Vec3, axis: Vec3, color: Vec3, reach: f32, life: f32)` - A circle running outwards.
 * `pub fn line(&mut self, from: Vec3, to: Vec3, color: Vec3, width: f32)` - Only this frame: a soft line.
+* `pub fn mark(&mut self, at: Vec3, reach: f32, color: Vec3, strength: f32)` - Only this frame: a stain on level ground that fades towards its edge. `strength` 1 covers it.
 * `pub fn bolt(&mut self, from: Vec3, to: Vec3, color: Vec3, width: f32)` - Only this frame: a crooked one.
 * `pub fn clear(&mut self)`
 

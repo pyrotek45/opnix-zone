@@ -90,3 +90,38 @@ What it is tuned for: **no build order far from even over all, but single duels 
 even with everything is dull. Each should have something it wrecks and something it must not
 meet, and the answers must be there at the same time as the question. When something is too strong, first
 make its answer better or its cost felt; take from its strength last.
+
+### Holding the rules
+
+```bash
+cargo run --release -p faultline --example balance odd 3
+cargo run --release -p faultline --example balance tale 0 1 2 1
+cargo test -p faultline --test cheats
+```
+
+`odd` lets players with one strange idea (`oddities.rs`: all workers into their base, towers at their
+door, nothing but one unit, only growing) meet a real bot of every people: 3 is BRUTAL. No line should say
+WON three times. `tale people idea people plan` tells one such game every twenty seconds, both purses and
+all buildings, and why the bot could not do what it wanted.
+
+`tests/cheats.rs` plays the cheat: orders for others' units, orders for things that are not there or not seen,
+being paid back twice, looking through the dark by trying to build, and so on. A new order or skill
+belongs in there. What the rules say on what is not a matter of taste:
+
+* An order counts only for one's own, living, finished units, only at what one can see, and at most
+  128 of them in a step (`round.rs`). Everything in it is checked by `Cmd::tidy` first.
+* Whoever has no main building left, and cannot build one soon, is shown to everybody: nobody can hide
+  one hut in a corner.
+* Four minutes in which nobody mines, makes, builds or loses anything end in a draw, with a warning a
+  minute before.
+* A sentry needs a house with a crew near it, as a spine needs growth and a beamer a node.
+* What does not hold: every machine works out the whole battle, so a changed program could show its
+  player the map without the dark. It cannot do anything the others' machines would not allow.
+
+## Filming it
+
+`OZ_SCRIPT` (see `oz_arcade::script`) with `roll name` and `cut` around what should be filmed. On top of
+that `staging.rs` knows: `stage` (an empty field), `put kind owner many x y`, `go`, `charge` and `cast` for
+one side's units, `project`, `hurt`, `begun`, `mend`, `eye x y far tilt turn` and `glide … seconds` for
+the camera, `bare` for a picture without panels, `auto level plan` (a bot plays the first seat, with its panels
+showing), `skip seconds`, `take kind`, `hand` (draws the mouse) and `free`. Kinds are numbers, as in `Kind::ALL`.

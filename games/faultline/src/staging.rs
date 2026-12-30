@@ -2,8 +2,9 @@
 //! what they do, and where the eye is. Who is meant is said by number, as in `Kind::ALL`.
 
 use crate::{
-    data::{Kind, Study},
+    data::{Kind, Study, TICKS},
     desk::{Desk, Rail, View},
+    mind::{Level, Mind},
     round::Round,
     rules::{Director, Mode},
     world::{Cmd, Want, World},
@@ -36,9 +37,13 @@ fn view(n: &[f32]) -> Option<View> {
 
 pub fn words(words: &mut Words) {
     // `stage`: everybody leaves, everything is known, nobody wins, and the panels are gone.
-    words.0.push(("stage", |w, _| {
+    // `stage 1`: the same, but the first seat stays a player with panels, for showing how it is played.
+    words.0.push(("stage", |w, n| {
+        let played = n.first() == Some(&1.0);
         let mut r = w.resource_mut::<Round>();
-        r.me = None;
+        if !played {
+            r.me = None;
+        }
         battle(&mut r, |b| {
             b.bodies.retain(|x| x.kind.is_land() && x.kind != Kind::Wreck);
             b.shots.clear();
@@ -59,7 +64,7 @@ pub fn words(words: &mut Words) {
             }
         });
         let mut d = w.resource_mut::<Desk>();
-        d.bare = true;
+        d.bare = !played;
         d.chosen.clear();
     }));
     words.0.push(("bare", |w, n| w.resource_mut::<Desk>().bare = n.first() != Some(&0.0)));
@@ -148,6 +153,24 @@ pub fn words(words: &mut Words) {
         let from = d.rail.map_or(to, |r| r.now());
         d.rail = Some(Rail { from, to, gone: 0.0, seconds: n.get(5).copied().unwrap_or(5.0) });
     }));
+    // `auto level plan`: a bot plays for the first seat, with all its panels showing.
+    words.0.push(("auto", |w, n| {
+        const LEVELS: [Level; 4] = [Level::Easy, Level::Medium, Level::Hard, Level::Brutal];
+        let (level, plan) = (LEVELS[n.first().map_or(3, |l| *l as usize).min(3)], n.get(1).map_or(0, |p| *p as u8));
+        battle(&mut w.resource_mut::<Round>(), |b| b.players[0].bot = Some(Box::new(Mind::new(level, plan, 3))));
+    }));
+    // `skip seconds`: the battle goes on that long at once.
+    words.0.push(("skip", |w, n| {
+        let ticks = (n.first().copied().unwrap_or(0.0) * TICKS as f32) as u32;
+        battle(&mut w.resource_mut::<Round>(), |b| (0..ticks).for_each(|_| b.step(Vec::new())));
+    }));
+    // `take kind`: the first seat has all of that kind in hand; -1 is the whole army.
+    words.0.push(("take", |w, n| {
+        let units = w.resource::<Round>().world.as_ref().map_or(Vec::new(), |b| cast(b, 0, n.first().copied().unwrap_or(ALL)));
+        w.resource_mut::<Desk>().chosen = units;
+    }));
+    // `hand`: the mouse is drawn, which no picture has otherwise.
+    words.0.push(("hand", |w, _| w.resource_mut::<Desk>().hand = true));
     // `free`: the eye goes back to whoever plays.
     words.0.push(("free", |w, _| w.resource_mut::<Desk>().rail = None));
 }

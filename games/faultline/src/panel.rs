@@ -946,7 +946,7 @@ impl Look<'_> {
             }
         }
         let at = At::Share(d.pointer);
-        if self.menu.device.is_pad() && !d.in_card {
+        if (self.menu.device.is_pad() || d.hand) && !d.in_card {
             let foe = d.over.and_then(|i| self.w.get(i)).is_some_and(|b| b.owner != NOBODY && self.r.me.is_some_and(|m| self.w.hostile(m, b.owner)));
             let c = if foe || d.aim == Some(Aiming::Fight) { WARN } else if d.over.is_some() { Vec3::new(0.4, 1.0, 0.5) } else { INK };
             self.hud.disc(at, Vec2::ZERO, 13.0, Vec3::ZERO, 0.6, 4.5);

@@ -29,6 +29,8 @@ struct Script {
     buttons: Vec<(MouseButton, u32)>,
     lift: Vec<(GamepadButton, u32)>,
     glide: (Vec2, u32),
+    /// Where the mouse is on its way from and to, and how many of how many pictures are gone.
+    hand: Option<(Vec2, Vec2, u32, u32)>,
     dir: PathBuf,
     monkey: (u32, u32),
     pad: Option<Entity>,
@@ -45,7 +47,7 @@ pub fn install(app: &mut App) {
     // (Nobody is looking at the window, but the frames still have to come.)
     app.insert_resource(bevy::winit::WinitSettings { focused_mode: bevy::winit::UpdateMode::Continuous, unfocused_mode: bevy::winit::UpdateMode::Continuous });
     let step = if std::env::var_os("OZ_REAL").is_some() { TimeUpdateStrategy::Automatic } else { TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(1.0 / 30.0)) };
-    app.insert_resource(Script { steps, wait: 5, held: Vec::new(), buttons: Vec::new(), lift: Vec::new(), glide: (Vec2::ZERO, 0), dir, monkey: (0, 1), pad: None, bench: None, drying: None })
+    app.insert_resource(Script { steps, wait: 5, held: Vec::new(), buttons: Vec::new(), lift: Vec::new(), glide: (Vec2::ZERO, 0), hand: None, dir, monkey: (0, 1), pad: None, bench: None, drying: None })
         .insert_resource(step)
         .add_systems(PostUpdate, film::listen.before(crate::speaker::Played))
         .add_systems(PreUpdate, play.after(InputSystems).before(crate::controls::read).before(bevy::ui::UiSystems::Focus));
@@ -88,6 +90,14 @@ fn step(world: &mut World, script: &mut Script) {
                 world.write_message(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(pad, b, 0.0)));
             }
         }
+    }
+    if let Some((from, to, gone, all)) = script.hand {
+        let k = (gone + 1) as f32 / all as f32;
+        for mut w in world.query::<&mut Window>().iter_mut(world) {
+            w.set_cursor_position(Some(from.lerp(to, k * k * (3.0 - 2.0 * k))));
+        }
+        world.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::ONE;
+        script.hand = (gone + 1 < all).then_some((from, to, gone + 1, all));
     }
     if script.glide.1 > 0 {
         script.glide.1 -= 1;
@@ -136,8 +146,16 @@ fn step(world: &mut World, script: &mut Script) {
             world.resource_mut::<ButtonInput<MouseButton>>().press(b);
             script.buttons.push((b, (number(2) * 30.0) as u32 + 1));
         }
+        // `mouse 400 300`, there at once; `mouse 400 300 1.5`, on its way for so long.
         "mouse" => {
             let to = Vec2::new(number(1), number(2));
+            let frames = (number(3) * 30.0) as u32;
+            if frames > 1 {
+                let from = world.query::<&Window>().iter(world).find_map(|w| w.cursor_position()).unwrap_or(to);
+                script.hand = Some((from, to, 0, frames));
+                script.wait = frames;
+                return;
+            }
             for mut w in world.query::<&mut Window>().iter_mut(world) {
                 w.set_cursor_position(Some(to));
             }
