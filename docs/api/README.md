@@ -186,6 +186,7 @@ creatures, words and sound. It knows nothing of any game, nor of shooting: the s
 * [`oz_engine::eye`](oz_engine.md#oz_engineeye): A camera for the world that looks after itself. Spawn [`WorldEye`] and turn it as you like: its picture is made, kept the right size and shown by [`crate::present`]; how much detail there is follows what the machine can manage ([`crate::pace`]), and what cannot be seen from it is not drawn ([`crate::lod`]).
 * [`oz_engine::files`](oz_engine.md#oz_enginefiles): Where a game keeps what is the user's: a folder of its own in this one.
 * [`oz_engine::frugal`](oz_engine.md#oz_enginefrugal): What Bevy hands to the graphics card that these games are better off without.
+* [`oz_engine::gauge`](oz_engine.md#oz_enginegauge): How fast the game runs, and what holds it up: the processor, the thread that draws, or the graphics card. Costs next to nothing, so it can always be there: for a game to go by, for the player to look at, and in a file for whoever has to find out why it is slow on another machine.
 * [`oz_engine::lean`](oz_engine.md#oz_enginelean): The light on everything, for as little as it can be had.
 * [`oz_engine::lod`](oz_engine.md#oz_enginelod): Drawing no more than can be seen.
 * [`oz_engine::pace`](oz_engine.md#oz_enginepace): How much a machine can be asked to draw, found out by watching it.

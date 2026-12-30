@@ -23,7 +23,9 @@ impl Plugin for LodPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Works>().init_resource::<Looked>().add_plugins(crate::frugal::FrugalPlugin);
         #[cfg(feature = "profile")]
-        app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
+        if !app.is_plugin_added::<bevy::render::diagnostic::RenderDiagnosticsPlugin>() {
+            app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
+        }
     }
 }
 

@@ -943,7 +943,7 @@ at once.
 | P, [ and ] | start or stop the clock, tempo |
 | R, L | record, thin out the cables |
 | T, Q, 1-8 | talk, point something out to everybody, wave and dance |
-| F2, F5, Ctrl+Z | photo, see yourself, take back |
+| F2, F3, F5, Ctrl+Z | photo, how fast it runs and what holds it up, see yourself, take back |
 | M, Ctrl+S | link a MIDI knob or keyboard, save now |
 
 With a controller: sticks walk and look, the lower face button grabs, plugs and presses (hold it on

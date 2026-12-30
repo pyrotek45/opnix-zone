@@ -73,7 +73,7 @@ pub fn run() {
         .add_systems(Startup, (shape::setup, eye, open, hud::raise))
         .add_systems(Update, (tick, together::point, menu::run, hands::walk, hands::hold, computer::work, together::play, together::pieces, show::throw, hands::shades, crate::tumble::fly, stage::follow, (crate::panorama::follow, crate::light::fall, crate::light::hush, crate::light::few), stage::switch, stage::move_parts, stage::wander, outside::weather, hands::eyes, (stage::backs, see), picture::lens).chain())
         .add_systems(Update, (hands::others, people::animate, people::loose_cables).chain().after(hands::hold))
-        .add_systems(Update, (booth::shoot, ui::draw, ui::live, ui::feel, hud::tell, hud::names, hud::pins, hud::photo).chain().after(menu::run))
+        .add_systems(Update, (booth::shoot, ui::draw, ui::live, ui::feel, hud::tell, hud::names, hud::pins, hud::photo, hud::speed).chain().after(menu::run))
         .add_systems(Update, (arcade::play, show::draw, show::dance).chain().after(stage::follow).before(hud::tell))
         .add_systems(PostUpdate, (hear, menu::goodbye))
         .add_systems(First, (watch, oz_engine::lod::make, oz_engine::lod::choose).chain());

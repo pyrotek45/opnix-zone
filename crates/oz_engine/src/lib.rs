@@ -16,6 +16,7 @@
 //! * [`present`] - a small picture of the world, and what lies over it, on the screen in one go.
 //! * [`lean`] - the light on everything; [`retro`] - few colours, grain and outlines.
 //! * [`lod`], [`pace`] - no more detail than can be seen, or than the machine can manage.
+//! * [`gauge`] - how fast it all goes, and what holds it up.
 //! * [`frugal`] - what the graphics card is spared; [`warmup`] - when everything can be drawn.
 //!
 //! And:
@@ -30,6 +31,7 @@ pub mod clipboard;
 pub mod eye;
 pub mod files;
 pub mod frugal;
+pub mod gauge;
 pub mod lean;
 pub mod lod;
 pub mod pace;

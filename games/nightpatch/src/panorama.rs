@@ -65,6 +65,10 @@ pub fn follow(mut commands: Commands, session: Res<Session>, quality: Res<Qualit
     let p = &mut *p;
     let room = &session.studio.room;
     let now = (room.size, room.windows, room.outside, quality.0);
+    // (The pictures there are do for LIGHT as well: painting them again is a second of waiting.)
+    if let Some(of) = &mut p.of && p.walls.is_some() && (of.0, of.1, of.2) == (now.0, now.1, now.2) && now.3 < of.3 && of.3 < 2 {
+        of.3 = now.3;
+    }
     if p.of != Some(now) {
         p.of = Some(now);
         for e in [p.still.take(), p.live.take(), p.walls.take(), p.painting.take().map(|c| c.camera)].into_iter().flatten() {

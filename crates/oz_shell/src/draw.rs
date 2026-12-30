@@ -48,7 +48,8 @@ fn choose(app: &App) -> RenderCreation {
     }
     // (Never OpenGL by way of Bevy: it ends in a window nothing can be shown in.)
     let backends = Some(if newer.is_empty() { Backends::PRIMARY } else { newer });
-    RenderCreation::Automatic(Box::new(WgpuSettings { backends, ..default() }))
+    // (How long the card takes is worth asking; how many corners it counted is not, and counting costs.)
+    RenderCreation::Automatic(Box::new(WgpuSettings { backends, disabled_features: Some(wgpu::Features::PIPELINE_STATISTICS_QUERY), ..default() }))
 }
 
 /// All that can be spoken to in these ways.

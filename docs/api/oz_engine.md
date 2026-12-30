@@ -22,6 +22,7 @@ Showing them, quickly:
 * [`present`] - a small picture of the world, and what lies over it, on the screen in one go.
 * [`lean`] - the light on everything; [`retro`] - few colours, grain and outlines.
 * [`lod`], [`pace`] - no more detail than can be seen, or than the machine can manage.
+* [`gauge`] - how fast it all goes, and what holds it up.
 * [`frugal`] - what the graphics card is spared; [`warmup`] - when everything can be drawn.
 
 And:
@@ -343,6 +344,47 @@ pub fn meshes() -> PbrPlugin
 Bevy's meshes, as [`crate::start::EnginePlugin`] adds them.
 
 
+## `oz_engine::gauge`
+
+How fast the game runs, and what holds it up: the processor, the thread that draws, or the
+graphics card. Costs next to nothing, so it can always be there: for a game to go by, for the
+player to look at, and in a file for whoever has to find out why it is slow on another machine.
+
+```rust
+pub struct GaugePlugin;
+```
+
+```rust
+pub struct Reading {
+    /// Pictures a second.
+    pub rate: f32,
+    /// The longest frame, and how many took more than twice as long as the usual one.
+    pub worst: f32,
+    pub hitches: u32,
+    /// How long the game itself was busy with a frame, and the thread that hands it to the card.
+    pub game: f32,
+    pub draw: f32,
+    /// How long the card was. None if it does not tell.
+    pub card: Option<f32>,
+}
+```
+
+Of the last second or so, in thousandths of a second.
+
+* `pub fn slowest(&self) -> &'static str` - What takes longest: that is what has to become less.
+
+```rust
+pub struct Gauge {
+    pub now: Reading,
+    /// Goes up with every new reading.
+    pub turn: u32,
+    /// How long the card was busy with the last frame it told of, in seconds.
+    pub card: Option<f32>,
+    // and private fields
+}
+```
+
+
 ## `oz_engine::lean`
 
 The light on everything, for as little as it can be had.
@@ -549,19 +591,28 @@ pub struct Share { /* private fields */ }
 How large a share of the screen's pixels the world is drawn with, each way, found out by watching.
 For a game that fills the window smoothly from any size (`present::Picture::each` nought).
 
-It comes down as soon as frames take too long, and as far at once as they are too long. Where
-fewer pixels do not help it is something else that is slow, and the picture is left sharp.
+Best told how long the graphics card itself was busy ([`card_time`]): that says at once how many
+pixels it can do. How long whole frames take says much less. A screen that waits shows a frame that
+is a hair late a whole picture later, so one of 18 ms and one of 30 look the same, and drawing
+fewer pixels seems not to help until it suddenly does.
 
 * `pub fn new(window: UVec2, pixels: f32) -> Self` - Begins with about so many pixels, for a window of so many.
 * `pub fn share(&self) -> f32`
-* `pub fn least(&self) -> bool` - It is as small as it gets, or as small as is any use.
-* `pub fn watch(&mut self, dt: f32, goal: f32) -> bool` - `dt`: how long this frame took; `goal`: how long one may take. Says whether the size is another.
+* `pub fn least(&self) -> bool` - It is as small as it gets.
+* `pub fn watch(&mut self, dt: f32, card: Option<f32>, goal: f32) -> bool` - `dt`: how long this frame took; `card`: how long the graphics card was busy with one, if it says so; `goal`: how long one may take. Says whether the size is another.
 
 ```rust
 pub const SHARES: [f32; 10];
 ```
 
 The sizes a picture can have; going from one to the next is hardly seen.
+
+```rust
+pub fn card_time(told: &bevy::diagnostic::DiagnosticsStore) -> Option<f32>
+```
+
+How long the graphics card was busy with the last frame it told of, in seconds. Needs Bevy's
+`RenderDiagnosticsPlugin`; None where cards do not tell (OpenGL, Metal).
 
 
 ## `oz_engine::present`

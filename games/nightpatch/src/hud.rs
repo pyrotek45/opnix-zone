@@ -304,3 +304,60 @@ pub fn photo(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, mut menu: 
         }
     }
 }
+
+/// How many lines of [`speed`] are kept in the file: two for each minute.
+const SPEED_LINES: usize = 240;
+
+#[derive(Component)]
+pub struct Speed;
+
+/// F3: how fast it runs and what holds it up. The same goes into `speed.txt` beside the settings
+/// every half minute, so that somebody whose game is slow can send it.
+#[allow(clippy::too_many_arguments)]
+pub fn speed(
+    mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, letters: Res<Letters>, gauge: Res<oz_engine::gauge::Gauge>, sight: Option<Res<crate::picture::Sight>>, sound: Res<Sound>, settings: Res<Settings>, windows: Query<&Window>,
+    mut shown: Query<(Entity, &mut Text), With<Speed>>, mut seen: Local<u32>, mut lines: Local<Vec<String>>,
+) {
+    let mut fresh = false;
+    if keys.just_pressed(KeyCode::F3) {
+        if let Ok((e, _)) = shown.single() {
+            commands.entity(e).despawn();
+        } else {
+            fresh = true;
+            commands.spawn((Speed, words(&letters, "", 14.0, color(COOL, 1.0), false), Node { position_type: PositionType::Absolute, left: px(18.0), top: px(110.0), ..default() }, GlobalZIndex(50)));
+        }
+    }
+    if *seen == gauge.turn && !fresh {
+        return;
+    }
+    *seen = gauge.turn;
+    let (Some(sight), Ok(w)) = (sight, windows.single()) else { return };
+    let (r, size) = (gauge.now, w.physical_size().as_vec2());
+    let all = [
+        format!("{:.0} PICTURES A SECOND, THE LONGEST {:.0} MS, {} HITCHES", r.rate, r.worst, r.hitches),
+        format!("GAME {:.1} MS   DRAWING {:.1} MS   CARD {}   SOUND {:.0} %", r.game, r.draw, r.card.map_or("DOES NOT SAY".into(), |c| format!("{c:.1} MS")), sound.effort() * 100.0),
+        format!("HOLDING IT UP: {}", r.slowest()),
+        format!("{:.0} X {:.0} OF {:.0} X {:.0}   QUALITY {} SHARPNESS {} GIVEN UP {}", size.x * sight.now, size.y * sight.now, size.x, size.y, settings.quality, settings.sharp, sight.gives),
+        sight.name.to_uppercase(),
+    ];
+    for (_, mut t) in &mut shown {
+        t.0 = all.join("\n");
+    }
+    if crate::shots::wanted() {
+        println!("SPEED {}", all.join(" | "));
+    }
+    // (The first seconds are spent putting everything up.)
+    if gauge.turn < 6 || !gauge.turn.is_multiple_of(if lines.len() < 6 { 5 } else { 30 }) {
+        return;
+    }
+    if lines.is_empty() {
+        lines.push(format!("Nightpatch {}, {} processors", env!("CARGO_PKG_VERSION"), std::thread::available_parallelism().map_or(0, |n| n.get())));
+    }
+    lines.push(all.join(" | "));
+    if lines.len() > SPEED_LINES {
+        lines.remove(1);
+    }
+    if let Some(h) = crate::save::home() {
+        let _ = std::fs::write(h.join("speed.txt"), lines.join("\n") + "\n");
+    }
+}
