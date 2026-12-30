@@ -10,6 +10,7 @@ fn harm(a: &Arm, b: Kind, many: f32) -> f32 {
         return 0.0;
     }
     let blow = a.damage + if t.tags & a.versus != 0 { a.bonus } else { 0.0 };
+    let blow = blow * if matches!(a.flight, Flight::Homing(_)) { t.door } else { 1.0 };
     let blow = (blow - t.armor).max(0.5) * a.hits as f32;
     // How many it catches: more of them if they are small and stand close, fewer if they fight at arm's length.
     let wide = match a.flight {

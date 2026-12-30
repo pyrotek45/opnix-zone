@@ -49,7 +49,7 @@ pub static PLANS: &[Plan] = &[
     Plan {
         name: "DEAF CREWS", people: People::Anvil, push: 560, about: "GUNS THAT DIG IN, BURRS ON THE PATHS, AND ONE SLOW STEP AFTER ANOTHER. WALKS OVER THE GROUND, WEAK AGAINST THE SKY.",
         steps: &[(14, Put(K::Hab)), (16, Put(K::Muster)), (16, Put(K::Smelter)), (19, Have(K::Bulwark, 1)), (20, Put(K::Shop)), (21, Expand), (22, Put(K::Hab)), (24, Put(K::Armory)), (26, Put(K::Smelter)), (28, Have(K::Burr, 2)), (30, Have(K::Howitzer, 2)), (34, Put(K::Shop)), (38, Learn(Study::Optics)), (42, Put(K::Sentry)), (46, Put(K::Shop)), (50, Learn(Study::Drives)), (54, Expand)],
-        army: &[(K::Howitzer, 6), (K::Bulwark, 4), (K::Burr, 1), (K::Lance, 1), (K::Pike, 2), (K::Kettle, 1), (K::Wrecker, 1)],
+        army: &[(K::Howitzer, 5), (K::Bulwark, 3), (K::Burr, 1), (K::Lance, 1), (K::Pike, 5), (K::Kettle, 1), (K::Wrecker, 1)],
     },
     Plan {
         name: "CROP DUSTERS", people: People::Anvil, push: 440, about: "KESTRELS OVER THE CLIFFS, WHERE NOTHING LOOKS UP. PUNISHES WHO FORGOT ABOUT THE AIR. BARBS AND PRISMS END IT.",

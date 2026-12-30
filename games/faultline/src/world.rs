@@ -2343,6 +2343,9 @@ impl World {
     fn harm(&mut self, i: usize, kind: Kind, arm: usize, owner: u8, by: u32, share: f32) {
         let a = &kind.def().arms[arm];
         let mut one = self.blow(kind, arm, owner, &self.bodies[i]) * share;
+        if matches!(a.flight, Flight::Homing(_)) {
+            one *= self.bodies[i].kind.def().door;
+        }
         // A dome takes what comes from afar.
         if a.range > 2.5 {
             let at = self.bodies[i].at;

@@ -519,6 +519,8 @@ pub struct Def {
     pub sees_hidden: bool,
     /// Too heavy on its feet to be thrown back, netted or bogged down by a blow or a mire.
     pub steady: bool,
+    /// The part of a blow that gets past what it carries in front, when it is thrown: spears, nets, bolts.
+    pub door: f32,
     /// How many come out at once.
     pub brood: u8,
     /// Seconds its cinder lies there before it gets up again, once. 0: it stays dead.
@@ -571,7 +573,7 @@ impl Def {
 
 const UNIT: Def = Def {
     kind: Kind::Ore, name: "", people: People::Wild, about: "", lore: "", hp: 50.0, shield: 0.0, armor: 0.0, energy: 0.0, radius: 0.4, size: 0, speed: 3.0, sight: 9.0, ore: 50, flux: 0,
-    supply: 2, feeds: 0, seconds: 20.0, tags: LIGHT, arms: &[], skills: &[], needs: &[], makes: &[], studies: &[], hidden: false, sees_hidden: false, steady: false, brood: 1, rises: 0.0, wind: 0.0, roams: false, drain: 0.0, grows: 0.0, splits: None, bursts: 0.0, raises: false, aura: None,
+    supply: 2, feeds: 0, seconds: 20.0, tags: LIGHT, arms: &[], skills: &[], needs: &[], makes: &[], studies: &[], hidden: false, sees_hidden: false, steady: false, door: 1.0, brood: 1, rises: 0.0, wind: 0.0, roams: false, drain: 0.0, grows: 0.0, splits: None, bursts: 0.0, raises: false, aura: None,
 };
 const ANVIL: Def = Def { people: People::Anvil, tags: LIGHT | MECH, ..UNIT };
 const BLOOM: Def = Def { people: People::Bloom, tags: LIGHT | BIO, ..UNIT };
@@ -596,8 +598,8 @@ pub static DEFS: &[Def] = &[
     Def { kind: K::Egg, name: "EGG", people: People::Bloom, about: "SOMETHING GROWS IN IT", lore: "WARM TO THE TOUCH. DO NOT TOUCH.", hp: 200.0, armor: 8.0, radius: 0.4, speed: 0.0, supply: 0, tags: BIO, sight: 4.0, ..UNIT },
     // ---- Anvil: units ---------------------------------------------------------------------
     Def { kind: K::Rivet, name: "RIVET", about: "DIGS, BUILDS, MENDS MACHINES AND CUTS UP WRECKS. MORE OF THEM BUILD FASTER", lore: "A CARGO LOADER WITH THE SAFETY SIGNS PAINTED OVER. THE DRIVERS NAME THEM AFTER THEIR MOTHERS.", hp: 45.0, speed: 2.9, sight: 8.0, seconds: 12.0, arms: &[Arm { name: "TORCH", damage: 5.0, range: CLOSE, every: 1.1, ..ARM }], ..ANVIL },
-    Def { kind: K::Pike, name: "PIKE", about: "SHOOTS AT EVERYTHING, IN THE AIR TOO. SET AGAINST A CHARGE: IT HURTS WHOEVER COMES RUNNING WITH THE WIND. FRIGHTENING LATER WITH REDLINE AND FIELDHANDS", lore: "ONE SUIT, ONE GUN, ONE PROMISE: SOMEBODY COMES BACK FOR YOU. MOST OF THEM WERE BAKERS.", hp: 45.0, radius: 0.36, speed: 3.15, ore: 50, seconds: 18.0, arms: &[Arm { name: "REPEATER", damage: 6.0, range: 5.0, every: 0.68, air: true, braced: 4.0, ..ARM }], skills: &[Skill::Redline], ..ANVIL },
-    Def { kind: K::Bulwark, name: "BULWARK", about: "WALKS IN FRONT WITH A DOOR AND A FLAMETHROWER. BURNS SWARMS, KEEPS LONGBORES ALIVE. NOTHING SLOWS IT OR THROWS IT BACK. HELPLESS AGAINST FLIERS", lore: "THE DOOR IS FROM THE BANK AT LOW HARROW. THE BANK HAS NOT ASKED FOR IT BACK.", hp: 115.0, armor: 1.0, radius: 0.55, speed: 3.2, ore: 100, supply: 4, seconds: 21.0, steady: true, tags: LIGHT | MECH, arms: &[Arm { name: "FLAME", damage: 15.0, versus: LIGHT, bonus: 11.0, range: 2.4, every: 1.6, flight: Flight::Line(0.55), ..ARM }], ..ANVIL },
+    Def { kind: K::Pike, name: "PIKE", about: "SHOOTS AT EVERYTHING, IN THE AIR TOO. SET AGAINST A CHARGE: IT HURTS WHOEVER COMES RUNNING WITH THE WIND. FRIGHTENING LATER WITH REDLINE AND FIELDHANDS", lore: "ONE SUIT, ONE GUN, ONE PROMISE: SOMEBODY COMES BACK FOR YOU. MOST OF THEM WERE BAKERS.", hp: 45.0, radius: 0.36, speed: 3.15, ore: 50, seconds: 18.0, arms: &[Arm { name: "REPEATER", damage: 6.0, range: 5.0, every: 0.68, air: true, braced: 6.0, ..ARM }], skills: &[Skill::Redline], ..ANVIL },
+    Def { kind: K::Bulwark, name: "BULWARK", about: "WALKS IN FRONT WITH A DOOR AND A FLAMETHROWER. BURNS SWARMS, THE DOOR STOPS SPEARS AND BOLTS, AND NOTHING SLOWS IT. HELPLESS AGAINST FLIERS", lore: "THE DOOR IS FROM THE BANK AT LOW HARROW. THE BANK HAS NOT ASKED FOR IT BACK.", hp: 115.0, armor: 1.0, radius: 0.55, speed: 3.2, ore: 100, supply: 4, seconds: 21.0, steady: true, door: 0.6, tags: LIGHT | MECH, arms: &[Arm { name: "FLAME", damage: 15.0, versus: LIGHT, bonus: 11.0, range: 2.4, every: 1.6, flight: Flight::Line(0.55), ..ARM }], ..ANVIL },
     Def { kind: K::Longbore, name: "LONGBORE", about: "PUTS A RAIL THROUGH ARMOR FROM FAR AWAY. WORTH HAVING ALL GAME. SWARMS EAT IT", lore: "A SURVEY DRILL THAT DRILLS SIDEWAYS. IT ONCE CORED A SAMPLE FROM A BEHEMOTH AT NINE HUNDRED METRES.", hp: 100.0, armor: 1.0, radius: 0.5, speed: 2.9, ore: 100, flux: 25, supply: 4, seconds: 21.0, tags: HEAVY | MECH, needs: &[K::Muster], arms: &[Arm { name: "RAIL", damage: 11.0, versus: HEAVY, bonus: 14.0, range: 6.0, every: 1.05, ..ARM }], skills: &[Skill::Redline], ..ANVIL },
     Def { kind: K::Wasp, name: "WASP", about: "FAST. FINDS THE ENEMY, KILLS WORKERS, SHORTS OUT SHIELDS AND SEES HIDDEN THINGS: YOUR EYES IN EVERY FIGHT", lore: "THEY USED TO CARRY THE POST. THE ROUTES HAVE NOT CHANGED, ONLY WHAT IS DELIVERED.", hp: 80.0, radius: 0.48, speed: 5.4, sight: 11.0, ore: 75, supply: 4, seconds: 21.0, sees_hidden: true, arms: &[Arm { name: "ARC WHIP", damage: 9.0, versus: LIGHT, bonus: 9.0, range: 4.5, every: 1.8, flight: Flight::Line(0.3), shorts: 1.6, ..ARM }], ..ANVIL },
     Def { kind: K::Fieldhand, name: "FIELDHAND", about: "FOLLOWS THE ARMY AND MENDS IT WITHOUT BEING TOLD. THE LONGER YOUR UNITS LIVE, THE MORE IT IS WORTH", lore: "HUMS WHILE IT WORKS. NOBODY PROGRAMMED THAT, AND NOBODY IS GOING TO TAKE IT OUT.", hp: 70.0, energy: 200.0, radius: 0.42, speed: 3.3, ore: 75, flux: 50, supply: 4, seconds: 25.0, needs: &[K::Muster], ..ANVIL },
