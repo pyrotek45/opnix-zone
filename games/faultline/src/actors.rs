@@ -117,6 +117,16 @@ struct Chunk {
     burns: bool,
 }
 
+/// A bullet: a bright streak on its way, and behind it a thin line in the color of whoever shot.
+struct Bullet {
+    from: Vec3,
+    to: Vec3,
+    color: Vec3,
+    side: Vec3,
+    wide: f32,
+    age: f32,
+}
+
 struct Beam {
     from: Vec3,
     to: Vec3,
@@ -142,6 +152,7 @@ pub struct Actors {
     chunks: Vec<Chunk>,
     fallen: Vec<Fallen>,
     beams: Vec<Beam>,
+    bullets: Vec<Bullet>,
     glows: Vec<Glow>,
     stains: Vec<(Vec3, f32, f32, f32)>,
     thorns: Vec<(Vec3, f32)>,
@@ -166,6 +177,11 @@ impl Actors {
     fn beam(&mut self, from: Vec3, to: Vec3, color: Vec3, wide: f32, long: f32, crooked: bool) {
         if self.beams.len() < 160 {
             self.beams.push(Beam { from, to, color, wide, life: long, long, crooked });
+        }
+    }
+    fn bullet(&mut self, from: Vec3, to: Vec3, color: Vec3, side: Vec3, wide: f32) {
+        if self.bullets.len() < 160 {
+            self.bullets.push(Bullet { from, to, color, side, wide, age: 0.0 });
         }
     }
     fn throw(&mut self, c: Chunk) {
@@ -434,7 +450,7 @@ pub fn draw(
     stage::dress(&mut stage, &mut easel, &mut sparks, Some(w), focus, reach, dt);
     // What happened.
     for e in &r.events {
-        happen(a, &mut sparks, &mut shakes, &stage, &desk, w, team, e, settings.get("shake"));
+        happen(a, &mut sparks, &mut shakes, &stage, &desk, w, team, e, settings.get("shake"), &|p| r.color(p));
     }
     let see = |b: &Body| team.is_none_or(|t| w.sees(t, b)) || w.team(b.owner) == team.unwrap_or(9);
     let part = r.part;
@@ -636,7 +652,7 @@ pub fn draw(
         let life = Life::default();
         put(&mut easel, k.kind, &Pose { life: &life, root: Transform::from_translation(stage.at(k.at)).with_rotation(Quat::from_rotation_y(k.turn)), sway: Transform::IDENTITY, clock: 0.0, moving: 0.0, color: r.color(k.owner), paint: None, dim: 0.33, shadow: false }, 0.0);
     }
-    shots(a, &mut easel, &mut sparks, &stage, w, team, part);
+    shots(a, &mut easel, &mut sparks, &stage, w, team, part, &|p| r.color(p));
     zones(a, &mut easel, &mut sparks, &stage, w);
     leftovers(a, &mut easel, &mut sparks, &stage, dt);
     fallen(a, &mut easel, &mut sparks, &stage, &r, dt);
@@ -675,7 +691,7 @@ fn live(l: &mut Life, b: &Body, w: &Battle, at: Vec2, part: f32, clock: f32, dt:
         let t = (clock * 1.5 + seed) % 1.0;
         (l.wind, l.kick) = if t < 0.4 { (t / 0.4, 0.0) } else { (0.0, 1.0 - (t - 0.4) / 0.6) };
     }
-    l.flash = (l.flash - dt * 9.0).max(0.0);
+    l.flash = (l.flash - dt * 6.5).max(0.0);
     l.flinch = (l.flinch - dt * 5.0).max(0.0);
     l.cast = (l.cast - dt * 1.7).max(0.0);
     l.spring = (l.spring - dt * 1.5).max(0.0);
@@ -1223,8 +1239,13 @@ fn weight(k: Kind) -> f32 {
     if d.size > 0 { 0.4 + d.size as f32 * 0.2 } else { (d.worth() / 420.0).sqrt().clamp(0.25, 1.5) }
 }
 
+/// The color of a player, dark enough for a trail.
+fn trail(c: Vec3) -> Vec3 {
+    c * 0.85
+}
+
 #[allow(clippy::too_many_arguments)]
-fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stage, desk: &Desk, w: &Battle, team: Option<u8>, e: &Event, shaken: f32) {
+fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stage, desk: &Desk, w: &Battle, team: Option<u8>, e: &Event, shaken: f32, colors: &dyn Fn(u8) -> Vec3) {
     let near = |p: Vec2| 1.0 - (p.distance(desk.focus) / desk.reach()).min(1.0);
     let seen = |p: Vec2| team.is_none_or(|t| w.seen_at(t, p) >= 2);
     let up = |p: Vec2, high: bool| stage.at(p) + Vec3::Y * if high { FLIGHT } else { 0.0 };
@@ -1244,6 +1265,7 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
                 return;
             }
             let heavy = weight(*kind);
+            let side = trail(w.get(*id).map_or(Vec3::splat(0.5), |b| colors(b.owner)));
             a.heat = (a.heat + 0.012 * heavy).min(1.0);
             let from_high = kind.def().flies();
             let face = yaw(*to - *from);
@@ -1258,7 +1280,7 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
             let aim = up(*to, *high) + Vec3::Y * if *high { 0.0 } else { goal } + sparks.way() * 0.12;
             match style(*kind, *arm as usize) {
                 Look::Tracer(c) => {
-                    a.beam(gun, aim, c, 0.03 + heavy * 0.022, 0.07, false);
+                    a.bullet(gun, aim, c, side, 0.035 + heavy * 0.022);
                     sparks.flash(gun, c * 1.4, 0.16 + heavy * 0.22, 0.06);
                     sparks.spray(gun, way, c, 2 + (heavy * 3.0) as usize, 5.0, 0.25);
                     sparks.spray(aim, -way + Vec3::Y * 0.5, FIRE * 1.5, 3 + (heavy * 5.0) as usize, 4.0, 0.5);
@@ -1270,6 +1292,7 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
                 }
                 Look::Rail(c) => {
                     a.beam(gun, aim, c, 0.035 + heavy * 0.03, 0.17, false);
+                    a.beam(gun, aim, side, 0.03, 0.34, false);
                     sparks.flash(gun, c, 0.3, 0.09);
                     sparks.spray(aim, -way + Vec3::Y * 0.4, c * 1.3, 7, 5.0, 0.6);
                     a.glow(gun, c, 45.0, 0.1);
@@ -1337,7 +1360,7 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
                     jolt(a, *from, 0.1 * big);
                 }
                 Look::Musket => {
-                    a.beam(gun, aim, v(1.6, 1.1, 0.6), 0.035, 0.08, false);
+                    a.bullet(gun, aim, v(1.6, 1.1, 0.6), side, 0.045);
                     sparks.flash(gun, FIRE * 1.8, 0.4, 0.08);
                     sparks.puff(gun + way * 0.2, Vec3::splat(0.16), 4, 0.32);
                     sparks.spray(gun, way, FIRE * 1.6, 6, 6.0, 0.3);
@@ -1725,8 +1748,13 @@ fn fall(a: &mut Actors, sparks: &mut Sparks, stage: &Stage, k: Kind, at: Vec2, f
     }
 }
 
+/// Seconds a bullet is on its way, and its trail after it. (In the rules it hits at once.)
+const FLIES: f32 = 0.09;
+const FADES: f32 = 0.16;
+
 /// What is on its way through the air.
-fn shots(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, stage: &Stage, w: &Battle, team: Option<u8>, part: f32) {
+#[allow(clippy::too_many_arguments)]
+fn shots(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, stage: &Stage, w: &Battle, team: Option<u8>, part: f32, colors: &dyn Fn(u8) -> Vec3) {
     for s in &w.shots {
         let k = 1.0 - ((s.left - part) / s.all.max(1.0)).clamp(0.0, 1.0);
         let p = s.from.lerp(s.to, k);
@@ -1737,7 +1765,25 @@ fn shots(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, stage: &Stage, 
         let to = stage.height(s.to) + if s.high { FLIGHT } else { 0.5 };
         let mut at = Vec3::new(p.x, from + (to - from) * k, p.y);
         let way = Vec3::new(s.to.x - s.from.x, 0.0, s.to.y - s.from.y).normalize_or(Vec3::Z);
-        match style(s.kind, s.arm as usize) {
+        let look = style(s.kind, s.arm as usize);
+        let side = trail(colors(s.owner));
+        let splash = s.kind.def().arms[s.arm as usize].splash;
+        if matches!(look, Look::Shell(_)) && !s.high && splash > 0.9 && team.is_none_or(|t| w.seen_at(t, s.to) >= 2) {
+            // Where it will come down: a circle that closes. Walk out of it, or watch them not to.
+            let here = stage.at(s.to) + Vec3::Y * 0.1;
+            circle(sparks, here, splash, side * (0.5 + k), 0.05, 0.0);
+            circle(sparks, here, splash * (1.0 - k) + 0.1, side * 1.4, 0.035, 0.0);
+        }
+        // Whose it is, and where it came from.
+        let back = (s.from.distance(s.to) * k).min(1.0 + weight(s.kind) * 0.7);
+        match look {
+            Look::Bolt(_) | Look::Spit(_) | Look::Dart | Look::Bolas => {
+                let high = if matches!(look, Look::Spit(_)) { (k * TAU * 0.5).sin() * 0.5 } else { 0.0 };
+                sparks.line(at + Vec3::Y * high - way * back, at + Vec3::Y * high, side * 1.2, 0.05 + weight(s.kind) * 0.03);
+            }
+            _ => {}
+        }
+        match look {
             Look::Shell(c) => {
                 at.y += (k * TAU * 0.5).sin() * s.from.distance(s.to) * 0.24;
                 easel.put("ball", Transform::from_translation(at).with_scale(Vec3::splat(0.17)), Paint::Light(c * 1.6));
@@ -1746,8 +1792,11 @@ fn shots(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, stage: &Stage, 
             }
             Look::Spit(c) => {
                 at.y += (k * TAU * 0.5).sin() * 0.5;
-                let size = 0.1 + weight(s.kind) * 0.09;
-                easel.put_light("ball", Transform::from_translation(at).with_scale(Vec3::splat(size)), Paint::Light(c * 1.3));
+                // A drop: long the way it goes, bright within.
+                let size = 0.075 + weight(s.kind) * 0.06;
+                let ahead = Quat::from_rotation_arc(Vec3::Z, (way + Vec3::Y * (k * TAU * 0.5).cos() * 0.35).normalize());
+                easel.put_light("ball", Transform::from_translation(at).with_rotation(ahead).with_scale(v(size, size, size * 2.6)), Paint::Light(c * 1.1));
+                easel.put_light("ball", Transform::from_translation(at + way * size * 1.7).with_scale(Vec3::splat(size * 0.75)), Paint::Light(c * 2.4));
                 if a.frame.is_multiple_of(2) {
                     sparks.add(Spark { at, color: c * 0.8, size: size * 0.8, grow: -0.7, life: 0.25, fall: 3.0, ..default() });
                 }
@@ -1945,6 +1994,17 @@ fn leftovers(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, stage: &Sta
         }
     }
     a.beams.retain(|b| b.life > 0.0);
+    for b in &mut a.bullets {
+        // (On its way it is seen for at least two frames, however slow the machine.)
+        b.age += dt.min(FLIES * 0.45);
+        let k = (b.age / FLIES).min(1.0);
+        let rest = 1.0 - ((b.age - FLIES) / FADES).clamp(0.0, 1.0);
+        sparks.line(b.from, b.from.lerp(b.to, k), b.side * rest, b.wide * 0.8);
+        if b.age < FLIES * 1.3 {
+            sparks.line(b.from.lerp(b.to, (k - 0.45).max(0.0)), b.from.lerp(b.to, k), b.color * 1.6, b.wide * 1.7);
+        }
+    }
+    a.bullets.retain(|b| b.age < FLIES + FADES);
     for g in &mut a.glows {
         g.life -= dt;
         easel.lamp(g.at, g.color, g.power * (g.life / g.long).clamp(0.0, 1.0), 3.5 + g.power.sqrt() * 0.4);

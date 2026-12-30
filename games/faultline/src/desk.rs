@@ -10,6 +10,8 @@ use crate::{
     stage::{FLIGHT, Stage},
     world::{Body, Cmd, Event, NOBODY, Order, Stance, Want, World as Battle},
 };
+use std::{collections::HashMap, f32::consts::TAU};
+
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use oz_arcade::{controls::Menu, prelude::*, shell::Page};
 
@@ -153,6 +155,10 @@ pub struct Desk {
     pub under: Option<Under>,
     /// Where a box, or a line of units, was begun.
     pub boxed: Option<Vec2>,
+    /// Whoever would be chosen if the box ended now.
+    caught: Vec<u32>,
+    /// The enemy last told to be struck, and how long that is still shown.
+    prey: Option<(u32, f32)>,
     line: Option<Vec2>,
     line_far: bool,
     pub aim: Option<Aiming>,
@@ -217,6 +223,8 @@ impl Default for Desk {
             over: None,
             under: None,
             boxed: None,
+            caught: Vec::new(),
+            prey: None,
             line: None,
             line_far: false,
             aim: None,
@@ -444,6 +452,10 @@ pub fn run(
         return;
     }
     hands(d, &mut r, &mut shell, &stage, &hud, &easel, &play, &menu, &keys, dt);
+    d.caught = match (d.boxed, r.world.as_deref()) {
+        (Some(from), Some(w)) if !tiny(d, &hud, from) => caught(d, w, &stage, &hud, &easel, from, me, r.part),
+        _ => Vec::new(),
+    };
 }
 
 /// Seconds the view stays at one fight before it may leave for a bigger one.
@@ -625,6 +637,7 @@ fn remember(d: &mut Desk, r: &Round, w: &Battle, dt: f32) {
     d.pings.retain(|p| p.2 < 4.0);
     d.marks.iter_mut().for_each(|m| m.2 -= dt);
     d.marks.retain(|m| m.2 > 0.0);
+    d.prey = d.prey.map(|p| (p.0, p.1 - dt)).filter(|p| p.1 > 0.0);
     d.flash.iter_mut().for_each(|f| *f = (*f - dt * 5.0).max(0.0));
 }
 
@@ -749,6 +762,9 @@ fn hands(d: &mut Desk, r: &mut Round, shell: &mut Shell, stage: &Stage, hud: &Hu
     r.world = Some(w);
 }
 
+/// How long it is shown who was told to be struck, and by whom.
+const PREY_SECONDS: f32 = 0.9;
+
 /// Tells those chosen, and the ear what kind of answer to give.
 fn give(d: &mut Desk, r: &mut Round, w: &Battle, want: Want, queue: bool) {
     if d.chosen.is_empty() {
@@ -756,6 +772,9 @@ fn give(d: &mut Desk, r: &mut Round, w: &Battle, want: Want, queue: bool) {
     }
     let kind = d.kinds(w).get(d.lead).map_or(Kind::Pike, |k| k.0);
     d.told.push(if matches!(want, Want::Fight(_) | Want::Strike(_) | Want::Line(_, _, true)) { Told::Fight(kind) } else { Told::Go(kind) });
+    if let Want::Strike(id) | Want::Smart(id) = want && target(w, d.me, Some(id)).is_some() {
+        d.prey = Some((id, PREY_SECONDS));
+    }
     r.say(Cmd::Order { units: d.chosen.clone(), want, queue });
 }
 
@@ -1077,8 +1096,7 @@ fn aimed(d: &mut Desk, r: &mut Round, w: &Battle, a: Aiming, at: Vec2, me: Optio
 
 #[allow(clippy::too_many_arguments)]
 fn release(d: &mut Desk, w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, from: Vec2, me: Option<u8>, part: f32, same: bool, more: bool) {
-    let small = ((d.pointer - from) * hud.area).length() < 7.0;
-    if small {
+    if tiny(d, hud, from) {
         let Some(b) = d.over.and_then(|i| w.get(i)) else {
             if !more {
                 d.chosen.clear();
@@ -1097,13 +1115,24 @@ fn release(d: &mut Desk, w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, fr
         }
         return;
     }
-    let all = inside(w, stage, hud, easel, from, d.pointer, part);
-    let own: Vec<&Body> = all.iter().filter_map(|i| w.get(*i)).filter(|b| mine(w, me, b)).collect();
-    let units: Vec<u32> = own.iter().filter(|b| !b.kind.is_building() || b.walks()).map(|b| b.id).collect();
-    let who = if units.is_empty() { own.iter().map(|b| b.id).collect() } else { units };
+    let who = caught(d, w, stage, hud, easel, from, me, part);
     if !who.is_empty() || !more {
         d.choose(w, who, more);
     }
+}
+
+/// A box so small that it was a click.
+fn tiny(d: &Desk, hud: &Hud, from: Vec2) -> bool {
+    ((d.pointer - from) * hud.area).length() < 7.0
+}
+
+/// Whoever a box from there to the pointer chooses: units, or buildings if there is nobody else.
+#[allow(clippy::too_many_arguments)]
+fn caught(d: &Desk, w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, from: Vec2, me: Option<u8>, part: f32) -> Vec<u32> {
+    let all = inside(w, stage, hud, easel, from, d.pointer, part);
+    let own: Vec<&Body> = all.iter().filter_map(|i| w.get(*i)).filter(|b| mine(w, me, b)).collect();
+    let units: Vec<u32> = own.iter().filter(|b| !b.kind.is_building() || b.walks()).map(|b| b.id).collect();
+    if units.is_empty() { own.iter().map(|b| b.id).collect() } else { units }
 }
 
 // ---- The card ------------------------------------------------------------------------------------
@@ -1225,9 +1254,24 @@ pub fn card(w: &Battle, d: &Desk, me: Option<u8>) -> [Option<Slot>; PLACES] {
 
 /// Rings under those chosen, bars over those hurt, ghosts of what is about to be built.
 #[allow(clippy::too_many_arguments)]
-pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<Easel>, play: Res<Play>, settings: Res<Settings>, room: Res<Room>, mut had: Local<bool>) {
+pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<Easel>, play: Res<Play>, settings: Res<Settings>, room: Res<Room>, time: Res<Time>, mut had: Local<bool>, mut bars: Local<HashMap<u32, Bar>>) {
     if !*had {
         *had = true;
+        let mut bold = Sculpt::new();
+        bold.plain().ring(Vec3::ZERO, Vec3::Y, 1.0, 0.06, Vec3::ONE);
+        easel.shape("mark_bold", bold);
+        let mut plate = Sculpt::new();
+        plate.plain().rod(Vec3::NEG_Y * 0.01, Vec3::Y * 0.01, 1.0, 1.0, Vec3::ONE);
+        easel.shape("mark_plate", plate);
+        // Four corners around whoever is aimed at.
+        let mut aimed = Sculpt::new();
+        for i in 0..4 {
+            let turn = Quat::from_rotation_y(i as f32 * TAU / 4.0);
+            for (from, to) in [(Vec3::new(1.0, 0.0, 1.0), Vec3::new(0.45, 0.0, 1.0)), (Vec3::new(1.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.45))] {
+                aimed.plain().rod(turn * from, turn * to, 0.07, 0.05, Vec3::ONE);
+            }
+        }
+        easel.shape("mark_aimed", aimed);
         let mut s = Sculpt::new();
         s.plain().ring(Vec3::ZERO, Vec3::Y, 1.0, 0.035, Vec3::ONE);
         easel.shape("mark", s);
@@ -1236,9 +1280,12 @@ pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<E
     let team = r.eyes().map(|m| w.team(m));
     let rim = |easel: &mut Easel, at: Vec3, radius: f32, color: Vec3| easel.put_light("mark", Transform::from_translation(at + Vec3::Y * 0.09).with_scale(Vec3::new(radius, 1.0, radius)), Paint::Light(color));
     let face = easel.eye.rotation;
+    let dt = time.delta_secs();
+    let lead = d.kinds(w).get(d.lead).map(|k| k.0);
+    let several = d.kinds(w).len() > 1;
     for b in w.bodies.iter().filter(|b| b.alive() && !b.kind.is_land() && b.at.distance_squared(d.focus) < (d.reach() + 3.0).powi(2)) {
         let chosen = d.chosen.contains(&b.id);
-        let hover = d.over == Some(b.id);
+        let hover = d.over == Some(b.id) || d.caught.contains(&b.id);
         let full = w.full(b.kind).max(1.0);
         let hurt = b.hp < full - 0.5 || b.shield < b.kind.def().shield - 0.5;
         if !(chosen || hover || hurt || !b.done() || settings.on("bars")) || team.is_some_and(|t| !w.sees(t, b)) {
@@ -1250,10 +1297,19 @@ pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<E
         let friend = r.me.is_some_and(|m| m != b.owner) && !foe;
         let color = if b.owner == NOBODY { Vec3::splat(0.7) } else if foe { BAD } else if friend { Vec3::new(1.0, 0.85, 0.3) } else { GOOD };
         if chosen || hover {
-            let size = if b.kind.is_building() { b.size() as f32 * 0.66 } else { b.radius() * 1.25 + 0.06 };
-            rim(&mut easel, ground, size, color * if chosen { 1.0 } else { 0.45 });
+            let size = if b.kind.is_building() { b.size() as f32 * 0.66 } else { b.radius() * 1.3 + 0.1 };
+            // Those the card is about shine brightest, so that it is clear who an ability comes from.
+            let bright = if !chosen { 0.45 } else if several && lead == Some(b.kind) { 1.5 } else { 1.0 };
+            if b.kind.is_building() || !chosen {
+                rim(&mut easel, ground, size, color * bright);
+            } else {
+                let feet = if b.flies() { body_at(&stage, b, r.part) - Vec3::Y * 0.35 } else { ground + Vec3::Y * 0.09 };
+                easel.put_light("mark_bold", Transform::from_translation(feet).with_scale(Vec3::new(size, 1.0, size)), Paint::Light(color * bright));
+                easel.put_light("mark_plate", Transform::from_translation(feet - Vec3::Y * 0.03).with_scale(Vec3::new(size, 1.0, size)), Paint::Haze(color * 0.09 * bright));
+            }
             if b.flies() {
-                easel.beam(ground + Vec3::Y * 0.1, ground + Vec3::Y * (FLIGHT - 0.3), 0.012, Paint::Light(color * 0.35));
+                rim(&mut easel, ground, size * 0.5, color * 0.35);
+                easel.beam(ground + Vec3::Y * 0.1, ground + Vec3::Y * (FLIGHT - 0.3), 0.014, Paint::Light(color * 0.35));
             }
         }
         if b.kind == Kind::Wreck || d.icons() && !chosen {
@@ -1262,25 +1318,39 @@ pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<E
         // Bars that face the eye.
         let wide = if b.kind.is_building() { b.size() as f32 * 0.62 } else { (b.radius() * 1.9).max(0.7) };
         let mut at = body_at(&stage, b, r.part) + Vec3::Y * (actors::tall(b.kind) * 0.62 + 0.3);
-        let thick = 0.075 * (d.far / USUAL).clamp(0.7, 1.4);
-        let mut bar = |k: f32, color: Vec3| {
+        let thick = if chosen { 0.1 } else { 0.065 } * (d.far / USUAL).clamp(0.7, 1.4);
+        let frame = if chosen { color * 0.55 } else { Vec3::splat(0.012) };
+        let mut bar = |k: f32, was: f32, color: Vec3| {
             let k = k.clamp(0.0, 1.0);
             let side = face * Vec3::X;
-            easel.put_light("cube", Transform::from_translation(at - face * Vec3::Z * 0.02).with_rotation(face).with_scale(Vec3::new(wide + 0.06, thick + 0.05, 0.01)), Paint::Light(Vec3::splat(0.012)));
+            easel.put_light("cube", Transform::from_translation(at - face * Vec3::Z * 0.02).with_rotation(face).with_scale(Vec3::new(wide + 0.06, thick + 0.05, 0.01)), Paint::Light(frame));
+            if chosen {
+                easel.put_light("cube", Transform::from_translation(at - face * Vec3::Z * 0.01).with_rotation(face).with_scale(Vec3::new(wide, thick, 0.012)), Paint::Light(Vec3::splat(0.012)));
+            }
+            // What was just lost stays pale for a moment: that is who is being hit, and how hard.
+            if was > k + 0.004 {
+                easel.put_light("cube", Transform::from_translation(at + side * wide * ((k + was) * 0.5 - 0.5)).with_rotation(face).with_scale(Vec3::new(wide * (was - k), thick, 0.018)), Paint::Light(Vec3::new(1.5, 1.35, 1.1)));
+            }
             easel.put_light("cube", Transform::from_translation(at - side * wide * (1.0 - k) * 0.5).with_rotation(face).with_scale(Vec3::new(wide * k, thick, 0.02)), Paint::Light(color));
             at += face * Vec3::Y * (thick + 0.045);
         };
         let k = b.hp / full;
-        bar(k, if foe { Vec3::new(0.95, 0.22, 0.14) } else { Vec3::new(1.0 - (k - 0.4).clamp(0.0, 0.5) * 1.7, (0.2 + k).min(0.85), 0.16) } * 0.9);
+        let whole = b.kind.def().shield.max(1.0);
+        let old = bars.entry(b.id).or_insert(Bar { hp: k, shield: b.shield / whole, seen: 0.0 });
+        old.follow(k, b.shield / whole, d.clock, dt);
+        let (was, veiled) = (old.hp.min(1.0), old.shield.min(1.0));
+        bar(k, was, if foe { Vec3::new(0.95, 0.22, 0.14) } else { Vec3::new(1.0 - (k - 0.4).clamp(0.0, 0.5) * 1.7, (0.2 + k).min(0.85), 0.16) } * 0.9);
         if b.kind.def().shield > 0.0 {
-            bar(b.shield / b.kind.def().shield, Vec3::new(0.25, 0.65, 1.0));
+            bar(b.shield / whole, veiled, Vec3::new(0.25, 0.65, 1.0));
         }
         if !b.done() {
-            bar(b.built, Vec3::new(1.0, 0.8, 0.3));
+            bar(b.built, 0.0, Vec3::new(1.0, 0.8, 0.3));
         } else if chosen && b.kind.def().energy > 0.0 && !b.kind.is_building() {
-            bar(b.energy / b.kind.def().energy, Vec3::new(0.75, 0.4, 1.0));
+            bar(b.energy / b.kind.def().energy, 0.0, Vec3::new(0.75, 0.4, 1.0));
         }
     }
+    bars.retain(|_, b| b.seen + 2.0 > d.clock && b.seen <= d.clock);
+    aims(&mut easel, &d, w, &stage, r.me, team, r.part, settings.on("aims"));
     for (at, color, left, on) in &d.marks {
         let k = left / 0.45;
         let p = stage.at(*at);
@@ -1392,6 +1462,55 @@ pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<E
     for b in chosen.iter().filter(|b| b.done() && b.kind.def().armed() && (b.kind.is_building() || b.stance == Stance::Dug)).take(4) {
         let reach = (0..b.kind.def().arms.len()).filter(|i| b.kind.def().arms[*i].dug != Some(false) || !b.dug()).map(|i| w.range(b, i)).fold(0.0, f32::max);
         rim(&mut easel, stage.at(b.at), reach + b.radius(), Vec3::new(1.0, 0.5, 0.3) * 0.5);
+    }
+}
+
+/// What a bar over somebody still shows of what they had a moment ago.
+pub struct Bar {
+    hp: f32,
+    shield: f32,
+    seen: f32,
+}
+
+impl Bar {
+    /// Goes after what is left, so that what was lost can be seen going.
+    fn follow(&mut self, hp: f32, shield: f32, now: f32, dt: f32) {
+        // (Not looked at for a while: nothing of it is news.)
+        if now - self.seen > 0.5 {
+            (self.hp, self.shield) = (hp, shield);
+        }
+        self.seen = now;
+        let ease = |old: f32, new: f32| (old - dt * (0.25 + (old - new).max(0.0) * 3.5)).max(new);
+        (self.hp, self.shield) = (ease(self.hp, hp), ease(self.shield, shield));
+    }
+}
+
+/// Red corners around whoever those chosen are shooting at, and lines to whoever they were just told to strike.
+#[allow(clippy::too_many_arguments)]
+fn aims(easel: &mut Easel, d: &Desk, w: &Battle, stage: &Stage, me: Option<u8>, team: Option<u8>, part: f32, all: bool) {
+    let sees = |b: &Body| b.alive() && team.is_none_or(|t| w.sees(t, b));
+    let mut corners = |b: &Body, more: f32, color: Vec3| {
+        let size = if b.kind.is_building() { b.size() as f32 * 0.5 + 0.25 } else { b.radius() + 0.22 } * more;
+        let at = if b.flies() { body_at(stage, b, part) - Vec3::Y * 0.35 } else { stage.at(b.was.lerp(b.at, part)) + Vec3::Y * 0.13 };
+        easel.put_light("mark_aimed", Transform::from_translation(at).with_scale(Vec3::new(size, 1.0, size)), Paint::Light(color));
+    };
+    let own = || d.chosen.iter().filter_map(|i| w.get(*i)).filter(|b| b.alive() && me.is_some_and(|m| w.commands(m, b.owner)));
+    if all {
+        let mut foes: Vec<u32> = own().filter(|b| b.firing + 10 >= w.tick || b.orders.front() == Some(&Order::Strike(b.target))).map(|b| b.target).filter(|t| *t != 0).collect();
+        foes.sort_unstable();
+        foes.dedup();
+        for b in foes.iter().take(40).filter_map(|i| w.get(*i)).filter(|b| sees(b) && target(w, me, Some(b.id)).is_some()) {
+            corners(b, 1.0, BAD * 1.1);
+        }
+    }
+    if let Some((id, left)) = d.prey && let Some(b) = w.get(id).filter(|b| sees(b)) {
+        // They close in on it, and blink.
+        let k = left / PREY_SECONDS;
+        corners(b, 1.1 + k * k * 0.9, BAD * if (left * 14.0) as i32 % 2 == 0 { 2.2 } else { 1.2 });
+        let to = body_at(stage, b, part);
+        for o in own().take(30) {
+            easel.beam(body_at(stage, o, part), to, 0.014, Paint::Haze(BAD * 0.55 * k));
+        }
     }
 }
 

@@ -123,6 +123,7 @@ pub static GAME: Game = Game {
         switch("edges", 0, "EDGES MOVE THE VIEW", true, "THE MOUSE AT THE EDGE OF THE SCREEN TAKES THE VIEW ALONG"),
         slide("hand", 0, "SPEED OF THE PAD'S POINTER", (0.5, 2.0, 0.1), 1.0, "HOW FAST THE LEFT STICK MOVES THE POINTER"),
         switch("bars", 0, "BARS OVER EVERYONE", false, "OFF: ONLY OVER THOSE WHO ARE HURT OR CHOSEN"),
+        switch("aims", 0, "MARK WHO IS SHOT AT", true, "RED CORNERS AROUND WHOEVER THE CHOSEN UNITS ARE STRIKING"),
     ],
     songs: heard::SONGS,
     sounds: heard::SOUNDS,

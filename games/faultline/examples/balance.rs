@@ -8,7 +8,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("maps") => maps_drawn(args.get(1).map_or(".", String::as_str)),
-        Some("games") => games(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(2)),
+        Some("games") => games(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(2), args.get(2).map_or("", String::as_str)),
         Some("watch") => watch(&args[1..]),
         Some("sides") => sides(),
         Some("levels") => levels(),
@@ -74,11 +74,16 @@ fn duels(studied: bool) {
 /// How long a game may take, so that all of them are done in a minute or two.
 const MINUTES: u32 = 15;
 
-fn games(rounds: u64) {
+/// `only`: two first letters, as in "AB" for Anvil and Bloom; nothing for everyone against everyone.
+fn games(rounds: u64, only: &str) {
     let fields: Vec<_> = maps::all().iter().filter(|m| m.land.starts.len() == 2 && m.mode == faultline::rules::Mode::Battle).map(|m| m.land.clone()).collect();
     let mut jobs = Vec::new();
     for a in People::ALL {
         for b in People::ALL.into_iter().filter(|b| *b != a) {
+            let first = |p: People| p.name().trim_start_matches("THE ").chars().next().unwrap_or(' ');
+            if !only.is_empty() && !(only.contains(first(a)) && only.contains(first(b))) {
+                continue;
+            }
             for x in 0..plans::of(a).count() as u8 {
                 for n in 0..rounds {
                     // (Everyone meets different ones, the same each time this is run.)
