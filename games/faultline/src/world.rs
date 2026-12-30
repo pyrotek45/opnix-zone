@@ -37,6 +37,21 @@ const ORE_LOAD: u8 = 5;
 const FLUX_LOAD: u8 = 4;
 const DIG_SECONDS: f32 = 2.0;
 const DRAW_SECONDS: f32 = 1.6;
+/// Seconds a builder waits for a place to become free, and how often they try when they are held up.
+const BUILDER_WAITS: f32 = 12.0;
+const BUILDER_TRIES: f32 = 4.0;
+/// Seconds a builder waits at the place for enough ore and flux.
+const BUILDER_SAVES: f32 = 45.0;
+const STANDS_THERE: &str = "SOMEONE STANDS THERE";
+
+/// The places right next to one, nearest first.
+pub fn beside(s: Spot) -> impl Iterator<Item = Spot> {
+    const NEAR: i32 = 2;
+    let mut all: Vec<(i32, i32)> = (-NEAR..=NEAR).flat_map(|y| (-NEAR..=NEAR).map(move |x| (x, y))).filter(|o| *o != (0, 0)).collect();
+    all.sort_by_key(|(x, y)| x * x + y * y);
+    all.into_iter().map(move |(x, y)| ((s.0 as i32 + x).max(0) as u16, (s.1 as i32 + y).max(0) as u16))
+}
+
 /// How far from a node a building still works.
 pub const NODE_REACH: f32 = 6.5;
 /// A unit projected into the field needs this long to be there.
@@ -582,7 +597,7 @@ impl World {
         let paths = Paths2(Paths::new(&lay));
         let teams = seats.iter().flatten().map(|s| s.team as usize + 1).max().unwrap_or(1).max(1) + 1;
         let mut w = World {
-            tick: 0, next: 1, luck: seed | 1, bodies: Vec::new(), shots: Vec::new(), zones: Vec::new(), players: Vec::new(), sight: vec![vec![0; n]; teams.max(7)], growth: vec![0; n], grown: vec![0; n], stock: Default::default(),
+            tick: 0, next: 1, luck: seed | 1, bodies: Vec::new(), shots: Vec::new(), zones: Vec::new(), players: Vec::new(), sight: vec![vec![if mode == crate::rules::Mode::Story { 0 } else { 1 }; n]; teams.max(7)], growth: vec![0; n], grown: vec![0; n], stock: Default::default(),
             director: Director::new(mode, &land), over: None, open: false, land: land.clone(), lay, paths, events: Vec::new(), near: Buckets::default(), nodes: Vec::new(), sites: Vec::new(), credit: Vec::new(), called: Vec::new(),
         };
         w.sites = sites(&land, &w.lay);
@@ -942,7 +957,6 @@ impl World {
             return match vent {
                 None => Some("ONLY ON A FLUX VENT"),
                 Some(v) if self.bodies.iter().any(|b| b.kind.is_tap() && b.at == v.at && (truly || !self.hostile(player, b.owner) || self.sees(team, b))) => Some("THIS VENT IS TAKEN"),
-                Some(_) if self.seen_at(team, middle(spot)) == 0 => Some("NOBODY HAS BEEN THERE YET"),
                 Some(_) if d.people == People::Gale && !self.moored(player, kind, middle(spot)) => Some("ONLY NEAR A MAST"),
                 Some(_) => None,
             };
@@ -954,9 +968,6 @@ impl World {
                 let secret = hidden.iter().any(|b| { let (lo, n) = (b.from(), b.size() as i32); x >= lo.x && y >= lo.y && x < lo.x + n && y < lo.y + n });
                 if !self.lay.flat[i] || self.paths.0.held[i] > 0 && !secret {
                     return Some("SOMETHING IS IN THE WAY");
-                }
-                if !self.open && self.sight[team as usize][i] == 0 {
-                    return Some("NOBODY HAS BEEN THERE YET");
                 }
                 if d.people == People::Bloom && kind != Kind::Hive && !(if truly { self.growth[i] > 0 } else { self.knows_growth(team, i) }) {
                     return Some("ONLY ON GROWTH");
@@ -986,7 +997,7 @@ impl World {
         // Whoever stands there and is not ours stays.
         let (lo, hi) = (from.as_vec2(), from.as_vec2() + d.size as f32);
         let foreign = self.bodies.iter().any(|b| !b.solid() && !b.flies() && b.kind != Kind::Wreck && self.hostile(player, b.owner) && self.sees(team, b) && b.at.cmpgt(lo - 0.3).all() && b.at.cmplt(hi + 0.3).all());
-        foreign.then_some("SOMEONE STANDS THERE")
+        foreign.then_some(STANDS_THERE)
     }
 
     /// A building begins here. (Paid for already.)
@@ -1213,9 +1224,10 @@ impl World {
         if let Some(why) = self.obstacle(owner, kind, at) {
             return self.cannot(player, why);
         }
+        // (Sent off all the same: until the builder is there, or a little later, there may be enough.)
         if !self.can_pay(owner, self.cost(kind)) && !queue {
-            let why = if self.players[owner as usize].ore < self.cost(kind).0 { "NOT ENOUGH ORE" } else { "NOT ENOUGH FLUX" };
-            return self.cannot(player, why);
+            let why = if self.players[owner as usize].ore < self.cost(kind).0 { "NOT ENOUGH ORE YET: IT WAITS THERE" } else { "NOT ENOUGH FLUX YET: IT WAITS THERE" };
+            self.cannot(player, why);
         }
         let place = heart(at, kind.def().size);
         // Whoever is nearest, and rather someone who is not already building.
@@ -2721,7 +2733,23 @@ impl World {
         let edge = b.at.distance(b.at.clamp(at - half, at + half)) - b.radius();
         let near = if kind.def().people == People::Bloom && !kind.is_tap() { -0.5 } else { 0.5 };
         if edge > near && b.at.distance(at) > 0.4 {
-            let stuck = b.stuck > 60;
+            // Held up on the way: they try again before they give up.
+            if b.stuck > 60 {
+                (b.stuck, b.work) = (0, b.work + ticks(BUILDER_WAITS / BUILDER_TRIES) as u16);
+            }
+            // Almost there and no further is as good as stuck.
+            if b.at.distance(at) < half + 1.5 {
+                b.work += 1;
+            }
+            let stuck = b.work as u32 > ticks(BUILDER_WAITS);
+            if stuck && !kind.is_tap() && let Some(other) = beside(spot).find(|s| self.hindrance(b.owner, kind, *s, false).is_none()) && b.orders[0] != Order::Build(kind, other) && self.chance() < 0.75 {
+                // (Not forever: now and then they do give up.)
+                (b.orders[0], b.work) = (Order::Build(kind, other), 0);
+                return false;
+            }
+            if stuck {
+                self.cannot(b.owner, "THE BUILDER DOES NOT GET THERE");
+            }
             let goal = if near < 0.0 { at } else { b.at.clamp(at - half - 0.7, at + half + 0.7) };
             // (Off a corner it can be next to the place and yet too far from it.)
             let goal = if b.at.distance(goal) < 0.2 { at } else { goal };
@@ -2729,13 +2757,40 @@ impl World {
             self.go(b, goal, from, kind.def().size, 0.0);
             return stuck;
         }
+        if !self.open_to(b.owner, kind) {
+            self.cannot(b.owner, "SOMETHING ELSE IS NEEDED FIRST");
+            return true;
+        }
         if let Some(why) = self.hindrance(b.owner, kind, spot, true) {
+            // Whoever stands there may go, and light or ropes may come: they wait a while.
+            let passes = why == STANDS_THERE || why.starts_with("ONLY NEAR");
+            if passes && b.work < ticks(BUILDER_WAITS) as u16 {
+                if self.tick.is_multiple_of(3 * TICKS) {
+                    self.cannot(b.owner, why);
+                }
+                b.work += 1;
+                return false;
+            }
+            // Something was there that could not be seen from afar: then right next to it.
+            if let Some(other) = beside(spot).find(|s| self.hindrance(b.owner, kind, *s, true).is_none()).filter(|_| !kind.is_tap()) {
+                b.orders[0] = Order::Build(kind, other);
+                b.work = 0;
+                return false;
+            }
             self.cannot(b.owner, why);
             return true;
         }
-        if !self.open_to(b.owner, kind) || !self.pay(b.owner, self.cost(kind)) {
+        if !self.can_pay(b.owner, self.cost(kind)) {
+            // Waits for the ore, and only says so when it takes long.
+            b.work += 1;
+            if (b.work as u32) < ticks(BUILDER_SAVES) {
+                return false;
+            }
+        }
+        if !self.pay(b.owner, self.cost(kind)) {
             return true;
         }
+        b.work = 0;
         let id = self.found(b.owner, kind, spot);
         match kind.def().people {
             People::Anvil => {
@@ -3182,6 +3237,10 @@ impl World {
             let mut at = b.at + p.clamp_length_max(0.3);
             if !b.flies() && !b.slips() {
                 at = self.paths.0.push_out(at, b.radius().min(0.45));
+                // Walled in by what was built around them: they squeeze through to where there is room.
+                if !b.kind.is_worker() && !self.paths.0.free_at(at) {
+                    at += (self.paths.0.nearest(at) - at).clamp_length_max(0.1);
+                }
             }
             self.bodies[i].at = at;
         }

@@ -251,6 +251,7 @@ fn step(world: &mut World, script: &mut Script) {
         "bench" => {
             script.bench = Some((word(1).to_string(), number(2).max(2.0) as u32, std::time::Instant::now()));
             script.wait = number(2).max(2.0) as u32;
+            crate::easel::tally(world);
         }
         "shot" => {
             // (A plain bitmap: the game itself never needs a picture format.)

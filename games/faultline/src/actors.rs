@@ -149,6 +149,8 @@ struct Glow {
 pub struct Actors {
     lives: HashMap<u32, Life>,
     known: HashMap<u32, Known>,
+    /// Who shot at us out of the dark: for a moment one sees what and where it was, no more.
+    glimpses: HashMap<u32, (Known, f32)>,
     chunks: Vec<Chunk>,
     fallen: Vec<Fallen>,
     beams: Vec<Beam>,
@@ -408,13 +410,13 @@ pub fn draw(
     if again || a.frame == 0 || which != a.round && (room.playing() || r.demo) {
         *a = Actors { round: which, tick: w.tick, ..default() };
         easel.shape("thorn", {
-            let mut s = Sculpt::new();
+            let mut s = Sculpt::coarse();
             s.plain().rod(Vec3::NEG_Y * 0.4, v(0.05, 0.7, 0.0), 0.13, 0.01, v(0.66, 0.54, 0.42));
             s
         });
         easel.shape("root", {
             // Out of the ground, over and in again at the tip.
-            let mut s = Sculpt::new();
+            let mut s = Sculpt::coarse();
             let at = |k: f32| v((k * 2.6).sin() * 0.16 * k, (k * TAU * 0.36).sin() * 0.75 - 0.08, -k * k * 0.6);
             s.of(oz_arcade::easel::Surface::Foliage);
             for i in 0..7 {
@@ -429,7 +431,7 @@ pub fn draw(
         });
         easel.shape("mound", {
             // Clods thrown up in a ring around where somebody went in.
-            let mut s = Sculpt::new();
+            let mut s = Sculpt::coarse();
             s.of(oz_arcade::easel::Surface::Soil);
             s.ball(Vec3::ZERO, v(0.95, 0.1, 0.95), v(0.09, 0.062, 0.046));
             for i in 0..34 {
@@ -465,7 +467,7 @@ pub fn draw(
         if b.solid() && !land && team.is_some_and(|t| w.team(b.owner) != t) {
             a.known.insert(b.id, Known { kind: b.kind, owner: b.owner, at: b.at, turn: stands(b) });
         }
-        if at.distance_squared(focus) > (reach + 4.0).powi(2) {
+        if at.distance_squared(focus) > (reach + 4.0).powi(2) || !easel.seen(stage.at(at) + Vec3::Y * if b.flies() { FLIGHT * 0.5 } else { 1.0 }, ROOM + b.radius() * 2.0) {
             continue;
         }
         let frame = a.frame;
@@ -646,11 +648,21 @@ pub fn draw(
         !(team.is_none_or(|t| w.seen_at(t, k.at) >= 2) || team.is_some_and(|t| [(-half, 0.0), (half, 0.0), (0.0, half), (0.0, -half)].iter().any(|(x, y)| w.seen_at(t, k.at + Vec2::new(*x, *y)) >= 2)))
     });
     for (id, k) in &a.known {
-        if w.get(*id).is_some_and(|b| b.alive() && see(b)) || k.at.distance_squared(focus) > (reach + 4.0).powi(2) {
+        if w.get(*id).is_some_and(|b| b.alive() && see(b)) || k.at.distance_squared(focus) > (reach + 4.0).powi(2) || !easel.seen(stage.at(k.at), ROOM + k.kind.def().size as f32) {
             continue;
         }
         let life = Life::default();
         put(&mut easel, k.kind, &Pose { life: &life, root: Transform::from_translation(stage.at(k.at)).with_rotation(Quat::from_rotation_y(k.turn)), sway: Transform::IDENTITY, clock: 0.0, moving: 0.0, color: r.color(k.owner), paint: None, dim: 0.33, shadow: false }, 0.0);
+    }
+    a.glimpses.retain(|id, g| {
+        g.1 -= dt;
+        g.1 > 0.0 && w.get(*id).is_some_and(|b| b.alive() && !see(b))
+    });
+    for (k, left) in a.glimpses.values() {
+        let life = Life::default();
+        let at = stage.at(k.at) + Vec3::Y * if k.kind.def().flies() { FLIGHT } else { 0.0 };
+        let paint = Paint::Haze(r.color(k.owner) * 0.5 * (left / GLIMPSED).min(1.0));
+        put(&mut easel, k.kind, &Pose { life: &life, root: Transform::from_translation(at).with_rotation(Quat::from_rotation_y(k.turn)), sway: Transform::IDENTITY, clock: 0.0, moving: 0.0, color: r.color(k.owner), paint: Some(paint), dim: 1.0, shadow: false }, 0.0);
     }
     shots(a, &mut easel, &mut sparks, &stage, w, team, part, &|p| r.color(p));
     zones(a, &mut easel, &mut sparks, &stage, w);
@@ -668,6 +680,10 @@ pub fn draw(
     a.heat = (a.heat - dt * 0.12).max(0.0);
 }
 
+/// Seconds somebody who shoots at us out of the dark shows.
+const GLIMPSED: f32 = 1.2;
+/// Metres past the edge of the picture up to which bodies are still drawn: for shadows and what sticks out.
+const ROOM: f32 = 3.0;
 /// Seconds a unit of the Lattice takes to be there.
 const APPEARS: f32 = 0.55;
 
@@ -1275,6 +1291,12 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
         Event::Fired { id, kind, arm, from, to, target, high } => {
             if !shows(*to) && !shows(*from) {
                 return;
+            }
+            if let (Some(b), Some(t)) = (w.get(*id), team)
+                && b.owner != NOBODY && !b.kind.def().hidden && !b.buried() && !w.sees(t, b)
+                && w.get(*target).is_some_and(|b| w.team(b.owner) == t)
+            {
+                a.glimpses.insert(*id, (Known { kind: *kind, owner: b.owner, at: *from, turn: yaw(*to - *from) }, GLIMPSED));
             }
             let heavy = weight(*kind);
             let side = trail(w.get(*id).map_or(Vec3::splat(0.5), |b| colors(b.owner)));

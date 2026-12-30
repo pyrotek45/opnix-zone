@@ -87,8 +87,8 @@ pub struct Table {
 
 impl Default for Table {
     fn default() -> Self {
-        let mut t = Self { map: 0, own: Vec::new(), speed: 2, places: [Place { plan: ANY, ..Place::default() }; 6], theirs: None, told: false, tape: None, wish: Wish { plan: ANY, ..Wish::default() }, wished: None, watchers: Vec::new(), trying: None, sort: Sort::Duel, level: Level::Medium };
-        t.places[1] = Place { who: Who::Bot(Level::Medium), people: ANY, team: 1, plan: ANY };
+        let mut t = Self { map: 0, own: Vec::new(), speed: 2, places: [Place { plan: ANY, ..Place::default() }; 6], theirs: None, told: false, tape: None, wish: Wish { plan: ANY, ..Wish::default() }, wished: None, watchers: Vec::new(), trying: None, sort: Sort::Duel, level: Level::Easy };
+        t.places[1] = Place { who: Who::Bot(Level::Easy), people: ANY, team: 1, plan: ANY };
         t
     }
 }

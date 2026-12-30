@@ -375,18 +375,18 @@ pub fn parts(kind: Kind) -> &'static [Part] {
 pub fn shapes(easel: &mut Easel) {
     for k in Kind::ALL {
         for p in parts(*k) {
-            let mut s = Sculpt::new();
+            let mut s = Sculpt::coarse();
             (p.draw)(&mut s);
             easel.shape(p.shape.clone(), s);
         }
     }
     for p in [3, 5].into_iter().flat_map(struts) {
-        let mut s = Sculpt::new();
+        let mut s = Sculpt::coarse();
         (p.draw)(&mut s);
         easel.shape(p.shape.clone(), s);
     }
     easel.shape("shard", {
-        let mut s = Sculpt::new();
+        let mut s = Sculpt::coarse();
         s.of(Surface::Grime).block(Vec3::ZERO, v(0.3, 0.1, 0.2), IRON).block(v(0.1, 0.06, 0.0), v(0.1, 0.16, 0.1), PLATE);
         s
     });
@@ -394,10 +394,10 @@ pub fn shapes(easel: &mut Easel) {
 
 /// A small picture of one, in this color.
 pub fn portrait(kind: Kind, size: usize, color: Vec3) -> Image {
-    let mut s = Sculpt::new();
+    let mut s = Sculpt::coarse();
     for p in parts(kind) {
         if p.team {
-            let mut t = Sculpt::new();
+            let mut t = Sculpt::coarse();
             (p.draw)(&mut t);
             for (mesh, glow) in t.pieces() {
                 s.at = Transform::from_translation(p.at);

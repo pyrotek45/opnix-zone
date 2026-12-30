@@ -12,6 +12,7 @@
 //! stands around it, [`pages`] the menus, [`heard`] the sound, [`editor`] where maps are made.
 
 pub mod actors;
+pub mod advice;
 pub mod data;
 pub mod desk;
 pub mod editor;
@@ -73,7 +74,7 @@ pub static GAME: Game = Game {
     id: "faultline",
     tagline: "FIVE PEOPLES, ONE CRACK IN THE WORLD, AND EVERYTHING IN IT",
     port: 27_681,
-    version: 4,
+    version: 5,
     most: 8,
     accent: Vec3::new(1.0, 0.62, 0.22),
     common: &COMMON,
@@ -122,6 +123,7 @@ pub static GAME: Game = Game {
         slide("pan", 0, "SPEED OF THE VIEW", (0.4, 2.5, 0.1), 1.0, "HOW FAST THE VIEW GOES WITH KEYS, EDGES AND THE RIGHT STICK"),
         switch("edges", 0, "EDGES MOVE THE VIEW", true, "THE MOUSE AT THE EDGE OF THE SCREEN TAKES THE VIEW ALONG"),
         slide("hand", 0, "SPEED OF THE PAD'S POINTER", (0.5, 2.0, 0.1), 1.0, "HOW FAST THE LEFT STICK MOVES THE POINTER"),
+        switch("advice", 0, "SAY WHAT IS MISSING", true, "ONE LINE ON WHAT TO SEE TO NEXT, AGAINST EASY AND MEDIUM BOTS"),
         switch("bars", 0, "BARS OVER EVERYONE", false, "OFF: ONLY OVER THOSE WHO ARE HURT OR CHOSEN"),
         switch("aims", 0, "MARK WHO IS SHOT AT", true, "RED CORNERS AROUND WHOEVER THE CHOSEN UNITS ARE STRIKING"),
     ],

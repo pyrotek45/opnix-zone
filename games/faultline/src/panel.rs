@@ -3,6 +3,7 @@
 
 use crate::{
     actors::Actors,
+    advice::Need,
     data::{Kind, People, TICKS, tag},
     desk::{self, Aiming, Book, Desk, HERDS, PLACES, Slot},
     land::Land,
@@ -104,6 +105,10 @@ pub struct Panel {
     said: Vec<(String, Vec3, f32)>,
     why: (String, f32),
     step: usize,
+    /// What is missing, for how many seconds already, and seconds until it is looked at again.
+    need: Option<Need>,
+    needed: f32,
+    look: f32,
     round: u32,
     clock: f32,
     swell: [f32; 2],
@@ -458,6 +463,7 @@ pub fn show(
     look.chosen();
     look.card(p);
     look.coach(p);
+    look.advise(p, dt);
     look.box_and_pointer();
 }
 
@@ -971,8 +977,11 @@ impl Look<'_> {
             if lit > 0.0 {
                 self.hud.plate(At::BottomRight, off, size, Vec3::ONE, lit * 0.35, 5.0);
             }
-            let edge = if hot { INK } else if s.on { GOLD } else { EDGE };
-            self.hud.frame(At::BottomRight, off, size, edge, 1.0, 5.0, if hot || s.on { 2.5 } else { 1.2 });
+            // What is missing beats on the card until it is seen to.
+            let missed = p.needed > SETTLES && !gone && p.need.is_some_and(|n| wants(n, s));
+            let beat = if missed { 0.55 + 0.45 * (p.clock * 5.0).sin() } else { 0.0 };
+            let edge = if hot { INK } else if s.on { GOLD } else { EDGE.lerp(GOLD * 1.4, beat) };
+            self.hud.frame(At::BottomRight, off, size, edge, 1.0, 5.0, if hot || s.on || missed { 2.5 } else { 1.2 });
             if !pad {
                 let key = self.key(i);
                 self.cap(At::BottomRight, off + 2.0, &key, if gone { DIM } else { GOLD });
@@ -1100,6 +1109,44 @@ impl Look<'_> {
         }
     }
 
+    /// What is missing right now, for beginners.
+    fn advise(&mut self, p: &mut Panel, dt: f32) {
+        /// Seconds between two looks.
+        const EVERY: f32 = 0.5;
+        let Some(m) = self.r.me.filter(|m| self.settings.on("advice") && crate::advice::wanted(self.w, *m)) else {
+            p.need = None;
+            return;
+        };
+        p.look -= dt;
+        p.needed += dt;
+        if p.look <= 0.0 {
+            p.look = EVERY;
+            let now = crate::advice::advise(self.w, m);
+            // (One idle worker more is still the same thing.)
+            if now.map(|n| std::mem::discriminant(&n)) != p.need.map(|n| std::mem::discriminant(&n)) {
+                p.needed = 0.0;
+            }
+            p.need = now;
+        }
+        let Some(need) = p.need.filter(|_| p.needed > SETTLES && self.r.over <= 0.0) else { return };
+        let name = |k: Kind| k.def().name;
+        let build = format!("CHOOSE A WORKER, THEN BUILD, THEN {}", if let Need::Room(k) | Need::Yard(k) | Need::Tap(k) = need { name(k) } else { "" });
+        let (what, how) = match need {
+            Need::Room(_) => ("NO ROOM FOR MORE UNITS".to_string(), build),
+            Need::Idle(n) => (if n == 1 { "A WORKER HAS NOTHING TO DO".into() } else { format!("{n} WORKERS HAVE NOTHING TO DO") }, format!("{}: CHOOSE ONE   {} ON ORE: GATHER", self.prompt(desk::WORKER), self.prompt(desk::ACT))),
+            Need::Workers(hq, k) => ("MORE WORKERS, MORE ORE".into(), format!("CHOOSE YOUR {}, THEN {}", name(hq), name(k))),
+            Need::Yard(_) => ("YOU NEED SOMETHING THAT MAKES FIGHTERS".into(), build),
+            Need::Tap(_) => ("BETTER UNITS COST FLUX".into(), format!("{build}, ON A GREEN VENT")),
+            Need::Still(k) => (format!("YOUR {} STANDS STILL", name(k)), "CHOOSE IT AND MAKE FIGHTERS, SEVERAL IN A ROW IF YOU LIKE".into()),
+            Need::Spend => ("MUCH ORE LIES UNUSED".into(), "BUILD MORE THAT MAKES FIGHTERS, OR A SECOND BASE AT FRESH ORE".into()),
+            Need::Attack => ("YOUR ARMY IS READY".into(), format!("{}: CHOOSE THEM ALL   {}: ATTACK WHERE YOU POINT", self.prompt(desk::ARMY), self.prompt(desk::CHARGE))),
+        };
+        let k = ((p.needed - SETTLES) * 3.0).min(1.0);
+        let y = -HIGH - 142.0;
+        self.hud.write(At::Bottom, Vec2::new(0.0, y), 19.0, GOLD, k, what, true);
+        self.hud.write(At::Bottom, Vec2::new(0.0, y + 22.0), 14.0, INK, k, how, false);
+    }
+
     fn box_and_pointer(&mut self) {
         let d = self.d;
         if let Some(from) = d.boxed {
@@ -1126,7 +1173,7 @@ impl Look<'_> {
                 Aiming::Patrol => "PATROL TO WHERE?".into(),
                 Aiming::Cast(s) => format!("{} WHERE?", s.def().name),
                 Aiming::Build(k) => {
-                    let why = self.r.me.and_then(|m| self.w.obstacle(m, k, desk::site(k, self.w, d.on_ground)));
+                    let why = self.r.me.and_then(|m| self.w.obstacle(m, k, desk::settled(k, self.w, m, d.on_ground)));
                     why.map_or_else(|| k.def().name.into(), Into::into)
                 }
                 Aiming::Project(k) => {
@@ -1146,6 +1193,18 @@ impl Look<'_> {
             let text = if pad { format!("{choose}: CHOOSE, HOLD FOR A BOX   {act}: GO, GATHER, STRIKE   {}: ATTACK THERE", self.prompt(desk::CHARGE)) } else { format!("{choose}: CHOOSE   {act}: GO, GATHER, STRIKE   {queue}: ONE AFTER ANOTHER   WHEEL: NEARER") };
             self.hud.word(At::Bottom, Vec2::new(0.0, -HIGH - 92.0), 14.0, Vec3::splat(0.8), text);
         }
+    }
+}
+
+/// Seconds something has to be missing before it is said.
+const SETTLES: f32 = 3.0;
+
+/// Whether this place on the card is what somebody was told to press.
+fn wants(need: Need, s: &Slot) -> bool {
+    match need {
+        Need::Room(k) | Need::Yard(k) | Need::Tap(k) => s.press == desk::Press::Pages(true) || s.icon == Some(k),
+        Need::Workers(_, k) => s.icon == Some(k),
+        _ => false,
     }
 }
 

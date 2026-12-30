@@ -29,9 +29,10 @@ pub const fn switch(id: &'static str, tab: usize, title: &'static str, usual: bo
     Opt { id, tab, title, about, shape: Shape::Switch, usual: usual as u8 as f32 }
 }
 
-static SHARED: [Opt; 36] = [
+static SHARED: [Opt; 37] = [
     Opt { id: "quality", tab: 1, title: "QUALITY", about: "LOWEST: NO SHADOWS OR GLOW, FOR OLD COMPUTERS", shape: Shape::Pick(&["LOWEST", "LOW", "MEDIUM", "HIGH"]), usual: 3.0 },
     slide("sharpness", 1, "SHARPNESS", (0.4, 1.0, 0.1), 1.0, "LOWER DRAWS THE 3D PICTURE SMALLER: THE BIGGEST HELP FOR A WEAK GRAPHICS CHIP. TEXT STAYS SHARP"),
+    switch("smooth", 1, "KEEP IT SMOOTH", true, "MAKES THE PICTURE A LITTLE SIMPLER BY ITSELF WHILE FRAMES COME TOO SLOWLY"),
     switch("shadows", 1, "SHADOWS", true, "TURN OFF ON SLOW COMPUTERS"),
     slide("bloom", 1, "GLOW", (0.0, 2.0, 0.1), 1.0, "HOW MUCH BRIGHT THINGS SHINE"),
     slide("particles", 1, "SPARKS", (0.0, 1.0, 0.25), 1.0, "SPARKS, SMOKE AND DUST. FEWER IS FASTER"),

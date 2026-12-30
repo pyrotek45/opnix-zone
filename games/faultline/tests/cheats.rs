@@ -70,13 +70,14 @@ fn the_dark_keeps_its_secrets() {
     let hidden = put(&mut w, Kind::Hab, 1, far.x, far.y);
     let spot = (far.x as u16, far.y as u16);
     assert_eq!(w.obstacle(0, Kind::Node, spot), None, "holding a building over the dark shows what is there");
-    // A builder who gets there finds out.
+    // A builder who gets there finds out, and builds next to it.
     let mote = w.mine(0).find(|b| b.kind == Kind::Mote).unwrap().id;
     let before = w.players[0].ore;
     w.get_mut(mote).unwrap().at = far + Vec2::new(-4.0, 0.0);
     w.step(vec![(0, Cmd::Build { units: vec![mote], kind: Kind::Node, at: spot, queue: false })]);
     run(&mut w, 5.0);
-    assert_eq!((w.count(0, Kind::Node), w.players[0].ore), (0, before));
+    assert_eq!((w.count(0, Kind::Node), w.players[0].ore), (1, before - w.cost(Kind::Node).0));
+    assert!(w.mine(0).all(|b| b.kind != Kind::Node || b.at.distance(w.get(hidden).unwrap().at) >= 2.0));
     // Nor does a spell find its way to someone unseen.
     let song = put(&mut w, Kind::Chorus, 0, 20.0, 40.0);
     let target = put(&mut w, Kind::Pike, 1, 50.0, 40.0);

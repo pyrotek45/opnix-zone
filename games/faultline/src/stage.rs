@@ -13,7 +13,7 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 use oz_arcade::{
-    easel::{Air, Surface, around},
+    easel::{Air, Surface, apart, around},
     prelude::*,
     sparks::Spark,
 };
@@ -70,6 +70,10 @@ pub struct Stage {
     /// Heights as drawn, `FINE` to a tile.
     heights: Vec<f32>,
     fog: Option<Handle<Image>>,
+    /// What the dark is made of. Living ground is laid on with it and needs the light; the dark alone
+    /// does not, and is a whole screen of work less without.
+    cloth: Option<Handle<StandardMaterial>>,
+    living: bool,
     /// What each tile of the dark is now, on its way to what it should be: how dark, how grown.
     shade: Vec<[f32; 2]>,
     stands: Option<Arc<Land>>,
@@ -215,7 +219,7 @@ fn raise(easel: &mut Easel, stage: &mut Stage, land: &Arc<Land>) {
     let size = PIECE * FINE;
     for py in (0..down - 1).step_by(size) {
         for px in (0..across - 1).step_by(size) {
-            let mut s = Sculpt::new();
+            let mut s = Sculpt::coarse();
             // Rock on what is steep, earth on the rest: two sets of triangles over the same points.
             for rock in [false, true] {
                 let (mut p, mut n, mut c, mut idx) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -314,7 +318,7 @@ fn strew(land: &Land, lay: &Lay) -> Vec<Litter> {
 /// rock down in the fault.
 fn far_off(land: &Land, lay: &Lay, look: &Look) -> Sculpt {
     let mood = land.mood;
-    let mut s = Sculpt::new();
+    let mut s = Sculpt::coarse();
     let mut rng = oz_core::rng::Rng::new(lay.wide as u64 * 7919 + mood as u64);
     let (wide, tall) = (lay.wide as f32, lay.tall as f32);
     let rock = look.cliff * 0.9;
@@ -452,7 +456,7 @@ fn fire(lay: &Lay, look: &Look) -> Sculpt {
             idx.extend([i, i + w, i + 1, i + 1, i + w, i + w + 1]);
         }
     }
-    let mut s = Sculpt::new();
+    let mut s = Sculpt::coarse();
     s.glow(1.0).add(mesh(p, n, c, idx), Transform::IDENTITY, Vec3::ONE);
     s
 }
@@ -486,12 +490,19 @@ pub fn build(mut commands: Commands, mut easel: ResMut<Easel>, mut stage: ResMut
         props(&mut easel);
         crate::models::shapes(&mut easel);
     }
+    if let Some(m) = &stage.cloth
+        && materials.get(m).is_some_and(|m| m.unlit == stage.living)
+        && let Some(mut m) = materials.get_mut(m)
+    {
+        m.unlit = !stage.living;
+    }
     let Some(land) = stage.land.clone() else { return };
     if stage.stands.as_ref().is_some_and(|s| Arc::ptr_eq(s, &land)) && !stage.again {
         return;
     }
     stage.again = false;
     stage.stands = Some(land.clone());
+    easel.aloof = true;
     raise(&mut easel, &mut stage, &land);
     for e in &veils {
         commands.entity(e).despawn();
@@ -502,8 +513,11 @@ pub fn build(mut commands: Commands, mut easel: ResMut<Easel>, mut stage: ResMut
     let mut image = Image::new_fill(size, TextureDimension::D2, &[0, 0, 0, 0], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     image.sampler = ImageSampler::linear();
     let fog = images.add(image);
-    let material = materials.add(StandardMaterial { base_color_texture: Some(fog.clone()), alpha_mode: AlphaMode::Blend, perceptual_roughness: 0.95, reflectance: 0.05, fog_enabled: false, depth_bias: 20.0, ..default() });
-    commands.spawn((Veil, Mesh3d(meshes.add(sheet(&stage))), MeshMaterial3d(material), Transform::default(), NotShadowCaster));
+    let material = materials.add(StandardMaterial { base_color_texture: Some(fog.clone()), alpha_mode: AlphaMode::Blend, unlit: true, perceptual_roughness: 0.95, reflectance: 0.05, fog_enabled: false, depth_bias: 20.0, ..default() });
+    stage.cloth = Some(material.clone());
+    for piece in apart(sheet(&stage), PIECE as f32) {
+        commands.spawn((Veil, Mesh3d(meshes.add(piece)), MeshMaterial3d(material.clone()), Transform::default(), NotShadowCaster));
+    }
     stage.fog = Some(fog);
 }
 
@@ -516,6 +530,7 @@ pub fn veil(stage: &mut Stage, images: &mut Assets<Image>, w: Option<&Battle>, t
     let Some(mut image) = images.get_mut(fog) else { return };
     let Some(data) = &mut image.data else { return };
     let (wide, k) = (stage.lay.wide, (dt * 7.0).min(1.0));
+    stage.living = stage.shade.iter().any(|s| s[1] > 0.01);
     for (i, s) in stage.shade.iter_mut().enumerate() {
         let (dark, grown) = match w {
             None => (0.0, 0.0),
@@ -541,7 +556,7 @@ fn props(easel: &mut Easel) {
     for m in Mood::ALL {
         let l = look(m);
         let mut shape = |p: Prop, f: &dyn Fn(&mut Sculpt)| {
-            let mut s = Sculpt::new();
+            let mut s = Sculpt::coarse();
             f(&mut s);
             easel.shape(format!("{}{}", p.name(), m as u8), s);
         };
@@ -590,12 +605,12 @@ fn props(easel: &mut Easel) {
         });
         drop(shape);
         for sort in 0..LITTERS {
-            let mut s = Sculpt::new();
+            let mut s = Sculpt::coarse();
             litter(&mut s, m, &l, sort);
             easel.shape(format!("litter{}{sort}", m as u8), s);
         }
         let mut shape = |p: Prop, f: &dyn Fn(&mut Sculpt)| {
-            let mut s = Sculpt::new();
+            let mut s = Sculpt::coarse();
             f(&mut s);
             easel.shape(format!("{}{}", p.name(), m as u8), s);
         };
@@ -822,7 +837,7 @@ pub fn dress(stage: &mut Stage, easel: &mut Easel, sparks: &mut Sparks, w: Optio
     stage.clock += dt;
     for (i, (p, at)) in land.props.iter().enumerate() {
         let mid = if p.size() == 2 { Vec2::new(at.0 as f32 + 1.0, at.1 as f32 + 1.0) } else { middle(*at) };
-        if mid.distance_squared(focus) > reach * reach {
+        if mid.distance_squared(focus) > reach * reach || !easel.seen(stage.at(mid), 4.0) {
             continue;
         }
         let a = (i as f32 * 2.399) % TAU;
@@ -838,6 +853,9 @@ pub fn dress(stage: &mut Stage, easel: &mut Easel, sparks: &mut Sparks, w: Optio
     // Small things, but for where a house stands on them.
     let houses: Vec<(Vec2, f32)> = w.map_or(Vec::new(), |w| w.bodies.iter().filter(|b| b.solid() && b.alive()).map(|b| (b.at, b.size() as f32 * 0.5 + 0.9)).collect());
     for g in stage.litter.iter().step_by(stage.every.max(1)).filter(|g| stage.every > 0 && g.at.distance_squared(focus) < reach * reach) {
+        if !easel.seen(stage.at(g.at), 1.2) {
+            continue;
+        }
         let lit = 1.0 - stage.dark(g.at) * 0.95;
         if houses.iter().any(|(at, r)| at.distance_squared(g.at) < r * r) {
             continue;

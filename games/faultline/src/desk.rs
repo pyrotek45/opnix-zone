@@ -47,6 +47,8 @@ const USUAL: f32 = 36.0;
 const MARKS_FROM: f32 = 58.0;
 /// How wide the picture is, in degrees: narrow, so that nothing leans at the edges.
 const WIDE: f32 = 46.0;
+/// Wider pictures than this see farther to the sides.
+const WIDEST_USUAL: f32 = 16.0 / 9.0;
 /// Seconds between two clicks that count as one double click.
 const DOUBLE: f32 = 0.34;
 /// Seconds a button is held on a pad to keep a group.
@@ -141,6 +143,8 @@ pub struct Desk {
     /// The middle of the picture, and where it is going.
     pub focus: Vec2,
     goal: Vec2,
+    /// How many times as wide as tall the picture is.
+    pub aspect: f32,
     pub far: f32,
     goal_far: f32,
     round: u32,
@@ -212,6 +216,7 @@ impl Default for Desk {
             stay: 0.0,
             focus: Vec2::splat(40.0),
             goal: Vec2::splat(40.0),
+            aspect: WIDEST_USUAL,
             far: USUAL,
             goal_far: USUAL,
             round: 0,
@@ -298,7 +303,7 @@ impl Rail {
 impl Desk {
     /// How far from the middle anything can still be seen.
     pub fn reach(&self) -> f32 {
-        self.far * 0.78
+        self.far * 0.78 * (self.aspect / WIDEST_USUAL).max(1.0)
     }
     pub fn icons(&self) -> bool {
         self.far > MARKS_FROM
@@ -599,6 +604,7 @@ pub fn look(d: &mut Desk, easel: &mut Easel, stage: &Stage, hud: &Hud, play: &Pl
     d.goal += go.clamp_length_max(1.3) * pace * (0.45 + 0.55 * d.walk) * dt;
     d.goal = d.goal.clamp(Vec2::splat(2.0), Vec2::new(stage.lay.wide.max(8) as f32 - 2.0, stage.lay.tall.max(8) as f32 - 2.0));
     d.goal_far = d.goal_far.clamp(NEAREST, FARTHEST);
+    d.aspect = easel.aspect;
     d.focus += (d.goal - d.focus) * (dt * 18.0).min(1.0);
     d.far += (d.goal_far - d.far) * (dt * 9.0).min(1.0);
     let tilt = pitch(d.far);
@@ -907,6 +913,21 @@ pub fn site(kind: Kind, w: &Battle, at: Vec2) -> Spot {
     (mid.x as u16, mid.y as u16)
 }
 
+/// Where it is really set: the place under the pointer if it can stand there, or else the nearest
+/// one that will do; a headquarters where the ore is best reached from.
+pub fn settled(kind: Kind, w: &Battle, me: u8, at: Vec2) -> Spot {
+    /// Tiles from the pointer within which a base finds its best place by itself.
+    const BASE_PULL: f32 = 3.0;
+    let spot = site(kind, w, at);
+    if kind.is_hq() && let Some(best) = w.sites.iter().copied().filter(|s| heart(*s, kind.def().size).distance(at) < BASE_PULL && w.obstacle(me, kind, *s).is_none()).min_by(|a, b| heart(*a, kind.def().size).distance(at).total_cmp(&heart(*b, kind.def().size).distance(at))) {
+        return best;
+    }
+    if kind.is_tap() || w.obstacle(me, kind, spot).is_none() {
+        return spot;
+    }
+    crate::world::beside(spot).find(|s| w.obstacle(me, kind, *s).is_none()).unwrap_or(spot)
+}
+
 /// The mouse, or the pad's own pointer: choosing, and telling where.
 #[allow(clippy::too_many_arguments)]
 fn pointer(d: &mut Desk, r: &mut Round, w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, play: &Play, me: Option<u8>, part: f32, queue: bool, todo: &mut Vec<Press>) {
@@ -1065,8 +1086,8 @@ fn aimed(d: &mut Desk, r: &mut Round, w: &Battle, a: Aiming, at: Vec2, me: Optio
             r.say(Cmd::Cast { units: d.chosen.clone(), skill, at, who, queue });
         }
         Aiming::Build(kind) => {
-            let spot = site(kind, w, at);
             let owner = me.unwrap_or(0);
+            let spot = settled(kind, w, owner, at);
             if w.obstacle(owner, kind, spot).is_some() {
                 d.told.push(Told::No);
                 keep = true;
@@ -1394,10 +1415,15 @@ pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<E
                 from = to;
             }
         }
-        // Buildings to come, already ordered.
-        for o in &b.orders {
-            if let Order::Build(k, s) = o {
-                actors::ghost(&mut easel, *k, stage.at(heart(*s, k.def().size)), Paint::Haze(GOOD * 0.12));
+    }
+    // Buildings to come, whoever has been told to put them up; brighter for those who are chosen.
+    for b in w.bodies.iter().filter(|b| b.alive() && b.kind.is_worker() && r.me == Some(b.owner)) {
+        for (k, s) in b.orders.iter().filter_map(|o| if let Order::Build(k, s) = o { Some((*k, *s)) } else { None }) {
+            let (at, size) = (stage.at(heart(s, k.def().size)), k.def().size as f32);
+            let bright = if d.chosen.contains(&b.id) { 1.0 } else { 0.55 };
+            actors::ghost(&mut easel, k, at, Paint::Haze(GOOD * 0.14 * bright));
+            for (x, z, a, c) in [(0.0, 0.5, 1.0, 0.0), (0.0, -0.5, 1.0, 0.0), (0.5, 0.0, 0.0, 1.0), (-0.5, 0.0, 0.0, 1.0)] {
+                easel.put_light("cube", Transform::from_translation(at + Vec3::new(x * size, 0.08, z * size)).with_scale(Vec3::new(a * size + 0.04, 0.02, c * size + 0.04)), Paint::Light(GOOD * 0.6 * bright));
             }
         }
     }
@@ -1411,7 +1437,7 @@ pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<E
     }
     match d.aim {
         Some(Aiming::Build(kind)) if d.under.is_none() => {
-            let spot = site(kind, w, d.on_ground);
+            let spot = settled(kind, w, r.me.unwrap_or(0), d.on_ground);
             let size = kind.def().size;
             let why = w.obstacle(r.me.unwrap_or(0), kind, spot);
             let c = if why.is_none() { GOOD } else { BAD };
