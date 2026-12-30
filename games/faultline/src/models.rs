@@ -1,0 +1,1060 @@
+//! What everything looks like, put together from simple shapes: each unit and building is a few
+//! parts that move by themselves. All look along -Z. The parts that wear the player's color are
+//! made white and tinted when they are drawn.
+
+use crate::data::{Kind, People};
+use bevy::image::Image;
+use oz_arcade::{
+    easel::{Surface, around},
+    prelude::*,
+};
+use std::{f32::consts::TAU, sync::OnceLock};
+
+const fn v(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+// Anvil: painted plate, bare iron, soot, and lamps.
+const PLATE: Vec3 = v(0.44, 0.40, 0.33);
+const OCHRE: Vec3 = v(0.50, 0.30, 0.11);
+const IRON: Vec3 = v(0.17, 0.18, 0.20);
+const SOOT: Vec3 = v(0.05, 0.05, 0.055);
+const AMBER: Vec3 = v(1.0, 0.55, 0.15);
+// Bloom: hide, shell, bone, and what glows in them.
+const HIDE: Vec3 = v(0.36, 0.13, 0.26);
+const SHELL: Vec3 = v(0.15, 0.07, 0.17);
+const BONE: Vec3 = v(0.66, 0.54, 0.42);
+const SAP: Vec3 = v(0.75, 1.0, 0.2);
+const HEAT: Vec3 = v(1.0, 0.35, 0.75);
+// Lattice: pale ceramic, black glass, light.
+const PALE: Vec3 = v(0.66, 0.71, 0.78);
+const GLASS: Vec3 = v(0.045, 0.055, 0.085);
+const GOLD: Vec3 = v(0.62, 0.45, 0.18);
+const RAY: Vec3 = v(0.3, 0.85, 1.0);
+// The wild: stone and embers.
+const STONE: Vec3 = v(0.20, 0.17, 0.16);
+const EMBER: Vec3 = v(1.0, 0.38, 0.1);
+
+/// How a part moves.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Motion {
+    /// With the body.
+    Still,
+    /// Swings while it walks: at this point of the step, this far (radians).
+    Leg(f32, f32),
+    /// Turns to what is shot at.
+    Turret,
+    /// The same, and jumps back with each shot.
+    Barrel,
+    /// Round and round, radians in a second.
+    Spin(f32),
+    /// A wing on the side with this sign, this quick.
+    Flap(f32, f32),
+    /// Floats up and down by this much.
+    Float(f32),
+    /// Swells and shrinks, by this much.
+    Breathe(f32),
+    /// Swings forward when it strikes.
+    Strike,
+    /// Comes down when it digs in.
+    Brace(f32),
+}
+
+type Draw = Box<dyn Fn(&mut Sculpt) + Send + Sync>;
+
+pub struct Part {
+    /// Where it is joined to the body.
+    pub at: Vec3,
+    pub motion: Motion,
+    pub team: bool,
+    pub shape: String,
+    draw: Draw,
+}
+
+#[derive(Default)]
+struct Rig(Vec<Part>);
+
+impl Rig {
+    fn part(&mut self, at: Vec3, motion: Motion, draw: impl Fn(&mut Sculpt) + Send + Sync + 'static) -> &mut Self {
+        self.0.push(Part { at, motion, team: false, shape: String::new(), draw: Box::new(draw) });
+        self
+    }
+    fn body(&mut self, draw: impl Fn(&mut Sculpt) + Send + Sync + 'static) -> &mut Self {
+        self.part(Vec3::ZERO, Motion::Still, draw)
+    }
+    /// In the player's color.
+    fn team(&mut self, at: Vec3, motion: Motion, draw: impl Fn(&mut Sculpt) + Send + Sync + 'static) -> &mut Self {
+        self.part(at, motion, draw);
+        self.0.last_mut().unwrap().team = true;
+        self
+    }
+    /// A pair of legs, hips this wide and high, the knee this far back.
+    fn legs(&mut self, wide: f32, high: f32, thick: f32, paint: (Vec3, Vec3)) -> &mut Self {
+        for side in [-1.0, 1.0f32] {
+            let phase = if side > 0.0 { 0.0 } else { 0.5 };
+            self.part(v(wide * side, high, 0.0), Motion::Leg(phase, 0.55), move |s| {
+                s.of(Surface::Grime).rod(Vec3::ZERO, v(0.0, -high * 0.45, -high * 0.22), thick * 1.1, thick * 0.8, paint.1).rod(v(0.0, -high * 0.45, -high * 0.22), v(0.0, -high * 0.92, high * 0.1), thick * 0.8, thick * 0.65, paint.1);
+                s.of(Surface::Panel).block(v(0.0, -high * 0.95, -thick * 0.6), v(thick * 2.4, high * 0.1, thick * 4.2), paint.0).ball(v(0.0, -high * 0.45, -high * 0.22), Vec3::splat(thick * 1.15), paint.0);
+            });
+        }
+        self
+    }
+    /// Many thin legs that take turns, `n` on each side.
+    fn crawl(&mut self, n: usize, wide: f32, high: f32, long: f32, thick: f32, paint: Vec3) -> &mut Self {
+        for set in 0..2 {
+            self.part(v(0.0, high, 0.0), Motion::Leg(set as f32 * 0.5, 0.22), move |s| {
+                s.plain();
+                for side in [-1.0, 1.0f32] {
+                    for i in (0..n).filter(|i| (i + (side > 0.0) as usize) % 2 == set) {
+                        let k = if n > 1 { i as f32 / (n - 1) as f32 * 2.0 - 1.0 } else { 0.0 };
+                        let hip = v(side * wide * 0.5, 0.0, k * long * 0.5);
+                        let knee = v(side * wide * 1.15, high * 0.55, k * long * 0.75);
+                        let foot = v(side * wide * 1.55, -high, k * long);
+                        s.rod(hip, knee, thick, thick * 0.8, paint).rod(knee, foot, thick * 0.8, thick * 0.25, paint);
+                    }
+                }
+            });
+        }
+        self
+    }
+}
+
+/// The parts of a kind, made once.
+pub fn parts(kind: Kind) -> &'static [Part] {
+    static ALL: OnceLock<Vec<Vec<Part>>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        Kind::ALL
+            .iter()
+            .map(|k| {
+                let mut r = Rig::default();
+                match k.def().people {
+                    People::Anvil => anvil(&mut r, *k),
+                    People::Bloom => bloom(&mut r, *k),
+                    People::Lattice => lattice(&mut r, *k),
+                    People::Wild => wild(&mut r, *k),
+                }
+                for (i, p) in r.0.iter_mut().enumerate() {
+                    p.shape = format!("{}{i}", k.id());
+                }
+                r.0
+            })
+            .collect()
+    });
+    &all[kind as usize]
+}
+
+/// Hands every shape to the easel.
+pub fn shapes(easel: &mut Easel) {
+    for k in Kind::ALL {
+        for p in parts(*k) {
+            let mut s = Sculpt::new();
+            (p.draw)(&mut s);
+            easel.shape(p.shape.clone(), s);
+        }
+    }
+    easel.shape("shard", {
+        let mut s = Sculpt::new();
+        s.of(Surface::Grime).block(Vec3::ZERO, v(0.3, 0.1, 0.2), IRON).block(v(0.1, 0.06, 0.0), v(0.1, 0.16, 0.1), PLATE);
+        s
+    });
+}
+
+/// A small picture of one, in this color.
+pub fn portrait(kind: Kind, size: usize, color: Vec3) -> Image {
+    let mut s = Sculpt::new();
+    for p in parts(kind) {
+        if p.team {
+            let mut t = Sculpt::new();
+            (p.draw)(&mut t);
+            for (mesh, glow) in t.pieces() {
+                s.at = Transform::from_translation(p.at);
+                if glow {
+                    s.glow(1.0);
+                } else {
+                    s.plain();
+                }
+                s.add(mesh, Transform::IDENTITY, color);
+            }
+        } else {
+            s.at = Transform::from_translation(p.at);
+            (p.draw)(&mut s);
+        }
+    }
+    s.portrait(size, if kind.is_building() { 0.6 } else { 2.5 })
+}
+
+// ---- Anvil -----------------------------------------------------------------------------------
+
+/// A box with bevels, bolted and painted.
+fn hull(s: &mut Sculpt, at: Vec3, size: Vec3, paint: Vec3) {
+    s.of(Surface::Panel).block(at, size * v(1.0, 0.72, 1.0), paint).block(at, size * v(0.82, 1.0, 0.86), paint);
+}
+fn lamp(s: &mut Sculpt, at: Vec3, r: f32) {
+    s.glow(3.0).ball(at, Vec3::splat(r), AMBER).plain();
+}
+
+fn anvil(r: &mut Rig, k: Kind) {
+    use Motion::*;
+    match k {
+        Kind::Rivet => {
+            r.legs(0.2, 0.42, 0.07, (OCHRE, IRON)).body(|s| {
+                hull(s, v(0.0, 0.62, 0.0), v(0.56, 0.44, 0.5), OCHRE);
+                s.of(Surface::Grime).block(v(0.0, 0.66, 0.3), v(0.4, 0.36, 0.2), IRON).rod(v(0.14, 0.8, 0.32), v(0.14, 1.02, 0.36), 0.05, 0.04, SOOT);
+                lamp(s, v(0.0, 0.72, -0.27), 0.07);
+            });
+            r.part(v(0.34, 0.58, -0.05), Strike, |s| {
+                s.of(Surface::Grime).rod(Vec3::ZERO, v(0.02, -0.12, -0.42), 0.06, 0.045, IRON).glow(2.5).ball(v(0.02, -0.13, -0.46), Vec3::splat(0.045), v(0.5, 0.8, 1.0));
+            });
+            r.team(Vec3::ZERO, Still, |s| {
+                s.block(v(0.0, 0.86, -0.02), v(0.34, 0.05, 0.3), Vec3::ONE).block(v(-0.29, 0.64, 0.0), v(0.04, 0.2, 0.3), Vec3::ONE);
+            });
+        }
+        Kind::Pike => {
+            r.legs(0.16, 0.56, 0.07, (PLATE, IRON)).body(|s| {
+                hull(s, v(0.0, 0.82, 0.02), v(0.5, 0.46, 0.4), PLATE);
+                s.of(Surface::Grime).ball(v(0.0, 1.08, -0.04), v(0.15, 0.14, 0.17), IRON).block(v(0.0, 0.86, 0.27), v(0.32, 0.34, 0.14), IRON);
+                s.glow(2.2).block(v(0.0, 1.09, -0.2), v(0.18, 0.04, 0.03), AMBER);
+            });
+            r.part(v(0.24, 0.84, -0.06), Barrel, |s| {
+                s.of(Surface::Grime).block(v(0.03, -0.02, -0.16), v(0.12, 0.16, 0.5), IRON).rod(v(0.03, 0.0, -0.4), v(0.03, 0.0, -0.86), 0.04, 0.035, SOOT);
+            });
+            r.team(Vec3::ZERO, Still, |s| {
+                s.both(|s| { s.block(v(0.3, 0.98, 0.0), v(0.2, 0.13, 0.32), Vec3::ONE); }).block(v(0.0, 0.76, -0.2), v(0.2, 0.12, 0.03), Vec3::ONE);
+            });
+        }
+        Kind::Bulwark => {
+            r.legs(0.3, 0.6, 0.12, (PLATE, IRON)).body(|s| {
+                hull(s, v(0.0, 0.92, 0.05), v(0.86, 0.62, 0.62), PLATE);
+                s.of(Surface::Grime).rod(v(-0.2, 0.95, 0.35), v(-0.2, 1.35, 0.42), 0.13, 0.13, OCHRE).rod(v(0.2, 0.95, 0.35), v(0.2, 1.35, 0.42), 0.13, 0.13, OCHRE);
+                lamp(s, v(0.0, 1.16, -0.26), 0.08);
+            });
+            r.part(v(0.0, 0.8, -0.3), Barrel, |s| {
+                s.of(Surface::Grime).rod(v(0.36, 0.0, 0.1), v(0.36, 0.0, -0.5), 0.1, 0.13, SOOT).glow(2.6).ball(v(0.36, 0.0, -0.52), v(0.07, 0.07, 0.05), v(1.0, 0.4, 0.08));
+                s.of(Surface::Corroded).block(v(-0.16, -0.02, -0.28), v(0.8, 0.92, 0.09), PLATE).block(v(-0.16, 0.12, -0.34), v(0.5, 0.1, 0.06), SOOT);
+            });
+            r.team(v(0.0, 0.8, -0.3), Barrel, |s| {
+                s.block(v(-0.16, -0.26, -0.335), v(0.72, 0.2, 0.05), Vec3::ONE).block(v(-0.16, 0.36, -0.335), v(0.72, 0.08, 0.05), Vec3::ONE);
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.block(v(0.46, 1.16, 0.05), v(0.24, 0.14, 0.44), Vec3::ONE); }); });
+        }
+        Kind::Longbore => {
+            r.legs(0.24, 0.72, 0.08, (OCHRE, IRON)).body(|s| {
+                hull(s, v(0.0, 0.94, 0.1), v(0.58, 0.4, 0.62), OCHRE);
+                s.of(Surface::Grime).block(v(0.0, 0.94, 0.5), v(0.42, 0.42, 0.24), IRON).rod(v(-0.2, 1.1, 0.4), v(-0.28, 1.6, 0.5), 0.02, 0.01, SOOT);
+            });
+            r.part(v(0.0, 1.24, 0.1), Barrel, |s| {
+                s.of(Surface::Panel).block(v(0.0, 0.0, 0.1), v(0.3, 0.22, 0.52), PLATE).of(Surface::Grime);
+                s.both(|s| { s.block(v(0.055, 0.0, -0.75), v(0.045, 0.1, 1.5), IRON); });
+                s.glow(2.4).block(v(0.0, 0.0, -0.5), v(0.03, 0.03, 0.9), v(0.4, 0.75, 1.0)).ball(v(0.0, 0.16, -0.08), Vec3::splat(0.05), AMBER);
+            });
+            r.team(v(0.0, 1.24, 0.1), Barrel, |s| { s.block(v(0.0, 0.13, 0.14), v(0.22, 0.05, 0.4), Vec3::ONE); });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.block(v(0.3, 0.98, 0.1), v(0.05, 0.2, 0.44), Vec3::ONE); }); });
+        }
+        Kind::Wasp => {
+            r.part(v(0.0, 0.3, -0.42), Spin(0.0), |s| { wheel(s, 0.3, 0.2); });
+            r.part(v(0.0, 0.3, 0.42), Spin(0.0), |s| { wheel(s, 0.3, 0.26); });
+            r.body(|s| {
+                hull(s, v(0.0, 0.55, 0.05), v(0.4, 0.28, 1.0), PLATE);
+                s.of(Surface::Grime).block(v(0.0, 0.42, 0.1), v(0.5, 0.18, 0.5), IRON).rod(v(0.16, 0.5, 0.4), v(0.18, 0.56, 0.74), 0.06, 0.07, SOOT).rod(v(-0.16, 0.5, 0.4), v(-0.18, 0.56, 0.74), 0.06, 0.07, SOOT);
+                lamp(s, v(0.0, 0.58, -0.46), 0.08);
+            });
+            r.part(v(0.0, 0.76, 0.05), Turret, |s| {
+                s.of(Surface::Grime).ball(Vec3::ZERO, v(0.15, 0.12, 0.18), IRON).rod(v(0.0, 0.03, 0.0), v(0.0, 0.05, -0.5), 0.05, 0.02, IRON).glow(2.6).ball(v(0.0, 0.05, -0.54), Vec3::splat(0.06), v(0.5, 0.8, 1.0));
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.plate(&[v(0.2, 0.62, -0.4), v(0.36, 0.5, 0.0), v(0.3, 0.72, 0.56), v(0.18, 0.72, 0.5)], Vec3::ONE); }); });
+        }
+        Kind::Fieldhand => {
+            r.legs(0.18, 0.6, 0.07, (PLATE, IRON)).body(|s| {
+                hull(s, v(0.0, 0.86, 0.04), v(0.46, 0.44, 0.42), v(0.6, 0.6, 0.58));
+                s.of(Surface::Grime).rod(v(0.0, 0.9, 0.3), v(0.0, 1.3, 0.36), 0.16, 0.16, IRON);
+                s.glow(2.4).ball(v(0.0, 1.32, 0.36), v(0.13, 0.08, 0.13), v(0.35, 1.0, 0.5)).block(v(0.0, 0.94, -0.19), v(0.2, 0.05, 0.03), v(0.35, 1.0, 0.5));
+            });
+            r.part(v(0.0, 0.95, 0.0), Turret, |s| {
+                s.of(Surface::Grime).both(|s| { s.rod(v(0.26, 0.0, 0.0), v(0.36, 0.18, -0.3), 0.045, 0.04, IRON).rod(v(0.36, 0.18, -0.3), v(0.24, -0.04, -0.62), 0.04, 0.03, IRON); });
+                s.glow(2.0).both(|s| { s.ball(v(0.24, -0.04, -0.64), Vec3::splat(0.045), v(0.35, 1.0, 0.5)); });
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.block(v(0.26, 1.02, 0.04), v(0.14, 0.1, 0.3), Vec3::ONE); }).block(v(0.0, 0.76, -0.2), v(0.3, 0.06, 0.03), Vec3::ONE); });
+        }
+        Kind::Burr => {
+            r.crawl(2, 0.32, 0.26, 0.5, 0.05, IRON).part(v(0.0, 0.34, 0.0), Brace(0.3), |s| {
+                s.of(Surface::Grime).ball(Vec3::ZERO, v(0.32, 0.22, 0.32), IRON);
+                for (_, a) in around(7) {
+                    s.rod(a * 0.26 + v(0.0, 0.06, 0.0), a * 0.46 + v(0.0, 0.14, 0.0), 0.05, 0.005, PLATE);
+                }
+                s.glow(2.6).ball(v(0.0, 0.2, 0.0), Vec3::splat(0.08), v(1.0, 0.2, 0.1));
+            });
+            r.team(v(0.0, 0.34, 0.0), Brace(0.3), |s| { s.ring(v(0.0, 0.12, 0.0), Vec3::Y, 0.24, 0.035, Vec3::ONE); });
+        }
+        Kind::Howitzer => {
+            r.body(|s| {
+                s.both(|s| {
+                    s.of(Surface::Tread).block(v(0.6, 0.26, 0.0), v(0.36, 0.42, 1.7), SOOT).of(Surface::Panel).block(v(0.6, 0.5, 0.0), v(0.44, 0.1, 1.5), PLATE);
+                    s.of(Surface::Grime);
+                    for i in 0..4 {
+                        s.rod(v(0.76, 0.2, -0.6 + i as f32 * 0.4), v(0.82, 0.2, -0.6 + i as f32 * 0.4), 0.15, 0.15, IRON);
+                    }
+                });
+                hull(s, v(0.0, 0.5, 0.05), v(0.9, 0.42, 1.5), PLATE);
+                lamp(s, v(0.25, 0.55, -0.74), 0.06);
+                lamp(s, v(-0.25, 0.55, -0.74), 0.06);
+            });
+            r.part(v(0.0, 0.0, 0.0), Brace(-0.35), |s| {
+                s.of(Surface::Corroded).both(|s| { s.block_at(Transform::from_xyz(0.95, 0.42, 0.62).with_rotation(Quat::from_rotation_z(0.5)), v(0.1, 0.8, 0.26), OCHRE).block_at(Transform::from_xyz(0.95, 0.42, -0.62).with_rotation(Quat::from_rotation_z(0.5)), v(0.1, 0.8, 0.26), OCHRE); });
+            });
+            r.part(v(0.0, 0.84, 0.12), Barrel, |s| {
+                hull(s, v(0.0, 0.05, 0.05), v(0.66, 0.38, 0.72), PLATE);
+                s.of(Surface::Grime).rod(v(0.0, 0.08, -0.3), v(0.0, 0.14, -1.45), 0.13, 0.1, IRON).rod(v(0.0, 0.14, -1.4), v(0.0, 0.145, -1.62), 0.15, 0.15, SOOT).block(v(0.0, 0.06, 0.5), v(0.4, 0.3, 0.24), IRON);
+            });
+            r.team(v(0.0, 0.84, 0.12), Barrel, |s| { s.both(|s| { s.block(v(0.345, 0.05, 0.05), v(0.04, 0.2, 0.56), Vec3::ONE); }).block(v(0.0, 0.25, 0.1), v(0.3, 0.03, 0.4), Vec3::ONE); });
+        }
+        Kind::Skyhook => {
+            r.body(|s| {
+                hull(s, v(0.0, 0.1, 0.0), v(0.9, 0.6, 1.7), OCHRE);
+                s.of(Surface::Grime).block(v(0.0, -0.22, 0.1), v(0.7, 0.12, 1.2), SOOT).block(v(0.0, 0.3, 0.98), v(0.2, 0.5, 0.36), IRON);
+                s.glow(1.6).block(v(0.0, 0.2, -0.86), v(0.5, 0.16, 0.04), v(0.6, 0.8, 1.0));
+                s.both(|s| { s.of(Surface::Grime).rod(v(0.4, 0.2, 0.0), v(1.0, 0.3, 0.0), 0.09, 0.09, IRON).ring(v(1.12, 0.3, 0.0), Vec3::Y, 0.5, 0.07, PLATE); });
+                lamp(s, v(0.0, -0.24, -0.6), 0.07);
+            });
+            r.part(v(1.12, 0.3, 0.0), Spin(26.0), rotor).part(v(-1.12, 0.3, 0.0), Spin(-26.0), rotor);
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.block(v(0.46, 0.12, 0.1), v(0.03, 0.22, 0.9), Vec3::ONE); }).block(v(0.0, 0.42, 0.1), v(0.3, 0.03, 1.0), Vec3::ONE); });
+        }
+        Kind::Kestrel => {
+            r.body(|s| {
+                s.of(Surface::Panel).rod(v(0.0, 0.0, 0.5), v(0.0, -0.04, -0.95), 0.3, 0.1, PLATE);
+                s.of(Surface::Grime).rod(v(0.0, 0.06, 0.4), v(0.0, 0.16, 1.4), 0.14, 0.05, IRON).both(|s| { s.of(Surface::Panel).plate(&[v(0.2, 0.0, -0.3), v(1.0, -0.12, 0.1), v(1.0, -0.12, 0.34), v(0.2, 0.0, 0.34)], PLATE).of(Surface::Grime).rod(v(0.62, -0.16, 0.2), v(0.62, -0.16, -0.66), 0.07, 0.05, SOOT); });
+                s.glow(1.4).ball(v(0.0, 0.12, -0.55), v(0.16, 0.13, 0.3), v(0.9, 0.7, 0.35));
+            });
+            r.part(v(0.0, 0.4, 0.0), Spin(30.0), |s| { s.of(Surface::Grime).rod(v(0.0, -0.2, 0.0), v(0.0, 0.03, 0.0), 0.05, 0.05, IRON); for a in 0..2 { s.block_at(Transform::from_rotation(Quat::from_rotation_y(a as f32 * TAU / 4.0)), v(2.3, 0.02, 0.1), SOOT); } });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.plate(&[v(0.7, -0.06, -0.12), v(1.02, -0.1, 0.08), v(1.02, -0.1, 0.36), v(0.7, -0.05, 0.36)], Vec3::ONE); }).block(v(0.0, 0.3, 1.3), v(0.04, 0.4, 0.26), Vec3::ONE); });
+        }
+        Kind::Lance => {
+            r.body(|s| {
+                s.of(Surface::Panel).rod(v(0.0, 0.0, 0.7), v(0.0, 0.0, -1.2), 0.24, 0.05, PLATE).both(|s| {
+                    s.plate(&[v(0.18, 0.0, -0.5), v(1.05, 0.0, 0.7), v(0.95, 0.0, 0.9), v(0.18, 0.0, 0.7)], OCHRE);
+                    s.of(Surface::Grime).rod(v(0.3, 0.0, 0.3), v(0.3, 0.0, 0.98), 0.13, 0.11, IRON).rod(v(0.6, -0.08, 0.5), v(0.6, -0.08, -0.1), 0.05, 0.02, v(0.6, 0.6, 0.6));
+                    s.glow(2.4).ball(v(0.3, 0.0, 0.99), v(0.09, 0.09, 0.06), v(0.4, 0.7, 1.0)).of(Surface::Panel);
+                });
+                s.glow(1.2).ball(v(0.0, 0.15, -0.3), v(0.11, 0.1, 0.3), v(0.9, 0.7, 0.35));
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.plate(&[v(0.2, 0.1, 0.5), v(0.42, 0.6, 0.95), v(0.42, 0.6, 1.1), v(0.2, 0.1, 0.9)], Vec3::ONE).plate(&[v(0.75, 0.02, 0.42), v(1.06, 0.02, 0.72), v(0.96, 0.02, 0.92), v(0.75, 0.02, 0.84)], Vec3::ONE); }); });
+        }
+        Kind::Titan => {
+            r.legs(0.52, 1.35, 0.2, (PLATE, IRON)).body(|s| {
+                hull(s, v(0.0, 1.95, 0.1), v(1.5, 1.05, 1.0), PLATE);
+                s.of(Surface::Grime).block(v(0.0, 1.42, 0.05), v(0.9, 0.34, 0.66), IRON).block(v(0.0, 2.0, 0.72), v(0.9, 0.8, 0.4), IRON).both(|s| { s.rod(v(0.3, 2.3, 0.8), v(0.34, 2.9, 0.95), 0.1, 0.12, SOOT).glow(1.6).ball(v(0.34, 2.9, 0.95), v(0.08, 0.05, 0.08), EMBER).of(Surface::Grime); });
+                s.of(Surface::Panel).ball(v(0.0, 2.45, -0.26), v(0.32, 0.26, 0.36), OCHRE).glow(2.8).block(v(0.0, 2.48, -0.6), v(0.34, 0.07, 0.06), AMBER);
+                s.of(Surface::Panel).both(|s| { s.block(v(0.62, 2.72, 0.12), v(0.4, 0.3, 0.62), OCHRE); });
+            });
+            r.part(v(0.0, 1.95, -0.05), Barrel, |s| {
+                s.of(Surface::Grime).both(|s| {
+                    s.ball(v(1.02, 0.1, 0.0), Vec3::splat(0.3), IRON).rod(v(1.05, 0.0, 0.1), v(1.05, -0.22, -0.5), 0.17, 0.2, PLATE).block(v(1.05, -0.24, -0.7), v(0.4, 0.44, 0.8), IRON);
+                    s.rod(v(0.95, -0.22, -1.0), v(0.95, -0.22, -1.75), 0.08, 0.07, SOOT).rod(v(1.15, -0.22, -1.0), v(1.15, -0.22, -1.75), 0.08, 0.07, SOOT);
+                });
+            });
+            r.team(v(0.0, 1.95, -0.05), Barrel, |s| { s.both(|s| { s.block(v(1.05, 0.36, 0.0), v(0.56, 0.22, 0.66), Vec3::ONE).block(v(1.27, -0.24, -0.7), v(0.03, 0.26, 0.5), Vec3::ONE); }); });
+            r.team(Vec3::ZERO, Still, |s| { s.block(v(0.0, 1.86, -0.42), v(0.6, 0.26, 0.05), Vec3::ONE).block(v(0.0, 2.2, 0.93), v(0.6, 0.12, 0.03), Vec3::ONE); });
+        }
+        Kind::Foundry => {
+            r.body(|s| {
+                s.of(Surface::Concrete).block(v(0.0, 0.2, 0.0), v(4.7, 0.4, 4.7), v(0.2, 0.19, 0.18));
+                hull(s, v(0.0, 1.3, 0.2), v(3.7, 2.0, 3.4), PLATE);
+                hull(s, v(-0.5, 2.6, 0.5), v(2.2, 1.2, 2.2), OCHRE);
+                s.of(Surface::Grime);
+                for x in [-1.2, -0.4] {
+                    s.rod(v(x, 2.8, 1.4), v(x, 4.5, 1.4), 0.34, 0.26, IRON).glow(2.4).ball(v(x, 4.5, 1.4), v(0.22, 0.08, 0.22), EMBER).of(Surface::Grime);
+                }
+                s.block(v(0.0, 0.9, -1.6), v(1.5, 1.3, 0.4), SOOT).glow(1.8).block(v(0.0, 0.75, -1.78), v(1.2, 0.8, 0.06), v(1.0, 0.45, 0.1));
+                s.of(Surface::Corroded).both(|s| { s.block(v(2.0, 0.75, -1.4), v(0.7, 1.1, 1.2), PLATE).block(v(2.0, 0.75, 1.4), v(0.7, 1.1, 1.2), PLATE); });
+                for (x, y, z) in [(1.86, 1.5, -1.3), (-1.86, 1.5, -1.3), (1.3, 2.35, -1.2), (-1.4, 3.2, -0.5)] {
+                    lamp(s, v(x, y, z), 0.1);
+                }
+            });
+            r.part(v(1.2, 2.3, 0.6), Spin(0.7), |s| {
+                s.of(Surface::Grime).rod(Vec3::ZERO, v(0.0, 1.5, 0.0), 0.12, 0.1, IRON).of(Surface::Panel).rod(v(0.0, 1.5, 0.0), v(0.0, 1.8, -1.5), 0.09, 0.06, OCHRE).of(Surface::Grime).rod(v(0.0, 1.78, -1.4), v(0.0, 0.9, -1.4), 0.02, 0.02, SOOT);
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.block(v(0.0, 1.95, -1.52), v(2.6, 0.22, 0.06), Vec3::ONE).both(|s| { s.block(v(1.87, 1.5, 0.3), v(0.06, 0.5, 1.8), Vec3::ONE); }).block(v(-0.5, 3.21, 0.4), v(1.1, 0.05, 1.1), Vec3::ONE); });
+        }
+        Kind::Hab => {
+            r.body(|s| {
+                s.of(Surface::Concrete).block(v(0.0, 0.1, 0.0), v(1.9, 0.2, 1.9), v(0.2, 0.19, 0.18));
+                s.of(Surface::Sheet).rod(v(-0.8, 0.45, 0.0), v(0.8, 0.45, 0.0), 0.7, 0.7, OCHRE).of(Surface::Panel).block(v(0.0, 0.3, 0.0), v(1.5, 0.4, 1.5), PLATE);
+                s.glow(1.7).block(v(0.3, 0.5, -0.72), v(0.24, 0.2, 0.06), AMBER).block(v(-0.3, 0.5, -0.72), v(0.24, 0.2, 0.06), AMBER);
+                s.of(Surface::Grime).rod(v(0.5, 0.9, 0.3), v(0.5, 1.5, 0.3), 0.07, 0.06, IRON);
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.block(v(0.0, 1.14, 0.0), v(1.2, 0.05, 0.4), Vec3::ONE).both(|s| { s.block(v(0.82, 0.5, 0.0), v(0.05, 0.3, 0.8), Vec3::ONE); }); });
+        }
+        Kind::Smelter => {
+            r.body(|s| {
+                s.of(Surface::Grime).ring(v(0.0, 0.25, 0.0), Vec3::Y, 1.05, 0.26, IRON);
+                s.of(Surface::Panel).rod(v(0.0, 0.2, 0.0), v(0.0, 1.5, 0.0), 0.95, 0.55, PLATE).rod(v(0.0, 1.5, 0.0), v(0.0, 2.0, 0.0), 0.42, 0.5, OCHRE);
+                s.glow(2.2).rod(v(0.0, 2.0, 0.0), v(0.0, 2.04, 0.0), 0.4, 0.4, v(0.3, 1.0, 0.45));
+                for (_, a) in around(4) {
+                    s.of(Surface::Grime).rod(a * 1.2 + v(0.0, 0.0, 0.0), a * 0.62 + v(0.0, 1.2, 0.0), 0.12, 0.1, IRON);
+                    lamp(s, a * 1.24 + v(0.0, 0.42, 0.0), 0.08);
+                }
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.ring(v(0.0, 1.0, 0.0), Vec3::Y, 0.73, 0.08, Vec3::ONE); });
+        }
+        Kind::Muster => {
+            r.body(|s| {
+                s.of(Surface::Concrete).block(v(0.0, 0.12, 0.0), v(2.8, 0.24, 2.8), v(0.2, 0.19, 0.18));
+                hull(s, v(0.0, 0.9, 0.35), v(2.4, 1.5, 1.7), PLATE);
+                s.of(Surface::Sheet).plate(&[v(-1.3, 1.6, -0.6), v(1.3, 1.6, -0.6), v(1.3, 2.0, 1.3), v(-1.3, 2.0, 1.3)], OCHRE);
+                s.of(Surface::Grime).block(v(0.0, 0.65, -0.56), v(1.3, 1.0, 0.2), SOOT).glow(1.5).block(v(0.0, 0.6, -0.68), v(0.9, 0.7, 0.05), v(1.0, 0.6, 0.25));
+                s.of(Surface::Corroded).both(|s| { s.block(v(1.2, 0.5, -1.0), v(0.16, 0.7, 0.6), IRON); });
+                lamp(s, v(1.0, 1.4, -0.62), 0.1);
+                lamp(s, v(-1.0, 1.4, -0.62), 0.1);
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.block(v(0.0, 1.36, -0.56), v(1.4, 0.24, 0.06), Vec3::ONE).both(|s| { s.block(v(1.22, 0.9, 0.4), v(0.05, 0.5, 1.1), Vec3::ONE); }); });
+        }
+        Kind::Armory => {
+            r.body(|s| {
+                s.of(Surface::Concrete).block(v(0.0, 0.12, 0.0), v(2.8, 0.24, 2.8), v(0.2, 0.19, 0.18));
+                hull(s, v(-0.3, 0.8, 0.0), v(1.8, 1.3, 2.2), PLATE);
+                s.of(Surface::Corroded).rod(v(0.95, 0.2, 0.5), v(0.95, 1.5, 0.5), 0.42, 0.42, OCHRE).rod(v(0.95, 0.2, -0.5), v(0.95, 1.2, -0.5), 0.36, 0.36, OCHRE);
+                s.glow(1.6).block(v(-0.3, 0.9, -1.11), v(1.1, 0.24, 0.05), v(0.5, 0.75, 1.0));
+                lamp(s, v(0.95, 1.55, 0.5), 0.1);
+            });
+            r.part(v(-0.3, 1.45, 0.0), Spin(1.2), |s| { s.of(Surface::Grime).rod(Vec3::ZERO, v(0.0, 0.5, 0.0), 0.07, 0.06, IRON).plate(&[v(-0.5, 0.35, -0.1), v(0.5, 0.35, -0.1), v(0.4, 0.8, 0.1), v(-0.4, 0.8, 0.1)], PLATE); });
+            r.team(Vec3::ZERO, Still, |s| { s.block(v(-0.3, 1.44, 0.0), v(0.5, 0.05, 1.7), Vec3::ONE).ring(v(0.95, 1.1, 0.5), Vec3::Y, 0.43, 0.05, Vec3::ONE); });
+        }
+        Kind::Shop => {
+            r.body(|s| {
+                s.of(Surface::Concrete).block(v(0.0, 0.12, 0.0), v(2.9, 0.24, 2.9), v(0.2, 0.19, 0.18));
+                hull(s, v(0.0, 1.0, 0.5), v(2.6, 1.7, 1.6), OCHRE);
+                s.of(Surface::Grime).both(|s| { s.block(v(1.15, 0.9, -0.7), v(0.3, 1.5, 1.1), IRON); }).block(v(0.0, 1.75, -0.8), v(2.7, 0.26, 0.4), IRON);
+                s.glow(1.6).block(v(0.0, 0.8, -0.34), v(1.7, 1.1, 0.05), v(1.0, 0.5, 0.18));
+                s.of(Surface::Grime).rod(v(-0.8, 1.8, 0.8), v(-0.8, 2.7, 0.8), 0.18, 0.16, SOOT);
+                lamp(s, v(1.15, 1.7, -1.26), 0.1);
+                lamp(s, v(-1.15, 1.7, -1.26), 0.1);
+            });
+            r.part(v(0.6, 1.9, -0.8), Float(0.25), |s| { s.of(Surface::Grime).block(Vec3::ZERO, v(0.5, 0.3, 0.5), PLATE).rod(v(0.0, -0.1, 0.0), v(0.0, -0.8, 0.0), 0.04, 0.03, SOOT); });
+            r.team(Vec3::ZERO, Still, |s| { s.block(v(0.0, 1.76, -1.02), v(1.6, 0.2, 0.06), Vec3::ONE).block(v(0.0, 1.87, 0.5), v(1.4, 0.05, 0.9), Vec3::ONE); });
+        }
+        Kind::Skydock => {
+            r.body(|s| {
+                s.of(Surface::Concrete).block(v(0.0, 0.12, 0.0), v(2.9, 0.24, 2.9), v(0.2, 0.19, 0.18));
+                s.of(Surface::Tread).rod(v(0.0, 0.3, -0.3), v(0.0, 1.0, -0.3), 1.0, 1.2, IRON);
+                s.glow(1.5).ring(v(0.0, 1.03, -0.3), Vec3::Y, 0.95, 0.05, AMBER).block(v(0.0, 1.02, -0.3), v(0.7, 0.03, 0.12), AMBER).block(v(0.0, 1.02, -0.3), v(0.12, 0.03, 0.7), AMBER);
+                hull(s, v(0.0, 1.2, 1.0), v(1.8, 2.0, 0.8), PLATE);
+                s.of(Surface::Grime).rod(v(0.6, 2.1, 1.0), v(0.6, 3.1, 1.0), 0.06, 0.03, IRON);
+                lamp(s, v(0.6, 3.12, 1.0), 0.09);
+            });
+            r.part(v(-0.4, 2.2, 1.0), Spin(1.6), |s| { s.of(Surface::Grime).rod(Vec3::ZERO, v(0.0, 0.3, 0.0), 0.06, 0.06, IRON).of(Surface::Panel).ball(v(0.0, 0.5, 0.1), v(0.4, 0.3, 0.12), PLATE); });
+            r.team(Vec3::ZERO, Still, |s| { s.block(v(0.0, 1.8, 0.58), v(1.3, 0.24, 0.06), Vec3::ONE).ring(v(0.0, 0.9, -0.3), Vec3::Y, 1.2, 0.05, Vec3::ONE); });
+        }
+        Kind::Gantry => {
+            r.body(|s| {
+                s.of(Surface::Concrete).block(v(0.0, 0.12, 0.0), v(2.9, 0.24, 2.9), v(0.2, 0.19, 0.18));
+                s.of(Surface::Grime).both(|s| { s.block(v(1.1, 1.4, 0.8), v(0.24, 2.5, 0.24), IRON).block(v(1.1, 1.4, -0.8), v(0.24, 2.5, 0.24), IRON).block(v(1.1, 2.6, 0.0), v(0.3, 0.3, 2.0), OCHRE); }).block(v(0.0, 2.7, 0.0), v(2.4, 0.3, 0.5), OCHRE);
+                hull(s, v(0.0, 0.9, 0.2), v(0.9, 1.1, 0.7), PLATE);
+                lamp(s, v(1.1, 2.85, -0.9), 0.1);
+                lamp(s, v(-1.1, 2.85, -0.9), 0.1);
+            });
+            r.part(v(0.0, 2.5, 0.0), Float(0.3), |s| { s.of(Surface::Grime).rod(Vec3::ZERO, v(0.0, -0.8, 0.0), 0.05, 0.05, SOOT).block(v(0.0, -0.85, 0.0), v(0.5, 0.2, 0.4), PLATE).glow(2.4).ball(v(0.0, -1.0, 0.0), Vec3::splat(0.08), v(0.5, 0.8, 1.0)); });
+            r.team(Vec3::ZERO, Still, |s| { s.block(v(0.0, 2.87, 0.0), v(1.9, 0.05, 0.36), Vec3::ONE).both(|s| { s.block(v(1.24, 1.5, 0.8), v(0.04, 1.2, 0.2), Vec3::ONE); }); });
+        }
+        _ => {
+            // SENTRY
+            r.body(|s| {
+                s.of(Surface::Concrete).rod(v(0.0, 0.0, 0.0), v(0.0, 0.5, 0.0), 0.95, 0.75, v(0.22, 0.2, 0.19)).of(Surface::Grime).rod(v(0.0, 0.5, 0.0), v(0.0, 1.1, 0.0), 0.3, 0.26, IRON);
+            });
+            r.part(v(0.0, 1.35, 0.0), Barrel, |s| {
+                hull(s, Vec3::ZERO, v(0.7, 0.5, 0.7), PLATE);
+                s.of(Surface::Grime).both(|s| { s.rod(v(0.2, 0.02, -0.3), v(0.2, 0.02, -1.15), 0.07, 0.06, SOOT); });
+                lamp(s, v(0.0, 0.3, -0.2), 0.08);
+            });
+            r.team(v(0.0, 1.35, 0.0), Barrel, |s| { s.both(|s| { s.block(v(0.36, 0.0, 0.05), v(0.04, 0.24, 0.5), Vec3::ONE); }); });
+            r.team(Vec3::ZERO, Still, |s| { s.ring(v(0.0, 0.45, 0.0), Vec3::Y, 0.8, 0.05, Vec3::ONE); });
+        }
+    }
+}
+
+fn wheel(s: &mut Sculpt, r: f32, wide: f32) {
+    s.of(Surface::Tread).rod(v(-wide * 0.5, 0.0, 0.0), v(wide * 0.5, 0.0, 0.0), r, r, SOOT).of(Surface::Grime).rod(v(-wide * 0.55, 0.0, 0.0), v(wide * 0.55, 0.0, 0.0), r * 0.5, r * 0.5, IRON);
+}
+fn rotor(s: &mut Sculpt) {
+    s.of(Surface::Grime).rod(v(0.0, -0.06, 0.0), v(0.0, 0.05, 0.0), 0.07, 0.05, IRON);
+    for a in 0..2 {
+        s.block_at(Transform::from_rotation(Quat::from_rotation_y(a as f32 * TAU / 4.0)), v(0.92, 0.02, 0.1), SOOT);
+    }
+}
+
+// ---- Bloom ------------------------------------------------------------------------------------
+
+fn lump(s: &mut Sculpt, at: Vec3, r: Vec3, paint: Vec3) {
+    s.of(Surface::Foliage).ball(at, r, paint);
+}
+fn sac(s: &mut Sculpt, at: Vec3, r: f32, light: Vec3) {
+    s.glow(1.9).ball(at, Vec3::splat(r), light).plain();
+}
+/// A bent horn or claw.
+fn horn(s: &mut Sculpt, a: Vec3, b: Vec3, c: Vec3, thick: f32) {
+    s.plain().rod(a, b, thick, thick * 0.7, BONE).rod(b, c, thick * 0.7, 0.004, BONE);
+}
+
+fn bloom(r: &mut Rig, k: Kind) {
+    use Motion::*;
+    match k {
+        Kind::Tender => {
+            r.crawl(3, 0.26, 0.24, 0.5, 0.035, SHELL).body(|s| {
+                lump(s, v(0.0, 0.36, 0.1), v(0.26, 0.24, 0.36), HIDE);
+                lump(s, v(0.0, 0.34, -0.28), v(0.16, 0.15, 0.18), SHELL);
+                sac(s, v(0.0, 0.5, 0.24), 0.13, SAP);
+                s.both(|s| horn(s, v(0.08, 0.3, -0.4), v(0.14, 0.26, -0.54), v(0.04, 0.22, -0.62), 0.03));
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.ball(v(0.16, 0.5, 0.02), v(0.09, 0.05, 0.2), Vec3::ONE); }); });
+        }
+        Kind::Egg => {
+            r.part(v(0.0, 0.0, 0.0), Breathe(0.09), |s| {
+                lump(s, v(0.0, 0.3, 0.0), v(0.34, 0.44, 0.34), HIDE);
+                s.glow(1.2).ball(v(0.0, 0.36, 0.0), v(0.3, 0.42, 0.355), HEAT * 0.6);
+                for (_, a) in around(5) {
+                    s.plain().rod(a * 0.42, a * 0.2 + v(0.0, 0.6, 0.0), 0.06, 0.02, SHELL);
+                }
+            });
+        }
+        Kind::Skitter => {
+            r.crawl(3, 0.2, 0.22, 0.46, 0.03, SHELL).body(|s| {
+                lump(s, v(0.0, 0.32, 0.12), v(0.17, 0.14, 0.3), HIDE);
+                s.of(Surface::Tiles).ball(v(0.0, 0.36, -0.2), v(0.14, 0.12, 0.2), SHELL);
+                s.glow(2.4).both(|s| { s.ball(v(0.07, 0.4, -0.34), Vec3::splat(0.028), HEAT); });
+            });
+            r.part(v(0.0, 0.34, -0.25), Strike, |s| { s.both(|s| horn(s, v(0.12, 0.0, 0.0), v(0.24, 0.16, -0.22), v(0.1, -0.16, -0.46), 0.045)); });
+            r.team(Vec3::ZERO, Still, |s| { s.plate(&[v(-0.1, 0.46, -0.16), v(0.1, 0.46, -0.16), v(0.13, 0.47, 0.22), v(0.0, 0.42, 0.42), v(-0.13, 0.47, 0.22)], Vec3::ONE); });
+        }
+        Kind::Popper => {
+            r.crawl(2, 0.2, 0.18, 0.4, 0.035, SHELL).part(v(0.0, 0.42, 0.0), Breathe(0.12), |s| {
+                s.glow(1.5).ball(Vec3::ZERO, v(0.32, 0.3, 0.34), SAP);
+                for (a, w) in around(4) {
+                    s.of(Surface::Foliage).rod(w * 0.33 + v(0.0, -0.1, 0.0), w * 0.12 + v(0.0, 0.31, 0.0), 0.06, 0.03, HIDE);
+                    let _ = a;
+                }
+            });
+            r.team(v(0.0, 0.42, 0.0), Breathe(0.12), |s| { s.ring(Vec3::ZERO, Vec3::Y, 0.33, 0.04, Vec3::ONE); });
+        }
+        Kind::Nurse => {
+            r.crawl(3, 0.44, 0.3, 0.8, 0.07, SHELL).body(|s| {
+                lump(s, v(0.0, 0.52, 0.2), v(0.5, 0.44, 0.7), HIDE);
+                lump(s, v(0.0, 0.72, -0.5), v(0.22, 0.32, 0.24), HIDE);
+                for i in 0..3 {
+                    sac(s, v(0.0, 0.82 - i as f32 * 0.05, 0.05 + i as f32 * 0.28), 0.19 - i as f32 * 0.02, HEAT);
+                }
+                s.glow(2.0).both(|s| { s.ball(v(0.1, 0.86, -0.68), Vec3::splat(0.04), SAP); });
+            });
+            r.part(v(0.0, 0.7, -0.6), Strike, |s| { s.both(|s| horn(s, v(0.2, 0.0, 0.0), v(0.4, 0.3, -0.3), v(0.24, -0.1, -0.7), 0.06)); });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.ball(v(0.36, 0.72, 0.2), v(0.1, 0.1, 0.44), Vec3::ONE); }); });
+        }
+        Kind::Spitter => {
+            r.crawl(2, 0.34, 0.36, 0.7, 0.07, SHELL).body(|s| {
+                s.of(Surface::Tiles).ball(v(0.0, 0.56, 0.16), v(0.36, 0.32, 0.56), SHELL);
+                lump(s, v(0.0, 0.5, -0.3), v(0.28, 0.24, 0.3), HIDE);
+                sac(s, v(0.0, 0.46, -0.42), 0.17, SAP);
+                for i in 0..4 {
+                    let z = -0.12 + i as f32 * 0.2;
+                    horn(s, v(0.0, 0.8, z), v(0.0, 0.98, z + 0.06), v(0.0, 1.1, z + 0.2), 0.05);
+                }
+            });
+            r.part(v(0.0, 0.6, -0.45), Barrel, |s| { s.of(Surface::Tiles).ball(v(0.0, 0.05, -0.12), v(0.22, 0.12, 0.32), SHELL).both(|s| horn(s, v(0.12, -0.08, -0.2), v(0.18, -0.16, -0.42), v(0.06, -0.14, -0.56), 0.04)); });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.ball(v(0.26, 0.7, 0.2), v(0.1, 0.1, 0.36), Vec3::ONE); }); });
+        }
+        Kind::Barb => {
+            r.body(|s| {
+                // It stands on its tail.
+                for i in 0..6 {
+                    let a = i as f32 * 0.55;
+                    lump(s, v(a.sin() * 0.14, 0.12 + i as f32 * 0.05, 0.72 - i as f32 * 0.16), Vec3::splat(0.09 + i as f32 * 0.02), HIDE);
+                }
+                lump(s, v(0.0, 0.62, -0.1), v(0.2, 0.34, 0.2), HIDE);
+                s.of(Surface::Tiles).ball(v(0.0, 1.05, -0.16), v(0.2, 0.2, 0.24), SHELL).both(|s| { s.of(Surface::Foliage).plate(&[v(0.12, 1.2, -0.1), v(0.46, 1.36, 0.1), v(0.4, 0.96, 0.16), v(0.14, 0.86, 0.0)], HIDE); });
+                s.glow(2.4).both(|s| { s.ball(v(0.09, 1.08, -0.36), Vec3::splat(0.035), HEAT); });
+            });
+            r.part(v(0.0, 0.8, -0.2), Barrel, |s| { s.both(|s| { horn(s, v(0.18, 0.0, 0.05), v(0.36, 0.1, -0.2), v(0.3, 0.02, -0.62), 0.06); }); });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.plate(&[v(0.24, 1.24, 0.0), v(0.5, 1.38, 0.12), v(0.44, 1.02, 0.18), v(0.26, 1.0, 0.08)], Vec3::ONE); }).ball(v(0.0, 0.7, -0.26), v(0.12, 0.2, 0.08), Vec3::ONE); });
+        }
+        Kind::Mantid => {
+            r.crawl(2, 0.32, 0.46, 0.7, 0.05, SHELL).body(|s| {
+                lump(s, v(0.0, 0.54, 0.3), v(0.24, 0.2, 0.5), HIDE);
+                s.of(Surface::Tiles).ball(v(0.0, 0.8, -0.2), v(0.2, 0.32, 0.2), SHELL).ball(v(0.0, 1.1, -0.34), v(0.17, 0.12, 0.22), SHELL);
+                s.glow(2.6).both(|s| { s.ball(v(0.1, 1.14, -0.48), Vec3::splat(0.04), HEAT); });
+            });
+            r.part(v(0.0, 0.92, -0.3), Strike, |s| { s.both(|s| { s.plain().rod(v(0.18, 0.0, 0.0), v(0.36, 0.26, -0.26), 0.06, 0.05, SHELL); horn(s, v(0.36, 0.26, -0.26), v(0.34, 0.0, -0.66), v(0.26, -0.5, -0.86), 0.07); }); });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.plate(&[v(0.06, 0.76, 0.0), v(0.3, 0.78, 0.2), v(0.24, 0.66, 0.84), v(0.04, 0.74, 0.7)], Vec3::ONE); }); });
+        }
+        Kind::Thornback => {
+            r.crawl(3, 0.42, 0.34, 0.8, 0.07, SHELL).body(|s| {
+                s.of(Surface::Tiles).ball(v(0.0, 0.54, 0.1), v(0.5, 0.36, 0.68), SHELL);
+                lump(s, v(0.0, 0.44, -0.6), v(0.26, 0.2, 0.26), HIDE);
+                for i in 0..9 {
+                    let (x, z) = ((i % 3) as f32 * 0.26 - 0.26, (i / 3) as f32 * 0.32 - 0.22);
+                    horn(s, v(x, 0.8 - x.abs() * 0.4, z), v(x * 1.4, 1.1 - x.abs() * 0.3, z + 0.1), v(x * 1.7, 1.36 - x.abs() * 0.4, z + 0.3), 0.06);
+                }
+                sac(s, v(0.0, 0.5, -0.78), 0.08, HEAT);
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.ball(v(0.42, 0.62, 0.1), v(0.1, 0.12, 0.44), Vec3::ONE); }); });
+        }
+        Kind::Gnat => {
+            r.body(|s| {
+                lump(s, v(0.0, 0.0, 0.1), v(0.2, 0.18, 0.42), HIDE);
+                s.of(Surface::Tiles).ball(v(0.0, 0.05, -0.36), v(0.17, 0.15, 0.2), SHELL).plain().rod(v(0.0, 0.0, 0.4), v(0.0, -0.1, 0.95), 0.09, 0.02, HIDE);
+                sac(s, v(0.0, -0.14, 0.05), 0.14, SAP);
+                s.both(|s| horn(s, v(0.08, -0.02, -0.5), v(0.13, -0.06, -0.66), v(0.03, -0.1, -0.76), 0.03));
+            });
+            for side in [-1.0, 1.0f32] {
+                r.part(v(0.12 * side, 0.08, 0.0), Flap(side, 13.0), move |s| { s.of(Surface::Foliage).plate(&[v(0.0, 0.0, -0.22), v(0.95 * side, 0.12, -0.34), v(0.8 * side, 0.06, 0.24), v(0.0, 0.0, 0.3)], HIDE); });
+                r.team(v(0.12 * side, 0.08, 0.0), Flap(side, 13.0), move |s| { s.plate(&[v(0.5 * side, 0.08, -0.27), v(0.97 * side, 0.135, -0.35), v(0.82 * side, 0.08, 0.25), v(0.5 * side, 0.06, 0.2)], Vec3::ONE); });
+            }
+        }
+        Kind::Lamprey => {
+            r.body(|s| {
+                s.of(Surface::Tiles).ball(v(0.0, 0.05, 0.0), v(0.44, 0.36, 0.78), SHELL);
+                lump(s, v(0.0, -0.12, 0.0), v(0.36, 0.28, 0.7), HIDE);
+                for i in 0..6 {
+                    lump(s, v((i as f32 * 0.7).sin() * 0.06, -0.02, 0.76 + i as f32 * 0.13), Vec3::splat(0.17 - i as f32 * 0.024), HIDE);
+                }
+                s.plain().ring(v(0.0, 0.0, -0.74), Vec3::Z, 0.2, 0.06, BONE);
+                sac(s, v(0.0, 0.0, -0.68), 0.15, HEAT);
+            });
+            for side in [-1.0, 1.0f32] {
+                r.part(v(0.34 * side, 0.05, 0.1), Flap(side, 5.0), move |s| { s.of(Surface::Foliage).plate(&[v(0.0, 0.0, -0.4), v(0.8 * side, 0.05, 0.1), v(0.7 * side, 0.02, 0.5), v(0.0, 0.0, 0.4)], HIDE); });
+            }
+            r.team(Vec3::ZERO, Still, |s| { s.plate(&[v(-0.16, 0.42, -0.3), v(0.16, 0.42, -0.3), v(0.12, 0.42, 0.4), v(-0.12, 0.42, 0.4)], Vec3::ONE).both(|s| { s.ball(v(0.36, 0.2, 0.0), v(0.08, 0.08, 0.44), Vec3::ONE); }); });
+        }
+        Kind::Matriarch => {
+            r.crawl(3, 0.4, 0.36, 0.7, 0.045, SHELL).body(|s| {
+                lump(s, v(0.0, 0.6, 0.36), v(0.42, 0.4, 0.56), HIDE);
+                for (i, (x, y, z)) in [(0.2, 0.86, 0.2), (-0.22, 0.84, 0.34), (0.04, 0.92, 0.56), (0.24, 0.7, 0.68), (-0.2, 0.7, 0.72)].into_iter().enumerate() {
+                    sac(s, v(x, y, z), 0.15 - i as f32 * 0.01, if i % 2 == 0 { HEAT } else { SAP });
+                }
+                lump(s, v(0.0, 0.92, -0.3), v(0.17, 0.36, 0.17), HIDE);
+                s.of(Surface::Tiles).ball(v(0.0, 1.34, -0.36), v(0.2, 0.15, 0.24), SHELL).both(|s| horn(s, v(0.12, 1.42, -0.3), v(0.34, 1.7, -0.12), v(0.3, 1.94, 0.1), 0.05));
+                s.glow(2.6).both(|s| { s.ball(v(0.08, 1.36, -0.55), Vec3::splat(0.04), SAP); });
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.plate(&[v(0.1, 1.3, -0.14), v(0.44, 1.2, 0.14), v(0.36, 0.86, 0.1), v(0.12, 0.8, -0.12)], Vec3::ONE); }); });
+        }
+        Kind::Behemoth => {
+            for (i, (x, z)) in [(-0.62, -0.7), (0.62, -0.7), (-0.62, 0.75), (0.62, 0.75)].into_iter().enumerate() {
+                r.part(v(x, 0.95, z), Leg([0.0, 0.5, 0.5, 0.0][i], 0.4), move |s| {
+                    lump(s, v(0.0, -0.2, 0.0), v(0.3, 0.5, 0.34), HIDE);
+                    s.of(Surface::Tiles).rod(v(0.0, -0.4, 0.0), v(0.0, -0.93, 0.0), 0.2, 0.26, SHELL);
+                    for t in -1..=1 {
+                        horn(s, v(t as f32 * 0.14, -0.86, -0.18), v(t as f32 * 0.16, -0.86, -0.32), v(t as f32 * 0.17, -0.94, -0.44), 0.06);
+                    }
+                });
+            }
+            r.body(|s| {
+                s.of(Surface::Tiles).ball(v(0.0, 1.35, 0.15), v(0.85, 0.7, 1.2), SHELL);
+                lump(s, v(0.0, 1.05, 0.1), v(0.7, 0.5, 1.05), HIDE);
+                for i in 0..5 {
+                    let z = -0.6 + i as f32 * 0.38;
+                    horn(s, v(0.0, 1.98 - (i as f32 - 1.6).abs() * 0.08, z), v(0.0, 2.3, z + 0.12), v(0.0, 2.5, z + 0.42), 0.12);
+                    s.glow(1.6).both(|s| { s.ball(v(0.62, 1.7, z), v(0.05, 0.1, 0.12), HEAT); });
+                }
+            });
+            r.part(v(0.0, 1.3, -0.95), Strike, |s| {
+                s.of(Surface::Tiles).ball(v(0.0, 0.0, -0.2), v(0.44, 0.38, 0.5), SHELL).both(|s| horn(s, v(0.34, -0.1, -0.3), v(0.72, -0.2, -0.95), v(0.3, 0.2, -1.6), 0.14));
+                s.glow(2.6).both(|s| { s.ball(v(0.24, 0.16, -0.58), Vec3::splat(0.06), SAP); });
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.ball(v(0.68, 1.56, 0.1), v(0.16, 0.26, 0.86), Vec3::ONE); }); });
+        }
+        Kind::Grub => {
+            r.body(|s| {
+                for i in 0..4 {
+                    lump(s, v(0.0, 0.16, -0.16 + i as f32 * 0.13), Vec3::splat(0.15 - i as f32 * 0.02), v(0.6, 0.5, 0.36));
+                }
+                s.glow(2.2).ball(v(0.0, 0.2, -0.3), v(0.08, 0.05, 0.04), HEAT);
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.ring(v(0.0, 0.17, 0.0), Vec3::Z, 0.15, 0.025, Vec3::ONE); });
+        }
+        Kind::Hive => {
+            r.body(|s| {
+                lump(s, v(0.0, 0.5, 0.0), v(2.5, 0.9, 2.5), HIDE);
+                lump(s, v(0.0, 1.5, 0.3), v(1.6, 1.4, 1.6), HIDE);
+                s.of(Surface::Tiles).ball(v(0.0, 2.5, 0.5), v(1.1, 0.9, 1.1), SHELL);
+                for (a, w) in around(9) {
+                    let tall = 1.7 + (a * 3.0).sin() * 0.7;
+                    horn(s, w * 2.1 + v(0.0, 0.3, 0.0), w * 2.3 + v(0.0, tall * 0.6, 0.0), w * 1.5 + v(0.0, tall * 1.25, 0.0), 0.2);
+                }
+                for (_, w) in around(6) {
+                    sac(s, w * 1.55 + v(0.0, 1.0, 0.1), 0.27, HEAT);
+                }
+                s.glow(1.6).ball(v(0.0, 0.8, -1.7), v(0.6, 0.55, 0.4), HEAT);
+            });
+            r.part(v(0.0, 2.9, 0.5), Breathe(0.1), |s| { s.glow(1.7).ball(v(0.0, 0.2, 0.0), v(0.62, 0.5, 0.62), SAP); });
+            r.team(Vec3::ZERO, Still, |s| {
+                for (_, w) in around(5) {
+                    let side = v(w.z, 0.0, -w.x);
+                    s.plate(&[w * 1.45 + v(0.0, 2.0, 0.3) + side * 0.3, w * 1.45 + v(0.0, 2.0, 0.3) - side * 0.3, w * 0.86 + v(0.0, 3.3, 0.5)], Vec3::ONE);
+                }
+                s.ring(v(0.0, 0.62, 0.0), Vec3::Y, 2.32, 0.09, Vec3::ONE);
+            });
+        }
+        Kind::Sporecap => {
+            r.body(|s| { lump(s, v(0.0, 0.1, 0.0), v(0.85, 0.24, 0.85), HIDE); s.of(Surface::Foliage).rod(Vec3::ZERO, v(0.0, 1.0, 0.0), 0.34, 0.2, v(0.5, 0.36, 0.4)); });
+            r.part(v(0.0, 1.0, 0.0), Breathe(0.06), |s| {
+                s.of(Surface::Tiles).ball(v(0.0, 0.1, 0.0), v(0.86, 0.36, 0.86), SHELL);
+                s.glow(1.6).ring(v(0.0, -0.02, 0.0), Vec3::Y, 0.7, 0.05, SAP);
+                for (_, w) in around(5) {
+                    s.ball(w * 0.5 + v(0.0, 0.36, 0.0), v(0.12, 0.08, 0.12), HEAT);
+                }
+            });
+            r.team(v(0.0, 1.0, 0.0), Breathe(0.06), |s| { s.ring(v(0.0, 0.08, 0.0), Vec3::Y, 0.86, 0.05, Vec3::ONE); });
+        }
+        Kind::Siphon => {
+            r.body(|s| {
+                for (_, w) in around(6) {
+                    s.of(Surface::Foliage).rod(w * 1.35, w * 0.8 + v(0.0, 1.0, 0.0), 0.2, 0.13, HIDE).rod(w * 0.8 + v(0.0, 1.0, 0.0), w * 0.3 + v(0.0, 1.5, 0.0), 0.13, 0.08, HIDE);
+                }
+                s.of(Surface::Tiles).ring(v(0.0, 0.3, 0.0), Vec3::Y, 1.0, 0.24, SHELL);
+            });
+            r.part(v(0.0, 1.1, 0.0), Breathe(0.16), |s| { s.glow(1.6).ball(Vec3::ZERO, v(0.6, 0.5, 0.6), v(0.4, 1.0, 0.4)); });
+            r.team(Vec3::ZERO, Still, |s| { s.ring(v(0.0, 1.02, 0.0), Vec3::Y, 0.84, 0.07, Vec3::ONE); });
+        }
+        Kind::Spine => {
+            r.body(|s| { lump(s, v(0.0, 0.15, 0.0), v(0.9, 0.3, 0.9), HIDE); s.of(Surface::Foliage).rod(v(0.0, 0.1, 0.2), v(0.0, 1.0, 0.15), 0.36, 0.24, HIDE); });
+            r.part(v(0.0, 1.05, 0.1), Barrel, |s| { s.of(Surface::Tiles).ball(Vec3::ZERO, v(0.3, 0.3, 0.42), SHELL); horn(s, v(0.0, 0.1, -0.2), v(0.0, 0.3, -0.7), v(0.0, 0.1, -1.4), 0.14); sac(s, v(0.0, -0.1, -0.34), 0.12, SAP); });
+            r.team(Vec3::ZERO, Still, |s| { s.ring(v(0.0, 0.62, 0.17), Vec3::Y, 0.34, 0.05, Vec3::ONE); });
+        }
+        other => {
+            // The other growths: the same roots, each with its own thing on top.
+            r.body(move |s| {
+                lump(s, v(0.0, 0.25, 0.0), v(1.45, 0.42, 1.45), HIDE);
+                for (a, w) in around(6) {
+                    s.of(Surface::Foliage).rod(w * 1.4, w * 0.7 + v(0.0, 0.7 + (a * 2.0).sin() * 0.15, 0.0), 0.16, 0.1, SHELL);
+                }
+                match other {
+                    Kind::Den => {
+                        lump(s, v(0.0, 0.7, 0.2), v(1.0, 0.8, 0.9), HIDE);
+                        s.plain().ball(v(0.0, 0.6, -0.6), v(0.5, 0.45, 0.3), SOOT).glow(1.5).ball(v(0.0, 0.5, -0.76), v(0.34, 0.26, 0.2), HEAT);
+                        for i in 0..5 {
+                            let x = i as f32 * 0.22 - 0.44;
+                            horn(s, v(x, 1.05 - x * x, -0.72), v(x, 0.9 - x * x, -0.9), v(x, 0.66 - x * x, -0.94), 0.06);
+                        }
+                    }
+                    Kind::Vat => {
+                        s.of(Surface::Tiles).rod(v(0.0, 0.3, 0.0), v(0.0, 1.3, 0.0), 0.8, 1.0, SHELL);
+                        s.glow(1.5).ball(v(0.0, 1.28, 0.0), v(0.86, 0.12, 0.86), SAP);
+                        for (_, w) in around(3) {
+                            horn(s, w * 0.95 + v(0.0, 0.8, 0.0), w * 1.2 + v(0.0, 1.5, 0.0), w * 0.6 + v(0.0, 2.1, 0.0), 0.12);
+                        }
+                    }
+                    Kind::Pit => {
+                        s.of(Surface::Tiles).ring(v(0.0, 0.6, 0.0), Vec3::Y, 0.9, 0.3, SHELL).glow(1.7).ball(v(0.0, 0.62, 0.0), v(0.72, 0.1, 0.72), SAP);
+                        for (_, w) in around(8) {
+                            horn(s, w * 1.0 + v(0.0, 0.8, 0.0), w * 1.12 + v(0.0, 1.1, 0.0), w * 0.86 + v(0.0, 1.4, 0.0), 0.09);
+                        }
+                    }
+                    Kind::Thicket => {
+                        for i in 0..11 {
+                            let a = i as f32 * 2.4;
+                            let w = v(a.sin(), 0.0, a.cos()) * (0.2 + i as f32 * 0.09);
+                            horn(s, w + v(0.0, 0.4, 0.0), w * 1.15 + v(0.0, 1.3, 0.0), w * 1.5 + v(0.0, 2.2 - i as f32 * 0.07, 0.0), 0.1);
+                        }
+                        sac(s, v(0.0, 0.7, 0.0), 0.4, HEAT);
+                    }
+                    Kind::Mantle => {
+                        s.of(Surface::Tiles).both(|s| { s.ball(v(0.6, 0.9, 0.0), v(0.4, 0.8, 1.0), SHELL); horn(s, v(0.6, 1.5, -0.6), v(0.75, 2.0, -1.0), v(0.3, 1.2, -1.5), 0.13); });
+                        s.glow(1.5).ball(v(0.0, 0.8, 0.0), v(0.3, 0.6, 0.8), HEAT);
+                    }
+                    Kind::Aerie => {
+                        s.of(Surface::Foliage).rod(v(0.0, 0.3, 0.0), v(0.0, 2.2, 0.0), 0.5, 0.26, HIDE);
+                        for (i, (_, w)) in around(5).enumerate() {
+                            let y = 1.0 + i as f32 * 0.28;
+                            s.of(Surface::Foliage).rod(v(0.0, y, 0.0), w * 0.9 + v(0.0, y + 0.3, 0.0), 0.12, 0.06, HIDE);
+                            sac(s, w * 0.95 + v(0.0, y + 0.2, 0.0), 0.2, SAP);
+                        }
+                        s.of(Surface::Tiles).ball(v(0.0, 2.3, 0.0), v(0.5, 0.3, 0.5), SHELL);
+                    }
+                    _ => {
+                        // ELDER ROOT
+                        s.of(Surface::Tiles).rod(v(0.0, 0.2, 0.0), v(0.1, 1.6, 0.1), 0.7, 0.4, SHELL).rod(v(0.1, 1.6, 0.1), v(-0.1, 2.5, 0.0), 0.4, 0.14, SHELL);
+                        s.glow(2.0).ball(v(0.0, 1.35, -0.42), v(0.2, 0.3, 0.16), HEAT);
+                        for (a, w) in around(5) {
+                            horn(s, w * 0.4 + v(0.0, 1.5, 0.0), w * 0.9 + v(0.0, 2.2 + (a * 2.0).cos() * 0.2, 0.0), w * 0.8 + v(0.0, 2.9, 0.0), 0.11);
+                        }
+                    }
+                }
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.ring(v(0.0, 0.46, 0.0), Vec3::Y, 1.28, 0.07, Vec3::ONE); });
+        }
+    }
+}
+
+// ---- Lattice ------------------------------------------------------------------------------------
+
+fn shell(s: &mut Sculpt, at: Vec3, r: Vec3) {
+    s.of(Surface::Tiles).gem(at, r, PALE);
+}
+fn light(s: &mut Sculpt, at: Vec3, r: f32) {
+    s.glow(2.6).gem(at, v(r, r * 1.3, r), RAY).plain();
+}
+
+fn lattice(r: &mut Rig, k: Kind) {
+    use Motion::*;
+    match k {
+        Kind::Mote => {
+            r.part(v(0.0, 0.62, 0.0), Float(0.05), |s| {
+                s.of(Surface::Tiles).ball(Vec3::ZERO, v(0.22, 0.2, 0.24), PALE).plain().ball(v(0.0, 0.0, -0.1), v(0.14, 0.13, 0.17), GLASS);
+                s.glow(3.0).ball(v(0.0, 0.0, -0.25), Vec3::splat(0.05), RAY);
+                s.both(|s| { s.of(Surface::Tiles).rod(v(0.2, -0.02, 0.0), v(0.36, -0.22, -0.2), 0.035, 0.02, GOLD); });
+            });
+            r.team(v(0.0, 0.62, 0.0), Float(0.05), |s| { s.ring(v(0.0, 0.0, 0.05), v(0.3, 1.0, 0.0), 0.29, 0.03, Vec3::ONE); });
+        }
+        Kind::Sentinel => {
+            r.legs(0.17, 0.66, 0.06, (PALE, GLASS)).body(|s| {
+                s.of(Surface::Tiles).rod(v(0.0, 0.62, 0.0), v(0.0, 1.06, -0.02), 0.13, 0.3, PALE).plain().ball(v(0.0, 1.26, -0.06), v(0.12, 0.17, 0.14), GLASS);
+                s.glow(2.8).block(v(0.0, 1.28, -0.19), v(0.03, 0.16, 0.03), RAY);
+                s.of(Surface::Tiles).plate(&[v(-0.03, 1.4, 0.02), v(0.03, 1.4, 0.02), v(0.0, 1.72, 0.2)], GOLD);
+            });
+            r.part(v(0.0, 1.0, -0.05), Strike, |s| {
+                s.both(|s| { s.of(Surface::Tiles).rod(v(0.3, 0.0, 0.0), v(0.42, -0.24, -0.14), 0.07, 0.05, PALE).glow(2.6).plate(&[v(0.42, -0.2, -0.14), v(0.46, -0.3, -0.3), v(0.4, -0.1, -0.95)], RAY); });
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.gem(v(0.36, 1.12, 0.0), v(0.15, 0.13, 0.2), Vec3::ONE); }).block(v(0.0, 0.84, -0.2), v(0.12, 0.26, 0.03), Vec3::ONE); });
+        }
+        Kind::Glint => {
+            r.legs(0.14, 0.6, 0.05, (GOLD, GLASS)).body(|s| {
+                s.of(Surface::Tiles).rod(v(0.0, 0.58, 0.0), v(0.0, 0.98, 0.0), 0.1, 0.22, GOLD).plain().ball(v(0.0, 1.14, -0.04), v(0.11, 0.15, 0.13), GLASS);
+                s.glow(2.4).block(v(0.0, 1.15, -0.17), v(0.14, 0.03, 0.03), RAY);
+            });
+            r.part(v(0.0, 0.92, 0.0), Barrel, |s| { s.both(|s| { s.of(Surface::Tiles).rod(v(0.26, 0.0, 0.1), v(0.28, 0.0, -0.42), 0.06, 0.09, PALE).glow(3.0).ball(v(0.28, 0.0, -0.46), Vec3::splat(0.07), v(0.55, 1.0, 0.8)); }); });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.gem(v(0.26, 1.06, 0.02), v(0.12, 0.1, 0.16), Vec3::ONE); }).block(v(0.0, 0.78, -0.15), v(0.1, 0.2, 0.03), Vec3::ONE); });
+        }
+        Kind::Prism => {
+            for (i, a) in [0.6f32, -0.6, 2.54, -2.54].into_iter().enumerate() {
+                r.part(v(a.sin() * 0.24, 0.62, -a.cos() * 0.24), Leg((i % 2) as f32 * 0.5, 0.3), move |s| {
+                    let w = v(a.sin(), 0.0, -a.cos());
+                    s.of(Surface::Tiles).rod(Vec3::ZERO, w * 0.36 + v(0.0, 0.14, 0.0), 0.07, 0.05, PALE).rod(w * 0.36 + v(0.0, 0.14, 0.0), w * 0.56 - v(0.0, 0.6, 0.0), 0.05, 0.015, GLASS);
+                });
+            }
+            r.body(|s| { shell(s, v(0.0, 0.72, 0.08), v(0.34, 0.24, 0.5)); light(s, v(0.0, 0.74, 0.34), 0.12); });
+            r.part(v(0.0, 0.98, 0.0), Barrel, |s| { s.of(Surface::Tiles).both(|s| { s.block(v(0.1, 0.0, -0.1), v(0.06, 0.12, 0.7), PALE); }).glow(2.8).gem(v(0.0, 0.0, -0.36), v(0.07, 0.07, 0.24), RAY); });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.plate(&[v(0.1, 0.95, -0.2), v(0.36, 0.78, 0.05), v(0.12, 0.9, 0.5)], Vec3::ONE); }); });
+        }
+        Kind::Warden => {
+            r.part(v(0.0, 0.3, 0.0), Float(0.06), |s| {
+                s.of(Surface::Tiles).rod(v(0.0, 0.0, 0.0), v(0.0, 0.7, 0.0), 0.32, 0.12, PALE).plain().ball(v(0.0, 0.88, -0.02), v(0.13, 0.17, 0.14), GLASS);
+                s.glow(2.6).ball(v(0.0, 0.9, -0.14), v(0.06, 0.06, 0.04), v(1.0, 0.85, 0.4)).ball(v(0.0, 0.35, -0.24), v(0.07, 0.1, 0.05), v(1.0, 0.85, 0.4));
+            });
+            r.part(v(0.0, 0.95, 0.12), Spin(0.9), |s| { s.of(Surface::Tiles).ring(v(0.0, 0.0, 0.0), Vec3::Y, 0.4, 0.03, GOLD); for (_, w) in around(3) { light(s, w * 0.4, 0.07); } });
+            r.team(v(0.0, 0.3, 0.0), Float(0.06), |s| { s.both(|s| { s.gem(v(0.22, 0.62, 0.0), v(0.13, 0.1, 0.18), Vec3::ONE); }).ring(v(0.0, 0.05, 0.0), Vec3::Y, 0.32, 0.035, Vec3::ONE); });
+        }
+        Kind::Shade => {
+            r.part(v(0.0, 0.2, 0.0), Float(0.05), |s| {
+                s.plain().rod(v(0.0, 0.0, 0.16), v(0.0, 0.8, 0.0), 0.04, 0.24, GLASS).ball(v(0.0, 0.96, -0.06), v(0.13, 0.17, 0.15), GLASS).both(|s| { s.plate(&[v(0.2, 0.86, 0.0), v(0.3, 0.3, 0.2), v(0.1, -0.06, 0.4), v(0.05, 0.7, 0.2)], v(0.08, 0.06, 0.14)); });
+                s.glow(2.8).both(|s| { s.block(v(0.05, 0.98, -0.2), v(0.06, 0.025, 0.02), v(0.8, 0.45, 1.0)); });
+            });
+            r.part(v(0.0, 0.85, -0.05), Strike, |s| { s.both(|s| { s.glow(2.8).plate(&[v(0.26, -0.06, 0.0), v(0.36, -0.14, -0.2), v(0.2, 0.0, -1.0)], v(0.7, 0.35, 1.0)); }); });
+            r.team(v(0.0, 0.2, 0.0), Float(0.05), |s| { s.both(|s| { s.gem(v(0.24, 0.84, 0.0), v(0.1, 0.09, 0.14), Vec3::ONE); }); });
+        }
+        Kind::Maul => {
+            for (i, a) in [0.7f32, -0.7, 2.44, -2.44].into_iter().enumerate() {
+                r.part(v(a.sin() * 0.42, 0.8, -a.cos() * 0.42), Leg([0.0, 0.5, 0.5, 0.0][i], 0.3), move |s| {
+                    let w = v(a.sin(), 0.0, -a.cos());
+                    s.of(Surface::Tiles).rod(Vec3::ZERO, w * 0.5 + v(0.0, 0.2, 0.0), 0.15, 0.12, PALE).rod(w * 0.5 + v(0.0, 0.2, 0.0), w * 0.6 - v(0.0, 0.78, 0.0), 0.12, 0.09, GOLD);
+                });
+            }
+            r.body(|s| { s.of(Surface::Tiles).ball(v(0.0, 1.0, 0.0), v(0.6, 0.42, 0.66), PALE).plain().ball(v(0.0, 1.12, -0.44), v(0.3, 0.2, 0.26), GLASS); s.glow(2.6).ball(v(0.0, 1.14, -0.66), v(0.16, 0.05, 0.05), RAY); });
+            r.part(v(0.0, 1.28, 0.05), Barrel, |s| { s.both(|s| { s.of(Surface::Tiles).block(v(0.52, 0.0, -0.1), v(0.26, 0.34, 1.0), PALE).plain().rod(v(0.52, 0.0, -0.6), v(0.52, 0.0, -0.86), 0.14, 0.17, GLASS).glow(3.0).ball(v(0.52, 0.0, -0.84), v(0.12, 0.12, 0.06), RAY); }); });
+            r.team(Vec3::ZERO, Still, |s| { s.gem(v(0.0, 1.42, 0.12), v(0.34, 0.14, 0.42), Vec3::ONE); });
+            r.team(v(0.0, 1.28, 0.05), Barrel, |s| { s.both(|s| { s.block(v(0.52, 0.18, 0.0), v(0.2, 0.04, 0.6), Vec3::ONE); }); });
+        }
+        Kind::Arc => {
+            for (i, a) in [0.6f32, -0.6, 2.54, -2.54].into_iter().enumerate() {
+                r.part(v(a.sin() * 0.34, 2.0, -a.cos() * 0.34), Leg([0.0, 0.5, 0.5, 0.0][i], 0.24), move |s| {
+                    let w = v(a.sin(), 0.0, -a.cos());
+                    s.of(Surface::Tiles).rod(Vec3::ZERO, w * 0.62 + v(0.0, 0.4, 0.0), 0.09, 0.07, PALE).rod(w * 0.62 + v(0.0, 0.4, 0.0), w * 0.86 - v(0.0, 1.98, 0.0), 0.07, 0.02, GOLD);
+                });
+            }
+            r.body(|s| { shell(s, v(0.0, 2.15, 0.1), v(0.42, 0.34, 0.7)); s.plain().ball(v(0.0, 2.1, -0.4), v(0.2, 0.17, 0.24), GLASS); light(s, v(0.0, 2.44, 0.3), 0.14); });
+            r.part(v(0.0, 2.2, -0.1), Barrel, |s| { s.both(|s| { s.of(Surface::Tiles).rod(v(0.36, 0.0, 0.2), v(0.42, 0.02, -0.6), 0.09, 0.05, GOLD).glow(3.0).ball(v(0.42, 0.02, -0.64), Vec3::splat(0.1), v(1.0, 0.5, 0.25)); }); });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.plate(&[v(0.08, 2.5, -0.2), v(0.44, 2.22, 0.1), v(0.1, 2.44, 0.8)], Vec3::ONE); }); });
+        }
+        Kind::Lens => {
+            r.part(Vec3::ZERO, Spin(1.1), |s| { s.of(Surface::Tiles).ring(Vec3::ZERO, v(0.2, 1.0, 0.0), 0.34, 0.035, PALE).glow(2.4).ball(Vec3::ZERO, v(0.17, 0.05, 0.17), RAY); });
+            r.team(Vec3::ZERO, Spin(-0.8), |s| { s.ring(Vec3::ZERO, v(-0.4, 1.0, 0.2), 0.24, 0.03, Vec3::ONE); });
+        }
+        Kind::Halo => {
+            r.part(Vec3::ZERO, Spin(1.4), |s| {
+                s.of(Surface::Tiles).ring(Vec3::ZERO, Vec3::Y, 0.78, 0.11, PALE);
+                for (_, w) in around(6) {
+                    s.of(Surface::Tiles).gem(w * 0.92, v(0.14, 0.1, 0.14), GOLD);
+                }
+            });
+            r.body(|s| { s.plain().ball(Vec3::ZERO, v(0.32, 0.2, 0.34), GLASS).glow(2.8).ball(v(0.0, -0.04, 0.0), v(0.2, 0.2, 0.2), RAY); s.both(|s| { s.of(Surface::Tiles).rod(v(0.2, 0.0, 0.0), v(0.72, 0.0, 0.0), 0.05, 0.05, PALE); }); });
+            r.team(Vec3::ZERO, Spin(1.4), |s| { s.ring(v(0.0, 0.08, 0.0), Vec3::Y, 0.76, 0.05, Vec3::ONE); });
+        }
+        Kind::Chorus => {
+            for (i, (x, z)) in [(0.0, -0.22), (0.22, 0.16), (-0.22, 0.16)].into_iter().enumerate() {
+                r.part(v(x, 0.34 + i as f32 * 0.05, z), Float(0.09 + i as f32 * 0.02), move |s| {
+                    s.of(Surface::Tiles).rod(Vec3::ZERO, v(0.0, 0.5, 0.0), 0.16, 0.06, PALE).plain().ball(v(0.0, 0.62, 0.0), v(0.09, 0.12, 0.1), GLASS).glow(2.8).ball(v(0.0, 0.63, -0.08), v(0.05, 0.02, 0.03), v(0.8, 0.5, 1.0));
+                });
+            }
+            r.part(v(0.0, 1.25, 0.0), Spin(2.0), |s| { s.glow(2.0).ring(Vec3::ZERO, Vec3::Y, 0.24, 0.025, v(0.8, 0.5, 1.0)); });
+            r.team(v(0.0, 0.4, 0.0), Float(0.07), |s| { s.ring(Vec3::ZERO, Vec3::Y, 0.36, 0.035, Vec3::ONE); });
+        }
+        Kind::Cathedral => {
+            r.body(|s| {
+                shell(s, v(0.0, 0.0, 0.0), v(0.66, 0.6, 1.9));
+                s.of(Surface::Tiles).both(|s| {
+                    s.plate(&[v(0.4, 0.0, -0.8), v(1.5, -0.1, 0.3), v(1.25, -0.05, 1.2), v(0.4, 0.05, 1.1)], PALE).gem(v(1.36, -0.05, 0.5), v(0.18, 0.18, 0.8), GOLD);
+                    for i in 0..3 {
+                        s.of(Surface::Tiles).gem(v(0.36, 0.36, -0.5 + i as f32 * 0.55), v(0.12, 0.75 - i as f32 * 0.1, 0.14), PALE);
+                    }
+                });
+                s.of(Surface::Tiles).gem(v(0.0, 0.7, 0.2), v(0.18, 1.1, 0.24), GOLD);
+                light(s, v(0.0, -0.4, 0.2), 0.32);
+                s.glow(2.2).both(|s| { s.block(v(0.5, 0.06, 0.2), v(0.03, 0.06, 1.3), RAY); }).ball(v(0.0, 0.06, -1.5), v(0.1, 0.1, 0.2), RAY);
+            });
+            r.part(v(0.0, 0.75, 0.2), Spin(0.5), |s| { s.glow(1.6).ring(Vec3::ZERO, Vec3::Y, 0.7, 0.03, v(1.0, 0.85, 0.4)); });
+            r.team(Vec3::ZERO, Still, |s| { s.both(|s| { s.plate(&[v(0.9, 0.0, -0.3), v(1.52, -0.06, 0.3), v(1.27, 0.0, 1.22), v(0.9, 0.04, 1.14)], Vec3::ONE); }); });
+        }
+        Kind::Core => {
+            r.body(|s| {
+                s.of(Surface::Tiles).rod(Vec3::ZERO, v(0.0, 0.5, 0.0), 2.45, 2.2, PALE).rod(v(0.0, 0.5, 0.0), v(0.0, 0.9, 0.0), 1.7, 1.4, GOLD);
+                for (_, w) in around(6) {
+                    s.of(Surface::Tiles).rod(w * 2.0 + v(0.0, 0.4, 0.0), w * 1.7 + v(0.0, 2.4, 0.0), 0.24, 0.08, PALE);
+                    light(s, w * 1.68 + v(0.0, 2.55, 0.0), 0.13);
+                }
+                s.glow(1.6).ring(v(0.0, 0.52, 0.0), Vec3::Y, 1.95, 0.05, RAY);
+            });
+            r.part(v(0.0, 2.3, 0.0), Float(0.14), |s| { shell(s, Vec3::ZERO, v(0.8, 1.35, 0.8)); s.glow(1.5).gem(v(0.0, 0.0, 0.0), v(0.86, 0.5, 0.86), RAY); });
+            r.part(v(0.0, 2.3, 0.0), Spin(0.5), |s| { s.of(Surface::Tiles).ring(Vec3::ZERO, v(0.3, 1.0, 0.0), 1.35, 0.07, GOLD); });
+            r.team(Vec3::ZERO, Still, |s| { s.ring(v(0.0, 0.3, 0.0), Vec3::Y, 2.36, 0.09, Vec3::ONE); for (_, w) in around(6) { s.gem(w * 1.86 + v(0.0, 1.5, 0.0), v(0.17, 0.4, 0.17), Vec3::ONE); } });
+        }
+        Kind::Node => {
+            r.body(|s| { s.of(Surface::Tiles).rod(Vec3::ZERO, v(0.0, 0.3, 0.0), 0.8, 0.5, PALE); for (_, w) in around(4) { s.rod(w * 0.6 + v(0.0, 0.2, 0.0), w * 0.42 + v(0.0, 0.8, 0.0), 0.08, 0.03, GOLD); } });
+            r.part(v(0.0, 1.15, 0.0), Float(0.1), |s| { s.glow(1.9).gem(Vec3::ZERO, v(0.3, 0.62, 0.3), RAY); });
+            r.part(v(0.0, 1.1, 0.0), Spin(1.0), |s| { s.of(Surface::Tiles).ring(Vec3::ZERO, v(0.25, 1.0, 0.1), 0.55, 0.045, PALE); });
+            r.team(Vec3::ZERO, Still, |s| { s.ring(v(0.0, 0.2, 0.0), Vec3::Y, 0.74, 0.06, Vec3::ONE); });
+        }
+        Kind::Tap => {
+            r.body(|s| {
+                for (_, w) in around(4) {
+                    let turn = Quat::from_rotation_y(TAU / 8.0);
+                    let w = turn * w;
+                    s.of(Surface::Tiles).rod(w * 1.4, w * 0.9 + v(0.0, 1.3, 0.0), 0.18, 0.1, PALE).rod(w * 0.9 + v(0.0, 1.3, 0.0), w * 0.35 + v(0.0, 1.8, 0.0), 0.1, 0.04, GOLD);
+                }
+                s.of(Surface::Tiles).ring(v(0.0, 0.2, 0.0), Vec3::Y, 1.05, 0.14, PALE).glow(1.6).ring(v(0.0, 0.34, 0.0), Vec3::Y, 0.95, 0.04, v(0.4, 1.0, 0.5));
+            });
+            r.part(v(0.0, 1.2, 0.0), Float(0.16), |s| { s.glow(1.7).gem(Vec3::ZERO, v(0.34, 0.5, 0.34), v(0.4, 1.0, 0.5)); });
+            r.team(Vec3::ZERO, Still, |s| { s.ring(v(0.0, 1.3, 0.0), Vec3::Y, 0.9, 0.06, Vec3::ONE); });
+        }
+        Kind::Gate => {
+            r.body(|s| {
+                s.of(Surface::Tiles).rod(Vec3::ZERO, v(0.0, 0.3, 0.0), 1.45, 1.25, PALE).ring(v(0.0, 1.6, 0.0), Vec3::Z, 1.15, 0.17, PALE);
+                s.glow(1.3).rod(v(0.0, 1.6, -0.03), v(0.0, 1.6, 0.03), 1.0, 1.0, RAY * 0.5);
+                s.of(Surface::Tiles).both(|s| { s.gem(v(1.2, 1.5, 0.0), v(0.24, 0.9, 0.3), GOLD); }).gem(v(0.0, 2.95, 0.0), v(0.2, 0.44, 0.24), GOLD);
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.ring(v(0.0, 1.6, -0.14), Vec3::Z, 1.15, 0.07, Vec3::ONE).ring(v(0.0, 0.26, 0.0), Vec3::Y, 1.3, 0.05, Vec3::ONE); });
+        }
+        Kind::Beamer => {
+            r.body(|s| { s.of(Surface::Tiles).rod(Vec3::ZERO, v(0.0, 0.3, 0.0), 0.85, 0.6, PALE).both(|s| { s.rod(v(0.55, 0.2, 0.0), v(0.34, 1.0, 0.0), 0.12, 0.05, GOLD); }); });
+            r.part(v(0.0, 1.35, 0.0), Barrel, |s| { s.of(Surface::Tiles).ring(Vec3::ZERO, Vec3::Z, 0.34, 0.06, PALE).glow(2.4).gem(Vec3::ZERO, v(0.2, 0.2, 0.36), RAY); });
+            r.team(Vec3::ZERO, Still, |s| { s.ring(v(0.0, 0.22, 0.0), Vec3::Y, 0.76, 0.06, Vec3::ONE); });
+        }
+        other => {
+            // The other workshops: the same foot, each with its own thing floating over it.
+            r.body(move |s| {
+                s.of(Surface::Tiles).rod(Vec3::ZERO, v(0.0, 0.35, 0.0), 1.45, 1.2, PALE).glow(1.4).ring(v(0.0, 0.37, 0.0), Vec3::Y, 1.1, 0.04, RAY);
+                for (_, w) in around(if other == Kind::Obelisk { 4 } else { 3 }) {
+                    s.of(Surface::Tiles).rod(w * 1.1 + v(0.0, 0.3, 0.0), w * 0.8 + v(0.0, if other == Kind::Loom { 1.9 } else { 1.2 }, 0.0), 0.16, 0.05, GOLD);
+                }
+            });
+            r.part(v(0.0, 1.5, 0.0), Float(0.12), move |s| match other {
+                Kind::Archive => {
+                    for i in 0..3 {
+                        s.of(Surface::Tiles).block_at(Transform::from_xyz(0.0, i as f32 * 0.42 - 0.4, 0.0).with_rotation(Quat::from_rotation_y(i as f32 * 0.5)), v(1.0, 0.28, 1.0), PALE).glow(1.6).block_at(Transform::from_xyz(0.0, i as f32 * 0.42 - 0.2, 0.0), v(0.6, 0.05, 0.6), RAY);
+                    }
+                }
+                Kind::Focus => { s.of(Surface::Tiles).ring(Vec3::ZERO, Vec3::Z, 0.75, 0.09, PALE).glow(1.8).gem(Vec3::ZERO, v(0.4, 0.4, 0.4), RAY); }
+                Kind::Veil => { s.plain().gem(Vec3::ZERO, v(0.6, 1.1, 0.6), GLASS).glow(2.0).ring(Vec3::ZERO, Vec3::Y, 0.66, 0.05, v(0.8, 0.45, 1.0)); }
+                Kind::Loom => { s.of(Surface::Tiles).both(|s| { s.block(v(0.5, 0.1, 0.0), v(0.12, 1.2, 0.9), PALE); }).glow(1.8); for i in 0..5 { s.block(v(0.0, i as f32 * 0.22 - 0.35, 0.0), v(0.9, 0.025, 0.05), RAY); } }
+                Kind::Crucible => { s.of(Surface::Tiles).rod(v(0.0, -0.5, 0.0), v(0.0, 0.2, 0.0), 0.3, 0.8, PALE).glow(2.0).ball(v(0.0, 0.2, 0.0), v(0.7, 0.14, 0.7), v(1.0, 0.55, 0.25)); }
+                Kind::Spire => { s.of(Surface::Tiles).gem(v(0.0, 0.5, 0.0), v(0.36, 1.7, 0.36), PALE).glow(1.8).ring(v(0.0, 0.3, 0.0), Vec3::Y, 0.6, 0.05, RAY).ring(v(0.0, 0.9, 0.0), Vec3::Y, 0.42, 0.04, RAY); }
+                _ => { s.plain().block(v(0.0, 0.4, 0.0), v(0.5, 2.2, 0.5), GLASS).glow(1.8).block(v(0.0, 0.4, 0.0), v(0.53, 0.06, 0.53), v(1.0, 0.85, 0.4)).block(v(0.0, 1.0, 0.0), v(0.53, 0.06, 0.53), v(1.0, 0.85, 0.4)); }
+            });
+            r.team(Vec3::ZERO, Still, |s| { s.ring(v(0.0, 0.26, 0.0), Vec3::Y, 1.32, 0.07, Vec3::ONE); });
+        }
+    }
+}
+
+// ---- The land and what lives in it ---------------------------------------------------------------
+
+fn wild(r: &mut Rig, k: Kind) {
+    use Motion::*;
+    match k {
+        Kind::Ore => {
+            r.body(|s| {
+                s.of(Surface::Stone).ball(v(0.0, 0.05, 0.0), v(0.55, 0.22, 0.55), STONE);
+                for (x, z, h, lean) in [(0.0, 0.0, 0.95, 0.1), (0.24, 0.12, 0.6, 0.4), (-0.22, 0.14, 0.7, -0.35), (0.06, -0.24, 0.52, 0.2), (-0.16, -0.2, 0.42, -0.5)] {
+                    let turn = Quat::from_rotation_z(-lean) * Quat::from_rotation_x(z * 1.2);
+                    let was = s.at;
+                    s.at = was * Transform::from_xyz(x, 0.1, z).with_rotation(turn);
+                    s.of(Surface::Tiles).gem(v(0.0, h * 0.4, 0.0), v(0.17, h * 0.62, 0.17), v(0.16, 0.38, 0.62)).glow(1.1).gem(v(0.0, h * 0.5, 0.0), v(0.1, h * 0.5, 0.18), v(0.25, 0.6, 1.0));
+                    s.at = was;
+                }
+            });
+        }
+        Kind::Vent => {
+            r.body(|s| {
+                for (a, w) in around(9) {
+                    s.of(Surface::Stone).ball(w * (1.15 + (a * 3.0).sin() * 0.12) + v(0.0, 0.1, 0.0), v(0.42, 0.34 + (a * 2.0).cos() * 0.1, 0.42), STONE);
+                }
+                s.glow(1.5).ball(v(0.0, 0.04, 0.0), v(0.85, 0.1, 0.85), v(0.3, 1.0, 0.4));
+            });
+        }
+        Kind::Wreck => {
+            r.body(|s| {
+                s.of(Surface::Grime).block_at(Transform::from_xyz(0.1, 0.18, 0.0).with_rotation(Quat::from_euler(EulerRot::XYZ, 0.3, 0.5, 0.2)), v(0.7, 0.3, 0.5), SOOT).block_at(Transform::from_xyz(-0.3, 0.12, 0.25).with_rotation(Quat::from_euler(EulerRot::XYZ, 0.1, 1.2, 0.6)), v(0.5, 0.14, 0.3), IRON).rod(v(0.0, 0.2, -0.2), v(0.4, 0.62, -0.4), 0.05, 0.04, IRON);
+                s.glow(1.3).ball(v(0.05, 0.22, 0.05), v(0.14, 0.08, 0.12), EMBER);
+            });
+        }
+        Kind::Husk => {
+            r.legs(0.26, 0.6, 0.13, (STONE, STONE)).body(|s| {
+                s.of(Surface::Stone).ball(v(0.0, 0.95, 0.0), v(0.5, 0.46, 0.4), STONE).ball(v(0.0, 1.36, -0.16), v(0.22, 0.2, 0.22), STONE);
+                s.glow(2.0).block(v(0.0, 1.0, -0.36), v(0.4, 0.05, 0.1), EMBER).block(v(0.1, 0.85, -0.36), v(0.05, 0.3, 0.1), EMBER).both(|s| { s.ball(v(0.08, 1.38, -0.36), Vec3::splat(0.04), EMBER); });
+            });
+            r.part(v(0.0, 1.1, 0.0), Strike, |s| { s.both(|s| { s.of(Surface::Stone).rod(v(0.48, 0.0, 0.0), v(0.62, -0.5, -0.2), 0.14, 0.12, STONE).ball(v(0.62, -0.58, -0.24), Vec3::splat(0.22), STONE); }); });
+        }
+        Kind::Broodling => {
+            r.body(|s| { s.of(Surface::Stone).ball(Vec3::ZERO, v(0.16, 0.16, 0.4), STONE).glow(1.8).ball(v(0.0, -0.03, 0.18), v(0.12, 0.12, 0.2), EMBER).both(|s| { s.ball(v(0.07, 0.06, -0.38), Vec3::splat(0.04), EMBER); }); });
+            for side in [-1.0, 1.0f32] {
+                r.part(v(0.1 * side, 0.05, 0.0), Flap(side, 9.0), move |s| { s.of(Surface::Fabric).plate(&[v(0.0, 0.0, -0.3), v(0.9 * side, 0.1, -0.5), v(0.75 * side, 0.05, 0.4), v(0.0, 0.0, 0.3)], v(0.3, 0.24, 0.2)); });
+            }
+        }
+        Kind::Colossus => {
+            r.legs(0.7, 1.6, 0.34, (STONE, STONE)).body(|s| {
+                s.of(Surface::Stone).ball(v(0.0, 2.5, 0.0), v(1.3, 1.2, 1.0), STONE).ball(v(0.0, 3.5, -0.5), v(0.5, 0.46, 0.5), STONE).both(|s| { s.ball(v(1.2, 3.1, 0.0), v(0.6, 0.5, 0.6), STONE); });
+                s.glow(2.2).block(v(0.0, 2.6, -0.95), v(0.9, 0.1, 0.12), EMBER).block(v(0.24, 2.2, -0.9), v(0.1, 0.8, 0.12), EMBER).block(v(-0.4, 2.9, -0.8), v(0.1, 0.5, 0.12), EMBER).both(|s| { s.ball(v(0.18, 3.55, -0.94), Vec3::splat(0.08), EMBER); });
+                for (a, w) in around(5) {
+                    s.of(Surface::Stone).gem(w * 0.42 + v(0.0, 4.05, -0.4), v(0.14, 0.5 + (a * 2.0).cos() * 0.12, 0.14), v(0.1, 0.09, 0.09));
+                }
+            });
+            r.part(v(0.0, 3.0, 0.0), Strike, |s| { s.both(|s| { s.of(Surface::Stone).rod(v(1.4, 0.0, 0.0), v(1.7, -1.3, -0.5), 0.36, 0.34, STONE).ball(v(1.7, -1.6, -0.6), Vec3::splat(0.6), STONE).glow(1.8).ball(v(1.7, -1.6, -1.08), v(0.2, 0.2, 0.16), EMBER); }); });
+        }
+        _ => {
+            // CRAWLER
+            r.crawl(3, 0.26, 0.24, 0.5, 0.05, STONE).body(|s| {
+                s.of(Surface::Stone).ball(v(0.0, 0.34, 0.06), v(0.26, 0.18, 0.4), STONE);
+                s.glow(2.0).block(v(0.0, 0.5, 0.05), v(0.05, 0.05, 0.4), EMBER).both(|s| { s.ball(v(0.09, 0.38, -0.32), Vec3::splat(0.035), EMBER); });
+            });
+            r.part(v(0.0, 0.32, -0.3), Strike, |s| { s.both(|s| { s.of(Surface::Stone).rod(v(0.1, 0.0, 0.0), v(0.18, 0.0, -0.24), 0.06, 0.05, STONE).rod(v(0.18, 0.0, -0.24), v(0.04, 0.0, -0.4), 0.05, 0.01, STONE); }); });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_has_a_shape_and_wears_its_color() {
+        for k in Kind::ALL {
+            let p = parts(*k);
+            assert!(!p.is_empty(), "{k:?}");
+            if k.def().people != People::Wild && *k != Kind::Egg {
+                assert!(p.iter().any(|p| p.team), "{k:?} shows no color");
+            }
+        }
+    }
+}

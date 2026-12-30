@@ -32,6 +32,8 @@ pub static GAME: Game = Game {
     version: 1,
     most: 4,
     accent: Vec3::new(0.35, 0.85, 1.0),
+    common: &oz_arcade::controls::COMMON,
+    pointer: false,
     deeds: &[
         Deed { id: "fire", title: "FIRE", about: "HOLD IT. SHOTS GO WHERE THE SIGHT IS", keys: [Some(Bind::Mouse(MouseButton::Left)), Some(Bind::Key(KeyCode::KeyJ))], pad: Some(G::RightTrigger2) },
         Deed { id: "roll", title: "ROLL", about: "NOTHING TOUCHES YOU WHILE IT LASTS. TO THE SIDE YOU ARE GOING", keys: [Some(Bind::Key(KeyCode::Space)), Some(Bind::Mouse(MouseButton::Right))], pad: Some(G::South) },

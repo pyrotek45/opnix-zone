@@ -43,6 +43,10 @@ pub struct Game {
     /// Players in a room.
     pub most: usize,
     pub accent: Vec3,
+    /// Walking, pausing and talking: [`crate::controls::COMMON`], or the same seven on other keys.
+    pub common: &'static [Deed; 7],
+    /// The mouse stays a pointer while playing (a game seen from above) instead of turning the view.
+    pub pointer: bool,
     /// What the game does, beside the [`crate::controls`] every game has.
     pub deeds: &'static [Deed],
     /// Its own settings; tab 0 is theirs.
@@ -94,6 +98,8 @@ const EMPTY: Game = Game {
     version: 1,
     most: 4,
     accent: Vec3::new(1.0, 0.7, 0.2),
+    common: &crate::controls::COMMON,
+    pointer: false,
     deeds: &[],
     options: &[],
     songs: &[],
@@ -113,7 +119,7 @@ const EMPTY: Game = Game {
 
 pub fn deed(action: Do) -> Option<&'static Deed> {
     let i = action.0 as usize;
-    crate::controls::COMMON.get(i).or_else(|| game().deeds.get(i.checked_sub(crate::controls::COMMON.len())?))
+    game().common.get(i).or_else(|| game().deeds.get(i.checked_sub(crate::controls::COMMON.len())?))
 }
 
 #[cfg(test)]

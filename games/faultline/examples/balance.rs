@@ -1,0 +1,146 @@
+//! Prints how units and peoples do against each other: the numbers in `data.rs` are tuned by it.
+//!
+//! `cargo run --release -p faultline --example balance -- [duels|full|games|maps|KIND KIND]`
+
+use faultline::{data::{Kind, People}, maps, mind::Level, plans, proving::*, world::World};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("maps") => maps_drawn(args.get(1).map_or(".", String::as_str)),
+        Some("games") => games(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(2)),
+        Some("watch") => watch(&args[1..]),
+        Some("full") => duels(true),
+        _ => duels(false),
+    }
+}
+
+/// Work on all processors.
+fn spread<T: Sync, R: Send>(jobs: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(j) = jobs.get(i) else { break };
+                    let r = f(j);
+                    done.lock().unwrap().push((i, r));
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
+fn duels(studied: bool) {
+    let all = fighters();
+    let pairs: Vec<(Kind, Kind)> = all.iter().enumerate().flat_map(|(i, a)| all[i + 1..].iter().map(|b| (*a, *b))).collect();
+    let scores = spread(&pairs, |(a, b)| duel(*a, *b, studied));
+    let of = |a: Kind, b: Kind| pairs.iter().zip(&scores).find_map(|(p, s)| if *p == (a, b) { Some(*s) } else if *p == (b, a) { Some(-*s) } else { None }).unwrap_or(0.0);
+    print!("{:10}", "");
+    for b in &all {
+        print!("{:>5}", &b.def().name[..4.min(b.def().name.len())]);
+    }
+    println!();
+    for a in &all {
+        print!("{:10}", a.def().name);
+        for b in &all {
+            print!("{:>5.0}", of(*a, *b) * 100.0);
+        }
+        println!();
+    }
+    println!();
+    for a in &all {
+        let can: Vec<(f32, Kind)> = all.iter().filter(|b| *b != a).map(|b| (of(*a, *b), *b)).collect();
+        let mean = can.iter().map(|c| c.0).sum::<f32>() / can.len() as f32;
+        let mut s = can.clone();
+        s.sort_by(|x, y| y.0.total_cmp(&x.0));
+        let show = |v: &[(f32, Kind)]| v.iter().map(|(n, k)| format!("{} {:.0}", k.def().name, n * 100.0)).collect::<Vec<_>>().join(", ");
+        println!("{:10} {:>4.0}  wins {:>2} loses {:>2} | best: {} | worst: {}", a.def().name, mean * 100.0, can.iter().filter(|c| c.0 > 0.15).count(), can.iter().filter(|c| c.0 < -0.15).count(), show(&s[..3]), show(&s[s.len() - 3..]));
+    }
+}
+
+fn games(rounds: u64) {
+    let fields: Vec<_> = maps::all().iter().filter(|m| m.land.starts.len() == 2 && m.mode == faultline::rules::Mode::Battle).map(|m| m.land.clone()).collect();
+    let mut jobs = Vec::new();
+    for a in People::ALL {
+        for b in People::ALL {
+            for x in 0..plans::of(a).count() as u8 {
+                for n in 0..rounds {
+                    let y = ((x as u64 * 5 + n * 3 + 1) % plans::of(b).count() as u64) as u8;
+                    jobs.push((a, x, b, y, n));
+                }
+            }
+        }
+    }
+    let out = spread(&jobs, |(a, x, b, y, n)| {
+        let land = fields[(*n as usize + *x as usize) % fields.len()].clone();
+        let (won, s, w) = game(land, &[(*a, Level::Brutal, *x), (*b, Level::Brutal, *y)], n * 77 + *x as u64 * 13 + *y as u64, 40);
+        (won, s, [0, 1].map(|p| w.players[p].tale.clone()))
+    });
+    let mut table = std::collections::BTreeMap::<(String, String), (f32, u32)>::new();
+    let mut byplan = std::collections::BTreeMap::<String, (f32, u32)>::new();
+    let (mut time, mut open) = (Vec::new(), 0);
+    for ((a, x, b, y, _), (won, s, _)) in jobs.iter().zip(&out) {
+        let v = match won { 0 => 1.0, 1 => 0.0, _ => { open += 1; 0.5 } };
+        time.push(*s);
+        let e = table.entry((a.name().into(), b.name().into())).or_default();
+        (e.0, e.1) = (e.0 + v, e.1 + 1);
+        for (p, n, v) in [(*a, *x, v), (*b, *y, 1.0 - v)] {
+            let e = byplan.entry(format!("{:14} {}", p.name(), plans::of(p).nth(n as usize).unwrap().name)).or_default();
+            (e.0, e.1) = (e.0 + v, e.1 + 1);
+        }
+    }
+    for ((a, b), (won, n)) in table {
+        println!("{a:14} against {b:14} {:>3.0}% of {n}", won / n as f32 * 100.0);
+    }
+    for (p, (won, n)) in byplan {
+        println!("{p:34} {:>3.0}% of {n}", won / n as f32 * 100.0);
+    }
+    time.sort_by(f32::total_cmp);
+    println!("minutes: shortest {:.1} middle {:.1} longest {:.1}; not finished {open} of {}", time[0] / 60.0, time[time.len() / 2] / 60.0, time[time.len() - 1] / 60.0, time.len());
+}
+
+/// One game, told as it goes: people plan people plan [map] [seed].
+fn watch(args: &[String]) {
+    let n = |i: usize, d: usize| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
+    let (a, b) = (People::ALL[n(0, 0) % 3], People::ALL[n(2, 1) % 3]);
+    let land = maps::all()[n(4, 0)].land.clone();
+    let seat = |p, i: u8, plan| Some(faultline::world::Seat { people: p, team: i, start: i, bot: Some((Level::Brutal, plan)) });
+    let mut w = World::new(land, &[seat(a, 0, n(1, 0) as u8), seat(b, 1, n(3, 0) as u8)], n(5, 1) as u64, faultline::rules::Mode::Battle);
+    let mut no = std::collections::BTreeMap::<(u8, &str), u32>::new();
+    let mut spent = std::time::Duration::ZERO;
+    while w.over.is_none() && w.tick < 40 * 1200 {
+        let t = std::time::Instant::now();
+        w.step(vec![]);
+        spent += t.elapsed();
+        for e in &w.events {
+            if let faultline::world::Event::Cannot { player, why } = e {
+                *no.entry((*player, *why)).or_default() += 1;
+            }
+        }
+        if w.tick % 600 == 0 {
+            for p in 0..2u8 {
+                let x = &w.players[p as usize];
+                let mut c = std::collections::BTreeMap::<&str, u32>::new();
+                for b in w.mine(p).filter(|b| !b.kind.is_worker()) {
+                    *c.entry(b.kind.def().name).or_default() += 1;
+                }
+                println!("{:>5.1} p{p} ore {:>4} flux {:>4} supply {:>3}/{:<3} workers {:>2} mined {:>5} {:?}", w.seconds() / 60.0, x.ore, x.flux, x.used / 2, x.room / 2, w.mine(p).filter(|b| b.kind.is_worker()).count(), x.tale.mined, c);
+            }
+        }
+    }
+    println!("{no:?}");
+    println!("over: {:?} after {:.1} minutes; {:.3} ms a tick, {} bodies", w.over, w.seconds() / 60.0, spent.as_secs_f64() * 1000.0 / w.tick as f64, w.bodies.len());
+}
+
+fn maps_drawn(to: &str) {
+    for m in maps::all() {
+        let w = World::new(m.land.clone(), &[], 1, m.mode);
+        let _ = std::fs::write(format!("{to}/{}.ppm", m.land.name.to_lowercase().replace(' ', "_")), picture(&w));
+    }
+}

@@ -84,8 +84,17 @@ impl Sculpt {
         let first = skin.positions.len() as u32;
         skin.positions.extend(p.iter().map(|v| m.transform_point3(Vec3::from(*v)).to_array()));
         skin.normals.extend(n.iter().map(|v| (turn * Vec3::from(*v)).normalize_or(Vec3::Y).to_array()));
-        let c = if self.glow > 0.0 { deep(tint * self.glow) } else { tint };
-        skin.colors.resize(skin.positions.len(), [c.x, c.y, c.z, 1.0]);
+        // A mesh with colors of its own (ground, say) keeps them under the tint.
+        let own = match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+            Some(VertexAttributeValues::Float32x4(c)) => c.as_slice(),
+            _ => &[],
+        };
+        let glow = self.glow;
+        skin.colors.extend((0..p.len()).map(|i| {
+            let c = own.get(i).map_or(tint, |o| tint * Vec3::new(o[0], o[1], o[2]));
+            let c = if glow > 0.0 { deep(c * glow) } else { c };
+            [c.x, c.y, c.z, 1.0]
+        }));
         let start = skin.indices.len();
         match mesh.indices() {
             Some(i) => skin.indices.extend(i.iter().map(|i| i as u32 + first)),
@@ -179,6 +188,82 @@ impl Sculpt {
         make(self);
         self.at = was;
         self
+    }
+
+    /// A small picture of it with nothing behind, for buttons and lists: seen from in front, above
+    /// and one side, `turn` radians round. Drawn without the graphics chip.
+    pub fn portrait(&self, size: usize, turn: f32) -> Image {
+        /// Drawn larger and made smaller, for smooth edges.
+        const FINE: usize = 2;
+        let n = size * FINE;
+        let look = Quat::from_rotation_x(0.52) * Quat::from_rotation_y(turn);
+        let skins: Vec<(&Skin, bool)> = self.solid.values().map(|s| (&s.1, false)).chain([(&self.shine, true)]).collect();
+        let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        for p in skins.iter().flat_map(|s| &s.0.positions) {
+            let p = look * Vec3::from(*p);
+            (lo, hi) = (lo.min(p), hi.max(p));
+        }
+        let (middle, half) = ((lo + hi) * 0.5, ((hi - lo).truncate().max_element() * 0.53).max(1e-3));
+        let mut depth = vec![f32::NEG_INFINITY; n * n];
+        let mut ink = vec![[0.0f32; 4]; n * n];
+        let (key, rim) = (Vec3::new(-0.45, 0.7, 0.55).normalize(), Vec3::new(0.8, 0.2, -0.45).normalize());
+        for (skin, shines) in skins {
+            for t in skin.indices.as_chunks::<3>().0 {
+                let at = t.map(|i| {
+                    let p = (look * Vec3::from(skin.positions[i as usize]) - middle) / half;
+                    Vec3::new((p.x * 0.5 + 0.5) * n as f32, (0.5 - p.y * 0.5) * n as f32, p.z)
+                });
+                let area = (at[1] - at[0]).truncate().perp_dot((at[2] - at[0]).truncate());
+                if area.abs() < 1e-6 {
+                    continue;
+                }
+                let (from, to) = (at[0].min(at[1]).min(at[2]), at[0].max(at[1]).max(at[2]));
+                for y in from.y.max(0.0) as usize..=(to.y.max(0.0) as usize).min(n - 1) {
+                    for x in from.x.max(0.0) as usize..=(to.x.max(0.0) as usize).min(n - 1) {
+                        let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                        let side = |a: usize, b: usize| (at[b].truncate() - at[a].truncate()).perp_dot(p - at[a].truncate()) / area;
+                        let w = [side(1, 2), side(2, 0), side(0, 1)];
+                        if w.iter().any(|w| *w < 0.0) {
+                            continue;
+                        }
+                        let z = w[0] * at[0].z + w[1] * at[1].z + w[2] * at[2].z;
+                        if z <= depth[y * n + x] {
+                            continue;
+                        }
+                        depth[y * n + x] = z;
+                        let mix = |v: &[[f32; 3]]| (0..3).map(|k| Vec3::from(v[t[k] as usize]) * w[k]).sum::<Vec3>();
+                        let c = (0..3).map(|k| Vec4::from(skin.colors[t[k] as usize]).truncate() * w[k]).sum::<Vec3>();
+                        let c = if shines {
+                            c * 1.2
+                        } else {
+                            let normal = look * mix(&skin.normals).normalize_or(Vec3::Y);
+                            c * (0.32 + 1.5 * normal.dot(key).max(0.0)) + 0.35 * normal.dot(rim).max(0.0).powi(2) * Vec3::new(0.5, 0.7, 1.0)
+                        };
+                        ink[y * n + x] = [c.x, c.y, c.z, 1.0];
+                    }
+                }
+            }
+        }
+        let mut data = Vec::with_capacity(size * size * 4);
+        for y in 0..size {
+            for x in 0..size {
+                let mut sum = Vec4::ZERO;
+                for dy in 0..FINE {
+                    for dx in 0..FINE {
+                        sum += Vec4::from(ink[(y * FINE + dy) * n + x * FINE + dx]);
+                    }
+                }
+                let c = sum.truncate() / sum.w.max(1.0);
+                let tone = |v: f32| ((v / (1.0 + v * 0.35)).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
+                data.extend([tone(c.x), tone(c.y), tone(c.z), (sum.w / (FINE * FINE) as f32 * 255.0) as u8]);
+            }
+        }
+        Image::new(Extent3d { width: size as u32, height: size as u32, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD)
+    }
+
+    /// What it is made of so far as plain meshes, and which of them shine: to put it into another.
+    pub fn pieces(&self) -> Vec<(Mesh, bool)> {
+        self.clone().meshes().into_iter().map(|(s, m)| (m, s.is_none())).collect()
     }
 
     fn meshes(self) -> Vec<(Option<Surface>, Mesh)> {

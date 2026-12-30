@@ -31,7 +31,8 @@ const fn key(k: KeyCode) -> Option<Bind> {
     Some(Bind::Key(k))
 }
 
-pub const COMMON: [Deed; 7] = [
+/// What every game has, on the keys most of them use.
+pub static COMMON: [Deed; 7] = [
     Deed { id: "forward", title: "FORWARD", about: "", keys: [key(KeyCode::KeyW), key(KeyCode::ArrowUp)], pad: None },
     Deed { id: "back", title: "BACK", about: "", keys: [key(KeyCode::KeyS), key(KeyCode::ArrowDown)], pad: None },
     Deed { id: "left", title: "LEFT", about: "", keys: [key(KeyCode::KeyA), key(KeyCode::ArrowLeft)], pad: None },
@@ -56,7 +57,8 @@ impl Do {
     }
 }
 
-const MOST: usize = 24;
+/// (As many as fit in the masks below.)
+const MOST: usize = 32;
 static EVERY: [Do; MOST] = {
     let mut all = [Do(0); MOST];
     let mut i = 0;
@@ -90,6 +92,8 @@ pub struct Play {
     pub step: Vec2,
     /// Radians this frame: right, up.
     pub look: Vec2,
+    /// The left and the right stick as they are pushed, for games that point with them.
+    pub sticks: [Vec2; 2],
     held: u32,
     hit: u32,
     off: u32,
@@ -219,7 +223,7 @@ pub fn read(
     let stick = push(false);
     let turn = push(true) * Vec2::new(3.6 * settings.get("look_x"), 2.6 * settings.get("look_y") * if settings.on("look_flip") { -1.0 } else { 1.0 }) * time.delta_secs();
     let glide = motion.delta * Vec2::new(0.0022, if settings.on("mouse_flip") { 0.0022 } else { -0.0022 }) * settings.get("mouse_speed");
-    *play = Play { step: if walk.length() > stick.length() { walk } else { stick }, look: turn + glide, held, hit, off: before & !held };
+    *play = Play { step: if walk.length() > stick.length() { walk } else { stick }, look: turn + glide, sticks: [stick, push(true)], held, hit, off: before & !held };
 }
 
 pub fn shake(mut shakes: ResMut<Shakes>, menu: Res<Menu>, settings: Res<Settings>, mut out: MessageWriter<GamepadRumbleRequest>) {

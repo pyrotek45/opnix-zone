@@ -95,10 +95,12 @@ pub struct Line {
     pub loud: bool,
     /// 0..1: a bar instead of words.
     pub bar: Option<f32>,
+    /// A picture instead of words, as tall as `size`.
+    pub image: Option<Handle<Image>>,
 }
 
 pub fn line(text: impl Into<String>) -> Line {
-    Line { text: text.into(), right: String::new(), size: 17.0, color: INK, loud: false, bar: None }
+    Line { text: text.into(), right: String::new(), size: 17.0, color: INK, loud: false, bar: None, image: None }
 }
 
 pub fn big(text: impl Into<String>, size: f32, color: Vec3) -> Line {
@@ -115,6 +117,11 @@ pub fn gap() -> Line {
 
 pub fn bar(k: f32, color: Vec3) -> Line {
     Line { bar: Some(k.clamp(0.0, 1.0)), color, ..line("") }
+}
+
+/// A square picture among the words.
+pub fn image(picture: Handle<Image>, size: f32) -> Line {
+    Line { image: Some(picture), size, ..line("") }
 }
 
 impl Line {
@@ -365,7 +372,9 @@ fn lessons<A>(body: &mut ChildSpawnerCommands, faces: &Faces, view: &View<A>) {
 }
 
 pub fn words(to: &mut ChildSpawnerCommands, faces: &Faces, l: &Line) {
-    if let Some(k) = l.bar {
+    if let Some(picture) = &l.image {
+        to.spawn((ImageNode::new(picture.clone()), Node { width: Val::Px(l.size), height: Val::Px(l.size), align_self: AlignSelf::Center, ..default() }));
+    } else if let Some(k) = l.bar {
         to.spawn((Node { border_radius: BorderRadius::all(Val::Px(5.0)), width: Val::Percent(100.0), height: Val::Px(10.0), margin: UiRect::vertical(Val::Px(3.0)), ..default() }, BackgroundColor(paint(INK, 0.12)))).with_child((Node { border_radius: BorderRadius::all(Val::Px(5.0)), width: Val::Percent(k * 100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(paint(l.color, 1.0))));
     } else if l.text.is_empty() && l.right.is_empty() {
         to.spawn(Node { height: Val::Px(l.size), ..default() });

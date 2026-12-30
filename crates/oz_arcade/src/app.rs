@@ -96,8 +96,10 @@ fn window(settings: Res<Settings>, shell: Res<Shell>, menu: Res<controls::Menu>,
             w.present_mode = p;
         }
     }
-    let hold = !shell.busy() && w.focused;
-    let grab = if hold { CursorGrabMode::Locked } else { CursorGrabMode::None };
+    let play = !shell.busy() && w.focused;
+    let hold = play && !game().pointer;
+    // (A pointer that is played with stays inside, so that the edges can be pushed against.)
+    let grab = if hold { CursorGrabMode::Locked } else if play { CursorGrabMode::Confined } else { CursorGrabMode::None };
     let seen = !hold && !menu.device.is_pad();
     if pointer.grab_mode != grab {
         pointer.grab_mode = grab;

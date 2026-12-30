@@ -39,6 +39,8 @@ pub enum Field {
     Name,
     Code,
     Chat,
+    /// Something the game asked for; it finds what was typed in [`Shell::written`].
+    Own(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +84,10 @@ pub struct Shell {
     first: usize,
     loose: bool,
     typed: String,
+    /// What was typed for the game: which field, and the words. For it to take.
+    pub written: Option<(u8, String)>,
+    /// What a field of the game's own is called.
+    pub asks: String,
     /// The action waiting for a new key (second slot?) or button.
     waiting: Option<(u8, bool, bool)>,
     note: Option<(String, f32)>,
@@ -96,7 +102,7 @@ pub struct Shell {
 
 impl Default for Shell {
     fn default() -> Self {
-        Self { results: None, pages: vec![Page::Title], cursors: vec![0], first: 0, loose: false, typed: String::new(), waiting: None, note: None, drawn: None, page_drawn: None, mouse: Vec2::ZERO, round: 0, playing: false, joining: false, accent: game().accent }
+        Self { results: None, pages: vec![Page::Title], cursors: vec![0], first: 0, loose: false, typed: String::new(), written: None, asks: String::new(), waiting: None, note: None, drawn: None, page_drawn: None, mouse: Vec2::ZERO, round: 0, playing: false, joining: false, accent: game().accent }
     }
 }
 
@@ -216,7 +222,7 @@ fn compose(world: &World, page: Page) -> View<Act> {
             }
         }
         Page::Typing(field) => {
-            (v.title, v.big_sub) = (match field { Field::Name => "YOUR NAME", Field::Code => "CODE OR ADDRESS OF THE ROOM", Field::Chat => "SAY SOMETHING" }.into(), true);
+            (v.title, v.big_sub) = (match field { Field::Name => "YOUR NAME", Field::Code => "CODE OR ADDRESS OF THE ROOM", Field::Chat => "SAY SOMETHING", Field::Own(_) => &shell.asks }.into(), true);
             v.sub = format!("{}_", shell.typed);
             v.shape = Shape::Keys(10);
             v.items = "1234567890QWERTYUIOPASDFGHJKL-ZXCVBNM.:!".chars().map(|c| it(&c.to_string(), Act::Key(c))).collect();
@@ -275,8 +281,10 @@ fn compose(world: &World, page: Page) -> View<Act> {
             v.title = "HOW TO PLAY".into();
             v.sub = g.tagline.into();
             let walk = if menu.device.is_pad() { "LEFT STICK".into() } else { [Do::FORWARD, Do::LEFT, Do::BACK, Do::RIGHT].map(|d| menu.prompt(settings, d)).join(" ") };
-            v.caps.push((walk, "MOVE".into(), "".into()));
-            v.caps.push((if menu.device.is_pad() { "RIGHT STICK" } else { "MOUSE" }.into(), "LOOK".into(), "".into()));
+            if !g.pointer {
+                v.caps.push((walk, "MOVE".into(), "".into()));
+                v.caps.push((if menu.device.is_pad() { "RIGHT STICK" } else { "MOUSE" }.into(), "LOOK".into(), "".into()));
+            }
             v.caps.extend(g.deeds.iter().enumerate().filter(|(_, d)| !d.about.is_empty()).map(|(i, d)| (menu.prompt(settings, Do::first(i as u8)), d.title.to_string(), d.about.to_string())));
             foot.remove(0);
         }
@@ -393,6 +401,7 @@ fn act(world: &mut World, what: Act, by: i32) {
                             Field::Code if !text.trim().is_empty() => room.join(&text, settings),
                             Field::Code => {}
                             Field::Chat => room.chat(&text),
+                            Field::Own(n) => shell.written = Some((n, text)),
                         }
                     }
                     Act::Quit if once => {
