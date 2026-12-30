@@ -806,7 +806,7 @@ fn act_on(world: &mut World, e: &mut Editor, n: u16, by: i32) {
             e.remember();
             let l = &mut e.land.tweaks;
             let mut t = l.iter().position(|t| t.kind == k).map(|i| l.remove(i)).unwrap_or(Tweak { kind: k, health: 0, damage: 0, speed: 0, cost: 0 });
-            let one = |v: &mut i8| *v = (*v + by as i8).clamp(-8, 20);
+            let one = |v: &mut i8| *v = (*v + by as i8).clamp(crate::land::TWEAK_LEAST, crate::land::TWEAK_MOST);
             match n - TWEAKED {
                 0 => one(&mut t.health),
                 1 => one(&mut t.damage),

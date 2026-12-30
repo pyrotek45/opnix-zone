@@ -2,7 +2,7 @@
 //! `OZ_SCRIPT="wait 1; key Enter; shot title" OZ_SHOTS=dir reflex`. One frame is a thirtieth of
 //! a second here however long it takes to draw. A game adds words of its own with [`Words`].
 
-use crate::{easel::Easel, options, room::Room, save::Settings, shell::Shell};
+use crate::{easel::Easel, film::{self, Film}, options, room::Room, save::Settings, shell::Shell};
 use bevy::{
     input::{
         InputSystems,
@@ -33,6 +33,8 @@ struct Script {
     monkey: (u32, u32),
     pad: Option<Entity>,
     bench: Option<(String, u32, std::time::Instant)>,
+    /// The last film, still being written.
+    drying: Option<std::thread::JoinHandle<()>>,
 }
 
 pub fn install(app: &mut App) {
@@ -43,8 +45,9 @@ pub fn install(app: &mut App) {
     // (Nobody is looking at the window, but the frames still have to come.)
     app.insert_resource(bevy::winit::WinitSettings { focused_mode: bevy::winit::UpdateMode::Continuous, unfocused_mode: bevy::winit::UpdateMode::Continuous });
     let step = if std::env::var_os("OZ_REAL").is_some() { TimeUpdateStrategy::Automatic } else { TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(1.0 / 30.0)) };
-    app.insert_resource(Script { steps, wait: 5, held: Vec::new(), buttons: Vec::new(), lift: Vec::new(), glide: (Vec2::ZERO, 0), dir, monkey: (0, 1), pad: None, bench: None })
+    app.insert_resource(Script { steps, wait: 5, held: Vec::new(), buttons: Vec::new(), lift: Vec::new(), glide: (Vec2::ZERO, 0), dir, monkey: (0, 1), pad: None, bench: None, drying: None })
         .insert_resource(step)
+        .add_systems(PostUpdate, film::listen.before(crate::speaker::Played))
         .add_systems(PreUpdate, play.after(InputSystems).before(crate::controls::read).before(bevy::ui::UiSystems::Focus));
 }
 
@@ -54,11 +57,15 @@ fn play(world: &mut World) {
 
 fn step(world: &mut World, script: &mut Script) {
     // Drawing is most of the work, and long waits have nobody to look at them.
-    let draw = script.wait < 8 || script.bench.is_some();
+    let filming = world.contains_resource::<Film>();
+    let draw = script.wait < 8 || script.bench.is_some() || filming;
     for mut camera in world.query::<&mut Camera>().iter_mut(world) {
         if camera.is_active != draw {
             camera.is_active = draw;
         }
+    }
+    if filming {
+        world.resource_scope(|world, mut film: Mut<Film>| film.shoot(&mut world.commands()));
     }
     // What was pressed comes up again.
     for i in (0..script.held.len()).rev() {
@@ -199,6 +206,23 @@ fn step(world: &mut World, script: &mut Script) {
             Some(o) => world.resource_mut::<Settings>().set(o.id, number(2)),
             None => error!("no setting called {}", word(1)),
         },
+        // `roll name` ... `cut`: a film of all that happens in between (see [`film`]).
+        "roll" => {
+            let film = Film::roll(&script.dir, word(1));
+            world.insert_resource(film);
+        }
+        "cut" => {
+            script.drying = world.remove_resource::<Film>().map(Film::cut);
+            script.steps.push_front(vec!["dry".into()]);
+        }
+        // (The last frames are still on their way.)
+        "dry" => {
+            if script.drying.as_ref().is_some_and(|d| !d.is_finished()) {
+                script.steps.push_front(step);
+            } else {
+                script.drying = None;
+            }
+        }
         "page" => eprintln!("PAGE {}: {}", word(1), world.resource::<Shell>().told()),
         // `monkey 60 7`: a minute of mashing everything, with dice of 7.
         "monkey" => {

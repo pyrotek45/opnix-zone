@@ -153,7 +153,7 @@ const TAB: Vec2 = Vec2::new(94.0, 28.0);
 fn jobs<'a>(d: &Desk, w: &'a Battle) -> Vec<(u32, u8, &'a Job)> {
     let kinds = d.kinds(w);
     let Some((_, all)) = kinds.get(d.lead) else { return Vec::new() };
-    let mut out: Vec<(u32, u8, &Job)> = all.iter().flat_map(|b| b.queue.iter().enumerate().map(|(n, j)| (b.id, n as u8, j))).collect();
+    let mut out: Vec<(u32, u8, &Job)> = all.iter().filter(|b| d.me.is_none_or(|m| !w.hostile(m, b.owner))).flat_map(|b| b.queue.iter().enumerate().map(|(n, j)| (b.id, n as u8, j))).collect();
     out.sort_by_key(|j| j.1);
     out.truncate(11);
     out
@@ -345,7 +345,7 @@ fn draw_map(p: &mut Panel, images: &mut Assets<Image>, w: &Battle, r: &Round, d:
             let seen = team.map_or(2, |t| if w.open { 2 } else { w.sight[t as usize][i] });
             let k = match seen { 0 => 0.16, 1 => 0.5, _ => 1.0 };
             let mut c = Vec3::new(p.base[i][0] as f32, p.base[i][1] as f32, p.base[i][2] as f32);
-            if w.growth[i] > 0 && seen > 0 {
+            if team.map_or(w.growth[i] > 0, |t| w.knows_growth(t, i)) && seen > 0 {
                 c = c.lerp(Vec3::new(120.0, 50.0, 120.0), 0.55);
             }
             let c = c * k;
@@ -439,6 +439,9 @@ pub fn show(
     }
     p.clock += dt;
     p.next -= dt;
+    if d.bare {
+        return;
+    }
     let area = hud.area;
     draw_map(p, &mut images, w, &r, &d, &actors, &stage, &easel, area);
     let mut look = Look { hud: &mut hud, portraits: &mut portraits, r: &r, w, d: &d, menu: &menu, settings: &settings };
@@ -507,6 +510,7 @@ fn news(p: &mut Panel, l: &mut Look, dt: f32) {
         let (text, color) = match r.last.as_ref().and_then(|l| l.won) {
             Some(true) => ("VICTORY", GOLD),
             Some(false) => ("DEFEAT", WARN),
+            None if r.last.as_ref().is_some_and(|l| l.winner == crate::rules::DRAW) => ("A DRAW", INK),
             None => ("IT IS OVER", INK),
         };
         let k = (r.over * 2.5).min(1.0);
@@ -757,8 +761,9 @@ impl Look<'_> {
         let letters = ((wide - 150.0) / 7.6) as usize;
         let mut line = y + 56.0;
         if b.kind.is_land() {
-            if b.amount > 0 {
-                self.hud.word(hang, Vec2::new(x, line), 15.0, INK, format!("{} LEFT", b.amount));
+            let left = w.left_in(self.r.me.map(|m| w.team(m)), b);
+            if left > 0 {
+                self.hud.word(hang, Vec2::new(x, line), 15.0, INK, format!("{left} LEFT"));
                 line += 20.0;
             }
         } else if !works {
@@ -774,7 +779,8 @@ impl Look<'_> {
                 line += 18.0;
             }
         }
-        if b.kind == Kind::Hive {
+        // (What someone else is making is their secret.)
+        if b.kind == Kind::Hive && self.r.me.is_none_or(|m| !w.hostile(m, b.owner)) {
             self.hud.word(hang, Vec2::new(x + 200.0, y + 36.0), 14.0, FLUX, format!("{} EGGS", b.eggs));
         }
         if !works {

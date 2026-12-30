@@ -50,7 +50,7 @@ pub struct Tape {
 
 impl Tape {
     /// Goes up when old tapes would play out differently: with every change to rules or numbers.
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
 
     fn file() -> Option<std::path::PathBuf> {
         Some(crate::folder()?.join("last.game"))
@@ -70,6 +70,9 @@ impl Tape {
         }
     }
 }
+
+/// Orders one player can give between two steps.
+const SAID_MOST: usize = 128;
 
 #[derive(Resource, Default)]
 pub struct Round {
@@ -96,6 +99,8 @@ pub struct Round {
     /// Seen from a tape: how quick.
     pub watching: Option<f32>,
     away: Vec<u8>,
+    /// Who has asked for the whole battle: how often, and for how long not again.
+    pleas: std::collections::BTreeMap<u8, (i32, f32)>,
     /// Seconds since it was decided.
     pub over: f32,
     ended: bool,
@@ -131,6 +136,10 @@ impl Round {
             self.cmds.push(c);
         }
     }
+    /// An order from the director of a film, who may speak for anyone.
+    pub fn direct(&mut self, owner: u8, c: Cmd) {
+        self.waiting.push((owner, c));
+    }
     pub fn color(&self, owner: u8) -> Vec3 {
         let colors = crate::GAME.colors;
         match self.deal.as_ref().and_then(|d| d.places.get(owner as usize)) {
@@ -143,6 +152,15 @@ impl Round {
             Some(Some(p)) => p.name.clone(),
             _ => "THE WILD".into(),
         }
+    }
+    /// Whether this one gets the whole battle now.
+    fn may_ask(&mut self, person: u8) -> bool {
+        let e = self.pleas.entry(person).or_insert((0, 0.0));
+        if e.1 > 0.0 {
+            return false;
+        }
+        *e = (e.0 + 1, 1.5 * 1.5f32.powi(e.0.min(12)));
+        true
     }
     fn begin(&mut self, deal: Deal, me: u8) {
         self.me = deal.places.iter().position(|p| p.as_ref().is_some_and(|p| p.person == Some(me))).map(|i| i as u8);
@@ -239,14 +257,20 @@ pub fn run(mut r: ResMut<Round>, mut room: ResMut<Room>, table: Res<Table>, edit
 
 fn host(r: &mut Round, room: &mut Room, dt: f32) {
     r.sent -= dt;
+    r.pleas.values_mut().for_each(|p| p.1 -= dt);
     let mut whole = false;
     for (from, up) in room.hear::<Up>() {
         let who = r.deal.as_ref().and_then(|d| d.places.iter().position(|p| p.as_ref().is_some_and(|p| p.person == Some(from))));
         match up {
             // (Nobody may say who is away but the host.)
-            Up::Do(cmds) => r.waiting.extend(who.into_iter().flat_map(|w| cmds.iter().take(64).filter(|c| !matches!(c, Cmd::Away(..))).map(move |c| (w as u8, c.clone())).collect::<Vec<_>>())),
-            Up::Sum(tick, sum) => whole |= r.sums.iter().any(|(t, s)| *t == tick && *s != sum),
-            Up::Lost => whole = true,
+            // (Nor flood the others: what is too much for one step is let go.)
+            Up::Do(cmds) if who.is_some_and(|w| r.waiting.iter().filter(|c| c.0 == w as u8).count() < SAID_MOST) => r.waiting.extend(who.into_iter().flat_map(|w| cmds.iter().take(64).filter(|c| !matches!(c, Cmd::Away(..))).map(move |c| (w as u8, c.clone())).collect::<Vec<_>>())),
+            Up::Do(_) => {}
+            // Who keeps saying that things are not right gets the whole battle again, but each
+            // time only after a longer while: everybody has to wait for it.
+            Up::Sum(tick, sum) if r.sums.iter().any(|(t, s)| *t == tick && *s != sum) => whole |= r.may_ask(from),
+            Up::Sum(..) => {}
+            Up::Lost => whole |= r.may_ask(from),
             Up::Wish(..) => {}
         }
     }
@@ -419,7 +443,9 @@ fn finish(r: &mut Round, room: &mut Room, shell: Option<&mut Shell>, profile: &m
     if !r.ended {
         r.ended = true;
         let winner = w.over.unwrap_or(255);
-        let won = r.me.map(|m| w.team(m) == winner);
+        // (In a battle that is a draw; elsewhere everybody has lost.)
+        let draw = winner == crate::rules::DRAW && w.director.mode == Mode::Battle;
+        let won = r.me.filter(|_| !draw).map(|m| w.team(m) == winner);
         let tales = deal.places.iter().enumerate().filter_map(|(i, p)| p.as_ref().map(|p| (p.name.clone(), r.color(i as u8), w.team(i as u8), w.players[i].tale.clone()))).collect();
         r.last = Some(Last { no: r.no, deal: deal.clone(), won, winner, seconds: w.seconds(), tales, mode: w.director.mode, wave: w.director.wave });
         if r.watching.is_none() {

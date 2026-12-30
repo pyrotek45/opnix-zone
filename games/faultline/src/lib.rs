@@ -20,6 +20,7 @@ pub mod land;
 pub mod maps;
 pub mod mind;
 pub mod models;
+pub mod oddities;
 pub mod odds;
 pub mod pages;
 pub mod panel;
@@ -29,6 +30,7 @@ pub mod proving;
 pub mod round;
 pub mod rules;
 pub mod stage;
+mod staging;
 pub mod table;
 pub mod world;
 
@@ -69,7 +71,7 @@ pub static GAME: Game = Game {
     id: "faultline",
     tagline: "THREE PEOPLES, ONE CRACK IN THE WORLD, AND EVERYTHING IN IT",
     port: 27_681,
-    version: 1,
+    version: 2,
     most: 6,
     accent: Vec3::new(1.0, 0.62, 0.22),
     common: &COMMON,
@@ -165,6 +167,7 @@ pub fn run() {
             .add_systems(Update, (table::run, round::run.run_if(playing), round::demo, desk::run, editor::run, stage::build, actors::draw, desk::marks, panel::show, panel::paint, pages::pictures, heard::play).chain().in_set(GameSet));
         let mut words = oz_arcade::script::Words::default();
         script(&mut words);
+        staging::words(&mut words);
         app.insert_resource(words);
     });
 }

@@ -342,7 +342,7 @@ pub fn veil(stage: &mut Stage, images: &mut Assets<Image>, w: Option<&Battle>, t
             None => (0.0, 0.0),
             Some(w) => {
                 let seen = team.map_or(2, |t| w.sight.get(t as usize).map_or(2, |s| s[i]));
-                (if w.open { 0.0 } else { match seen { 0 => NEVER_SEEN, 1 => SEEN_BEFORE, _ => 0.0 } }, if w.growth[i] > 0 && seen > 0 { 1.0 } else { 0.0 })
+                (if w.open { 0.0 } else { match seen { 0 => NEVER_SEEN, 1 => SEEN_BEFORE, _ => 0.0 } }, if team.map_or(w.growth[i] > 0, |t| w.knows_growth(t, i)) && seen > 0 { 1.0 } else { 0.0 })
             }
         };
         s[0] += (dark - s[0]) * k;

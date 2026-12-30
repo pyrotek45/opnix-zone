@@ -20,9 +20,9 @@ pub const WILD: u8 = 6;
 pub const CROWD: u32 = 400;
 /// Jobs waiting in one building.
 pub const LINE: usize = 5;
-/// Eggs a hive has by itself, at most; and with its surge.
 /// What an airlift brings.
 pub const CRATE_ORE: u32 = 120;
+/// Eggs a hive has by itself, at most; and with its surge.
 const EGGS: u8 = 3;
 const EGGS_MOST: u8 = 12;
 const EGG_SECONDS: f32 = 8.5;
@@ -38,6 +38,10 @@ const PROJECT_SECONDS: f32 = 4.0;
 const SHIELD_WAIT: f32 = 8.0;
 const SHIELD_SPEED: f32 = 2.5;
 const ENERGY_SPEED: f32 = 0.7;
+/// How far from a house that makes something a sentry can stand.
+pub const CREW_REACH: f32 = 14.0;
+/// How far from under a transport there has to be ground.
+const DROP_REACH: f32 = 2.5;
 /// What of its price a wreck holds.
 const WRECK_SHARE: f32 = 0.35;
 const WRECK_SECONDS: u32 = 90;
@@ -364,6 +368,37 @@ pub enum Cmd {
     Away(u8, bool),
 }
 
+impl Cmd {
+    /// Orders come from other machines, which may say anything: every place in them is brought
+    /// onto the map. False: it is no place at all.
+    pub fn tidy(&mut self, size: Vec2) -> bool {
+        // (No screen sends more than there can be units.)
+        const MOST: usize = 1000;
+        let mut good = match self {
+            Cmd::Order { units, .. } | Cmd::Build { units, .. } | Cmd::Cast { units, .. } => units.len() <= MOST,
+            Cmd::Make { from, .. } | Cmd::Learn { from, .. } | Cmd::Rally { from, .. } => from.len() <= MOST,
+            _ => true,
+        };
+        let mut fix = |p: &mut Vec2| {
+            good &= p.is_finite();
+            *p = p.clamp(Vec2::ZERO, size - 0.01);
+        };
+        match self {
+            Cmd::Order { want, .. } => match want {
+                Want::Move(p) | Want::Fight(p) | Want::Patrol(p) => fix(p),
+                Want::Line(a, b, _) => {
+                    fix(a);
+                    fix(b);
+                }
+                _ => {}
+            },
+            Cmd::Project { at, .. } | Cmd::Rally { at, .. } | Cmd::Cast { at, .. } | Cmd::Ping(at) => fix(at),
+            _ => {}
+        }
+        good
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct World {
     pub tick: u32,
@@ -392,6 +427,11 @@ pub struct World {
     pub events: Vec<Event>,
     #[serde(skip)]
     near: Buckets,
+    /// For each tile, a bit for every team that has seen growth there last: so that it does not
+    /// show itself creeping on in the dark.
+    grown: Vec<u8>,
+    /// For each ore and vent, what every team has last seen in it.
+    stock: std::collections::BTreeMap<u32, [u16; 7]>,
     /// Finished nodes: owner and place.
     #[serde(skip)]
     pub nodes: Vec<(u8, Vec2)>,
@@ -461,7 +501,7 @@ impl World {
         let paths = Paths2(Paths::new(&lay));
         let teams = seats.iter().flatten().map(|s| s.team as usize + 1).max().unwrap_or(1).max(1) + 1;
         let mut w = World {
-            tick: 0, next: 1, luck: seed | 1, bodies: Vec::new(), shots: Vec::new(), zones: Vec::new(), players: Vec::new(), sight: vec![vec![0; n]; teams.max(7)], growth: vec![0; n],
+            tick: 0, next: 1, luck: seed | 1, bodies: Vec::new(), shots: Vec::new(), zones: Vec::new(), players: Vec::new(), sight: vec![vec![0; n]; teams.max(7)], growth: vec![0; n], grown: vec![0; n], stock: Default::default(),
             director: Director::new(mode, &land), over: None, open: false, land: land.clone(), lay, paths, events: Vec::new(), near: Buckets::default(), nodes: Vec::new(), sites: Vec::new(),
         };
         w.sites = sites(&land, &w.lay);
@@ -680,6 +720,22 @@ impl World {
         }
     }
 
+    /// Whether this team knows of growth on a tile.
+    pub fn knows_growth(&self, team: u8, tile: usize) -> bool {
+        if self.open || self.sight.get(team as usize).is_some_and(|s| s[tile] >= 2) { self.growth[tile] > 0 } else { self.grown[tile] & 1 << team.min(7) != 0 }
+    }
+    /// What is left in some ore, a vent or a wreck, as far as this team knows.
+    pub fn left_in(&self, team: Option<u8>, b: &Body) -> u16 {
+        match (team, self.stock.get(&b.id)) {
+            (Some(t), Some(s)) if !self.open => s[t.min(6) as usize],
+            _ => b.amount,
+        }
+    }
+    /// Whether it is drawn and can be pointed at: the land's own things once they were found.
+    pub fn shows(&self, team: u8, b: &Body) -> bool {
+        matches!(b.kind, Kind::Ore | Kind::Vent) && self.seen_at(team, b.at) > 0 || self.sees(team, b)
+    }
+
     /// A building or unit is made, whole and finished.
     pub fn add(&mut self, kind: Kind, owner: u8, at: Vec2) -> &mut Body {
         let d = kind.def();
@@ -734,8 +790,18 @@ impl World {
         b.done() && (b.kind.def().people != People::Lattice || matches!(b.kind, Kind::Core | Kind::Node | Kind::Tap) || self.powered(b.owner, b.at))
     }
 
-    /// Why this cannot stand there; nothing if it can.
+    /// Why this cannot stand there, as far as this player can know; nothing if it can.
     pub fn obstacle(&self, player: u8, kind: Kind, spot: Spot) -> Option<&'static str> {
+        self.hindrance(player, kind, spot, false)
+    }
+
+    /// The same; with `truly`, also for reasons the player has not seen. Those must not be told
+    /// before a worker is there, or holding a building over the dark would show who is in it.
+    /// Whether somebody from a house nearby can man a gun there.
+    pub fn crewed(&self, player: u8, at: Vec2) -> bool {
+        self.bodies.iter().any(|b| b.alive() && b.done() && b.solid() && !b.kind.def().makes.is_empty() && b.kind.def().people == People::Anvil && self.team(b.owner) == self.team(player) && b.at.distance(at) <= CREW_REACH)
+    }
+    fn hindrance(&self, player: u8, kind: Kind, spot: Spot, truly: bool) -> Option<&'static str> {
         let d = kind.def();
         let from = corner(spot, d.size);
         let team = self.team(player);
@@ -743,24 +809,26 @@ impl World {
             let vent = self.bodies.iter().find(|b| b.kind == Kind::Vent && b.at == middle(spot));
             return match vent {
                 None => Some("ONLY ON A FLUX VENT"),
-                Some(v) if self.bodies.iter().any(|b| b.kind.is_tap() && b.at == v.at) => Some("THIS VENT IS TAKEN"),
+                Some(v) if self.bodies.iter().any(|b| b.kind.is_tap() && b.at == v.at && (truly || !self.hostile(player, b.owner) || self.sees(team, b))) => Some("THIS VENT IS TAKEN"),
                 Some(_) if self.seen_at(team, middle(spot)) == 0 => Some("NOBODY HAS BEEN THERE YET"),
                 Some(_) => None,
             };
         }
+        let hidden: Vec<&Body> = if truly { Vec::new() } else { self.bodies.iter().filter(|b| b.solid() && self.hostile(player, b.owner) && !self.sees(team, b)).collect() };
         for y in from.y..from.y + d.size as i32 {
             for x in from.x..from.x + d.size as i32 {
                 let Some(i) = self.paths.0.index(x, y) else { return Some("NOT THERE") };
-                if !self.lay.flat[i] || self.paths.0.held[i] > 0 {
+                let secret = hidden.iter().any(|b| { let (lo, n) = (b.from(), b.size() as i32); x >= lo.x && y >= lo.y && x < lo.x + n && y < lo.y + n });
+                if !self.lay.flat[i] || self.paths.0.held[i] > 0 && !secret {
                     return Some("SOMETHING IS IN THE WAY");
                 }
                 if !self.open && self.sight[team as usize][i] == 0 {
                     return Some("NOBODY HAS BEEN THERE YET");
                 }
-                if d.people == People::Bloom && kind != Kind::Hive && self.growth[i] == 0 {
+                if d.people == People::Bloom && kind != Kind::Hive && !(if truly { self.growth[i] > 0 } else { self.knows_growth(team, i) }) {
                     return Some("ONLY ON GROWTH");
                 }
-                if d.people != People::Bloom && self.growth[i] > 0 && kind != Kind::Hive {
+                if d.people != People::Bloom && (if truly { self.growth[i] > 0 } else { self.knows_growth(team, i) }) {
                     return Some("NOT ON GROWTH");
                 }
             }
@@ -770,6 +838,11 @@ impl World {
         }
         if d.people == People::Lattice && !matches!(kind, Kind::Core | Kind::Node) && !self.powered(player, heart(spot, d.size)) {
             return Some("ONLY NEAR A NODE");
+        }
+        // (The Bloom need growth for theirs and the Lattice a node: guns in someone else's base
+        // cost everybody a building there first.)
+        if kind == Kind::Sentry && !self.crewed(player, heart(spot, d.size)) {
+            return Some("NO CREW NEAR: FOUNDRY, YARD, SHOP OR DOCK");
         }
         // Whoever stands there and is not ours stays.
         let (lo, hi) = (from.as_vec2(), from.as_vec2() + d.size as f32);
@@ -797,7 +870,10 @@ impl World {
 
     // ---- What players say -------------------------------------------------------------------------
 
-    pub fn apply(&mut self, player: u8, cmd: Cmd) {
+    pub fn apply(&mut self, player: u8, mut cmd: Cmd) {
+        if !cmd.tidy(Vec2::new(self.lay.wide as f32, self.lay.tall as f32)) {
+            return;
+        }
         if let Cmd::Away(who, away) = cmd {
             if let Some(p) = self.players.get_mut(who as usize) && !p.out {
                 p.bot = away.then(|| Box::new(Mind::new(crate::mind::Level::Hard, 0, who as u64 + 5)));
@@ -833,8 +909,8 @@ impl World {
                     let (ore, flux) = (ore.min(p.ore), flux.min(p.flux));
                     p.ore -= ore;
                     p.flux -= flux;
-                    self.players[to as usize].ore += ore;
-                    self.players[to as usize].flux += flux;
+                    let p = &mut self.players[to as usize];
+                    (p.ore, p.flux) = (p.ore.saturating_add(ore), p.flux.saturating_add(flux));
                 }
             }
             Cmd::Share(on) => self.players[player as usize].shares = on,
@@ -986,8 +1062,9 @@ impl World {
         if !kind.is_building() {
             return;
         }
-        let who: Vec<usize> = self.mine_of(player, units).into_iter().filter(|i| self.bodies[*i].kind.is_worker() && self.bodies[*i].kind.def().people == kind.def().people).collect();
+        let mut who: Vec<usize> = self.mine_of(player, units).into_iter().filter(|i| self.bodies[*i].kind.is_worker() && self.bodies[*i].kind.def().people == kind.def().people).collect();
         let owner = who.first().map_or(player, |i| self.bodies[*i].owner);
+        who.retain(|i| self.bodies[*i].owner == owner);
         if !self.open_to(owner, kind) {
             return self.cannot(player, "SOMETHING ELSE IS NEEDED FIRST");
         }
@@ -1015,13 +1092,19 @@ impl World {
     }
 
     fn make(&mut self, player: u8, from: &[u32], kind: Kind) {
-        let makers: Vec<usize> = from.iter().take(200).filter_map(|id| self.place(*id)).filter(|i| self.commands(player, self.bodies[*i].owner) && self.bodies[*i].done() && self.bodies[*i].kind.def().makes.contains(&kind)).collect();
+        let mut makers: Vec<usize> = from.iter().take(200).filter_map(|id| self.place(*id)).filter(|i| self.commands(player, self.bodies[*i].owner) && self.bodies[*i].alive() && self.bodies[*i].done() && self.bodies[*i].kind.def().makes.contains(&kind)).collect();
+        // (Named twice, one skitter would become two poppers.)
+        makers.sort_unstable();
+        makers.dedup();
         let Some(first) = makers.first() else { return };
         let owner = self.bodies[*first].owner;
+        // (Friends who share may be chosen together with one's own: each pays only for their own.)
+        makers.retain(|i| self.bodies[*i].owner == owner);
         if !self.open_to(owner, kind) {
             return self.cannot(player, "SOMETHING ELSE IS NEEDED FIRST");
         }
-        let maker = self.bodies[*first].kind;
+        let maker = self.bodies[makers[0]].kind;
+        makers.retain(|i| self.bodies[*i].kind == maker);
         if maker == Kind::Gate {
             return self.cannot(player, "CHOOSE WHERE TO PROJECT IT");
         }
@@ -1065,9 +1148,11 @@ impl World {
                 if !self.pay(owner, cost) {
                     return;
                 }
-                let at = self.bodies[i].at;
+                let (at, whole) = (self.bodies[i].at, self.bodies[i].hp / self.full(maker));
                 (self.bodies[i].hp, self.bodies[i].ends) = (0.0, 1);
-                self.add(Kind::Egg, owner, at).queue = vec![Job { on: true, ..job.clone() }];
+                let egg = self.add(Kind::Egg, owner, at);
+                // (How whole it was, for the case that it is given up: an egg is no healer.)
+                (egg.queue, egg.energy) = (vec![Job { on: true, ..job.clone() }], whole);
                 self.players[owner as usize].used += more;
             }
             return;
@@ -1081,7 +1166,7 @@ impl World {
     }
 
     fn learn(&mut self, player: u8, from: &[u32], study: Study) {
-        let Some(i) = from.iter().take(200).filter_map(|id| self.place(*id)).filter(|i| self.commands(player, self.bodies[*i].owner) && self.bodies[*i].done() && self.bodies[*i].kind.def().studies.contains(&study)).min_by_key(|i| self.bodies[*i].queue.len()) else { return };
+        let Some(i) = from.iter().take(200).filter_map(|id| self.place(*id)).filter(|i| self.commands(player, self.bodies[*i].owner) && self.bodies[*i].alive() && self.bodies[*i].done() && self.bodies[*i].kind.def().studies.contains(&study)).min_by_key(|i| self.bodies[*i].queue.len()) else { return };
         let owner = self.bodies[i].owner;
         if self.bodies.iter().any(|b| b.owner == owner && b.queue.iter().any(|j| j.task == Task::Learn(study))) {
             return self.cannot(player, "ALREADY BEING LEARNED");
@@ -1106,11 +1191,11 @@ impl World {
     pub fn can_project(&self, player: u8, kind: Kind, at: Vec2) -> Option<&'static str> {
         if !self.powered(player, at) {
             Some("ONLY NEAR A NODE")
-        } else if !self.paths.0.free_at(at) {
-            Some("SOMETHING IS IN THE WAY")
         } else if self.seen_at(self.team(player), at) < 2 {
             Some("NOBODY SEES THAT PLACE")
-        } else if self.bodies.iter().any(|b| !b.solid() && !b.flies() && b.kind != Kind::Wreck && b.at.distance(at) < b.radius() + kind.def().radius - 0.15) {
+        } else if !self.paths.0.free_at(at) {
+            Some("SOMETHING IS IN THE WAY")
+        } else if self.bodies.iter().any(|b| !b.solid() && !b.flies() && b.kind != Kind::Wreck && self.sees(self.team(player), b) && b.at.distance(at) < b.radius() + kind.def().radius - 0.15) {
             Some("SOMEONE STANDS THERE")
         } else {
             None
@@ -1127,7 +1212,7 @@ impl World {
         if let Some(why) = self.can_project(player, kind, at) {
             return self.cannot(player, why);
         }
-        let Some(i) = self.bodies.iter().position(|b| b.owner == player && b.kind == Kind::Gate && b.rest == 0 && self.works(b)) else {
+        let Some(i) = self.bodies.iter().position(|b| b.owner == player && b.alive() && b.kind == Kind::Gate && b.rest == 0 && self.works(b)) else {
             return self.cannot(player, "NO GATE IS READY");
         };
         let p = &self.players[player as usize];
@@ -1147,13 +1232,21 @@ impl World {
     }
 
     fn cancel(&mut self, player: u8, id: u32, job: Option<u8>) {
-        let Some(i) = self.place(id).filter(|i| self.commands(player, self.bodies[*i].owner)) else { return };
+        // (What fell or was given up in this same step is still in the list, but pays nothing back.)
+        let Some(i) = self.place(id).filter(|i| self.bodies[*i].alive() && self.commands(player, self.bodies[*i].owner)) else { return };
         let (owner, kind) = (self.bodies[i].owner, self.bodies[i].kind);
         if kind == Kind::Egg {
-            if let Some(Job { task: Task::Make(k), .. }) = self.bodies[i].queue.first() {
-                self.refund(owner, self.cost(*k), 0.75);
-            }
             (self.bodies[i].hp, self.bodies[i].ends) = (0.0, 1);
+            if let Some(Job { task: Task::Make(k), .. }) = self.bodies[i].queue.first() {
+                let k = *k;
+                self.refund(owner, self.cost(k), 0.75);
+                // Whoever was growing into something else is itself again.
+                if let Some(was) = crate::data::made_by(k).filter(|m| m.is_unit()) {
+                    let (at, whole) = (self.bodies[i].at, self.bodies[i].energy);
+                    let hp = (self.full(was) * whole).max(1.0);
+                    self.add(was, owner, at).hp = hp;
+                }
+            }
         } else if let Some(n) = job {
             if (n as usize) < self.bodies[i].queue.len() {
                 let j = self.bodies[i].queue.remove(n as usize);
@@ -1168,7 +1261,11 @@ impl World {
             }
         } else if kind.is_building() && !self.bodies[i].done() {
             self.refund(owner, self.cost(kind), 0.75);
-            self.bodies[i].hp = 0.0;
+            // (Without a wreck: three quarters back and a third out of the scrap would be a business.)
+            (self.bodies[i].hp, self.bodies[i].ends) = (0.0, 1);
+            let b = &self.bodies[i];
+            let seen = (0..WILD).filter(|t| self.sees(*t, b)).fold(0u8, |m, t| m | 1 << t);
+            self.events.push(Event::Died { kind, at: b.at, face: b.face, owner, seen });
         }
     }
 
@@ -1183,12 +1280,20 @@ impl World {
         }).collect();
         able.sort_unstable();
         able.dedup();
-        let Some(first) = able.first() else { return };
-        let owner = self.bodies[*first].owner;
-        if d.needs.is_some_and(|s| !self.players[owner as usize].knows(s)) || skill == Skill::Dig && !self.may_dig(owner, self.bodies[*first].kind) {
+        let Some(first) = able.first().copied() else { return };
+        let owner = self.bodies[first].owner;
+        // (What a friend has learned does not help one's own.)
+        able.retain(|i| self.bodies[*i].owner == owner);
+        if skill == Skill::Dig {
+            // (Nor what one kind can by nature the others beside it.)
+            able.retain(|i| self.may_dig(owner, self.bodies[*i].kind));
+        }
+        if able.is_empty() || d.needs.is_some_and(|s| !self.players[owner as usize].knows(s)) {
             return self.cannot(player, "THIS HAS TO BE LEARNED FIRST");
         }
         let ready = |b: &Body| b.energy >= d.energy && b.rest == 0;
+        // (Nobody can point at what they do not see.)
+        let who = if self.get(who).is_some_and(|t| self.sees(self.team(player), t)) { who } else { 0 };
         match skill {
             Skill::Redline => {
                 for i in able {
@@ -1205,19 +1310,13 @@ impl World {
                 // All of them the same way, whichever most are not yet.
                 let down = able.iter().any(|i| self.bodies[*i].stance == Stance::Up);
                 for i in able {
-                    let quick = self.players[owner as usize].knows(Study::Drives) && self.bodies[i].kind.def().people == People::Anvil;
-                    let long = match self.bodies[i].kind {
-                        Kind::Howitzer => 2.6,
-                        Kind::Burr => 2.0,
-                        Kind::Thornback => 1.4,
-                        _ => 0.9,
-                    } * if quick { 0.5 } else { 1.0 };
+                    let (down_in, up_in) = self.digs_in(owner, self.bodies[i].kind);
                     let b = &mut self.bodies[i];
                     if down && b.stance == Stance::Up {
-                        b.stance = Stance::Digging(ticks(long) as u8);
+                        b.stance = Stance::Digging(down_in);
                         b.orders.clear();
                     } else if !down && b.stance == Stance::Dug {
-                        b.stance = Stance::Rising(ticks(long * 0.8) as u8);
+                        b.stance = Stance::Rising(up_in);
                     } else {
                         continue;
                     }
@@ -1276,7 +1375,6 @@ impl World {
             Skill::Blink => {
                 let ready: Vec<usize> = able.into_iter().filter(|i| ready(&self.bodies[*i])).collect();
                 for (i, spot) in self.spots(&ready, at) {
-                    self.bodies[i].rest = if queue { self.bodies[i].rest } else { 0 };
                     if queue {
                         self.give(i, Order::Cast(skill, spot, 0), true);
                     } else {
@@ -1285,6 +1383,7 @@ impl World {
                     }
                 }
             }
+            Skill::Mend if !self.get(who).is_some_and(|t| self.can_graft(owner, t)) => self.cannot(player, "ONLY ON A HURT, LIVING FRIEND"),
             // One of them does it: the nearest that can.
             Skill::Barrier | Skill::Storm | Skill::Mend | Skill::Brood | Skill::Snare => {
                 let to = self.get(who).map_or(at, |t| t.at);
@@ -1297,6 +1396,23 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Whether a nurse of this player can do something for it.
+    fn can_graft(&self, owner: u8, t: &Body) -> bool {
+        self.team(t.owner) == self.team(owner) && t.done() && t.kind != Kind::Egg && t.tags() & tag::BIO != 0 && t.hp < self.full(t.kind)
+    }
+
+    /// Ticks it takes to dig in, and to get up again, however it is told to.
+    fn digs_in(&self, owner: u8, kind: Kind) -> (u8, u8) {
+        let quick = kind.def().people == People::Anvil && self.players.get(owner as usize).is_some_and(|p| p.knows(Study::Drives));
+        let long = match kind {
+            Kind::Howitzer => 2.6,
+            Kind::Burr => 2.0,
+            Kind::Thornback => 1.4,
+            _ => 0.9,
+        } * if quick { 0.5 } else { 1.0 };
+        (ticks(long) as u8, ticks(long * 0.8) as u8)
     }
 
     pub fn may_dig(&self, owner: u8, kind: Kind) -> bool {
@@ -1401,6 +1517,10 @@ impl World {
             *c = c.saturating_sub(1);
         }
         b.dash = b.dash.saturating_sub(1);
+        // (A gate has no jobs that could go quicker: it rests less.)
+        if b.kind == Kind::Gate && b.haste > 0 && self.tick.is_multiple_of(2) {
+            b.rest = b.rest.saturating_sub(1);
+        }
         if !b.done() {
             self.come_to_be(b);
             return;
@@ -1897,7 +2017,8 @@ impl World {
             if let Some(k) = self.get_mut(by) {
                 k.kills += 1;
             }
-            if let Some(p) = self.players.get_mut(owner as usize) && owner != victim {
+            let foe = self.hostile(owner, victim);
+            if let Some(p) = self.players.get_mut(owner as usize) && foe {
                 p.tale.broke += worth;
             }
             if let Some(p) = self.players.get_mut(victim as usize) {
@@ -1937,6 +2058,8 @@ impl World {
     fn obey(&mut self, b: &mut Body) {
         let d = b.kind.def();
         let armed = d.armed() && !b.kind.is_worker();
+        // (Workers do not start anything, but fight when they are sent to.)
+        let fights = d.armed();
         let Some(order) = b.orders.front().cloned() else {
             if armed {
                 /// Tiles someone who was not sent will run after an enemy.
@@ -1959,7 +2082,18 @@ impl World {
         if b.dug() && !matches!(order, Order::Hold | Order::Cast(..)) {
             // Digging was the last word: whoever wants to walk gets up first.
             if matches!(order, Order::Move(..) | Order::Fight(..) | Order::Follow(_) | Order::Patrol(..)) && b.kind != Kind::Howitzer && b.kind != Kind::Burr {
-                b.stance = Stance::Rising(8);
+                b.stance = Stance::Rising(self.digs_in(b.owner, b.kind).1);
+            } else if let Order::Strike(id) = order {
+                // Guns that are dug in shoot at whom they are told to, as long as they can.
+                b.target = id;
+                if !self.strike(b, false) {
+                    b.target = 0;
+                    if self.get(id).is_none_or(|t| !t.alive() || !self.sees(self.team(b.owner), t)) {
+                        b.orders.pop_front();
+                    } else {
+                        self.guard(b, 0.0, false);
+                    }
+                }
             } else if armed {
                 self.guard(b, 0.0, false);
             }
@@ -1971,7 +2105,7 @@ impl World {
                 there || b.stuck > 14 && b.at.distance(to) < 1.0 + 0.4 * b.radius() * 6.0 || b.stuck > 110
             }
             Order::Fight(to, hub) => {
-                if b.kind == Kind::Fieldhand && b.target != 0 || armed && self.guard(b, self.farthest(b).max(6.0) + 1.5, true) {
+                if b.kind == Kind::Fieldhand && b.target != 0 || fights && self.guard(b, self.farthest(b).max(6.0) + 1.5, true) {
                     false
                 } else {
                     let there = self.go_to(b, to, hub, 0.05);
@@ -2099,11 +2233,13 @@ impl World {
         if edge > near && b.at.distance(at) > 0.4 {
             let stuck = b.stuck > 60;
             let goal = if near < 0.0 { at } else { b.at.clamp(at - half - 0.7, at + half + 0.7) };
+            // (Off a corner it can be next to the place and yet too far from it.)
+            let goal = if b.at.distance(goal) < 0.2 { at } else { goal };
             let from = corner(spot, kind.def().size);
             self.go(b, goal, from, kind.def().size, 0.0);
             return stuck;
         }
-        if let Some(why) = self.obstacle(b.owner, kind, spot) {
+        if let Some(why) = self.hindrance(b.owner, kind, spot, true) {
             self.cannot(b.owner, why);
             return true;
         }
@@ -2176,8 +2312,10 @@ impl World {
         if t.hp >= full {
             return true;
         }
-        // Mending costs a quarter of the price for all of it.
-        if self.tick.is_multiple_of(8) {
+        // Mending costs a quarter of the price for all of it, paid before it is done: whoever
+        // stops and starts again all the time does not get it for nothing.
+        b.work += 1;
+        if b.work % 8 == 1 {
             let price = (self.cost(t.kind).0 as f32 * 0.25 * part * 8.0 * 1.6).ceil() as u32;
             let p = &mut self.players[b.owner as usize];
             if p.ore < price {
@@ -2242,7 +2380,7 @@ impl World {
 
     fn perform(&mut self, b: &mut Body, skill: Skill, at: Vec2, who: u32) -> bool {
         let d = skill.def();
-        let target = self.get(who).filter(|t| t.alive()).map(Body::clone_lite);
+        let target = self.get(who).filter(|t| t.alive() && self.sees(self.team(b.owner), t)).map(Body::clone_lite);
         if d.aim == crate::data::Aim::Unit && target.is_none() {
             return true;
         }
@@ -2277,6 +2415,11 @@ impl World {
                     self.go(b, to, to.floor().as_ivec2(), 1, 0.5);
                     return false;
                 }
+                // (Not across a cliff or a wall to wherever there is ground next.)
+                if !b.cargo.is_empty() && self.paths.0.nearest(b.at).distance(b.at) > DROP_REACH {
+                    self.cannot(b.owner, "NO GROUND TO SET THEM DOWN");
+                    return true;
+                }
                 if self.tick.is_multiple_of(6) {
                     let cargo = std::mem::take(&mut b.cargo);
                     b.cargo = self.unload(cargo, b.at, false);
@@ -2292,7 +2435,7 @@ impl World {
                     self.go(b, place, place.floor().as_ivec2(), 1, 0.1);
                     return b.stuck > 100;
                 }
-                if let Some(why) = self.obstacle(b.owner, b.kind, spot) {
+                if let Some(why) = self.hindrance(b.owner, b.kind, spot, true) {
                     self.cannot(b.owner, why);
                     return true;
                 }
@@ -2303,7 +2446,7 @@ impl World {
             }
             _ => {}
         }
-        if b.energy < d.energy || b.rest > 0 {
+        if b.energy < d.energy || b.rest > 0 || skill == Skill::Mend && !target.as_ref().is_some_and(|t| self.can_graft(b.owner, t)) {
             return true;
         }
         if b.at.distance(to) > d.range {
@@ -2360,6 +2503,8 @@ impl World {
     fn linger(&mut self) {
         let tick = self.tick;
         self.zones.retain(|z| z.until > tick);
+        // (Two on the same place are no worse than one.)
+        let mut burnt: Vec<usize> = Vec::new();
         for n in 0..self.zones.len() {
             let z = self.zones[n].clone();
             if z.what == What::Dome || !tick.is_multiple_of(2) {
@@ -2378,7 +2523,8 @@ impl World {
                     if !self.bodies[i].flies() && self.hostile(z.owner, self.bodies[i].owner) {
                         self.bodies[i].slow = 6;
                     }
-                } else {
+                } else if !burnt.contains(&i) {
+                    burnt.push(i);
                     let all = 80.0 / 3.0 / TICKS as f32 * 2.0;
                     let shield = self.bodies[i].shield;
                     self.wound(i, (shield - all).max(0.0), (all - shield).max(0.0), z.owner, 0);
@@ -2472,13 +2618,16 @@ impl World {
             self.events.push(Event::Died { kind: b.kind, at: b.at, face: b.face, owner: b.owner, seen });
             let d = b.kind.def();
             if d.tags & tag::MECH != 0 && d.ore >= 50 || b.kind.is_building() && d.people == People::Anvil {
-                let (at, amount) = (b.at, (d.ore as f32 * WRECK_SHARE * b.built) as u16);
+                let (at, amount) = (b.at, ((self.cost(b.kind).0 as f32 / d.brood.max(1) as f32).min(d.ore as f32) * WRECK_SHARE * b.built) as u16);
                 let at = if d.flies() { self.paths.0.nearest(at) } else { at };
                 let ends = self.tick + WRECK_SECONDS * TICKS;
                 if amount > 0 {
                     let w = self.add(Kind::Wreck, NOBODY, at);
                     (w.amount, w.ends, w.face) = (amount, ends, b.face);
                 }
+            }
+            if self.players.get(b.owner as usize).is_some_and(|p| p.out) {
+                continue;
             }
             // The hook breaks: half of what hung on it is lost.
             let cargo = b.cargo.into_iter().enumerate().filter(|(n, _)| n % 2 == 0).map(|(_, c)| c).collect();
@@ -2547,6 +2696,19 @@ impl World {
             }
         }
         self.director.show(&mut self.sight, self.tick, w, h);
+        for (team, sight) in self.sight.iter().enumerate().take(7) {
+            for (i, _) in sight.iter().enumerate().filter(|s| *s.1 >= 2) {
+                self.grown[i] = self.grown[i] & !(1 << team) | ((self.growth[i] > 0) as u8) << team;
+            }
+        }
+        for b in self.bodies.iter().filter(|b| matches!(b.kind, Kind::Ore | Kind::Vent)) {
+            let known = self.stock.entry(b.id).or_insert([b.amount; 7]);
+            for (t, k) in known.iter_mut().enumerate() {
+                if self.sight.get(t).is_some_and(|s| s[self.lay.tile(b.at)] >= 2) {
+                    *k = b.amount;
+                }
+            }
+        }
     }
 
     /// Worth of a player's army.

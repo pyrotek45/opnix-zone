@@ -291,6 +291,7 @@ fn result(world: &World) -> View<Act> {
         Some(true) if last.mode == Mode::Holdout => "THE FAULT IS QUIET",
         Some(true) => "VICTORY",
         Some(false) => "DEFEAT",
+        None if last.winner == crate::rules::DRAW => "A DRAW",
         None => "IT IS OVER",
     };
     let mut v = View::new(title, if last.won == Some(false) { BAD } else { accent() });

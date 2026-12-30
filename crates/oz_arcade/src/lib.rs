@@ -23,6 +23,7 @@ pub mod app;
 pub mod clipboard;
 pub mod controls;
 pub mod easel;
+pub mod film;
 pub mod face;
 pub mod game;
 pub mod hud;

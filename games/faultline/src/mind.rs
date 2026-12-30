@@ -115,6 +115,8 @@ pub struct Mind {
     mood_since: u32,
     /// Spots where nothing could be put.
     poor: Vec<Vec2>,
+    /// The tick it was last hit by something nobody saw.
+    haunted: u32,
     /// The worker on its way to where a new base will be.
     finder: u32,
 }
@@ -164,6 +166,24 @@ impl View<'_> {
     fn cast(&mut self, id: u32, skill: Skill, at: Vec2, who: u32) {
         self.out.push(Cmd::Cast { units: vec![id], skill, at, who, queue: false });
     }
+}
+
+/// The buildings a kind rests on that are not there yet, the nearest first.
+fn missing(v: &View, k: Kind) -> Vec<Kind> {
+    let mut line: Vec<Kind> = k.def().needs.to_vec();
+    line.extend(made_by(k).filter(|m| m.is_building()));
+    let mut n = 0;
+    while n < line.len() {
+        line.extend(line[n].def().needs);
+        n += 1;
+    }
+    line.into_iter().filter(|b| v.count(*b) == 0).collect()
+}
+
+/// How well one kind does against another. Guns that stand still are best shot at from afar.
+fn suits(k: Kind, o: Kind) -> f32 {
+    let far = o.is_building() && k.def().arms.iter().any(|a| a.ground && a.range > o.def().reach());
+    odds(k, o).min(2.5) * if far { 1.8 } else { 1.0 }
 }
 
 impl Mind {
@@ -228,6 +248,10 @@ impl Mind {
                 self.met.insert(b.id, Met { kind: b.kind, at: b.at, tick: w.tick, owner: b.owner });
             }
         }
+        // (Whoever is cut down by nobody knows well enough what that means.)
+        if v.mine.iter().any(|b| b.hurt > 0 && b.hurt + 12 > w.tick && w.get(b.hurt_by).is_some_and(|x| x.alive() && x.unseen() && !w.sees(v.team, x))) {
+            self.haunted = w.tick;
+        }
         // Forgotten when it is seen to be gone, or after some minutes.
         self.met.retain(|id, m| {
             let seen_now = m.tick == w.tick;
@@ -254,6 +278,30 @@ impl Mind {
         }).sum()
     }
 
+    /// What an army has to get past, by worth: theirs, and their guns when there is a wall of them.
+    fn faced(&self) -> BTreeMap<Kind, f32> {
+        const WALL: usize = 4;
+        let guns = self.met.values().filter(|m| m.kind == m.kind.def().people.guard()).count();
+        let mut seen: BTreeMap<Kind, f32> = BTreeMap::new();
+        for m in self.met.values().filter(|m| m.kind.def().armed() && (m.kind.is_army() || guns >= WALL && m.kind == m.kind.def().people.guard())) {
+            *seen.entry(m.kind).or_default() += m.kind.def().worth();
+        }
+        seen
+    }
+
+    /// What the scout has seen looks like an attack that comes early: more than one place that
+    /// makes fighters and no second base, or fighters when nobody should have any yet.
+    fn rushed(&self, v: &View) -> bool {
+        const EARLY: f32 = 330.0;
+        if !self.level.skilled() || v.w.tick > ticks(EARLY) {
+            return false;
+        }
+        let known = |f: &dyn Fn(Kind) -> bool| self.met.values().filter(|m| m.owner != WILD && f(m.kind)).count();
+        let makers = known(&|k| k.is_building() && k.def().makes.iter().any(|u| u.is_army()) && !k.is_hq());
+        let bases = known(&|k| k.is_hq());
+        makers > 1 && bases == 1 || self.their_army() > if v.w.tick < ticks(200.0) { 110.0 } else { 250.0 }
+    }
+
     /// More is known of their army than there is of ours.
     fn behind(&self, v: &View) -> bool {
         /// By how much, and how much is not worth a thought.
@@ -263,6 +311,40 @@ impl Mind {
         self.level.skilled() && self.their_army() > ours * MORE + LITTLE
     }
 
+    /// Something is there that nobody sees: guns at home, and somebody with eyes for the army.
+    fn watchmen(&mut self, v: &mut View, bases: usize) {
+        let gun = v.people.guard();
+        let eyes = match v.people {
+            People::Anvil => Kind::Wasp,
+            People::Bloom => Kind::Matriarch,
+            _ => Kind::Lens,
+        };
+        let mut wants = Vec::new();
+        if v.count(gun) < bases * 2 && !v.pending(gun) {
+            wants.extend(missing(v, gun).into_iter().chain([gun]).find(|b| v.w.open_to(v.me, *b)));
+        }
+        if v.units(eyes) == 0 {
+            wants.extend(missing(v, eyes).into_iter().find(|b| v.w.open_to(v.me, *b)));
+        }
+        for k in wants {
+            if v.can(v.w.cost(k)) {
+                self.put(v, k);
+            } else {
+                v.spend(v.w.cost(k));
+            }
+        }
+        if v.units(eyes) == 0 && v.can(v.w.cost(eyes)) {
+            self.make(v, eyes);
+        }
+    }
+
+    fn behind_or_even(&self, v: &View) -> bool {
+        const ENOUGH: f32 = 1.3;
+        const FLOOR: f32 = 350.0;
+        let ours: f32 = v.mine.iter().filter(|b| b.kind.is_army()).map(|b| b.kind.def().worth()).sum();
+        ours < (self.their_army() * ENOUGH).max(FLOOR)
+    }
+
     /// Puts up what is missing for a unit that suits what they have far better than anything
     /// that can be made now.
     fn answer(&mut self, v: &mut View) -> bool {
@@ -270,28 +352,15 @@ impl Mind {
         const BETTER: f32 = 1.3;
         const CROWD: f32 = 700.0;
         let w = v.w;
-        let mut seen: BTreeMap<Kind, f32> = BTreeMap::new();
-        for m in self.met.values().filter(|m| m.kind.is_army() && m.kind.def().armed()) {
-            *seen.entry(m.kind).or_default() += m.kind.def().worth();
-        }
+        let seen = self.faced();
         let all: f32 = seen.values().sum();
         if all < CROWD {
             return false;
         }
-        let there = |v: &View, k: Kind| {
-            let mut line: Vec<Kind> = k.def().needs.to_vec();
-            line.extend(made_by(k).filter(|m| m.is_building()));
-            let mut n = 0;
-            while n < line.len() {
-                line.extend(line[n].def().needs);
-                n += 1;
-            }
-            line.into_iter().filter(|b| v.count(*b) == 0).collect::<Vec<_>>()
-        };
         let (mut have, mut want) = (0.0f32, (0.0f32, Vec::new()));
         for k in crate::data::units(v.people).filter(|k| k.is_army() && k.def().armed() && *k != Kind::Grub && made_by(*k).is_some_and(|m| m.is_building())) {
-            let good = seen.iter().map(|(o, n)| odds(k, *o).min(2.5) * n).sum::<f32>() / all;
-            let missing = there(v, k);
+            let good = seen.iter().map(|(o, n)| suits(k, *o) * n).sum::<f32>() / all;
+            let missing = missing(v, k);
             if missing.is_empty() {
                 have = have.max(good);
             } else if missing.len() < 3 && good > want.0 {
@@ -420,13 +489,40 @@ impl Mind {
             }
         }
         self.feed(v, used);
-        // The build order.
+        // The build order; but who can expect visitors makes ready for them first.
+        if self.haunted > 0 && self.level > Level::Easy {
+            self.watchmen(v, bases);
+        }
+        let rushed = self.rushed(v) && self.behind_or_even(v);
+        if rushed {
+            self.recruit(v, plan);
+            let (gun, most) = (v.people.guard(), 2);
+            if v.count(gun) < most && !v.pending(gun) && w.open_to(v.me, gun) {
+                if v.can(w.cost(gun)) {
+                    self.put(v, gun);
+                } else {
+                    v.spend(w.cost(gun));
+                }
+            }
+            // A second place to make them, before any second base.
+            let maker = match v.people {
+                People::Anvil => Some(Kind::Muster),
+                People::Lattice => Some(Kind::Gate),
+                _ => None,
+            };
+            if let Some(m) = maker && v.count(m) == 1 && w.open_to(v.me, m) && v.can(w.cost(m)) {
+                self.put(v, m);
+            }
+        }
         let mut waits = false;
         while let Some((at, step)) = plan.steps.get(self.step as usize) {
             if self.fulfilled(v, plan, *step) {
                 self.step += 1;
                 self.since = w.tick;
                 continue;
+            }
+            if rushed && *step == Step::Expand {
+                break;
             }
             // Ready for it, or it has been waited for long enough.
             if used < *at as u32 && w.tick < self.since + ticks(45.0) {
@@ -638,10 +734,7 @@ impl Mind {
     /// What to make now, by the build order's army and what the enemy has shown.
     fn recruit(&mut self, v: &mut View, plan: &Plan) {
         let w = v.w;
-        let mut seen: BTreeMap<Kind, f32> = BTreeMap::new();
-        for m in self.met.values().filter(|m| m.kind.is_army() && m.kind.def().armed()) {
-            *seen.entry(m.kind).or_default() += m.kind.def().worth();
-        }
+        let seen = self.faced();
         let all: f32 = seen.values().sum();
         let mut wishes: Vec<(f32, Kind)> = Vec::new();
         for k in crate::data::units(v.people).filter(|k| k.is_army() && *k != Kind::Grub && *k != Kind::Skyhook) {
@@ -651,7 +744,7 @@ impl Mind {
             }
             let mut wish = base;
             if self.level > Level::Easy && all > 0.0 && k.def().armed() {
-                let good: f32 = seen.iter().map(|(o, n)| odds(k, *o).min(2.5) * n).sum::<f32>() / all;
+                let good: f32 = seen.iter().map(|(o, n)| suits(k, *o) * n).sum::<f32>() / all;
                 wish = (base + if self.level.skilled() { 1.2 } else { 0.4 }) * good * good;
             }
             // Some of these are enough.
@@ -669,7 +762,7 @@ impl Mind {
                 }
                 _ => 90,
             };
-            let hidden = self.met.values().any(|m| m.kind.def().hidden || m.kind == Kind::Mantid);
+            let hidden = self.haunted > 0 || self.met.values().any(|m| m.kind.def().hidden || m.kind == Kind::Mantid);
             if hidden && k.def().sees_hidden && v.units(k) == 0 {
                 wish += 50.0;
             }
@@ -944,7 +1037,7 @@ impl Mind {
     fn intruders(&self, v: &View) -> Vec<(u32, Kind, Vec2)> {
         let w = v.w;
         let homes: Vec<Vec2> = w.bodies.iter().filter(|b| b.kind.is_building() && b.alive() && (b.owner == v.me || self.level > Level::Easy && w.team(b.owner) == v.team && b.owner != crate::world::NOBODY)).map(|b| b.at).collect();
-        self.met.iter().filter(|(_, m)| m.tick + 20 >= w.tick && m.kind.is_unit() && homes.iter().any(|h| h.distance(m.at) < 13.0)).map(|(id, m)| (*id, m.kind, m.at)).collect()
+        self.met.iter().filter(|(_, m)| m.tick + 20 >= w.tick && (m.kind.is_unit() && homes.iter().any(|h| h.distance(m.at) < 13.0) || self.level.skilled() && m.kind == m.kind.def().people.guard() && homes.iter().any(|h| h.distance(m.at) < 15.0))).map(|(id, m)| (*id, m.kind, m.at)).collect()
     }
     fn threatened(&self, v: &View) -> bool {
         self.intruders(v).iter().filter(|i| i.1.is_army()).map(|i| i.1.def().worth()).sum::<f32>() > 150.0
@@ -967,11 +1060,16 @@ impl Mind {
         self.raiders.retain(|id| w.get(*id).is_some_and(|b| b.alive()));
         self.militia.retain(|id| w.get(*id).is_some_and(|b| b.alive()));
         let army: Vec<&Body> = v.mine.iter().copied().filter(|b| b.kind.is_army() && b.done() && !self.raiders.contains(&b.id) && b.kind != Kind::Grub && b.kind != Kind::Skyhook).collect();
-        let danger: f32 = intruders.iter().map(|i| if i.1.is_worker() { 20.0 } else { i.1.def().worth() }).sum();
+        let danger: f32 = intruders.iter().map(|i| if i.1.is_worker() { 40.0 } else { i.1.def().worth() }).sum();
         let worth: f32 = army.iter().map(|b| b.kind.def().worth()).sum();
         // Everyone who can hold a tool, if it is that bad.
         if self.level > Level::Easy {
-            let close: Vec<&(u32, Kind, Vec2)> = intruders.iter().filter(|i| i.1.is_army() && !i.1.def().flies() && !i.1.def().hidden && v.hqs().any(|h| h.at.distance(i.2) < 12.0)).collect();
+            // (One worker who looks around is no danger, a crowd of them is.)
+            let crowd = intruders.iter().filter(|i| i.1.is_worker()).count() > 2;
+            // (And no tools against guns that stand and shoot.)
+            let guns: Vec<Vec2> = intruders.iter().filter(|i| i.1.is_building() && w.get(i.0).is_some_and(|b| b.done())).map(|i| i.2).collect();
+            let covered = |at: Vec2| guns.iter().any(|g| g.distance(at) < 8.0);
+            let close: Vec<&(u32, Kind, Vec2)> = intruders.iter().filter(|i| (i.1.is_army() || crowd || i.1.is_building() && w.get(i.0).is_some_and(|b| b.built < 0.6)) && !i.1.def().flies() && !i.1.def().hidden && !covered(i.2) && v.hqs().any(|h| h.at.distance(i.2) < 15.0)).collect();
             if danger > worth * 1.2 + 40.0 && !close.is_empty() && w.tick < ticks(330.0) && danger < 900.0 {
                 let need = (danger / 45.0) as usize + 2;
                 if self.militia.len() < need {

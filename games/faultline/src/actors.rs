@@ -2,9 +2,9 @@
 //! of those who fall. It reads the battle and what happened in it, and never changes it.
 
 use crate::{
-    data::{Flight, Kind, People, Skill},
+    data::{Flight, Kind, People, Skill, TICKS},
     desk::Desk,
-    models::{Motion, parts},
+    models::{Arm, Motion, parts, stride, struts},
     round::Round,
     stage::{self, FLIGHT, Stage},
     world::{Body, Event, NOBODY, Order, Stance, What, World as Battle},
@@ -38,6 +38,43 @@ struct Life {
     lean: Vec2,
     at: Vec2,
     frame: u32,
+    /// How much it walks, 0 to 1, and which way as it sees it.
+    moving: f32,
+    way: Vec3,
+    /// How far up its guns point.
+    pitch: f32,
+    /// How far it has drawn back for the next blow, 0 to 1.
+    wind: f32,
+    /// The side that struck last, for those who strike by turns.
+    hand: f32,
+    /// Since it did something special, and since it was hit: from 1 to 0.
+    cast: f32,
+    flinch: f32,
+    /// How quick what turns on it turns, and how far it has.
+    haste: f32,
+    whirl: f32,
+    /// How quick it goes, in parts of what it can.
+    speed: f32,
+    /// How quick it turns, for tails that come after.
+    bend: f32,
+    /// A building on its legs, 0 to 1.
+    up: f32,
+    /// How far its legs are drawn in.
+    tuck: f32,
+    cargo: usize,
+}
+
+/// Somebody who has just fallen.
+struct Fallen {
+    kind: Kind,
+    owner: u8,
+    at: Vec3,
+    vel: Vec3,
+    life: Life,
+    /// The way it goes over.
+    over: Vec3,
+    age: f32,
+    down: bool,
 }
 
 /// A building of someone else's, as it was when last seen.
@@ -84,6 +121,7 @@ pub struct Actors {
     lives: HashMap<u32, Life>,
     known: HashMap<u32, Known>,
     chunks: Vec<Chunk>,
+    fallen: Vec<Fallen>,
     beams: Vec<Beam>,
     glows: Vec<Glow>,
     stains: Vec<(Vec3, f32, f32, f32)>,
@@ -152,6 +190,8 @@ pub fn tall(k: Kind) -> f32 {
 struct Pose<'a> {
     life: &'a Life,
     root: Transform,
+    /// What the body does above its feet: it bobs, leans, lunges and is thrown back.
+    sway: Transform,
     clock: f32,
     moving: f32,
     color: Vec3,
@@ -160,33 +200,98 @@ struct Pose<'a> {
     shadow: bool,
 }
 
+/// The part of a blow in which it lands; the rest is coming back from it.
+const BLOW: f32 = 0.16;
+/// A foot-long wheel turns once on so much ground.
+const WHEEL: f32 = 0.3 * TAU;
+
+impl Life {
+    /// How far back, and how far forward, an arm is that strikes now.
+    fn blow(&self) -> (f32, f32) {
+        let u = 1.0 - self.kick;
+        if self.kick <= 0.0 {
+            let k = self.wind;
+            (k * k * (3.0 - 2.0 * k), 0.0)
+        } else if u < BLOW {
+            (1.0 - u / BLOW, u / BLOW)
+        } else {
+            let k = 1.0 - (u - BLOW) / (1.0 - BLOW);
+            (0.0, k * k * (3.0 - 2.0 * k))
+        }
+    }
+    /// The jump back of a gun: at once, and slowly home.
+    fn recoil(&self) -> f32 {
+        if self.kick > 0.94 { (1.0 - self.kick) / 0.06 } else { (self.kick / 0.94).powi(2) }
+    }
+    fn arm(&self, a: &Arm) -> (Quat, f32) {
+        let next = if self.hand > 0.0 { -1.0 } else { 1.0 };
+        let (mut back, mut blow) = self.blow();
+        if a.turns {
+            // The one that has struck comes home while the other is drawn back.
+            back *= (a.side == next) as u8 as f32;
+            blow *= (a.side == self.hand) as u8 as f32;
+        }
+        back += (self.cast * TAU * 0.5).sin() * 0.9;
+        let mut turns = a.back * back + a.blow * blow;
+        turns.x += ((self.gait + if a.side > 0.0 { 0.5 } else { 0.0 }) * TAU).sin() * a.swing * self.moving;
+        if a.side < 0.0 {
+            (turns.y, turns.z) = (-turns.y, -turns.z);
+        }
+        (Quat::from_euler(EulerRot::YXZ, turns.y, turns.x, turns.z), a.thrust * (blow - back * 0.35))
+    }
+}
+
+/// Where a part is, on a body that is where `p` says.
+fn placed(motion: Motion, at: Vec3, p: &Pose, seed: f32) -> Transform {
+    let l = p.life;
+    let mut t = Transform::from_translation(at);
+    let aim = turn(l.turn, l.turret);
+    match motion {
+        Motion::Leg(limb, bone) => return limb.bone(bone, l.gait, l.moving, l.way, &p.sway, l.tuck),
+        Motion::Still => {}
+        Motion::Arm(a) => {
+            let (turned, ahead) = l.arm(&a);
+            t.rotation = turned;
+            t.translation.z -= ahead;
+        }
+        Motion::Turret => t.rotation = Quat::from_rotation_y(aim),
+        Motion::Gun(back, side) => {
+            t.rotation = Quat::from_rotation_y(aim) * Quat::from_rotation_x(l.pitch);
+            if side == 0.0 || side == l.hand {
+                t.translation += t.rotation * v(0.0, 0.0, l.recoil() * back);
+            }
+        }
+        Motion::Look(k) => t.rotation = Quat::from_rotation_y((aim * k).clamp(-1.3, 1.3)) * Quat::from_rotation_x(l.pitch * k * 0.6 + (p.clock * 1.1 + seed).sin() * 0.05),
+        Motion::Spin(0.0) => t.rotation = Quat::from_rotation_x(-(l.gait * TAU) % TAU),
+        Motion::Spin(w) => t.rotation = Quat::from_rotation_y((l.whirl * w + seed) % TAU),
+        Motion::Flap(side, quick) => {
+            // (Down with force, up with less.)
+            let k = l.whirl * quick + seed;
+            t.rotation = Quat::from_rotation_z(side * (0.14 + (k + k.sin() * 0.35).sin() * 0.55)) * Quat::from_rotation_y(side * k.cos() * 0.14);
+        }
+        Motion::Tail(place, swing) => {
+            let k = (p.clock * 3.2 + seed - place * 0.8).sin() * (1.0 + l.moving * 0.5);
+            let (back, blow) = l.blow();
+            t.translation.x += k * swing - l.bend * place * place * 0.006;
+            t.rotation = Quat::from_rotation_y(k * swing * 2.0 - l.bend * place * 0.05) * Quat::from_rotation_x(place.min(1.0) * (blow - back * 0.35));
+        }
+        Motion::Float(h) => t.translation.y += (p.clock * 1.7 + seed + at.x * 4.0).sin() * h + (l.cast * TAU * 0.5).sin() * h * 3.0,
+        Motion::Breathe(k) => t.scale = Vec3::splat(1.0 + (p.clock * 2.3 + seed).sin() * k),
+        Motion::Swell(k) => {
+            let (back, blow) = l.blow();
+            t.scale = Vec3::splat(1.0 + (p.clock * 2.3 + seed).sin() * k * 0.12 + k * back - k * 0.6 * blow);
+        }
+        Motion::Jet => t.scale = v(1.0, 1.0, 0.3 + l.speed + (p.clock * 47.0 + seed).sin() * 0.12),
+        Motion::Brace(d) => t.translation.y += d * l.down,
+    }
+    p.sway * t
+}
+
 fn put(easel: &mut Easel, k: Kind, p: &Pose, seed: f32) {
     let l = p.life;
-    for part in parts(k) {
-        let mut t = Transform::from_translation(part.at);
-        match part.motion {
-            Motion::Still => {}
-            Motion::Leg(phase, swing) => {
-                let a = (l.gait + phase) * TAU;
-                t.rotation = Quat::from_rotation_x(a.sin() * swing * p.moving);
-                t.translation.y += a.cos().max(0.0) * 0.06 * p.moving;
-            }
-            Motion::Turret => t.rotation = Quat::from_rotation_y(l.turret - l.turn),
-            Motion::Barrel => {
-                t.rotation = Quat::from_rotation_y(l.turret - l.turn);
-                t.translation += t.rotation * v(0.0, 0.0, l.kick * l.kick * 0.2);
-            }
-            Motion::Spin(0.0) => t.rotation = Quat::from_rotation_x(-l.gait * 7.0),
-            Motion::Spin(w) => t.rotation = Quat::from_rotation_y((p.clock * w + seed) % TAU),
-            Motion::Flap(side, quick) => t.rotation = Quat::from_rotation_z(side * (0.12 + (p.clock * quick + seed).sin() * 0.55)),
-            Motion::Float(h) => t.translation.y += (p.clock * 1.7 + seed + part.at.x * 4.0).sin() * h,
-            Motion::Breathe(k) => t.scale = Vec3::splat(1.0 + (p.clock * 2.3 + seed).sin() * k),
-            Motion::Strike => {
-                t.rotation = Quat::from_rotation_x(-(l.kick * TAU * 0.5).sin() * 0.7);
-                t.translation.z -= (l.kick * TAU * 0.5).sin() * 0.22;
-            }
-            Motion::Brace(d) => t.translation.y += d * l.down,
-        }
+    let legs = if l.up > 0.02 { struts(k.def().size) } else { &[] };
+    for part in parts(k).iter().chain(legs) {
+        let t = placed(part.motion, part.at, p, seed);
         let paint = p.paint.unwrap_or_else(|| {
             let base = if part.team { livery(p.color) } else { Vec3::ONE };
             let hot = 1.0 + (l.flash * 3.0).round() / 3.0 * 1.6;
@@ -194,6 +299,15 @@ fn put(easel: &mut Easel, k: Kind, p: &Pose, seed: f32) {
         });
         let at = p.root * t;
         if p.shadow { easel.put(&part.shape, at, paint) } else { easel.put_light(&part.shape, at, paint) }
+    }
+}
+
+/// How far below its place somebody is who is dug in.
+fn depth(k: Kind) -> f32 {
+    match k {
+        Kind::Howitzer => 0.0,
+        Kind::Burr => 0.3,
+        _ => tall(k) * 0.6,
     }
 }
 
@@ -222,6 +336,33 @@ pub fn draw(
         easel.shape("thorn", {
             let mut s = Sculpt::new();
             s.plain().rod(Vec3::NEG_Y * 0.4, v(0.05, 0.7, 0.0), 0.13, 0.01, v(0.66, 0.54, 0.42));
+            s
+        });
+        easel.shape("root", {
+            // Out of the ground, over and in again at the tip.
+            let mut s = Sculpt::new();
+            let at = |k: f32| v((k * 2.6).sin() * 0.16 * k, (k * TAU * 0.36).sin() * 0.75 - 0.08, -k * k * 0.6);
+            s.of(oz_arcade::easel::Surface::Foliage);
+            for i in 0..7 {
+                let (a, b) = (i as f32 / 7.0, (i + 1) as f32 / 7.0);
+                s.rod(at(a), at(b), 0.085 * (1.0 - a * 0.8), 0.085 * (1.0 - b * 0.8), v(0.24, 0.12, 0.17));
+                if i % 2 == 1 {
+                    s.rod(at(b), at(b) + v(if i == 3 { 0.12 } else { -0.12 }, 0.12, 0.05), 0.022, 0.004, v(0.62, 0.52, 0.36));
+                }
+            }
+            s.glow(1.6).ball(at(1.0), Vec3::splat(0.03), ACID);
+            s
+        });
+        easel.shape("mound", {
+            // Clods thrown up in a ring around where somebody went in.
+            let mut s = Sculpt::new();
+            s.of(oz_arcade::easel::Surface::Soil);
+            s.ball(Vec3::ZERO, v(0.95, 0.1, 0.95), v(0.09, 0.062, 0.046));
+            for i in 0..34 {
+                let luck = |n: f32| ((i as f32 * n).sin() * 437.6).fract().abs();
+                let (t, far, big) = (i as f32 * 2.4, 0.45 + luck(12.9) * 0.7, 0.07 + luck(78.2) * luck(3.7) * 0.26);
+                s.block(v(t.cos() * far, 0.04, t.sin() * far), v(big * 1.5, big * 1.1, big * 1.2), v(0.1, 0.07, 0.05) * (0.7 + luck(5.1) * 0.8));
+            }
             s
         });
         easel.shape("stain", {
@@ -266,43 +407,44 @@ pub fn draw(
         }
         l.frame = frame;
         l.age += dt;
-        l.kick = (l.kick - dt * 5.0).max(0.0);
-        l.flash = (l.flash - dt * 9.0).max(0.0);
-        let gone = at.distance(l.at);
-        let speed = if dt > 0.0 { gone / dt } else { 0.0 };
-        l.at = at;
-        l.gait += gone / (b.radius() * 3.4).max(0.6);
-        let moving = (speed / 1.2).min(1.0);
-        let d = b.kind.def();
-        let want = yaw(b.face);
-        let was = l.turn;
-        // (How quick it turns goes with its size: a titan takes its time, a wasp does not.)
-        if !b.solid() {
-            l.turn += turn(l.turn, want) * (dt * (14.0 / (0.6 + b.radius()))).min(1.0);
-        }
-        let aim = w.get(b.target).filter(|t| t.alive()).map_or(l.turn, |t| yaw(t.at - b.at));
-        l.turret += turn(l.turret, aim) * (dt * 14.0).min(1.0);
-        let bank = (turn(was, l.turn) / dt.max(1e-3) * 0.12).clamp(-0.5, 0.5);
-        l.lean = l.lean.lerp(Vec2::new(if b.flies() { bank } else { bank * 0.25 }, -(speed / d.speed.max(1.0)) * if b.flies() { 0.16 } else { 0.05 } + l.kick * l.kick * 0.09), (dt * 8.0).min(1.0));
-        let down = match b.stance {
-            Stance::Digging(_) | Stance::Dug => 1.0,
-            _ => 0.0,
-        };
-        l.down += (down - l.down) * (dt * 5.0).min(1.0);
-        let l = l.clone();
         let ground = stage.height(at);
+        live(l, b, w, at, part, clock, dt);
+        if b.stance == Stance::Dug || b.kind != Kind::Skyhook || l.cargo == b.cargo.len() {
+        } else {
+            // Up and down on a cable.
+            let from = Vec3::new(at.x, ground.max(1.0) + FLIGHT - 0.3, at.y);
+            let to = Vec3::new(at.x, ground, at.y);
+            a.beams.push(Beam { from, to, color: v(1.2, 0.8, 0.35), wide: 0.05, life: 0.35, long: 0.35, crooked: false });
+            sparks.puff(to, DUST, 3, 0.35);
+            sparks.hoop(to + Vec3::Y * 0.1, Vec3::Y, v(1.2, 0.8, 0.35), 1.0, 0.25);
+        }
+        l.cargo = b.cargo.len();
+        let l = l.clone();
+        let d = b.kind.def();
         let mut root = Transform::from_xyz(at.x, ground, at.y).with_rotation(Quat::from_rotation_y(if b.solid() { 0.0 } else { l.turn }));
         if b.flies() {
             root.translation.y = ground.max(1.0) + FLIGHT + (clock * 1.4 + b.id as f32).sin() * 0.08;
-        } else if b.walks() {
-            root.translation.y += 0.7 + (clock * 6.0).sin() * 0.06 * moving;
-        } else if b.kind.is_unit() {
-            root.translation.y += (l.gait * TAU * 2.0).sin().abs() * 0.05 * moving;
         }
-        root.rotation *= Quat::from_rotation_z(l.lean.x) * Quat::from_rotation_x(l.lean.y);
+        if b.dash > 0 {
+            // A leap: the feet leave the ground.
+            let k = 1.0 - ((b.dash as f32 - part) / 6.0).clamp(0.0, 1.0);
+            root.translation.y += (k * TAU * 0.5).sin() * 1.1;
+            root.rotation *= Quat::from_rotation_x((0.5 - k) * 0.7);
+        }
+        if matches!(b.stance, Stance::Digging(_) | Stance::Rising(_)) && b.kind != Kind::Howitzer {
+            // It works itself in, nose first, and the earth flies.
+            root.translation += v((clock * 41.0).sin(), 0.0, (clock * 37.0).cos()) * 0.03;
+            root.rotation *= Quat::from_rotation_x(-(l.down * TAU * 0.5).sin() * 0.45);
+            if sparks.rng.chance(dt * 30.0) {
+                let side = sparks.way() * v(1.0, 0.0, 1.0);
+                let vel = side * 1.8 + Vec3::Y * sparks.rng.range(1.6, 3.2);
+                sparks.add(Spark { at: Vec3::new(at.x, ground + 0.05, at.y) + side * b.radius() * 0.7, vel, color: DUST * 0.5, size: 0.1, life: 0.6, fall: 9.0, smoke: true, ..default() });
+            }
+        }
+        let sway = sway(&l, b, clock);
         let lit = if land { 1.0 - stage.dark(at) * 0.95 } else { 1.0 };
         let color = r.color(b.owner);
-        let mut pose = Pose { life: &l, root, clock, moving, color, paint: None, dim: (lit * 6.0).round() / 6.0, shadow: true };
+        let mut pose = Pose { life: &l, root, sway, clock, moving: l.moving, color, paint: None, dim: (lit * 6.0).round() / 6.0, shadow: true };
         if icons && !land && !b.kind.is_building() {
             icon(&mut easel, b, &pose);
             continue;
@@ -338,14 +480,24 @@ pub fn draw(
             rise(&mut easel, &mut sparks, &pose, b, dt);
             continue;
         }
-        if b.kind.is_unit() && l.age < 0.35 {
+        if b.kind.is_unit() && d.people == People::Lattice && l.age < APPEARS {
+            // Light first, then somebody in it.
+            let k = l.age / APPEARS;
+            pose.root.scale = v(0.55 + 0.45 * k, 1.0 + (1.0 - k) * (1.0 - k) * 2.2, 0.55 + 0.45 * k);
+            if k < 0.75 {
+                (pose.paint, pose.shadow) = (Some(Paint::Haze(RAY * (0.7 - k * 0.5))), false);
+            }
+        } else if b.kind.is_unit() && l.age < 0.35 {
             // Pops out with a little too much, and settles.
             let k = l.age / 0.35;
             pose.root.scale *= 0.35 + 0.65 * (1.0 + 0.35 * (k * TAU * 0.5).sin()) * k.sqrt();
         }
         if l.down > 0.02 && b.kind != Kind::Howitzer {
-            pose.root.translation.y -= l.down * if b.kind == Kind::Burr { 0.3 } else { tall(b.kind) * 0.72 };
+            pose.root.translation.y -= l.down * depth(b.kind);
             pose.shadow = false;
+            // The earth it has thrown up lies around it.
+            let r = b.radius() * 1.3;
+            easel.put("mound", Transform::from_translation(Vec3::new(at.x, ground - 0.05, at.y)).with_scale(v(r, l.down * (0.5 + r * 0.5), r)), Paint::Own);
         }
         if d.hidden && b.kind != Kind::Lens {
             pose.paint = Some(Paint::Haze(color * 0.25 + v(0.03, 0.05, 0.09)));
@@ -372,11 +524,12 @@ pub fn draw(
             continue;
         }
         let life = Life::default();
-        put(&mut easel, k.kind, &Pose { life: &life, root: Transform::from_translation(stage.at(k.at)).with_rotation(Quat::from_rotation_y(k.turn)), clock: 0.0, moving: 0.0, color: r.color(k.owner), paint: None, dim: 0.33, shadow: false }, 0.0);
+        put(&mut easel, k.kind, &Pose { life: &life, root: Transform::from_translation(stage.at(k.at)).with_rotation(Quat::from_rotation_y(k.turn)), sway: Transform::IDENTITY, clock: 0.0, moving: 0.0, color: r.color(k.owner), paint: None, dim: 0.33, shadow: false }, 0.0);
     }
     shots(a, &mut easel, &mut sparks, &stage, w, team, part);
     zones(a, &mut easel, &mut sparks, &stage, w);
     leftovers(a, &mut easel, &mut sparks, &stage, dt);
+    fallen(a, &mut easel, &mut sparks, &stage, &r, dt);
     a.shake = (a.shake - dt * 1.9).max(0.0);
     if a.shake > 0.0 && room.playing() {
         // (Squared: small ones hardly, large ones at once.) In parts of how far the eye is away.
@@ -388,6 +541,217 @@ pub fn draw(
     }
     a.heat = (a.heat - dt * 0.12).max(0.0);
 }
+
+/// Seconds a unit of the Lattice takes to be there.
+const APPEARS: f32 = 0.55;
+
+/// What goes on in somebody's body from one frame to the next.
+fn live(l: &mut Life, b: &Body, w: &Battle, at: Vec2, part: f32, clock: f32, dt: f32) {
+    let d = b.kind.def();
+    let soon = |k: f32| (dt * k).min(1.0);
+    let seed = b.id as f32 * 1.3;
+    let target = w.get(b.target).filter(|t| t.alive());
+    let engaged = target.is_some() && b.firing + 3 >= w.tick;
+    // Which gun it is that will speak next, and when.
+    let gun = target.and_then(|t| (0..d.arms.len().min(2)).find(|i| if t.flies() { d.arms[*i].air } else { d.arms[*i].ground } && d.arms[*i].dug.is_none_or(|g| g == b.dug())));
+    let every = gun.map_or(0.8, |i| d.arms[i].every);
+    l.kick = (l.kick - dt / (every * 0.8).min(0.2 + weight(b.kind) * 0.3)).max(0.0);
+    let lead = (every * 0.4).min(0.16 + weight(b.kind) * 0.14);
+    let left = gun.map_or(9.0, |i| (b.cool[i] as f32 - part).max(0.0) / TICKS as f32);
+    let ready = if engaged && left < lead { 1.0 - left / lead } else { 0.0 };
+    l.wind += (ready - l.wind) * soon(if ready > l.wind { 30.0 } else { 7.0 });
+    // Those at work strike again and again.
+    if working(b) && l.moving < 0.25 {
+        let t = (clock * 1.5 + seed) % 1.0;
+        (l.wind, l.kick) = if t < 0.4 { (t / 0.4, 0.0) } else { (0.0, 1.0 - (t - 0.4) / 0.6) };
+    }
+    l.flash = (l.flash - dt * 9.0).max(0.0);
+    l.flinch = (l.flinch - dt * 5.0).max(0.0);
+    l.cast = (l.cast - dt * 1.7).max(0.0);
+    let step = at - l.at;
+    let gone = step.length();
+    let quick = if dt > 0.0 { gone / dt } else { 0.0 };
+    l.at = at;
+    let was = l.turn;
+    // (How quick it turns goes with its size: a titan takes its time, a wasp does not.)
+    if !b.solid() {
+        l.turn += turn(l.turn, yaw(b.face)) * soon(14.0 / (0.6 + b.radius()));
+    }
+    let turned = turn(was, l.turn);
+    let rate = turned / dt.max(1e-3);
+    // Feet go with the ground, also when it turns on the spot.
+    let long = if b.walks() || l.up > 0.02 { struts(d.size).iter().find_map(|p| if let Motion::Leg(l, _) = p.motion { Some(l.stride()) } else { None }) } else { stride(b.kind) };
+    l.gait = (l.gait + (gone + turned.abs() * b.radius() * 0.7) / long.unwrap_or(WHEEL).max(quick / 5.0)).rem_euclid(1000.0);
+    let moving = (quick / 0.9).max(rate.abs() * 0.28).min(1.0);
+    l.moving += (moving - l.moving) * soon(11.0);
+    let way = if quick > 0.15 { Quat::from_rotation_y(-l.turn) * Vec3::new(step.x, 0.0, step.y).normalize_or(Vec3::NEG_Z) } else { l.way * 0.8 };
+    l.way = l.way.lerp(way, soon(12.0));
+    l.speed += (quick / d.speed.max(1.0) - l.speed) * soon(5.0);
+    l.bend += (rate.clamp(-5.0, 5.0) - l.bend) * soon(6.0);
+    // Eyes and guns: on the target, or here and there.
+    let glance = || {
+        let t = clock * 0.35 + seed;
+        let look = |n: f32| ((n * 12.99 + seed).sin() * 437.6).fract();
+        look(t.floor()) * 0.9
+    };
+    let aim = target.map_or_else(|| l.turn + if b.dug() || !d.armed() && !b.kind.is_unit() || l.moving > 0.4 { 0.0 } else { glance() }, |t| yaw(t.at - b.at));
+    l.turret += turn(l.turret, aim) * soon(if target.is_some() { 14.0 } else { 3.0 });
+    let high = |f: bool| if f { FLIGHT } else { 0.0 };
+    let up = target.map_or(0.0, |t| (high(t.flies()) - high(b.flies())).atan2(t.at.distance(b.at).max(0.5)).clamp(-0.9, 0.9)) + if b.kind == Kind::Howitzer { l.down * 0.5 } else { 0.0 };
+    l.pitch += (up - l.pitch) * soon(10.0);
+    let bank = (rate * 0.12).clamp(-0.5, 0.5);
+    let ahead = -(quick / d.speed.max(1.0)).min(1.6);
+    l.lean = l.lean.lerp(Vec2::new(if b.flies() { bank } else { bank * 0.3 }, ahead * if b.flies() { 0.16 } else { 0.07 }), soon(8.0));
+    let down = matches!(b.stance, Stance::Digging(_) | Stance::Dug) as u8 as f32;
+    l.down += (down - l.down) * soon(5.0);
+    l.up += (b.walks() as u8 as f32 - l.up) * soon(4.0);
+    let tuck = if d.size > 0 { 1.0 - l.up } else if b.dash > 0 { 0.6 } else { l.down * 0.8 };
+    l.tuck += (tuck - l.tuck) * soon(16.0);
+    // What turns on it turns quicker when there is something to do.
+    let busy = !b.queue.is_empty() || l.cast > 0.0;
+    let haste = if engaged { 2.6 } else if busy { 2.2 } else { 0.7 + l.speed.min(1.3) * 0.7 };
+    l.haste += (haste - l.haste) * soon(2.5);
+    l.whirl = (l.whirl + dt * l.haste) % 10_000.0;
+}
+
+/// A worker with its hands in something.
+fn working(b: &Body) -> bool {
+    b.kind.is_worker()
+        && match b.orders.front() {
+            Some(Order::Gather(_)) => b.work > 0 && b.load == 0,
+            Some(Order::Build(..) | Order::Help(_)) => true,
+            _ => false,
+        }
+}
+
+/// What the body does above its feet.
+fn sway(l: &Life, b: &Body, clock: f32) -> Transform {
+    let d = b.kind.def();
+    let seed = b.id as f32 * 1.3;
+    let mut t = Transform::from_translation(Vec3::Y * RAISED * l.up);
+    if d.size > 0 {
+        t.translation.y += (l.gait * TAU * 2.0).sin() * 0.05 * l.moving * l.up;
+        t.rotation = Quat::from_rotation_z((l.gait * TAU).sin() * 0.02 * l.moving * l.up);
+        return t;
+    }
+    let size = b.radius();
+    let (back, blow) = l.blow();
+    let close = d.armed() && d.reach() < 1.0;
+    let cast = (l.cast * TAU * 0.5).sin();
+    let mut pitch = l.lean.y + l.flinch * 0.16 / (0.6 + size) + cast * 0.16;
+    if stride(b.kind).is_some() {
+        // Down on each step and up between them, from one side to the other.
+        t.translation.y += ((l.gait * TAU * 2.0).sin() * 0.09 - 0.05) * size * l.moving;
+        t.translation.x += (l.gait * TAU).sin() * 0.07 * size * l.moving;
+        // And while it stands, it breathes.
+        t.translation.y += (clock * 1.9 + seed).sin() * 0.025 * size * (1.0 - l.moving);
+    }
+    if close {
+        // With all its weight into the blow.
+        t.translation.z += size * (back * 0.22 - blow * 0.6);
+        pitch += back * 0.16 - blow * 0.2;
+    } else {
+        let k = l.recoil() * (0.25 + weight(b.kind) * 0.35);
+        t.translation.z += k * 0.22 * size;
+        pitch += k * 0.12;
+    }
+    t.translation.y += cast * 0.2 * size;
+    t.translation.y -= l.down * 0.1 * size;
+    t.rotation = Quat::from_rotation_z(l.lean.x + (l.gait * TAU).sin() * 0.04 * l.moving) * Quat::from_rotation_x(pitch);
+    t
+}
+
+/// How high a building stands on its legs.
+const RAISED: f32 = 0.75;
+/// Seconds somebody lies there, and how many at once.
+const LIES: f32 = 4.5;
+const FALLEN_MOST: usize = 45;
+
+/// Those who have fallen: machines and creatures go over and sink into the ground, flyers come
+/// down first, and what was light goes back to it.
+fn fallen(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, stage: &Stage, r: &Round, dt: f32) {
+    let many = a.fallen.len().saturating_sub(FALLEN_MOST);
+    a.fallen.drain(..many);
+    let (mut all, clock) = (std::mem::take(&mut a.fallen), a.clock);
+    for f in &mut all {
+        f.age += dt;
+        let d = f.kind.def();
+        let color = r.color(f.owner);
+        f.life.tuck += (if d.people == People::Bloom { 0.75 } else { 0.25 } - f.life.tuck) * (dt * 4.0).min(1.0);
+        let mut root = Transform::from_translation(f.at).with_rotation(Quat::from_rotation_y(f.life.turn));
+        let mut pose = Pose { life: &f.life, root, sway: Transform::IDENTITY, clock: 0.0, moving: 0.0, color, paint: None, dim: 0.5, shadow: true };
+        if d.people == People::Lattice {
+            // It comes apart into light, and rises.
+            let k = (f.age / LIGHT_LASTS).min(1.0);
+            pose.root.translation.y += k * k * 0.9;
+            pose.root.scale = v(1.0 - k * 0.6, 1.0 + k * 0.7, 1.0 - k * 0.6);
+            (pose.paint, pose.shadow) = (Some(Paint::Haze(RAY * 0.75 * (1.0 - k))), false);
+            put(easel, f.kind, &pose, 0.0);
+            continue;
+        }
+        if d.size > 0 {
+            // Down into its own dust.
+            let k = f.age / 1.4;
+            root.translation.y -= k * k * (tall(f.kind) + 0.6);
+            root.translation += v((clock * 47.0).sin(), 0.0, (clock * 39.0).cos()) * 0.05;
+            root.rotation *= Quat::from_scaled_axis(f.over * k * 0.2);
+            pose.root = root;
+            put(easel, f.kind, &pose, 0.0);
+            if sparks.rng.chance(dt * 26.0) {
+                let half = d.size as f32 * 0.5;
+                let off = v(sparks.rng.range(-half, half), 0.1, sparks.rng.range(-half, half));
+                sparks.puff(f.at + off, if d.people == People::Bloom { BLOOD * 0.3 } else { DUST }, 1, 0.6);
+            }
+            continue;
+        }
+        let floor = stage.height(Vec2::new(f.at.x, f.at.z));
+        let lying = floor + d.radius * 0.35;
+        let mut over = (f.age * 3.4).min(1.0);
+        if !f.down {
+            f.vel.y -= 11.0 * dt;
+            f.at += f.vel * dt;
+            over = f.age * 1.3;
+            if sparks.rng.chance(dt * 40.0) {
+                if d.people == People::Bloom {
+                    sparks.add(Spark { at: f.at, color: BLOOD * 0.6, size: 0.12, life: 0.6, fall: 6.0, smoke: true, ..default() });
+                } else {
+                    smoke(sparks, f.at, 0.26);
+                    sparks.add(Spark { at: f.at, color: FIRE * 1.4, size: 0.2, grow: -0.5, life: 0.3, ..default() });
+                }
+            }
+            if f.at.y <= lying {
+                (f.at.y, f.down, f.over) = (lying, true, f.over * over);
+                f.age = 0.3;
+                sparks.puff(f.at, DUST, 5, 0.6);
+                if d.people != People::Bloom {
+                    sparks.blast(f.at, FIRE, 0.25 + weight(f.kind) * 0.3);
+                } else {
+                    sparks.burst(f.at, ACID, 12, 3.0);
+                }
+                over = 1.0;
+            }
+        } else if !d.flies() {
+            // (Quick at the end, like everything that tips over, and once back up a little.)
+            over = if over < 1.0 { over * over } else { 1.0 - ((f.age - 0.294) * 9.0).sin().max(0.0) * (0.55 - f.age).max(0.0) * 0.5 };
+            f.at += f.vel * dt;
+            f.vel *= 1.0 - (dt * 4.0).min(1.0);
+            f.at.y = floor + d.radius * 0.35 * over;
+        } else {
+            over = 1.0;
+        }
+        let sunk = ((f.age - LIES + 1.2) / 1.2).max(0.0);
+        root.translation = f.at - Vec3::Y * sunk * d.radius * 2.2;
+        root.rotation = Quat::from_scaled_axis(f.over * over) * root.rotation;
+        pose = Pose { life: &f.life, root, dim: (0.62 - f.age * 0.1).max(0.3), ..pose };
+        put(easel, f.kind, &pose, 0.0);
+        if d.people != People::Bloom && f.age < 2.6 && sparks.rng.chance(dt * 5.0) {
+            smoke(sparks, f.at + Vec3::Y * 0.3, 0.2);
+        }
+    }
+    all.retain(|f| f.age < if f.kind.def().size > 0 { 1.4 } else if f.kind.def().people == People::Lattice { LIGHT_LASTS } else { LIES });
+    a.fallen = all;
+}
+const LIGHT_LASTS: f32 = 0.7;
 
 /// From far up units are marks: a shape for what they are, in their color.
 fn icon(easel: &mut Easel, b: &Body, p: &Pose) {
@@ -517,7 +881,7 @@ fn extras(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, w: &Battle, b:
         sparks.add(Spark { at: at + Vec3::Y * 0.08, vel: v(0.0, 0.35, 0.0) - ahead * 0.5, color: DUST * 0.6, size: 0.14 + d.radius * 0.12, grow: 1.6, life: 0.7, fall: -0.1, drag: 1.5, smoke: true, ..default() });
     }
     // Jets of what flies on them.
-    if matches!(b.kind, Kind::Lance) && sparks.rng.chance(dt * 40.0) {
+    if matches!(b.kind, Kind::Lance) && sparks.rng.chance(dt * 40.0 * p.life.speed) {
         for x in [-0.3, 0.3] {
             sparks.add(Spark { at: at + p.root.rotation * v(x, 0.0, 1.0), vel: -ahead * 3.0, color: VOLT * 1.4, size: 0.12, grow: -0.7, life: 0.16, ..default() });
         }
@@ -615,7 +979,8 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
             let from_high = kind.def().flies();
             let face = yaw(*to - *from);
             if let Some(l) = a.lives.get_mut(id) {
-                l.kick = 1.0;
+                (l.kick, l.wind) = (1.0, 0.0);
+                l.hand = if l.hand > 0.0 { -1.0 } else { 1.0 };
                 l.turret = face;
             }
             let way = Vec3::new(to.x - from.x, 0.0, to.y - from.y).normalize_or(Vec3::Z);
@@ -750,7 +1115,7 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
         Event::Struck(id) => {
             if let Some(b) = w.get(*id) {
                 if let Some(l) = a.lives.get_mut(id) {
-                    l.flash = 1.0;
+                    (l.flash, l.flinch) = (1.0, 1.0);
                 }
                 if b.shield > 0.0 && shows(b.at) && sparks.rng.chance(0.5) {
                     let r = b.radius() * 1.35;
@@ -795,6 +1160,10 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
         }
         Event::Used { skill, from, to, .. } if shows(*to) || shows(*from) => {
             let (f, t) = (up(*from, false) + Vec3::Y * 0.5, up(*to, false) + Vec3::Y * 0.5);
+            // Whoever did it shows that.
+            if let Some(l) = a.lives.values_mut().filter(|l| l.at.distance_squared(*from) < 1.0).min_by(|x, y| x.at.distance_squared(*from).total_cmp(&y.at.distance_squared(*from))) {
+                l.cast = 1.0;
+            }
             match skill {
                 Skill::Blink => {
                     for p in [f, t] {
@@ -816,6 +1185,14 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
                 }
                 Skill::Surge => sparks.burst(t + Vec3::Y * 1.4, ACID * 1.4, 30, 4.0),
                 Skill::Brood | Skill::Snare => sparks.puff(t, DUST, 8, 0.7),
+                Skill::Uproot | Skill::Settle => {
+                    sparks.hoop(t - Vec3::Y * 0.4, Vec3::Y, DUST * 2.5, 3.4, 0.5);
+                    for _ in 0..10 {
+                        let off = sparks.way() * v(2.0, 0.0, 2.0);
+                        sparks.puff(t + off - Vec3::Y * 0.4, DUST, 1, 0.6);
+                    }
+                    jolt(a, *to, 0.12);
+                }
                 _ => {}
             }
         }
@@ -863,6 +1240,17 @@ fn fall(a: &mut Actors, sparks: &mut Sparks, stage: &Stage, k: Kind, at: Vec2, f
         }
         return;
     }
+    // (What bursts, and what was only here for a while, leaves nothing to look at.)
+    if !matches!(k, Kind::Popper | Kind::Egg | Kind::Grub | Kind::Wreck) {
+        let turned = yaw(face);
+        let side = sparks.rng.range(-1.0, 1.0);
+        let crawls = matches!(d.people, People::Bloom | People::Wild) && !matches!(k, Kind::Barb | Kind::Husk | Kind::Colossus);
+        // On its back, or over on its side; what stands on two legs falls the way it is pushed.
+        let over = if crawls || d.flies() { Quat::from_rotation_y(turned) * v(side * 0.5, 0.0, if side < 0.0 { -2.5 } else { 2.5 }) } else { Quat::from_rotation_y(turned) * v(1.45, 0.0, side * 0.5) };
+        let vel = -v(face.x, 0.0, face.y) * if d.flies() { -2.4 } else { 1.3 / (0.5 + d.radius) };
+        let life = Life { turn: turned, turret: turned, gait: sparks.rng.range(0.0, 1.0), ..default() };
+        a.fallen.push(Fallen { kind: k, owner, at: ground + Vec3::Y * if d.flies() { FLIGHT } else { 0.0 }, vel, life, over, age: 0.0, down: !d.flies() });
+    }
     let toss = |s: &mut Sparks, speed: f32| v(s.rng.range(-1.0, 1.0), s.rng.range(0.7, 1.8), s.rng.range(-1.0, 1.0)) * speed;
     match d.people {
         People::Bloom => {
@@ -896,14 +1284,6 @@ fn fall(a: &mut Actors, sparks: &mut Sparks, stage: &Stage, k: Kind, at: Vec2, f
             for _ in 0..3 + (heavy * 9.0) as usize {
                 let vel = toss(sparks, 3.0 + heavy * 1.5);
                 a.throw(Chunk { shape: "shard".into(), at: p, vel, turn: Quat::IDENTITY, spin: sparks.way() * 12.0, size: 0.6 + heavy * 0.7, life: 3.0, tint: Vec3::ONE, burns: true });
-            }
-            // The largest parts come off whole.
-            if heavy > 0.55 && d.size == 0 {
-                let turn = Quat::from_rotation_y(yaw(face));
-                for part in parts(k).iter().skip(1).filter(|q| !q.team).take(4) {
-                    let vel = toss(sparks, 2.6) + v(face.x, 0.0, face.y);
-                    a.throw(Chunk { shape: part.shape.clone(), at: ground + turn * part.at + Vec3::Y * if d.flies() { FLIGHT } else { 0.0 }, vel, turn, spin: sparks.way() * 5.0, size: 1.0, life: 3.4, tint: Vec3::splat(0.3), burns: true });
-                }
             }
         }
     }
@@ -958,15 +1338,42 @@ fn shots(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, stage: &Stage, 
     }
 }
 
+/// How long a snare holds, as the rules have it.
+const SNARE_TICKS: f32 = 100.0;
+
+/// A broken circle of light on the ground, turning.
+fn circle(sparks: &mut Sparks, at: Vec3, r: f32, color: Vec3, wide: f32, turned: f32) {
+    let n = (r * 9.0).max(12.0) as usize;
+    for i in 0..n {
+        let t = |k: f32| turned + (i as f32 + k) / n as f32 * TAU;
+        let p = |t: f32| at + v(t.cos(), 0.0, t.sin()) * r;
+        sparks.line(p(t(0.0)), p(t(if i % 4 == 3 { 0.35 } else { 1.0 })), color, wide);
+    }
+}
+
 fn zones(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, stage: &Stage, w: &Battle) {
     for z in &w.zones {
         let at = stage.at(z.at);
         let left = z.until.saturating_sub(w.tick) as f32;
         match z.what {
             What::Dome => {
-                let k = (left / 8.0).min(1.0) * (0.12 + 0.06 * (a.clock * 3.0).sin());
+                // It opens like an umbrella and goes the same way.
+                let k = (left / 8.0).min(1.0);
+                let open = k * k * (3.0 - 2.0 * k);
+                let gold = v(1.3, 1.0, 0.45);
+                let top = |t: f32, h: f32| at + v(t.cos() * h.cos(), h.sin() * 0.75, t.sin() * h.cos()) * z.reach;
+                for i in 0..9 {
+                    let t = i as f32 / 9.0 * TAU + a.clock * 0.25;
+                    for n in 0..6 {
+                        let h = |n: i32| n as f32 / 6.0 * TAU * 0.25;
+                        let beat = 0.35 + 0.65 * (a.clock * 2.4 - n as f32 * 0.7 + i as f32).sin().max(0.0);
+                        sparks.line(top(t, h(n)), top(t, h(n + 1)), gold * 0.55 * beat * open, 0.03);
+                    }
+                }
+                circle(sparks, at + Vec3::Y * (0.75 * 0.5 * z.reach), z.reach * 0.866, gold * 0.4 * open, 0.03, -a.clock * 0.3);
+                circle(sparks, at + Vec3::Y * 0.1, z.reach, gold * open, 0.07, a.clock * 0.5);
+                let k = open * (0.07 + 0.02 * (a.clock * 3.0).sin());
                 easel.put_light("ball", Transform::from_translation(at).with_scale(v(z.reach, z.reach * 0.75, z.reach)), Paint::Haze(v(1.0, 0.8, 0.35) * k));
-                easel.put_light("ring", Transform::from_translation(at + Vec3::Y * 0.12).with_scale(Vec3::splat(z.reach)), Paint::Light(v(1.3, 1.0, 0.45)));
                 easel.lamp(at + Vec3::Y * 1.5, v(1.0, 0.8, 0.4), 60.0, 7.0);
             }
             What::Storm => {
@@ -977,18 +1384,30 @@ fn zones(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, stage: &Stage, 
                 }
                 let off = v(sparks.rng.range(-1.0, 1.0), 0.0, sparks.rng.range(-1.0, 1.0)) * z.reach;
                 sparks.add(Spark { at: at + off, vel: Vec3::Y * 2.0, color: PSI, size: 0.1, life: 0.7, fall: -1.0, ..default() });
-                easel.put_light("ring", Transform::from_translation(at + Vec3::Y * 0.12).with_scale(Vec3::splat(z.reach)), Paint::Light(PSI * 1.4));
+                circle(sparks, at + Vec3::Y * 0.12, z.reach, PSI * 1.3, 0.07, a.clock * 1.6);
+                circle(sparks, at + Vec3::Y * 0.12, z.reach * (0.3 + 0.7 * (a.clock * 1.3).fract()), PSI * 0.5, 0.05, -a.clock);
                 easel.lamp(at + Vec3::Y * 1.2, PSI, 130.0 + sparks.rng.range(0.0, 90.0), 8.0);
                 a.heat = a.heat.max(0.5);
             }
             What::Snare => {
-                for i in 0..14 {
-                    let t = i as f32 * 2.4;
-                    let p = z.at + Vec2::new(t.cos(), t.sin()) * z.reach * (i as f32 / 14.0).sqrt();
-                    let up = (left / 10.0).min(1.0) * 0.7;
-                    easel.put("thorn", Transform::from_translation(stage.at(p) + Vec3::Y * (up - 0.7)).with_rotation(Quat::from_rotation_y(t) * Quat::from_rotation_z(0.6)), Paint::Tint(v(0.6, 1.0, 0.6)));
+                const ROOTS: usize = 26;
+                let since = SNARE_TICKS - left;
+                for i in 0..ROOTS {
+                    let (t, k) = (i as f32 * 2.4, i as f32 / ROOTS as f32);
+                    let p = z.at + Vec2::new(t.cos(), t.sin()) * z.reach * k.sqrt() * 0.95;
+                    // From the middle out, a little too far, and back down at the end.
+                    let up = ((since - k * 9.0) / 5.0).clamp(0.0, 1.0);
+                    let up = up * (1.0 + (up * TAU * 0.5).sin() * 0.35) * (left / 9.0).min(1.0);
+                    if up > 0.02 {
+                        let sways = Quat::from_rotation_z((a.clock * 2.6 + t).sin() * 0.16) * Quat::from_rotation_x((a.clock * 3.1 + t * 1.7).sin() * 0.1);
+                        easel.put("root", Transform::from_translation(stage.at(p)).with_rotation(Quat::from_rotation_y(t * 1.9) * sways).with_scale(v(1.0, up, 1.0) * (0.75 + (i % 4) as f32 * 0.17)), Paint::Own);
+                        if up < 0.6 && since < 20.0 && sparks.rng.chance(0.2) {
+                            sparks.puff(stage.at(p), DUST, 1, 0.3);
+                        }
+                    }
                 }
-                easel.put_light("ring", Transform::from_translation(at + Vec3::Y * 0.12).with_scale(Vec3::splat(z.reach)), Paint::Light(ACID * 0.7));
+                circle(sparks, at + Vec3::Y * 0.1, z.reach, ACID * 0.45 * (left / 9.0).min(1.0), 0.05, a.clock * 0.2);
+                easel.lamp(at + Vec3::Y * 0.6, ACID, 22.0, 5.0);
             }
         }
     }
@@ -1061,11 +1480,11 @@ pub fn portrait(easel: &mut Easel, k: Kind, color: usize) {
 /// Somebody or something as it stands, with nothing going on.
 pub fn stand(easel: &mut Easel, k: Kind, at: Vec3, color: Vec3, turn: f32) {
     let life = Life::default();
-    put(easel, k, &Pose { life: &life, root: Transform::from_translation(at).with_rotation(Quat::from_rotation_y(turn)), clock: 0.0, moving: 0.0, color, paint: None, dim: 1.0, shadow: true }, 0.0);
+    put(easel, k, &Pose { life: &life, root: Transform::from_translation(at).with_rotation(Quat::from_rotation_y(turn)), sway: Transform::IDENTITY, clock: 0.0, moving: 0.0, color, paint: None, dim: 1.0, shadow: true }, 0.0);
 }
 
 /// Something that is not there yet.
 pub fn ghost(easel: &mut Easel, k: Kind, at: Vec3, paint: Paint) {
     let life = Life::default();
-    put(easel, k, &Pose { life: &life, root: Transform::from_translation(at), clock: 0.0, moving: 0.0, color: Vec3::ONE, paint: Some(paint), dim: 1.0, shadow: false }, 0.0);
+    put(easel, k, &Pose { life: &life, root: Transform::from_translation(at), sway: Transform::IDENTITY, clock: 0.0, moving: 0.0, color: Vec3::ONE, paint: Some(paint), dim: 1.0, shadow: false }, 0.0);
 }

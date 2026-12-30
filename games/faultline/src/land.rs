@@ -15,6 +15,9 @@ pub const SMALLEST: u16 = 48;
 pub const LARGEST: u16 = 192;
 /// Players a map can have.
 pub const MOST: usize = 6;
+/// How far a map can change a number of a unit, in tenths: down to so much less, up to so much more.
+pub const TWEAK_LEAST: i8 = -8;
+pub const TWEAK_MOST: i8 = 20;
 
 pub type Spot = (u16, u16);
 
@@ -319,6 +322,7 @@ impl Land {
             && [self.level.len(), self.ramp.len(), self.skin.len()] == [n; 3]
             && self.level.iter().all(|l| *l < LEVELS)
             && self.starts.len() <= MOST
+            && self.tweaks.iter().all(|t| [t.health, t.damage, t.speed, t.cost].iter().all(|n| (TWEAK_LEAST..=TWEAK_MOST).contains(n)))
             && self.starts.iter().chain(self.ores.iter().map(|o| &o.0)).chain(&self.vents).chain(self.props.iter().map(|p| &p.1)).chain(self.placed.iter().map(|p| &p.at)).chain(self.regions.iter().map(|r| &r.at)).all(on)
     }
 

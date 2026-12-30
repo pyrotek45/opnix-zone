@@ -13,6 +13,8 @@ fn main() {
         Some("sides") => sides(),
         Some("mirror") => mirror(args.get(1).and_then(|a| a.parse().ok()).unwrap_or(5)),
         Some("corners") => corners(),
+        Some("tale") => tale(&args[1..]),
+        Some("odd") => odd(args.get(1).and_then(|a| a.parse().ok())),
         Some("full") => duels(true),
         _ => duels(false),
     }
@@ -126,6 +128,58 @@ fn games(rounds: u64) {
     }
     time.sort_by(f32::total_cmp);
     println!("minutes: shortest {:.1} middle {:.1} longest {:.1}; not finished {open} of {}", time[0] / 60.0, time[time.len() / 2] / 60.0, time[time.len() - 1] / 60.0, time.len());
+}
+
+/// Odd players against bots of a level (3: brutal), one line each: `odd [level]`.
+fn odd(level: Option<usize>) {
+    use faultline::oddities::{Odd, against};
+    let level = Level::ALL[level.unwrap_or(3).min(4)];
+    let field = maps::all()[0].land.clone();
+    // (Each time another of the bot's plans.)
+    let jobs: Vec<(People, Odd, People, u8)> = People::ALL.into_iter().flat_map(|p| Odd::all(p).into_iter().enumerate().flat_map(move |(n, o)| People::ALL.map(|f| (p, o, f, n as u8 % 6)))).collect();
+    let out = spread(&jobs, |(p, o, f, plan)| {
+        let (won, s, w) = against(field.clone(), *p, *o, (*f, level, *plan), 11, 14);
+        (won, s, [w.army(0), w.army(1)], [w.players[0].tale.best, w.players[1].tale.best], w.mine(0).filter(|b| b.kind.is_building()).count())
+    });
+    for (j, o) in jobs.chunks(3).zip(out.chunks(3)) {
+        print!("{:14} {:<18}", j[0].0.name(), format!("{:?}", j[0].1));
+        for (won, s, army, best, houses) in o {
+            print!(" | {} {:>4.1} army {:>5}/{:<5} best {:>5}/{:<5} h{:<2}", match won { Some(true) => "WON ", Some(false) => "lost", None => "open" }, s / 60.0, army[0], army[1], best[0], best[1], houses);
+        }
+        println!();
+    }
+}
+
+/// One odd player against one bot, told as it goes: people odd people [plan] [level].
+fn tale(args: &[String]) {
+    use faultline::oddities::{Odd, play};
+    let n = |i: usize, d: usize| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
+    let (p, f) = (People::ALL[n(0, 0) % 3], People::ALL[n(2, 2) % 3]);
+    let all = Odd::all(p);
+    let odd = all[n(1, 0) % all.len()];
+    println!("{} {odd:?} against {}", p.name(), f.name());
+    let seat = |people, i: u8, bot| Some(faultline::world::Seat { people, team: i, start: i, bot });
+    let mut w = World::new(maps::all()[0].land.clone(), &[seat(p, 0, None), seat(f, 1, Some((Level::ALL[n(4, 3).min(4)], n(3, 250) as u8)))], 11, faultline::rules::Mode::Battle);
+    while w.over.is_none() && w.tick < 14 * 1200 {
+        let cmds = play(odd, &w, 0).into_iter().map(|c| (0, c)).collect();
+        w.step(cmds);
+        for e in &w.events {
+            if let faultline::world::Event::Cannot { player: 1, why } = e {
+                println!("       {:>5.1}s cannot: {why}", w.seconds());
+            }
+        }
+        if w.tick.is_multiple_of(400) {
+            let sum = |p: u8| {
+                let mut all = std::collections::BTreeMap::<String, u32>::new();
+                for b in w.mine(p) {
+                    *all.entry(format!("{}{}", b.kind.def().name, if b.done() { "" } else { "*" })).or_default() += 1;
+                }
+                all.into_iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")
+            };
+            println!("{:>4.0}s  {:>4}/{:<4} {}\n       {:>4}/{:<4} {}", w.seconds(), w.players[0].ore, w.players[0].flux, sum(0), w.players[1].ore, w.players[1].flux, sum(1));
+        }
+    }
+    println!("over: {:?} at {:.0}s", w.over, w.seconds());
 }
 
 /// One game, told as it goes: people plan people plan [map] [seed].

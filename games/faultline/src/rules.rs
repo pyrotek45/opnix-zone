@@ -20,10 +20,22 @@ pub enum Mode {
     Story,
 }
 
+/// Instead of the team that has won: none has.
+pub const DRAW: u8 = 255;
 /// Waves to live through.
 pub const WAVES: u16 = 15;
 const FIRST_WAVE: f32 = 150.0;
 const BETWEEN: f32 = 50.0;
+/// Whoever has had no headquarters for so long is shown to everyone, so that a lost battle is
+/// not drawn out by hiding a hut somewhere.
+const HOMELESS_SECONDS: f32 = 90.0;
+/// What the first worker costs: without that and without one, nothing more comes.
+const WORKER_ORE: u32 = 50;
+/// When nobody has gathered, made or broken anything for so long, it is a draw; and said before.
+const CALM_SECONDS: f32 = 240.0;
+const CALM_WARNING: f32 = 180.0;
+/// No map's own rules bring in more when there are so many already.
+const BODIES_MOST: usize = 1500;
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct Director {
@@ -36,6 +48,10 @@ pub struct Director {
     pub next_wave: u32,
     /// Players there at the start.
     many: u32,
+    /// For each player: since what tick they have no headquarters. 0: they have one.
+    homeless: Vec<u32>,
+    /// A sum over all that anyone has got done, and since what tick it is the same.
+    calm: (u32, u32),
 }
 
 impl Director {
@@ -74,14 +90,59 @@ impl Director {
                 w.lose(p);
             }
         }
+        if self.mode == Mode::Battle {
+            self.expose(w);
+            self.stalemate(w);
+        }
         let mut teams: Vec<u8> = w.players[..WILD as usize].iter().filter(|p| !p.out).map(|p| p.team).collect();
         teams.sort_unstable();
         teams.dedup();
         match self.mode {
-            Mode::Battle if teams.len() <= 1 => w.over = Some(teams.first().copied().unwrap_or(255)),
+            Mode::Battle if teams.len() <= 1 => w.over = Some(teams.first().copied().unwrap_or(DRAW)),
             Mode::Holdout | Mode::Story if teams.is_empty() => w.over = Some(255),
             Mode::Holdout => self.waves(w, teams[0]),
             _ => {}
+        }
+    }
+
+    /// Nobody can win any more, or wants to.
+    fn stalemate(&mut self, w: &mut World) {
+        let done = w.players.iter().map(|p| p.tale.mined + p.tale.drawn + p.tale.made + p.tale.lost + p.tale.broken).sum::<u32>() + w.bodies.iter().filter(|b| b.kind.is_building()).map(|b| 1 + (b.built * 50.0) as u32).sum::<u32>();
+        if done != self.calm.0 {
+            self.calm = (done, w.tick);
+        }
+        let long = w.tick - self.calm.1;
+        if long >= ticks(CALM_SECONDS) {
+            w.over = Some(DRAW);
+        } else if (ticks(CALM_WARNING)..ticks(CALM_WARNING) + TICKS / 2).contains(&long) {
+            w.events.push(Event::Said("NOTHING HAPPENS ANY MORE. IN A MINUTE IT IS A DRAW".into()));
+        }
+    }
+
+    fn expose(&mut self, w: &mut World) {
+        self.shown.retain(|s| s.2 > w.tick);
+        self.homeless.resize(WILD as usize, 0);
+        for p in 0..WILD {
+            // (One that walks away from everybody, or that nobody can work for any more, is none.)
+            let broke = !w.mine(p).any(|b| b.kind.is_worker()) && w.players[p as usize].ore < WORKER_ORE;
+            let home = !broke && w.mine(p).any(|b| b.kind.is_hq() && !b.walks());
+            let since = &mut self.homeless[p as usize];
+            if w.players[p as usize].out || home {
+                *since = 0;
+                continue;
+            }
+            if *since == 0 {
+                *since = w.tick;
+            }
+            let long = w.tick - *since;
+            if long < ticks(HOMELESS_SECONDS) {
+                continue;
+            }
+            if long < ticks(HOMELESS_SECONDS) + TICKS / 2 {
+                w.events.push(Event::Said("A BASE WITHOUT A HEADQUARTERS IS SEEN BY ALL".into()));
+            }
+            let until = w.tick + TICKS;
+            self.shown.extend(w.mine(p).filter(|b| b.kind.is_building()).map(|b| (b.at, b.size() as f32 * 0.5 + 1.0, until)));
         }
     }
 
@@ -186,6 +247,9 @@ impl Director {
                     return;
                 }
                 for _ in 0..(*count).min(60) {
+                    if w.bodies.len() > BODIES_MOST {
+                        return;
+                    }
                     let off = Vec2::new(w.chance() * 2.0 - 1.0, w.chance() * 2.0 - 1.0) * reach * 0.7;
                     let spot = if kind.def().flies() { at + off } else { w.paths.0.nearest(at + off) };
                     let owner = (*owner).min(WILD);

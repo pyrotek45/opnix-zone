@@ -100,6 +100,8 @@ pub struct Slot {
 
 #[derive(Resource)]
 pub struct Desk {
+    /// Whose it is; nobody when only looking on.
+    pub me: Option<u8>,
     /// The middle of the picture, and where it is going.
     pub focus: Vec2,
     goal: Vec2,
@@ -127,6 +129,10 @@ pub struct Desk {
     pub in_card: bool,
     /// On a pad: groups are being called or kept.
     pub grouping: bool,
+    /// For films: nothing is drawn around the picture.
+    pub bare: bool,
+    /// For films: the view is led.
+    pub rail: Option<Rail>,
     flash: [f32; PLACES],
     clicked: (f32, u32),
     tapped: (f32, u8),
@@ -158,6 +164,7 @@ pub enum Told {
 impl Default for Desk {
     fn default() -> Self {
         Self {
+            me: None,
             focus: Vec2::splat(40.0),
             goal: Vec2::splat(40.0),
             far: USUAL,
@@ -179,6 +186,8 @@ impl Default for Desk {
             mark: 0,
             in_card: false,
             grouping: false,
+            bare: false,
+            rail: None,
             flash: [0.0; PLACES],
             clicked: (-9.0, 0),
             tapped: (-9.0, 0),
@@ -199,6 +208,43 @@ impl Default for Desk {
 /// The view of a battle: how it is tilted at this distance.
 fn pitch(far: f32) -> f32 {
     (54.0 + 18.0 * ((far - NEAREST) / (FARTHEST - NEAREST)).clamp(0.0, 1.0)).to_radians()
+}
+
+/// One view of a film: what is in the middle, from how far, how steep and from which side.
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    pub at: Vec2,
+    pub far: f32,
+    /// Both in degrees: 90 is straight down, and 0 looks north.
+    pub tilt: f32,
+    pub turn: f32,
+}
+
+impl View {
+    fn eye(&self, ground: f32) -> Transform {
+        let mid = Vec3::new(self.at.x, ground + 0.6, self.at.y);
+        let (tilt, turn) = (self.tilt.to_radians(), self.turn.to_radians());
+        let way = Quat::from_rotation_y(turn) * Vec3::new(0.0, tilt.sin(), tilt.cos());
+        Transform::from_translation(mid + way * self.far).looking_at(mid, Vec3::Y)
+    }
+}
+
+/// From one view to another in so many seconds, softly at both ends.
+#[derive(Clone, Copy, Debug)]
+pub struct Rail {
+    pub from: View,
+    pub to: View,
+    pub gone: f32,
+    pub seconds: f32,
+}
+
+impl Rail {
+    pub fn now(&self) -> View {
+        let k = (self.gone / self.seconds.max(0.01)).clamp(0.0, 1.0);
+        let k = k * k * (3.0 - 2.0 * k);
+        let (a, b) = (&self.from, &self.to);
+        View { at: a.at.lerp(b.at, k), far: a.far + (b.far - a.far) * k, tilt: a.tilt + (b.tilt - a.tilt) * k, turn: a.turn + (b.turn - a.turn) * k }
+    }
 }
 
 impl Desk {
@@ -320,6 +366,7 @@ pub fn run(
     }
     // Those who are gone are no longer chosen. (An egg becomes what hatches from it by itself.)
     let me = r.me;
+    d.me = me;
     let team = me.map(|m| w.team(m));
     d.chosen.retain(|id| w.get(*id).is_some_and(|b| b.alive() && team.is_none_or(|t| w.sees(t, b))));
     for h in &mut d.herds {
@@ -328,13 +375,20 @@ pub fn run(
     r.world = Some(w);
     let busy = shell.busy();
     look(d, &mut easel, &stage, &hud, &play, &menu, &settings, &mouse, &windows, busy, dt);
+    if let Some(rail) = &mut d.rail {
+        rail.gone += dt;
+        let v = rail.now();
+        (d.focus, d.far) = (v.at, v.far);
+        (d.goal, d.goal_far) = (v.at, v.far);
+        easel.eye = v.eye(stage.at(v.at).y);
+    }
     let Some(w) = r.world.take() else { return };
     // What is under the pointer.
     let area = hud.area;
     d.under = panel::under(&hud, d, &w, d.pointer * area);
     let (eye, way) = ray(&easel, area, d.pointer);
     d.on_ground = stage.hit(eye, way).clamp(Vec2::ONE, Vec2::new(w.lay.wide as f32 - 1.0, w.lay.tall as f32 - 1.0));
-    d.over = if d.under.is_some() { None } else { nearest(&w, &stage, &hud, &easel, d.pointer, team, r.part) };
+    d.over = if d.under.is_some() || d.bare { None } else { nearest(&w, &stage, &hud, &easel, d.pointer, team, r.part) };
     d.card = card(&w, d, me);
     r.world = Some(w);
     if busy {
@@ -471,7 +525,7 @@ fn remember(d: &mut Desk, r: &Round, w: &Battle, dt: f32) {
 fn nearest(w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, pointer: Vec2, team: Option<u8>, part: f32) -> Option<u32> {
     let at = pointer * hud.area;
     let mut best: Option<(f32, u32)> = None;
-    for b in w.bodies.iter().filter(|b| b.alive() && team.is_none_or(|t| b.kind.is_land() && w.seen_at(t, b.at) > 0 || w.sees(t, b))) {
+    for b in w.bodies.iter().filter(|b| b.alive() && team.is_none_or(|t| w.shows(t, b))) {
         let mid = body_at(stage, b, part);
         let Some(p) = hud.find(&easel.eye, easel.fov, mid) else { continue };
         let Some(q) = hud.find(&easel.eye, easel.fov, mid + easel.eye.rotation * Vec3::X * b.radius().max(0.35)) else { continue };
