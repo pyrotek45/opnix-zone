@@ -520,7 +520,7 @@ pub fn page(world: &World, n: u8) -> View<Act> {
         }
         TWEAKS | KINDS => {
             let mut v = View::new(if n == TWEAKS { "UNITS WITH OTHER NUMBERS" } else { "WHICH UNIT TO PUT DOWN" }, accent);
-            let tab = world.resource::<Shown>().people % 4;
+            let tab = world.resource::<Shown>().people % (People::ALL.len() + 1);
             v.tabs = ["ANVIL COMPACT", "THE BLOOM", "THE LATTICE", "THE FAULT"].iter().enumerate().map(|(i, n)| (n.to_string(), i == tab)).collect();
             v.turners = world.resource::<Menu>().turners();
             v.shape = Shape::Cards(4);
@@ -798,7 +798,7 @@ fn act_on(world: &mut World, e: &mut Editor, n: u16, by: i32) {
             e.land.rules[at] = rule;
         }
         PICK_TWEAK..TWEAKED => {
-            e.tweak = of_tab(world.resource::<Shown>().people % 4).get((n - PICK_TWEAK) as usize).copied();
+            e.tweak = of_tab(world.resource::<Shown>().people % (People::ALL.len() + 1)).get((n - PICK_TWEAK) as usize).copied();
             go(world, TWEAK);
         }
         TWEAKED..PICK_KIND => {
@@ -819,10 +819,10 @@ fn act_on(world: &mut World, e: &mut Editor, n: u16, by: i32) {
             }
         }
         PICK_KIND.. => {
-            e.kind = of_tab(world.resource::<Shown>().people % 4).get((n - PICK_KIND) as usize).copied();
+            e.kind = of_tab(world.resource::<Shown>().people % (People::ALL.len() + 1)).get((n - PICK_KIND) as usize).copied();
             e.tool = Tool::Unit;
-            let people = world.resource::<Shown>().people % 4;
-            if e.owner >= WILD && people < 3 {
+            let people = world.resource::<Shown>().people % (People::ALL.len() + 1);
+            if e.owner >= WILD && people < People::ALL.len() {
                 e.owner = 0;
             }
             world.resource_mut::<Shell>().close();
@@ -959,7 +959,7 @@ pub fn run(
         e.drawn = Some(new);
     }
     let reach = d.reach() * 1.2;
-    stage::dress(&mut stage, &mut easel, &mut sparks, d.focus, reach, dt);
+    stage::dress(&mut stage, &mut easel, &mut sparks, None, d.focus, reach, dt);
     show(e, d, &stage, &mut easel, &mut hud, &menu, &settings, tile, blocked || busy, busy);
 }
 
@@ -1113,7 +1113,7 @@ fn show(e: &Editor, d: &Desk, stage: &Stage, easel: &mut Easel, hud: &mut Hud, m
     for b in l.placed.iter().filter(|b| near(middle(b.at))) {
         let p = if b.kind.def().size > 0 { heart(b.at, b.kind.def().size) } else { middle(b.at) };
         let up = if b.kind.def().flies() { stage::FLIGHT } else { 0.0 };
-        actors::stand(easel, b.kind, stage.at(p) + Vec3::Y * up, color(b.owner), 0.0);
+        actors::stand(easel, b.kind, stage.at(p) + Vec3::Y * up, color(b.owner), if b.kind.is_building() { actors::HOUSE_TURN } else { 0.0 });
     }
     let mut names: Vec<(Vec3, String, Vec3)> = Vec::new();
     for (i, s) in l.starts.iter().enumerate().filter(|s| near(middle(*s.1))) {

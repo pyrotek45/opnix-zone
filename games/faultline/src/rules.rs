@@ -92,13 +92,21 @@ impl Director {
         }
         if self.mode == Mode::Battle {
             self.expose(w);
+        }
+        let sides = |in_it: fn(&crate::world::Player) -> bool| {
+            let mut teams: Vec<u8> = w.players[..WILD as usize].iter().filter(|p| in_it(p)).map(|p| p.team).collect();
+            teams.sort_unstable();
+            teams.dedup();
+            teams
+        };
+        let teams = sides(|p| !p.out);
+        // (Practice with nobody to fight goes on for as long as whoever plays it likes.)
+        let alone = sides(|p| p.people.is_some()).len() < 2 && !teams.is_empty();
+        if self.mode == Mode::Battle && !alone {
             self.stalemate(w);
         }
-        let mut teams: Vec<u8> = w.players[..WILD as usize].iter().filter(|p| !p.out).map(|p| p.team).collect();
-        teams.sort_unstable();
-        teams.dedup();
         match self.mode {
-            Mode::Battle if teams.len() <= 1 => w.over = Some(teams.first().copied().unwrap_or(DRAW)),
+            Mode::Battle if teams.len() <= 1 && !alone => w.over = Some(teams.first().copied().unwrap_or(DRAW)),
             Mode::Holdout | Mode::Story if teams.is_empty() => w.over = Some(255),
             Mode::Holdout => self.waves(w, teams[0]),
             _ => {}

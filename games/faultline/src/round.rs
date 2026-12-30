@@ -26,8 +26,8 @@ pub enum Up {
     Sum(u32, u64),
     /// Has nothing to play on.
     Lost,
-    /// In the room before a game: people, team, build order.
-    Wish(u8, u8, u8),
+    /// In the room before a game.
+    Wish(crate::table::Wish),
 }
 
 /// What the host tells everyone.
@@ -50,7 +50,7 @@ pub struct Tape {
 
 impl Tape {
     /// Goes up when old tapes would play out differently: with every change to rules or numbers.
-    const VERSION: u16 = 4;
+    const VERSION: u16 = 5;
 
     fn file() -> Option<std::path::PathBuf> {
         Some(crate::folder()?.join("last.game"))
@@ -81,6 +81,8 @@ pub struct Round {
     pub world: Option<Box<World>>,
     /// Which player of the battle this machine is; none: looking on.
     pub me: Option<u8>,
+    /// Through whose eyes an onlooker looks; none: everything is seen.
+    pub through: Option<u8>,
     /// Said since the last frame, by eyes and ears to be shown.
     pub events: Vec<Event>,
     /// Steps not taken yet.
@@ -130,6 +132,14 @@ pub struct Last {
 impl Round {
     pub fn on(&self) -> bool {
         self.world.is_some()
+    }
+    /// Whose sight the picture shows.
+    pub fn eyes(&self) -> Option<u8> {
+        self.me.or(self.through)
+    }
+    /// Whether this one looks on, at a game or a tape of one.
+    pub fn looks_on(&self) -> bool {
+        self.me.is_none() && !self.demo
     }
     pub fn say(&mut self, c: Cmd) {
         if self.watching.is_none() && self.me.is_some() {
@@ -391,9 +401,8 @@ pub fn demo(mut r: ResMut<Round>, room: Res<Room>, time: Res<Time>) {
     r.still = false;
     if let Some(w) = r.coming.as_ref().and_then(|c| c.lock().ok()?.take()) {
         r.coming = None;
-        let colors = [1u8, 3, 0];
-        let places = w.players.iter().take(6).map(|p| p.people.map(|people| crate::table::Dealt { name: people.name().into(), color: colors[people as usize % 3], people, team: p.team, person: None, bot: None, plan: 0 })).collect();
-        r.deal = Some(Deal { land: Vec::new(), map: w.land.name.clone(), mode: Mode::Battle, seed: 0, speed: 1, places });
+        let places = w.players.iter().take(6).map(|p| p.people.map(|people| crate::table::Dealt { name: people.name().into(), color: crate::panel::theirs(people), people, team: p.team, person: None, bot: None, plan: 0 })).collect();
+        r.deal = Some(Deal { land: Vec::new(), map: w.land.name.clone(), mode: Mode::Battle, seed: 0, speed: 1, places, practice: false });
         (r.world, r.me, r.demo, r.watching, r.over) = (Some(Box::new(w)), None, true, None, 0.0);
         r.part = 1.0;
     }
@@ -405,9 +414,9 @@ pub fn demo(mut r: ResMut<Round>, room: Res<Room>, time: Res<Time>) {
         std::thread::spawn(move || {
             let maps: Vec<_> = crate::maps::all().iter().filter(|m| m.mode == Mode::Battle && m.land.starts.len() == 2).collect();
             let land = maps[seed as usize / 7 % maps.len()].land.clone();
-            let first = (seed / 11) as usize % 3;
+            let first = (seed / 11) as usize % crate::data::People::ALL.len();
             let seats: Vec<_> = (0..2).map(|i| {
-                let people = crate::data::People::ALL[(first + i * (1 + (seed / 5) as usize % 2)) % 3];
+                let people = crate::data::People::ALL[(first + i * (1 + (seed / 5) as usize % 4)) % crate::data::People::ALL.len()];
                 Some(crate::world::Seat { people, team: i as u8, start: i as u8, bot: Some((crate::mind::Level::Brutal, (seed / 13) as u8 % 5)) })
             }).collect();
             let mut w = World::new(land, &seats, seed, Mode::Battle);

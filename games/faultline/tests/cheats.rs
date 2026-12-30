@@ -284,6 +284,9 @@ fn a_builder_starts_from_wherever_it_comes() {
             if people == People::Lattice {
                 put(&mut w, Kind::Node, 0, 24.0, 35.0);
             }
+            if people == People::Gale {
+                put(&mut w, Kind::Mast, 0, 24.0, 35.0);
+            }
             let (way, far) = (Vec2::from_angle(n as f32 * 0.7), 1.5 + (n % 7) as f32 * 0.11);
             let id = put(&mut w, people.worker(), 0, hub.x + way.x * far, hub.y + way.y * far);
             let kind = people.feeder();
@@ -355,7 +358,7 @@ fn nonsense_and_hammering_get_nobody_anything() {
         (w.players[0].ore, w.players[0].flux) = (6000, 6000);
         let home = w.players[0].start;
         // Something of everything, to have something to do nonsense with.
-        for (i, k) in Kind::ALL.iter().filter(|k| k.def().people == people && !matches!(k, Kind::Grub)).enumerate() {
+        for (i, k) in Kind::ALL.iter().filter(|k| k.def().people == people && !k.is_brief()).enumerate() {
             let at = home + Vec2::new((i % 6) as f32 * 3.4 - 6.0, 6.0 + (i / 6) as f32 * 3.4);
             w.add(*k, 0, at).energy = k.def().energy;
         }

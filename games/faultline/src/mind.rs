@@ -270,7 +270,7 @@ impl Mind {
 
     fn look(&mut self, v: &View) {
         let w = v.w;
-        for b in w.bodies.iter().filter(|b| w.hostile(v.me, b.owner) && b.alive() && b.kind != Kind::Egg && b.kind != Kind::Grub) {
+        for b in w.bodies.iter().filter(|b| w.hostile(v.me, b.owner) && b.alive() && !b.kind.is_pod() && !b.kind.is_brief()) {
             if w.sees(v.team, b) {
                 self.met.insert(b.id, Met { kind: b.kind, at: b.at, tick: w.tick, owner: b.owner });
             }
@@ -341,11 +341,7 @@ impl Mind {
     /// Something is there that nobody sees: guns at home, and somebody with eyes for the army.
     fn watchmen(&mut self, v: &mut View, bases: usize) {
         let gun = v.people.guard();
-        let eyes = match v.people {
-            People::Anvil => Kind::Wasp,
-            People::Bloom => Kind::Matriarch,
-            _ => Kind::Lens,
-        };
+        let eyes = v.people.eyes();
         let mut wants = Vec::new();
         if v.count(gun) < bases * 2 && !v.pending(gun) {
             wants.extend(missing(v, gun).into_iter().chain([gun]).find(|b| v.w.open_to(v.me, *b)));
@@ -385,7 +381,7 @@ impl Mind {
             return false;
         }
         let (mut have, mut want) = (0.0f32, (0.0f32, Vec::new()));
-        for k in crate::data::units(v.people).filter(|k| k.is_army() && k.def().armed() && *k != Kind::Grub && made_by(*k).is_some_and(|m| m.is_building())) {
+        for k in crate::data::units(v.people).filter(|k| k.is_army() && k.def().armed() && !k.is_brief() && made_by(*k).is_some_and(|m| m.is_building())) {
             let good = seen.iter().map(|(o, n)| suits(k, *o) * n).sum::<f32>() / all;
             let missing = missing(v, k);
             if missing.is_empty() {
@@ -532,12 +528,7 @@ impl Mind {
                 }
             }
             // A second place to make them, before any second base.
-            let maker = match v.people {
-                People::Anvil => Some(Kind::Muster),
-                People::Lattice => Some(Kind::Gate),
-                _ => None,
-            };
-            if let Some(m) = maker && v.count(m) == 1 && w.open_to(v.me, m) && v.can(w.cost(m)) {
+            if let Some(m) = v.people.yard() && v.count(m) == 1 && w.open_to(v.me, m) && v.can(w.cost(m)) {
                 self.put(v, m);
             }
         }
@@ -729,6 +720,9 @@ impl Mind {
             (Study::Redline, &[Kind::Pike, Kind::Longbore][..]), (Study::Optics, &[Kind::Howitzer, Kind::Longbore]), (Study::Drives, &[Kind::Wasp, Kind::Bulwark, Kind::Howitzer]), (Study::Tending, &[Kind::Titan, Kind::Howitzer]),
             (Study::Quicksilver, &[Kind::Skitter]), (Study::Glands, &[Kind::Barb, Kind::Spitter]), (Study::Burrow, &[Kind::Mantid]), (Study::Fever, &[Kind::Behemoth, Kind::Thornback]),
             (Study::Blink, &[Kind::Prism]), (Study::Stride, &[Kind::Sentinel]), (Study::Resonance, &[Kind::Sentinel, Kind::Halo]), (Study::Discord, &[Kind::Chorus]),
+            (Study::Whistle, &[Kind::Kettle, Kind::Wrecker]), (Study::Appetite, &[Kind::Glutton, Kind::Spinner]), (Study::Parting, &[Kind::Facet]),
+            (Study::Vigil, &[Kind::Watchman, Kind::Linesman]), (Study::Fuse, &[Kind::Linesman, Kind::Pyre]), (Study::Hunger, &[Kind::Revenant, Kind::Hound]),
+            (Study::Tailwind, &[Kind::Skiff, Kind::Tusker, Kind::Stormcrow]), (Study::Sails, &[Kind::Skiff, Kind::Tusker, Kind::Bola]), (Study::Conductor, &[Kind::Thunderhead]),
         ] {
             if !me.knows(s) && users.iter().any(|k| has(*k)) {
                 wishes.push(s);
@@ -736,11 +730,7 @@ impl Mind {
         }
         if self.level > Level::Easy {
             wishes.extend([Study::Arms, Study::Plate]);
-            let house = match v.people {
-                People::Anvil => Kind::Armory,
-                People::Bloom => Kind::Vat,
-                _ => Kind::Archive,
-            };
+            let house = v.people.school();
             if v.count(house) == 0 && v.ore > 250 && w.open_to(v.me, house) {
                 self.put(v, house);
             }
@@ -752,7 +742,7 @@ impl Mind {
         }
         // Guns where the workers are, on the hidden or the flying coming.
         let g = v.people.guard();
-        let sneaks = self.met.values().any(|m| m.kind.def().hidden || matches!(m.kind, Kind::Gnat | Kind::Kestrel | Kind::Halo | Kind::Wasp));
+        let sneaks = self.met.values().any(|m| m.kind.def().hidden || matches!(m.kind, Kind::Gnat | Kind::Kestrel | Kind::Halo | Kind::Wasp | Kind::Moth | Kind::Stormcrow | Kind::Puffer | Kind::Censer));
         if (sneaks || v.ore > 500) && self.level > Level::Easy && w.open_to(v.me, g) && !v.pending(g) && v.count(g) < bases * if sneaks { 2 } else { 1 } && v.can(w.cost(g)) {
             self.put(v, g);
         }
@@ -767,7 +757,7 @@ impl Mind {
         let seen = self.faced();
         let all: f32 = seen.values().sum();
         let mut wishes: Vec<(f32, Kind)> = Vec::new();
-        for k in crate::data::units(v.people).filter(|k| k.is_army() && *k != Kind::Grub && *k != Kind::Skyhook) {
+        for k in crate::data::units(v.people).filter(|k| k.is_army() && !k.is_brief() && *k != Kind::Skyhook) {
             let base = plan.army.iter().find(|a| a.0 == k).map_or(0.0, |a| a.1 as f32);
             if !w.open_to(v.me, k) || made_by(k).is_none_or(|m| if m.is_unit() { v.units(m) < 4 } else { !w.has(v.me, m) }) {
                 continue;
@@ -781,7 +771,10 @@ impl Mind {
             let most = match k {
                 Kind::Fieldhand => 4,
                 Kind::Warden | Kind::Chorus | Kind::Nurse => 4,
-                Kind::Lens | Kind::Matriarch => 2,
+                Kind::Lens | Kind::Matriarch | Kind::Pennant | Kind::Piper | Kind::Parallax => 2,
+                Kind::Kite => 1,
+                Kind::Lampbearer | Kind::Foghorn | Kind::Bellringer | Kind::Wrecker => 3,
+                Kind::Hound if base < 3.0 => 4,
                 Kind::Burr | Kind::Shade => 5,
                 Kind::Wasp if base < 3.0 => 3,
                 Kind::Popper => 14,
@@ -891,6 +884,16 @@ impl Mind {
             match v.people {
                 People::Anvil if b.energy >= 50.0 => v.cast(b.id, Skill::Overdrive, b.at, 0),
                 People::Bloom if b.energy >= 25.0 && b.eggs < 9 => v.cast(b.id, Skill::Surge, b.at, 0),
+                // The more have fallen, the more the dead pay; but not so long that nothing is asked at all.
+                People::Toll if b.energy >= 50.0 && (w.players[v.me as usize].fallen >= 6 || b.energy >= 75.0) => v.cast(b.id, Skill::Tithe, b.at, 0),
+                People::Gale if b.energy >= 50.0 => {
+                    let me = &w.players[v.me as usize];
+                    let (ore, flux) = (me.ore as i32, me.flux as i32);
+                    let short = ore >= 110 && ore > flux && flux < 160 && v.of(Kind::Bellows).next().is_some() || flux >= 110 && flux > ore + 40;
+                    if short {
+                        v.cast(b.id, Skill::Barter, b.at, 0);
+                    }
+                }
                 People::Lattice if b.energy >= 50.0 && self.level > Level::Easy => {
                     let busy = v.mine.iter().filter(|t| t.kind.is_building() && t.done() && t.haste == 0 && t.queue.first().is_some_and(|j| j.left > 200.0) && w.works(t)).max_by_key(|t| (t.kind.def().makes.contains(&Kind::Maul) || t.kind == Kind::Spire, t.id)).map(|t| t.id);
                     if let Some(id) = busy {
@@ -1328,7 +1331,7 @@ impl Mind {
             return;
         }
         let w = v.w;
-        let quick = |k: Kind| matches!(k, Kind::Wasp | Kind::Gnat | Kind::Shade);
+        let quick = |k: Kind| matches!(k, Kind::Wasp | Kind::Gnat | Kind::Shade | Kind::Hound | Kind::Moth | Kind::Stormcrow);
         if !plan.army.iter().any(|a| quick(a.0) && a.1 >= 3) {
             return;
         }
@@ -1438,6 +1441,7 @@ impl Mind {
                     v.cast(b.id, Skill::Blink, w.paths.0.nearest(back), 0);
                 }
                 Kind::Mantid | Kind::Spitter if me.knows(Study::Burrow) && share < 0.3 && b.stance == Stance::Up && far > 2.0 && b.rest == 0 => v.cast(b.id, Skill::Dig, b.at, 0),
+                _ if let Some((skill, at, who)) = trick(w, b, &army, &foes) => v.cast(b.id, skill, at, who),
                 Kind::Popper if crowd(b.at, 2.0) >= 3 || near(b.at, 1.6).filter(|f| f.kind.is_worker()).count() >= 3 => v.cast(b.id, Skill::Detonate, b.at, 0),
                 _ => {}
             }
@@ -1448,7 +1452,10 @@ impl Mind {
                 let theirs = foe.kind.def().reach();
                 let waits = b.cool[0] as f32 > ticks(0.35) as f32;
                 let quick = w.speed(b) > w.speed(foe) * 0.9;
-                if reach > theirs + 1.5 && waits && quick && far < reach - 1.2 && b.stance == Stance::Up && !matches!(b.kind, Kind::Howitzer | Kind::Titan | Kind::Arc) {
+                if d.roams && reach > theirs + 0.5 && far < reach - 0.8 && w.speed(b) > w.speed(foe) {
+                    // (It shoots on its way: never stand.)
+                    v.say(vec![b.id], Want::Move(b.at + (b.at - foe.at).normalize_or(Vec2::Y) * 2.5));
+                } else if reach > theirs + 1.5 && waits && quick && far < reach - 1.2 && b.stance == Stance::Up && !matches!(b.kind, Kind::Howitzer | Kind::Titan | Kind::Arc | Kind::Catafalque) {
                     let back = b.at + (b.at - foe.at).normalize_or(Vec2::Y) * 2.0;
                     v.say(vec![b.id], Want::Move(back));
                 } else if matches!(b.orders.front(), Some(Order::Move(..))) && !waits && far < reach + 1.5 && matches!(self.mood, Mood::Attack(_)) {
@@ -1476,6 +1483,56 @@ impl Mind {
                 }
             }
         }
+    }
+}
+
+/// The skill somebody would use now, and on whom, if a good player had it in hand. (Those whose
+/// skill needs no choice of a target, or a study first, are looked after where they are led.)
+pub fn trick(w: &World, b: &Body, army: &[&Body], foes: &[&Body]) -> Option<(Skill, Vec2, u32)> {
+    let skill = *b.kind.def().skills.first()?;
+    if b.rest > 0 || b.kind.is_building() {
+        return None;
+    }
+    let ready = |s: Skill| b.energy >= s.def().energy;
+    let fights = |f: &&&Body| f.kind.is_army() && !f.kind.is_brief();
+    let near = |p: Vec2, r: f32| foes.iter().filter(fights).filter(|f| f.at.distance(p) < r).count();
+    // The dearest one within reach that may be had.
+    let dearest = |s: Skill, r: f32, least: f32| {
+        foes.iter().filter(fights).filter(|f| f.at.distance(b.at) < r && f.kind.def().worth() >= least && w.can_seize(b.owner, s, f)).max_by(|x, y| x.kind.def().worth().total_cmp(&y.kind.def().worth()).then(y.id.cmp(&x.id))).copied()
+    };
+    match b.kind {
+        Kind::Gallows if ready(skill) => {
+            // Out of the back row and into ours; not somebody who only came to be among us anyway.
+            let t = dearest(skill, 7.4, 100.0).filter(|t| t.kind.def().reach() > 2.0 || t.kind.def().energy > 0.0)?;
+            (army.iter().filter(|a| a.at.distance(b.at) < 5.0).count() >= 3).then_some((skill, t.at, t.id))
+        }
+        Kind::Piper if ready(skill) => {
+            let close = foes.iter().filter(fights).filter(|f| f.at.distance(b.at) < 4.0 && f.kind.def().reach() < 2.0 && !f.flies()).count();
+            (close >= 3).then_some((skill, b.at, 0))
+        }
+        Kind::Foghorn => {
+            let guns = foes.iter().filter(|f| f.kind.def().reach() > 2.5 && f.at.distance(b.at) < 11.0).count();
+            let friends: Vec<Vec2> = army.iter().filter(|a| a.at.distance(b.at) < 6.0).map(|a| a.at).collect();
+            let covered = w.zones.iter().any(|z| z.what == crate::world::What::Mist && z.at.distance(b.at) < 3.5);
+            if ready(Skill::Mist) && guns >= 3 && friends.len() >= 4 && !covered {
+                return Some((Skill::Mist, friends.iter().sum::<Vec2>() / friends.len() as f32, 0));
+            }
+            let at = foes.iter().filter(fights).filter(|f| f.at.distance(b.at) < 8.0).map(|f| (near(f.at, 2.2), f.at)).max_by_key(|x| x.0)?;
+            (ready(Skill::Squall) && at.0 >= 4).then_some((Skill::Squall, at.1, 0))
+        }
+        Kind::Bellringer => {
+            let t = foes.iter().filter(fights).filter(|f| f.at.distance(b.at) < 9.0).min_by(|x, y| x.at.distance_squared(b.at).total_cmp(&y.at.distance_squared(b.at)))?;
+            if ready(Skill::Bind) && let Some(big) = dearest(Skill::Bind, 7.9, 240.0).filter(|t| t.bound.1 < w.tick && near(t.at, 4.5) > 1) {
+                return Some((Skill::Bind, big.at, big.id));
+            }
+            ready(Skill::Echoes).then_some((Skill::Echoes, b.at + (t.at - b.at).clamp_length_max(5.0), 0))
+        }
+        Kind::Parallax if ready(skill) => {
+            // Their long gun among our blades; it stands with them then, so only while it is whole.
+            let t = dearest(skill, 8.9, 170.0).filter(|t| t.kind.def().reach() > 5.0 && t.at.distance(b.at) > 4.0)?;
+            (b.shield > 80.0 && army.iter().filter(|a| a.at.distance(b.at) < 5.0).count() >= 4).then_some((skill, t.at, t.id))
+        }
+        _ => None,
     }
 }
 

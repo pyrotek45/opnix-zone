@@ -3,7 +3,7 @@
 
 use crate::{
     actors,
-    data::{Aim, Kind, People, Skill, Study, buildings},
+    data::{TICKS, Aim, Kind, People, Skill, Study, buildings},
     land::{Spot, heart},
     panel::{self, Under},
     round::Round,
@@ -65,6 +65,30 @@ pub enum Aiming {
     Ping,
 }
 
+/// What an onlooker is told of everyone.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Book {
+    #[default]
+    Armies,
+    Works,
+    Lost,
+    Learned,
+    Shut,
+}
+
+impl Book {
+    const ALL: [Book; 5] = [Book::Armies, Book::Works, Book::Lost, Book::Learned, Book::Shut];
+    pub fn name(self) -> &'static str {
+        match self {
+            Book::Armies => "ARMIES",
+            Book::Works => "IN THE WORKS",
+            Book::Lost => "LOST",
+            Book::Learned => "LEARNED",
+            Book::Shut => "NOTHING",
+        }
+    }
+}
+
 /// What a place on the order card does.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Press {
@@ -77,6 +101,11 @@ pub enum Press {
     Pages(bool),
     /// Tears down what is being built.
     Undo(u32),
+    /// For onlookers: through whose eyes, or everything; the view goes along with the fighting; and
+    /// what is told of everyone.
+    Eyes(Option<u8>),
+    Follow,
+    Book(Book),
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +131,11 @@ pub struct Slot {
 pub struct Desk {
     /// Whose it is; nobody when only looking on.
     pub me: Option<u8>,
+    /// For onlookers: what is told, and whether the view goes where the fighting is.
+    pub book: Book,
+    pub follow: bool,
+    /// Seconds until the view may go elsewhere.
+    stay: f32,
     /// The middle of the picture, and where it is going.
     pub focus: Vec2,
     goal: Vec2,
@@ -167,6 +201,9 @@ impl Default for Desk {
     fn default() -> Self {
         Self {
             me: None,
+            book: Book::default(),
+            follow: true,
+            stay: 0.0,
             focus: Vec2::splat(40.0),
             goal: Vec2::splat(40.0),
             far: USUAL,
@@ -358,7 +395,7 @@ pub fn run(
     }
     if d.round != r.no {
         let far = d.goal_far;
-        *d = Desk { round: r.no, goal_far: far, far: far * 1.5, ..default() };
+        *d = Desk { round: r.no, goal_far: far, far: far * 1.5, book: d.book, ..default() };
         let home = w.players.get(r.me.unwrap_or(0) as usize).map_or(Vec2::ZERO, |p| p.start);
         d.look_at(home);
     }
@@ -370,14 +407,22 @@ pub fn run(
     // Those who are gone are no longer chosen. (An egg becomes what hatches from it by itself.)
     let me = r.me;
     d.me = me;
-    let team = me.map(|m| w.team(m));
+    let team = r.eyes().map(|m| w.team(m));
     d.chosen.retain(|id| w.get(*id).is_some_and(|b| b.alive() && team.is_none_or(|t| w.sees(t, b))));
     for h in &mut d.herds {
         h.retain(|id| w.get(*id).is_some_and(Body::alive));
     }
     r.world = Some(w);
     let busy = shell.busy();
+    if r.me.is_none() && d.follow {
+        follow(d, &r, dt);
+    }
+    let led = d.goal;
     look(d, &mut easel, &stage, &hud, &play, &menu, &settings, &mouse, &windows, busy, dt);
+    // (Whoever moves the view wants it for themselves.)
+    if d.goal.distance(led) > 0.01 {
+        d.follow = false;
+    }
     if let Some(rail) = &mut d.rail {
         rail.gone += dt;
         let v = rail.now();
@@ -392,13 +437,72 @@ pub fn run(
     let (eye, way) = ray(&easel, area, d.pointer);
     d.on_ground = stage.hit(eye, way).clamp(Vec2::ONE, Vec2::new(w.lay.wide as f32 - 1.0, w.lay.tall as f32 - 1.0));
     d.over = if d.under.is_some() || d.bare { None } else { nearest(&w, &stage, &hud, &easel, d.pointer, team, r.part) };
-    d.card = card(&w, d, me);
+    d.card = if me.is_none() { onlooker(&w, d, &r) } else { card(&w, d, me) };
     r.world = Some(w);
     if busy {
         (d.boxed, d.line) = (None, None);
         return;
     }
     hands(d, &mut r, &mut shell, &stage, &hud, &easel, &play, &menu, &keys, dt);
+}
+
+/// Seconds the view stays at one fight before it may leave for a bigger one.
+const FIGHT_STAY: f32 = 4.0;
+
+/// The view goes to where most is being lost, as somebody who tells of a game would show it.
+fn follow(d: &mut Desk, r: &Round, dt: f32) {
+    let Some(w) = r.world.as_deref() else { return };
+    d.stay -= dt;
+    if d.stay > 0.0 {
+        return;
+    }
+    // (Lately: within two seconds.)
+    let lately = |b: &&Body| b.hurt > 0 && w.tick.saturating_sub(b.hurt) < TICKS * 2 && b.alive() && b.owner != NOBODY;
+    let hot: Vec<(Vec2, f32)> = w.bodies.iter().filter(lately).map(|b| (b.at, b.kind.def().worth().max(20.0))).collect();
+    let heat = |p: Vec2| hot.iter().filter(|h| h.0.distance(p) < 9.0).map(|h| h.1).sum::<f32>();
+    let best = hot.iter().step_by(1 + hot.len() / 40).map(|h| (h.0, heat(h.0))).max_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((_, worth)) = best {
+        // The middle of it, not its edge.
+        let p = best.map_or(d.goal, |b| b.0);
+        let near: Vec<&(Vec2, f32)> = hot.iter().filter(|h| h.0.distance(p) < 9.0).collect();
+        let mid = near.iter().map(|h| h.0 * h.1).sum::<Vec2>() / worth.max(1.0);
+        d.stay = if mid.distance(d.goal) < 10.0 { 0.5 } else { FIGHT_STAY };
+        d.goal = mid;
+        return;
+    }
+    // Nothing is fought over: the largest army on its way, then the bases in turn.
+    d.stay = FIGHT_STAY * 1.5;
+    let army: Vec<Vec2> = w.bodies.iter().filter(|b| b.alive() && b.kind.is_army() && b.at.distance_squared(b.was) > 0.0004).map(|b| b.at).collect();
+    let crowd = army.iter().step_by(1 + army.len() / 40).map(|p| (*p, army.iter().filter(|q| q.distance(*p) < 8.0).count())).max_by_key(|c| c.1).filter(|c| c.1 >= 4);
+    let homes: Vec<Vec2> = w.bodies.iter().filter(|b| b.alive() && b.kind.is_hq()).map(|b| b.at).collect();
+    if let Some((p, _)) = crowd {
+        d.goal = p;
+    } else if !homes.is_empty() {
+        d.goal = homes[(d.clock / d.stay) as usize % homes.len()];
+    }
+}
+
+/// The order card of somebody who looks on.
+fn onlooker(w: &Battle, d: &Desk, r: &Round) -> [Option<Slot>; PLACES] {
+    let mut out: [Option<Slot>; PLACES] = Default::default();
+    out[0] = Some(Slot { on: r.through.is_none(), ..plain(Press::Eyes(None), "ALL EYES", "EVERYTHING ON THE FIELD, WITHOUT ANY FOG") });
+    let on = (0..crate::world::WILD).filter(|i| w.players.get(*i as usize).is_some_and(|p| p.people.is_some()));
+    // (Four beside the first place, the last two at the end.)
+    for (i, o) in on.enumerate().take(6) {
+        out[if i < 4 { i + 1 } else { i + 7 }] = Some(Slot { on: r.through == Some(o), ..plain(Press::Eyes(Some(o)), &r.name(o), "THE FIELD AS THIS PLAYER SEES IT") });
+    }
+    for (i, b) in Book::ALL.into_iter().enumerate() {
+        let about = match b {
+            Book::Armies => "WHO FIGHTS FOR WHOM, AND HOW MANY",
+            Book::Works => "WHAT IS BEING MADE, BUILT AND LEARNED, AND HOW FAR IT IS",
+            Book::Lost => "WHAT EVERYONE HAS LOST SO FAR",
+            Book::Learned => "WHAT EVERYONE KNOWS BY NOW",
+            Book::Shut => "ONLY THE LINE FOR EACH PLAYER",
+        };
+        out[i + 5] = Some(Slot { on: d.book == b, ..plain(Press::Book(b), b.name(), about) });
+    }
+    out[10] = Some(Slot { on: d.follow, ..plain(Press::Follow, "FOLLOW THE FIGHT", "THE VIEW GOES WHERE THE FIGHTING IS. IT STOPS WHEN YOU MOVE IT YOURSELF") });
+    out
 }
 
 /// Behind the menus the view wanders to wherever something goes on.
@@ -547,7 +651,7 @@ fn nearest(w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, pointer: Vec2, t
 /// Those in the box, on the screen.
 fn inside(w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, a: Vec2, b: Vec2, part: f32) -> Vec<u32> {
     let (lo, hi) = (a.min(b), a.max(b));
-    w.bodies.iter().filter(|b| b.alive() && !b.kind.is_land() && b.kind != Kind::Egg).filter(|b| hud.find(&easel.eye, easel.fov, body_at(stage, b, part)).is_some_and(|p| p.cmpge(lo).all() && p.cmple(hi).all())).map(|b| b.id).collect()
+    w.bodies.iter().filter(|b| b.alive() && !b.kind.is_land() && !b.kind.is_pod()).filter(|b| hud.find(&easel.eye, easel.fov, body_at(stage, b, part)).is_some_and(|p| p.cmpge(lo).all() && p.cmple(hi).all())).map(|b| b.id).collect()
 }
 
 fn mine(w: &Battle, me: Option<u8>, b: &Body) -> bool {
@@ -767,6 +871,9 @@ fn carry_out(d: &mut Desk, r: &mut Round, w: &Battle, p: Press, queue: bool) {
         Press::Learn(study) => r.say(Cmd::Learn { from: lead, study }),
         Press::Pages(on) => d.building = on,
         Press::Undo(id) => r.say(Cmd::Cancel { id, job: None }),
+        Press::Eyes(who) => r.through = who,
+        Press::Follow => (d.follow, d.stay) = (!d.follow, 0.0),
+        Press::Book(b) => d.book = b,
     }
 }
 
@@ -877,7 +984,7 @@ fn smart(d: &mut Desk, r: &mut Round, w: &Battle, at: Vec2, map: bool, me: Optio
     if queue && !late && !map {
         return;
     }
-    let house = d.chosen.iter().filter_map(|i| w.get(*i)).all(|b| (b.kind.is_building() && !b.walks()) || b.kind == Kind::Egg);
+    let house = d.chosen.iter().filter_map(|i| w.get(*i)).all(|b| (b.kind.is_building() && !b.walks()) || b.kind.is_pod());
     let over = if map { None } else { d.over };
     if house {
         let from = d.chosen.clone();
@@ -1126,7 +1233,7 @@ pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<E
         easel.shape("mark", s);
     }
     let Some(w) = r.world.as_deref().filter(|_| room.playing()) else { return };
-    let team = r.me.map(|m| w.team(m));
+    let team = r.eyes().map(|m| w.team(m));
     let rim = |easel: &mut Easel, at: Vec3, radius: f32, color: Vec3| easel.put_light("mark", Transform::from_translation(at + Vec3::Y * 0.09).with_scale(Vec3::new(radius, 1.0, radius)), Paint::Light(color));
     let face = easel.eye.rotation;
     for b in w.bodies.iter().filter(|b| b.alive() && !b.kind.is_land() && b.at.distance_squared(d.focus) < (d.reach() + 3.0).powi(2)) {

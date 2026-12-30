@@ -4,7 +4,7 @@
 use crate::{
     actors::Actors,
     data::{Kind, People, TICKS, tag},
-    desk::{self, Aiming, Desk, HERDS, PLACES, Slot},
+    desk::{self, Aiming, Book, Desk, HERDS, PLACES, Slot},
     land::Land,
     models, odds,
     plans::{self, Step},
@@ -46,6 +46,7 @@ pub const ORE: Vec3 = Vec3::new(0.45, 0.75, 1.0);
 pub const FLUX: Vec3 = Vec3::new(0.4, 0.95, 0.5);
 const WARN: Vec3 = Vec3::new(1.0, 0.42, 0.25);
 const GOLD: Vec3 = Vec3::new(1.0, 0.82, 0.35);
+const GO: Vec3 = Vec3::new(0.45, 0.95, 0.5);
 
 /// Along each side of the small map, and of a place on the card, and between them.
 pub const MAP: f32 = 196.0;
@@ -108,6 +109,10 @@ pub struct Panel {
     swell: [f32; 2],
     likes: HashMap<Kind, (Vec<Kind>, Vec<Kind>)>,
     blink: Vec<(Vec2, f32, Vec3)>,
+    /// For onlookers: who had gathered how much ore and flux, and when.
+    told: Vec<(u8, f32, u32, u32)>,
+    /// How the scales stand between two sides.
+    scale: f32,
 }
 
 fn map_box(w: &Battle) -> Vec2 {
@@ -338,7 +343,7 @@ fn draw_map(p: &mut Panel, images: &mut Assets<Image>, w: &Battle, r: &Round, d:
     p.next = 0.12;
     let Some(mut image) = p.map.as_ref().and_then(|m| images.get_mut(m)) else { return };
     let Some(data) = &mut image.data else { return };
-    let team = r.me.map(|m| w.team(m));
+    let team = r.eyes().map(|m| w.team(m));
     for y in 0..tall {
         for x in 0..wide {
             let i = y * wide + x;
@@ -456,6 +461,13 @@ pub fn show(
     look.box_and_pointer();
 }
 
+/// Something a book of the onlookers tells of.
+#[derive(Clone, Copy, PartialEq)]
+enum Told {
+    Kind(Kind),
+    Study(crate::data::Study),
+}
+
 struct Look<'a> {
     hud: &'a mut Hud,
     portraits: &'a mut Portraits,
@@ -485,6 +497,14 @@ fn news(p: &mut Panel, l: &mut Look, dt: f32) {
                     p.said.push((text.into(), WARN, 4.0));
                 }
             }
+            Event::Attacked { player, at, base } if r.me.is_none() => {
+                p.blink.push((*at, 5.0, r.color(*player)));
+                let text = format!("{}: {} UNDER ATTACK", r.name(*player), if *base { "BASE" } else { "FORCES" });
+                if l.d.focus.distance(*at) > 14.0 && !p.said.iter().any(|s| s.0 == text) {
+                    p.said.push((text, r.color(*player), 3.5));
+                }
+            }
+            Event::Learned { player, study, .. } if r.me.is_none() => p.said.push((format!("{} LEARNED {}", r.name(*player), study.def().name), r.color(*player), 4.0)),
             Event::Attacked { player, at, .. } if r.me.is_some_and(|m| w.team(m) == w.team(*player)) => p.blink.push((*at, 4.0, GOLD)),
             Event::Ping { player, at } if r.me.is_none_or(|m| w.team(m) == w.team(*player)) => p.blink.push((*at, 4.0, r.color(*player))),
             Event::Out(who) => p.said.push((format!("{} IS OUT", r.name(*who)), r.color(*who), 6.0)),
@@ -499,8 +519,10 @@ fn news(p: &mut Panel, l: &mut Look, dt: f32) {
     p.blink.iter_mut().for_each(|b| b.1 -= dt);
     p.blink.retain(|b| b.1 > 0.0);
     p.why.1 -= dt;
+    // (Below the table of those who look on.)
+    let high = if r.me.is_some() { 84.0 } else { 60.0 + w.players.iter().filter(|p| p.people.is_some()).count() as f32 * 66.0 };
     for (i, (text, color, left)) in p.said.iter().enumerate() {
-        l.hud.write(At::Top, Vec2::new(0.0, 84.0 + i as f32 * 25.0), 20.0, *color, left.min(1.0), text.clone(), true);
+        l.hud.write(At::Top, Vec2::new(0.0, high + i as f32 * 25.0), 20.0, *color, left.min(1.0), text.clone(), true);
     }
     // (With something in the hand the pointer already says it.)
     if p.why.1 > 0.0 && !matches!(l.d.aim, Some(Aiming::Build(_) | Aiming::Project(_))) {
@@ -583,28 +605,149 @@ impl Look<'_> {
         }
     }
 
-    /// Looking on: everyone at once.
-    fn table(&mut self, _p: &mut Panel) {
+    /// Looking on: a line for everyone, and under it what the open book tells of them.
+    fn table(&mut self, p: &mut Panel) {
+        const LINE: f32 = 25.0;
+        const PICTURE: f32 = 36.0;
+        const WIDE: f32 = 640.0;
+        const MOST: usize = 15;
         let w = self.w;
         let on: Vec<u8> = (0..NOBODY.min(6)).filter(|i| w.players.get(*i as usize).is_some_and(|p| p.people.is_some())).collect();
-        let high = 30.0 + on.len() as f32 * 24.0;
-        board(self.hud, At::TopLeft, Vec2::new(8.0, 8.0), Vec2::new(560.0, high));
-        for (x, t) in [(180.0, "ORE"), (250.0, "FLUX"), (320.0, "ROOM"), (400.0, "WORK"), (470.0, "ARMY")] {
-            self.hud.word(At::TopLeft, Vec2::new(x, 22.0), 12.0, DIM, t);
+        self.scales(p, &on);
+        let book = self.d.book;
+        let row = LINE + if book == Book::Shut { 0.0 } else { PICTURE + 5.0 };
+        board(self.hud, At::TopLeft, Vec2::new(8.0, 8.0), Vec2::new(WIDE, 30.0 + on.len() as f32 * row));
+        for (x, t) in [(20.0, if book == Book::Shut { "" } else { book.name() }), (230.0, "ORE"), (320.0, "FLUX"), (405.0, "ROOM"), (480.0, "WORK"), (545.0, "ARMY")] {
+            self.hud.word(At::TopLeft, Vec2::new(x, 22.0), 12.0, if x < 30.0 { GOLD } else { DIM }, t);
         }
         for (i, o) in on.into_iter().enumerate() {
             let q = &w.players[o as usize];
-            let y = 45.0 + i as f32 * 24.0;
-            let ink = if q.out { DIM } else { self.r.color(o) };
-            self.hud.word(At::TopLeft, Vec2::new(20.0, y), 16.0, ink, self.r.name(o));
+            let y = 45.0 + i as f32 * row;
+            let color = self.r.color(o);
+            let ink = if q.out { DIM } else { color };
+            self.hud.plate(At::TopLeft, Vec2::new(12.0, y - 11.0), Vec2::new(4.0, row - 5.0), color, 1.0, 2.0);
+            self.hud.word(At::TopLeft, Vec2::new(24.0, y), 16.0, ink, self.r.name(o));
+            self.hud.word(At::TopLeft, Vec2::new(158.0, y), 11.0, Vec3::from_array(q.people().color()), q.people().short());
+            // (What came in over the last minute stands small beside what is there.)
+            let (then, mined, drawn) = p.told.iter().find(|t| t.0 == o).map_or((0.0, 0, 0), |t| (t.1, t.2, t.3));
+            let rate = |now: u32, was: u32| (now.saturating_sub(was) as f32 / (w.seconds() - then).max(1.0) * 60.0) as u32;
+            let (ore, flux) = (rate(q.tale.mined, mined), rate(q.tale.drawn, drawn));
             let workers = w.mine(o).filter(|b| b.kind.is_worker()).count();
-            for (x, t) in [(180.0, q.ore.to_string()), (250.0, q.flux.to_string()), (320.0, format!("{}/{}", q.used.div_ceil(2), q.room / 2)), (400.0, workers.to_string()), (470.0, w.army(o).to_string())] {
-                self.hud.word(At::TopLeft, Vec2::new(x, y), 15.0, INK, t);
+            for (x, t, c) in [(230.0, q.ore.to_string(), INK), (275.0, format!("+{ore}"), ORE), (320.0, q.flux.to_string(), INK), (362.0, format!("+{flux}"), FLUX), (405.0, format!("{}/{}", q.used.div_ceil(2), q.room / 2), INK), (480.0, workers.to_string(), INK), (545.0, w.army(o).to_string(), GOLD)] {
+                let small = t.starts_with('+');
+                self.hud.word(At::TopLeft, Vec2::new(x, y), if small { 11.0 } else { 15.0 }, if q.out { DIM } else { c }, t);
+            }
+            if book == Book::Shut {
+                continue;
+            }
+            let line = Vec2::new(24.0, y + LINE * 0.5);
+            for (n, (k, text, share)) in self.told(book, o).into_iter().take(MOST).enumerate() {
+                let off = line + Vec2::new(n as f32 * (PICTURE + 4.0), 0.0);
+                match k {
+                    Told::Kind(k) => self.face(k, o, At::TopLeft, off, PICTURE, Vec3::ONE),
+                    Told::Study(s) => {
+                        self.hud.plate(At::TopLeft, off, Vec2::splat(PICTURE), Vec3::new(0.07, 0.08, 0.05), 0.95, 5.0);
+                        for (i, word) in s.def().name.split(' ').take(2).enumerate() {
+                            self.hud.write(At::TopLeft, off + Vec2::new(3.0, 9.0 + i as f32 * 9.0), 8.0, GOLD, 1.0, word.chars().take(6).collect::<String>(), false);
+                        }
+                    }
+                }
+                self.hud.frame(At::TopLeft, off, Vec2::splat(PICTURE), EDGE, 1.0, 5.0, 1.2);
+                if let Some(share) = share {
+                    self.hud.plate(At::TopLeft, off + Vec2::new(2.0, PICTURE - 6.0), Vec2::new(PICTURE - 4.0, 4.0), Vec3::ZERO, 0.8, 1.0);
+                    self.hud.plate(At::TopLeft, off + Vec2::new(2.0, PICTURE - 6.0), Vec2::new((PICTURE - 4.0) * share, 4.0), GO, 1.0, 1.0);
+                }
+                if !text.is_empty() {
+                    self.hud.write(At::TopLeft, off + Vec2::new(PICTURE - 1.0 - text.len() as f32 * 8.0, if share.is_some() { PICTURE - 14.0 } else { PICTURE - 8.0 }), 14.0, INK, 1.0, text, true);
+                }
             }
         }
         if let Some(quick) = self.r.watching {
             let next = self.prompt(desk::NEXT);
-            self.hud.loud(At::Top, Vec2::new(110.0, 26.0), 18.0, GOLD, format!("LAST GAME   x{quick}   {next}: FASTER"));
+            self.hud.loud(At::TopRight, Vec2::new(-14.0, 60.0), 17.0, GOLD, format!("LAST GAME   x{quick}   {next}: FASTER"));
+        } else {
+            self.hud.word(At::TopRight, Vec2::new(-14.0, 60.0), 14.0, DIM, "LOOKING ON");
+        }
+    }
+
+    /// Both sides' armies, weighed against each other.
+    fn scales(&mut self, p: &mut Panel, on: &[u8]) {
+        const LONG: f32 = 360.0;
+        let w = self.w;
+        // (Where each stood a while ago, for what came in since.)
+        let now = w.seconds();
+        if p.told.last().is_none_or(|t| now - t.1 >= 2.0) {
+            p.told.extend(on.iter().map(|o| (*o, now, w.players[*o as usize].tale.mined, w.players[*o as usize].tale.drawn)));
+            p.told.retain(|t| now - t.1 < 40.0);
+        }
+        let mut sides: Vec<(u8, Vec3, f32)> = Vec::new();
+        for o in on {
+            let (team, worth) = (w.team(*o), w.army(*o) as f32);
+            match sides.iter_mut().find(|s| s.0 == team) {
+                Some(s) => s.2 += worth,
+                None => sides.push((team, self.r.color(*o), worth)),
+            }
+        }
+        let [a, b] = sides[..] else { return };
+        let all = a.2 + b.2;
+        if all < 1.0 {
+            return;
+        }
+        let share = a.2 / all;
+        p.scale += (share - p.scale) * 0.06;
+        let from = Vec2::new(40.0, 20.0);
+        self.hud.plate(At::Top, from - 3.0, Vec2::new(LONG + 6.0, 22.0), BACK, 0.9, 5.0);
+        self.hud.plate(At::Top, from, Vec2::new(LONG * p.scale, 16.0), a.1, 0.85, 3.0);
+        self.hud.plate(At::Top, from + Vec2::new(LONG * p.scale, 0.0), Vec2::new(LONG * (1.0 - p.scale), 16.0), b.1, 0.85, 3.0);
+        self.hud.plate(At::Top, from + Vec2::new(LONG * p.scale - 1.5, -4.0), Vec2::new(3.0, 24.0), INK, 1.0, 1.0);
+        for (x, worth) in [(30.0, a.2), (LONG - 30.0, b.2)] {
+            self.hud.write(At::Top, from + Vec2::new(x, 8.0), 14.0, INK, 1.0, format!("{worth:.0}"), true);
+        }
+    }
+
+    /// What a book has to say of one player: whom or what, how many, and how far it is.
+    fn told(&self, book: Book, o: u8) -> Vec<(Told, String, Option<f32>)> {
+        let w = self.w;
+        let many = |n: usize| if n > 1 { n.to_string() } else { String::new() };
+        match book {
+            Book::Armies => {
+                let mut all: Vec<(Kind, usize)> = Vec::new();
+                for b in w.mine(o).filter(|b| b.alive() && b.kind.is_army()) {
+                    match all.iter_mut().find(|a| a.0 == b.kind) {
+                        Some(a) => a.1 += 1,
+                        None => all.push((b.kind, 1)),
+                    }
+                }
+                all.sort_by(|a, b| (b.0.def().worth() * b.1 as f32).total_cmp(&(a.0.def().worth() * a.1 as f32)).then((a.0 as usize).cmp(&(b.0 as usize))));
+                all.into_iter().map(|(k, n)| (Told::Kind(k), n.to_string(), None)).collect()
+            }
+            Book::Works => {
+                let mut all: Vec<(Told, usize, f32)> = Vec::new();
+                let mut add = |t: Told, share: f32| match all.iter_mut().find(|a| a.0 == t) {
+                    Some(a) => (a.1, a.2) = (a.1 + 1, a.2.max(share)),
+                    None => all.push((t, 1, share)),
+                };
+                for b in w.mine(o).filter(|b| b.alive()) {
+                    if !b.done() {
+                        add(Told::Kind(b.kind), b.built);
+                    }
+                    if let Some(j) = b.queue.first() {
+                        let share = 1.0 - j.left / j.all.max(0.01);
+                        match j.task {
+                            Task::Make(k) => add(Told::Kind(k), share),
+                            Task::Learn(s) => add(Told::Study(s), share),
+                        }
+                    }
+                }
+                all.into_iter().map(|(t, n, share)| (t, many(n), Some(share.clamp(0.0, 1.0)))).collect()
+            }
+            Book::Lost => {
+                let mut all: Vec<(Kind, u16)> = w.players[o as usize].tale.dead.iter().filter(|d| !d.0.is_brief() && !d.0.is_pod()).copied().collect();
+                all.sort_by(|a, b| (b.0.def().worth() * b.1 as f32).total_cmp(&(a.0.def().worth() * a.1 as f32)).then((a.0 as usize).cmp(&(b.0 as usize))));
+                all.into_iter().map(|(k, n)| (Told::Kind(k), n.to_string(), None)).collect()
+            }
+            Book::Learned => crate::data::Study::ALL.into_iter().filter(|s| w.players[o as usize].knows(*s)).map(|s| (Told::Study(s), if s.def().levels > 1 { w.players[o as usize].level(s).to_string() } else { String::new() }, None)).collect(),
+            Book::Shut => Vec::new(),
         }
     }
 
@@ -761,7 +904,7 @@ impl Look<'_> {
         let letters = ((wide - 150.0) / 7.6) as usize;
         let mut line = y + 56.0;
         if b.kind.is_land() {
-            let left = w.left_in(self.r.me.map(|m| w.team(m)), b);
+            let left = w.left_in(self.r.eyes().map(|m| w.team(m)), b);
             if left > 0 {
                 self.hud.word(hang, Vec2::new(x, line), 15.0, INK, format!("{left} LEFT"));
                 line += 20.0;
@@ -829,8 +972,8 @@ impl Look<'_> {
             let edge = if hot { INK } else if s.on { GOLD } else { EDGE };
             self.hud.frame(At::BottomRight, off, size, edge, 1.0, 5.0, if hot || s.on { 2.5 } else { 1.2 });
             if !pad {
-                let key = self.settings.controls.key(desk::slot(i as u8), 0).map_or_else(String::new, oz_input::bind::Bind::name);
-                self.hud.write(At::BottomRight, off + Vec2::new(12.0, 9.0), 12.0, if gone { DIM } else { GOLD }, 1.0, key, true);
+                let key = self.key(i);
+                self.cap(At::BottomRight, off + 2.0, &key, if gone { DIM } else { GOLD });
             }
         }
         if pad && !d.in_card {
@@ -839,12 +982,28 @@ impl Look<'_> {
         }
         // What the one under the pointer is.
         let at = if d.in_card { Some(d.mark) } else if let Some(Under::Place(i)) = d.under { Some(i) } else { None };
-        if let Some(s) = at.and_then(|i| d.card[i].as_ref()) {
-            self.tip(p, s);
+        if let Some((i, s)) = at.and_then(|i| d.card[i].as_ref().map(|s| (i, s))) {
+            self.tip(p, s, i);
         }
     }
 
-    fn tip(&mut self, p: &mut Panel, s: &Slot) {
+    /// The key of a place on the card, as it is set.
+    fn key(&self, place: usize) -> String {
+        self.settings.controls.key(desk::slot(place as u8), 0).map_or_else(String::new, oz_input::bind::Bind::name)
+    }
+    /// A key as it is on the keyboard, and how wide it came out.
+    fn cap(&mut self, hang: At, off: Vec2, key: &str, ink: Vec3) -> f32 {
+        let wide = 11.0 + key.chars().count() as f32 * 8.0;
+        self.hud.plate(hang, off + Vec2::new(0.0, 1.5), Vec2::new(wide, 18.0), Vec3::ZERO, 0.9, 4.0);
+        self.hud.plate(hang, off, Vec2::new(wide, 17.0), Vec3::new(0.09, 0.11, 0.14), 0.97, 4.0);
+        self.hud.frame(hang, off, Vec2::new(wide, 17.0), ink * 0.7, 0.9, 4.0, 1.0);
+        // (Words hang by the side of the screen they are on.)
+        let x = if matches!(hang, At::TopRight | At::Right | At::BottomRight) { wide - 5.0 } else { 5.0 };
+        self.hud.word(hang, off + Vec2::new(x, 10.5), 14.0, ink, key.to_string());
+        wide
+    }
+
+    fn tip(&mut self, p: &mut Panel, s: &Slot, place: usize) {
         let about = wrap(&s.about, 44);
         let likes = s.icon.filter(|k| k.is_army()).map(|k| p.likes.entry(k).or_insert_with(|| odds::likes(k)).clone());
         let mut high = 40.0 + about.len() as f32 * 17.0;
@@ -859,7 +1018,12 @@ impl Look<'_> {
         let at = |x: f32, y: f32| Vec2::new(begin + left(x), y);
         let hang = At::BottomLeft;
         let mut y = top + 20.0;
-        self.hud.loud(hang, at(12.0, y), 20.0, INK, s.name.clone());
+        let key = self.key(place);
+        let mut x = 12.0;
+        if !self.menu.device.is_pad() && !key.is_empty() {
+            x += self.cap(hang, at(12.0, y - 9.0), &key, GOLD) + 9.0;
+        }
+        self.hud.loud(hang, at(x, y), 20.0, INK, s.name.clone());
         y += 24.0;
         if cost {
             let mut x = 12.0;
@@ -910,7 +1074,7 @@ impl Look<'_> {
     fn coach(&mut self, p: &mut Panel) {
         let Some(m) = self.r.me else { return };
         let Some(Some(dealt)) = self.r.deal.as_ref().and_then(|d| d.places.get(m as usize)) else { return };
-        if dealt.plan == ANY || dealt.person.is_none() {
+        if dealt.plan == ANY || dealt.person.is_none() || !self.r.deal.as_ref().is_some_and(|d| d.practice) {
             return;
         }
         let Some(plan) = plans::of(dealt.people).nth(dealt.plan as usize) else { return };
@@ -990,6 +1154,8 @@ pub fn theirs(p: People) -> u8 {
         People::Bloom => 3,
         People::Lattice => 0,
         People::Wild => 2,
+        People::Toll => 5,
+        People::Gale => 4,
     }
 }
 

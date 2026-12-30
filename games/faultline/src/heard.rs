@@ -1,4 +1,4 @@
-//! What FAULTLINE sounds like: three peoples, each with voices, guns and an end of its own, and
+//! What FAULTLINE sounds like: five peoples, each with voices, guns and an end of its own, and
 //! the music they work to.
 
 use crate::{
@@ -75,6 +75,10 @@ sounds! {
     SPIT: 0.28, 0.1, 0.2, |m| { m.sweep(0.0, |t| 0.9 * (t * 60.0).min(1.0) * (-t * 17.0).exp(), |t| 600.0 + 2800.0 * t * 4.0, 0.3); throat(m, 0.0, 0.12, 170.0, 0.8, 0.3); };
     BARBS: 0.16, 0.12, 0.2, |m| { slip(m, 0.0, 900.0, 2300.0, 20.0, 0.25, 26.0); puff(m, 0.0, 0.5, 40.0, 4200.0, 900.0); };
     THORNS: 0.8, 0.3, 0.7, |m| { for i in 0..8 { let at = i as f32 * 0.032; puff(m, at, 0.6, 26.0, 1600.0 + i as f32 * 240.0, 180.0); m.strike(at, 0.3, &[(120.0 + i as f32 * 18.0, 1.0, 26.0)]); } };
+    MUSKET: 0.7, 0.35, 0.9, |m| { puff(m, 0.0, 0.7, 60.0, 5200.0, 1200.0); puff(m, 0.03, 1.2, 14.0, 2300.0, 150.0); m.strike(0.03, 0.8, &[(98.0, 1.0, 16.0), (233.0, 0.4, 26.0)]); };
+    THUNDER: 0.9, 0.4, 1.1, |m| { m.each(0.0, |t, _| ((TAU * 97.0 * t).sin() * 7.0 + (TAU * 1310.0 * t).sin() * 2.0).tanh() * 0.4 * (-t * 16.0).exp() * if (t * 130.0).sin() > -0.2 { 1.0 } else { 0.15 }); puff(m, 0.0, 0.8, 16.0, 6500.0, 900.0); puff(m, 0.05, 0.8, 5.0, 700.0, 70.0); };
+    STRING: 0.4, 0.15, 0.3, |m| { m.strike(0.0, 0.5, &[(196.0, 1.0, 20.0), (398.0, 0.5, 26.0), (803.0, 0.25, 34.0)]); m.sweep(0.01, |t| 0.4 * (-t * 16.0).exp(), |t| 2600.0 + 1800.0 * t, 0.3); };
+    WHOOSH: 0.6, 0.2, 0.4, |m| m.sweep(0.0, |t| 0.8 * (t * 11.0).min(1.0) * (-t * 7.0).exp(), |t| 500.0 + 1500.0 * (t * 7.0).sin().abs(), 0.45);
     // ---- What they do -----------------------------------------------------------------------
     TINK: 0.09, 0.05, 0.1, |m| { m.strike(0.0, 0.3, &[(1240.0, 0.6, 60.0), (2310.0, 0.4, 80.0)]); puff(m, 0.0, 0.3, 80.0, 4000.0, 1000.0); };
     SPLAT: 0.4, 0.15, 0.3, |m| { m.sweep(0.0, |t| 1.0 * (-t * 14.0).exp(), |t| 1300.0 * (-t * 16.0).exp() + 260.0 + 120.0 * (t * 80.0).sin(), 0.35); m.strike(0.0, 0.5, &[(95.0, 1.0, 22.0)]); };
@@ -86,11 +90,17 @@ sounds! {
     ROAR: 1.7, 0.4, 1.4, |m| { throat(m, 0.0, 1.2, 74.0, -0.45, 1.0); throat(m, 0.02, 1.0, 111.0, -0.5, 0.5); m.sweep(0.1, |t| 0.8 * (t * 6.0).min(1.0) * (-t * 3.5).exp(), |t| 700.0 * (-t * 2.0).exp() + 110.0, 0.6); m.strike(0.55, 0.9, &[(43.0, 1.0, 8.0)]); };
     SHATTER: 0.8, 0.5, 1.1, |m| { for i in 0..9 { let f = 1300.0 + (i * 719 % 2900) as f32; m.strike(i as f32 * 0.018, 0.16, &[(f, 1.0, 14.0), (f * 1.51, 0.5, 18.0)]); } puff(m, 0.0, 0.8, 18.0, 6000.0, 700.0); m.strike(0.0, 0.5, &[(110.0, 1.0, 14.0)]); };
     COLLAPSE: 2.2, 0.7, 2.2, |m| { slip(m, 0.0, 180.0, 900.0, 3.0, 0.4, 5.0); puff(m, 0.28, 1.3, 4.5, 3800.0, 90.0); for i in 0..16 { let f = 700.0 + (i * 613 % 3100) as f32; m.strike(0.28 + i as f32 * 0.035, 0.13, &[(f, 1.0, 9.0), (f * 1.5, 0.5, 11.0)]); } m.strike(0.28, 1.2, &[(41.0, 1.0, 4.0), (62.0, 0.7, 6.0)]); };
+    RATTLE: 0.7, 0.3, 0.7, |m| { for i in 0..9 { let at = i as f32 * 0.037 + (i % 3) as f32 * 0.012; let f = 520.0 + (i * 389 % 900) as f32; m.strike(at, 0.26, &[(f, 1.0, 42.0), (f * 2.4, 0.4, 60.0)]); } puff(m, 0.0, 0.5, 14.0, 900.0, 140.0); };
+    BELL: 3.0, 0.7, 2.6, |m| { m.strike(0.0, 0.9, &[(98.0, 1.0, 1.3), (196.0, 0.6, 1.9), (233.0, 0.5, 2.3), (294.0, 0.35, 3.0), (394.0, 0.4, 3.4), (529.0, 0.2, 5.0)]); puff(m, 0.0, 0.5, 14.0, 1500.0, 120.0); };
+    SPLINTER: 0.7, 0.2, 0.5, |m| { for i in 0..7 { let at = i as f32 * 0.03; puff(m, at, 0.6, 44.0, 3200.0 - i as f32 * 280.0, 300.0); m.strike(at, 0.3, &[(290.0 + (i * 173 % 400) as f32, 1.0, 34.0)]); } m.strike(0.0, 0.6, &[(82.0, 1.0, 14.0)]); };
+    ROSE: 0.8, 0.45, 0.9, |m| { m.sweep(0.0, |t| 0.6 * (t * 5.0).min(1.0) * (-(t - 0.25).max(0.0) * 8.0).exp(), |t| 260.0 + 1500.0 * t, 0.35); m.strike(0.24, 0.35, &[(147.0, 1.0, 7.0), (220.0, 0.6, 8.0), (349.0, 0.3, 10.0)]); };
     // ---- Work ------------------------------------------------------------------------------
     PLACE: 0.4, 0.2, 0.3, |m| { m.strike(0.0, 0.8, &[(84.0, 1.0, 18.0), (212.0, 0.5, 26.0)]); puff(m, 0.0, 0.5, 22.0, 900.0, 160.0); m.strike(0.09, 0.4, &[(320.0, 1.0, 30.0)]); };
     BUILT_ANVIL: 1.2, 0.4, 1.0, |m| { m.strike(0.0, 1.0, &[(66.0, 1.0, 8.0), (131.0, 0.6, 11.0), (393.0, 0.4, 14.0), (791.0, 0.2, 18.0)]); m.sweep(0.12, |t| 0.6 * (-t * 5.0).exp(), |_| 3400.0, 0.4); m.bell(0.2, semis(0.0), 0.18, 6.0); m.bell(0.32, semis(7.0), 0.18, 5.0); };
     BUILT_BLOOM: 1.2, 0.35, 0.9, |m| { throat(m, 0.0, 0.6, 92.0, 0.7, 0.7); m.sweep(0.0, |t| 0.6 * (t * 5.0).min(1.0) * (-t * 4.0).exp(), |t| 260.0 + 600.0 * t, 0.4); throat(m, 0.45, 0.3, 190.0, 0.4, 0.3); };
     BUILT_LATTICE: 1.6, 0.6, 1.6, |m| for (i, n) in [0.0, 5.0, 10.0, 15.0, 17.0].into_iter().enumerate() { m.bell(i as f32 * 0.07, semis(n), 0.17, 3.5); };
+    BUILT_TOLL: 2.4, 0.6, 2.0, |m| { m.strike(0.0, 0.7, &[(110.0, 1.0, 1.8), (220.0, 0.6, 2.4), (262.0, 0.5, 2.8), (330.0, 0.3, 3.4)]); m.strike(0.42, 0.4, &[(82.0, 1.0, 2.0), (165.0, 0.6, 2.8), (196.0, 0.4, 3.2)]); };
+    BUILT_GALE: 1.4, 0.4, 1.0, |m| { m.strike(0.0, 0.9, &[(92.0, 1.0, 13.0), (208.0, 0.6, 19.0)]); m.sweep(0.0, |t| 0.5 * (-t * 4.0).exp(), |t| 1500.0 + 500.0 * (t * 20.0).sin(), 0.5); for (i, n) in [7.0, 12.0, 16.0].into_iter().enumerate() { m.bell(0.12 + i as f32 * 0.09, semis(n), 0.14, 6.0); } };
     HATCH: 0.4, 0.2, 0.3, |m| { throat(m, 0.05, 0.16, 280.0, 0.9, 0.5); puff(m, 0.0, 0.7, 20.0, 1500.0, 300.0); };
     WARP: 0.9, 0.5, 1.0, |m| { m.each(0.0, |t, _| (TAU * (260.0 * t + 700.0 * t * t)).sin() * 0.3 * (t * 5.0).min(1.0) * (-(t - 0.4).max(0.0) * 9.0).exp()); m.bell(0.42, 1568.0, 0.2, 7.0); m.bell(0.42, 2349.0, 0.1, 9.0); };
     DOOR: 0.3, 0.2, 0.3, |m| { m.strike(0.0, 0.5, &[(170.0, 1.0, 24.0), (520.0, 0.4, 34.0)]); m.sweep(0.04, |t| 0.3 * (-t * 14.0).exp(), |_| 2600.0, 0.4); };
@@ -104,6 +114,10 @@ sounds! {
     MEND: 0.8, 0.4, 0.8, |m| for (i, n) in [4.0, 7.0, 11.0].into_iter().enumerate() { m.bell(i as f32 * 0.07, semis(n), 0.17, 5.0); };
     SURGE: 1.1, 0.4, 0.9, |m| { throat(m, 0.0, 0.8, 70.0, 1.2, 0.8); for i in 0..3 { throat(m, 0.4 + i as f32 * 0.13, 0.12, 300.0 + i as f32 * 60.0, 0.6, 0.3); } };
     BURN: 0.5, 0.2, 0.4, |m| m.sweep(0.0, |t| 0.9 * (t * 20.0).min(1.0) * (-t * 7.0).exp(), |t| 500.0 + 2600.0 * t, 0.5);
+    CHAIN: 0.9, 0.3, 0.6, |m| { for i in 0..11 { m.strike(i as f32 * 0.032, 0.22, &[(1500.0 + (i * 311 % 800) as f32, 0.6, 38.0), (2900.0, 0.3, 50.0)]); } m.strike(0.36, 0.9, &[(71.0, 1.0, 12.0), (163.0, 0.5, 18.0)]); };
+    HORN: 2.2, 0.7, 1.8, |m| m.each(0.0, |t, _| ((TAU * 82.0 * t).sin() * 2.6 + (TAU * 123.4 * t).sin() * 1.3).tanh() * 0.4 * (t * 5.0).min(1.0) * (-(t - 1.1).max(0.0) * 4.0).exp());
+    SQUALL: 2.6, 0.4, 1.4, |m| m.sweep(0.0, |t| 1.0 * (t * 2.5).min(1.0) * (-(t - 1.2).max(0.0) * 2.4).exp(), |t| 640.0 + 360.0 * (t * 9.0).sin() + 150.0 * (t * 23.0).sin(), 0.35);
+    COINS: 0.8, 0.3, 0.6, |m| for i in 0..7 { let f = 1900.0 + (i * 431 % 1500) as f32; m.strike(i as f32 * 0.055, 0.2, &[(f, 1.0, 18.0), (f * 1.47, 0.5, 22.0)]); };
     // ---- Voices: chosen, going, fighting ---------------------------------------------------
     HEAR_ANVIL: 0.26, 0.1, 0.2, |m| { m.strike(0.0, 0.25, &[(940.0, 0.5, 40.0)]); m.each(0.03, |t, _| if t < 0.16 { ((TAU * 145.0 * t).sin() * 3.0 + (TAU * 290.0 * t).sin()).tanh() * 0.22 * (0.4 + 0.6 * (t * 160.0).sin().abs()) } else { 0.0 }); m.strike(0.2, 0.2, &[(1180.0, 0.5, 60.0)]); };
     GO_ANVIL: 0.3, 0.1, 0.2, |m| for (i, f) in [165.0f32, 220.0].into_iter().enumerate() { m.each(0.02 + i as f32 * 0.11, move |t, _| if t < 0.09 { ((TAU * f * t).sin() * 3.0 + (TAU * f * 2.0 * t).sin()).tanh() * 0.24 * (0.5 + 0.5 * (t * 190.0).sin().abs()) } else { 0.0 }); };
@@ -114,6 +128,12 @@ sounds! {
     HEAR_LATTICE: 0.5, 0.45, 0.8, |m| { m.bell(0.0, semis(12.0), 0.13, 9.0); m.bell(0.05, semis(19.0), 0.09, 10.0); };
     GO_LATTICE: 0.5, 0.45, 0.8, |m| { m.bell(0.0, semis(7.0), 0.13, 9.0); m.bell(0.07, semis(14.0), 0.11, 9.0); };
     FIGHT_LATTICE: 0.6, 0.45, 0.9, |m| { m.bell(0.0, semis(0.0), 0.16, 8.0); m.bell(0.05, semis(1.0), 0.12, 8.0); m.bell(0.1, semis(12.0), 0.12, 8.0); };
+    HEAR_TOLL: 0.6, 0.45, 0.8, |m| { m.strike(0.0, 0.3, &[(196.0, 1.0, 7.0), (392.0, 0.5, 9.0), (466.0, 0.4, 10.0)]); throat(m, 0.02, 0.3, 88.0, -0.15, 0.28); };
+    GO_TOLL: 0.6, 0.45, 0.8, |m| { throat(m, 0.0, 0.2, 98.0, -0.1, 0.34); throat(m, 0.2, 0.24, 78.0, -0.1, 0.34); };
+    FIGHT_TOLL: 0.8, 0.5, 0.9, |m| { throat(m, 0.0, 0.5, 70.0, 0.5, 0.5); m.strike(0.0, 0.4, &[(147.0, 1.0, 6.0), (294.0, 0.5, 8.0), (350.0, 0.4, 9.0)]); };
+    HEAR_GALE: 0.4, 0.2, 0.4, |m| { m.each(0.0, |t, _| if t < 0.16 { (TAU * (880.0 * t + 900.0 * t * t)).sin() * 0.2 * (t * 60.0).min(1.0) * ((0.16 - t) * 40.0).min(1.0) } else { 0.0 }); puff(m, 0.0, 0.2, 20.0, 4200.0, 1500.0); };
+    GO_GALE: 0.45, 0.2, 0.4, |m| for (i, f) in [988.0f32, 1318.0].into_iter().enumerate() { m.each(i as f32 * 0.12, move |t, _| if t < 0.12 { (TAU * f * t).sin() * 0.2 * (t * 70.0).min(1.0) * ((0.12 - t) * 40.0).min(1.0) } else { 0.0 }); };
+    FIGHT_GALE: 0.6, 0.25, 0.5, |m| { for (i, f) in [740.0f32, 988.0, 1480.0].into_iter().enumerate() { m.each(i as f32 * 0.085, move |t, _| if t < 0.13 { ((TAU * f * t).sin() + (TAU * f * 2.0 * t).sin() * 0.3) * 0.2 * (t * 70.0).min(1.0) * ((0.13 - t) * 40.0).min(1.0) } else { 0.0 }); } puff(m, 0.0, 0.4, 9.0, 3600.0, 700.0); };
     // ---- Word from the field ----------------------------------------------------------------
     ALARM: 1.1, 0.35, 0.8, |m| for i in 0..3 { m.each(i as f32 * 0.24, |t, _| if t < 0.17 { ((TAU * 523.0 * t).sin() + (TAU * 784.0 * t).sin() * 0.5).tanh() * 0.32 * (t * 90.0).min(1.0) * ((0.17 - t) * 50.0).min(1.0) } else { 0.0 }); };
     CANNOT: 0.22, 0.15, 0.2, |m| { m.strike(0.0, 0.4, &[(174.0, 0.7, 20.0), (185.0, 0.7, 20.0)]); };
@@ -188,6 +208,28 @@ pub static SONGS: &[Song] = &[
         tune: ["a.a.b.a.", "e---c---", "b.b.d.b.", "a---e---", "a.a.b.c.", "f---a---", "g---b---", "a-------"],
         lead: Lead::Brass, arp: [0, 0, 1, 0, 0, 4, 0, 1], arp_voice: Lead::Square, beat: Beat::Drums, grit: 0.95, pump: true, seed: 308, pad: Pad::Choir, ..PLAIN
     },
+    // Toll.
+    Song {
+        name: "NOBODY TOLD THE WATCH", bpm: 88.0, key: 38, scale: HARMONIC, chords: [1, 1, 4, 5, 1, 6, 4, 5],
+        tune: ["a---e---", "c---a---", "d---f---", "e---g---", "a-b-c-b-", "a---f---", "d-c-b-a-", "e-------"],
+        lead: Lead::Organ, arp: [0, 4, 7, 4, 0, 4, 2, 4], arp_voice: Lead::Bell, beat: Beat::Soft, grit: 0.45, seed: 309, pad: Pad::Choir, ..PLAIN
+    },
+    Song {
+        name: "GET UP AGAIN", bpm: 112.0, key: 40, scale: MINOR, chords: [1, 7, 6, 5, 1, 7, 4, 5],
+        tune: ["a.a.a.c.", "b---g---", "a---f---", "e---b---", "a.a.c.e.", "d---b---", "f-e-d-c-", "e-------"],
+        lead: Lead::Brass, arp: [0, 0, 2, 0, 4, 0, 2, 0], arp_voice: Lead::String, beat: Beat::Drums, grit: 0.75, seed: 310, pad: Pad::Organ, ..PLAIN
+    },
+    // Gale.
+    Song {
+        name: "ONE ROPE", bpm: 108.0, key: 43, scale: LYDIAN, chords: [1, 5, 2, 1, 4, 1, 5, 5],
+        tune: ["g-b-d---", "d-c-b---", "a-b-c-e-", "g-------", "e-d-c---", "b-c-d-g-", "a---f---", "d-------"],
+        lead: Lead::Flute, arp: [0, 2, 4, 2, 5, 4, 2, 4], arp_voice: Lead::Pluck, beat: Beat::Funk, grit: 0.4, seed: 311, pad: Pad::Warm, swing: 0.3, ..PLAIN
+    },
+    Song {
+        name: "THE LONG WAY DOWN", bpm: 134.0, key: 45, scale: DORIAN, chords: [1, 4, 1, 7, 1, 4, 5, 1],
+        tune: ["a-c-e-g-", "f-d-a---", "e-c-a-c-", "g---b---", "a-c-e-a-", "f-g-a-f-", "e-d-b-g-", "a-------"],
+        lead: Lead::String, arp: [0, 2, 0, 4, 0, 2, 5, 4], arp_voice: Lead::Pluck, beat: Beat::Break, grit: 0.65, pump: true, seed: 312, pad: Pad::Glass, ..PLAIN
+    },
 ];
 
 /// Which of them are played for a people, one after the other.
@@ -195,6 +237,8 @@ fn songs(p: People) -> [usize; 2] {
     match p {
         People::Anvil => [1, 2],
         People::Bloom => [3, 4],
+        People::Toll => [8, 9],
+        People::Gale => [10, 11],
         _ => [5, 6],
     }
 }
@@ -227,6 +271,14 @@ fn gun(k: Kind, arm: usize) -> S {
         Kind::Behemoth | Kind::Colossus => S::TUSK,
         Kind::Sentinel | Kind::Shade => S::BLADE,
         Kind::Barb | Kind::Spine | Kind::Nurse => S::BARBS,
+        Kind::Linesman => S::MUSKET,
+        Kind::Thunderhead | Kind::Pendulum => S::THUNDER,
+        Kind::Cracker => S::ROCKET,
+        Kind::Skiff | Kind::Bola | Kind::Whaler | Kind::Stormcrow | Kind::Boltmast => S::STRING,
+        Kind::Kettle | Kind::Puffer | Kind::Moth | Kind::Censer | Kind::Watchfire => S::BURN,
+        Kind::King | Kind::Revenant | Kind::Watchman => S::BLADE,
+        Kind::Tusker | Kind::Wrecker => S::TUSK,
+        Kind::Millstone => S::WHOOSH,
         _ if a.range < 1.0 => S::CLAW,
         _ => match (a.flight, k.def().people) {
             (Flight::Lob(_), _) => S::CANNON,
@@ -274,7 +326,7 @@ pub fn play(r: Res<Round>, desk: Res<Desk>, stage: Res<Stage>, actors: Res<Actor
     speaker.hum(1, if mood == Mood::Ember { 0.5 } else { 0.25 } * high, if mood == Mood::Frost { 0.7 } else { 1.0 });
     speaker.hum(2, if mood == Mood::Jungle { 0.5 * high } else { 0.0 }, 1.0);
     speaker.hum(3, actors.heat * 0.5, 1.0);
-    let team = r.me.map(|m| w.team(m));
+    let team = r.eyes().map(|m| w.team(m));
     let heard = |p: Vec2| team.is_none_or(|t| w.seen_at(t, p) >= 2);
     // The same sound again and again is one sound: a hundred rifles are a rattle, not a wall.
     let mut say = |e: &mut Ears, s: S, at: Option<Vec2>, loud: f32, tone: f32, rest: f32| {
@@ -311,6 +363,9 @@ pub fn play(r: Res<Round>, desk: Res<Desk>, stage: Res<Stage>, actors: Res<Actor
                     (People::Bloom, true) => S::ROAR,
                     (People::Lattice, false) => S::SHATTER,
                     (People::Lattice, true) => S::COLLAPSE,
+                    (People::Toll, false) => S::RATTLE,
+                    (People::Toll, true) => S::BELL,
+                    (People::Gale, false) => S::SPLINTER,
                     (People::Wild, false) => S::SQUELCH,
                     (People::Wild, true) => S::ROAR,
                     (_, false) => S::BURST,
@@ -319,12 +374,12 @@ pub fn play(r: Res<Round>, desk: Res<Desk>, stage: Res<Stage>, actors: Res<Actor
                 say(e, s, Some(*at), if big { 1.2 } else { 0.6 }, pitch(*kind).max(0.75), if big { 0.15 } else { 0.06 });
             }
             Event::Born { kind, owner, at, .. } if w.tick > 20 && *owner != NOBODY && heard(*at) => {
-                let s = match kind.def().people { People::Bloom => S::HATCH, People::Lattice => S::WARP, _ => S::DOOR };
+                let s = match kind.def().people { People::Bloom => S::HATCH, People::Lattice => S::WARP, People::Toll => S::RATTLE, People::Gale => S::WHOOSH, _ => S::DOOR };
                 say(e, s, Some(*at), 0.45, pitch(*kind).max(0.7), 0.12);
             }
             Event::Founded { at, .. } if heard(*at) => say(e, S::PLACE, Some(*at), 0.6, 1.0, 0.08),
             Event::Built { kind, at, .. } if heard(*at) => {
-                let s = match kind.def().people { People::Bloom => S::BUILT_BLOOM, People::Lattice => S::BUILT_LATTICE, _ => S::BUILT_ANVIL };
+                let s = match kind.def().people { People::Bloom => S::BUILT_BLOOM, People::Lattice => S::BUILT_LATTICE, People::Toll => S::BUILT_TOLL, People::Gale => S::BUILT_GALE, _ => S::BUILT_ANVIL };
                 say(e, s, Some(*at), 0.7, 1.1 - kind.def().size as f32 * 0.05, 0.2);
             }
             Event::Learned { player, .. } if Some(*player) == r.me => say(e, S::LEARNED, None, 0.6, 1.0, 0.5),
@@ -338,10 +393,20 @@ pub fn play(r: Res<Round>, desk: Res<Desk>, stage: Res<Stage>, actors: Res<Actor
                     Skill::Surge => (S::SURGE, 0.7),
                     Skill::Redline => (S::BURN, 0.5),
                     Skill::Brood | Skill::Snare => (S::THORNS, 0.7),
+                    Skill::Tithe => (S::BUILT_TOLL, 0.6),
+                    Skill::Echoes | Skill::Bind => (S::BELL, 0.8),
+                    Skill::Hook => (S::CHAIN, 0.8),
+                    Skill::Gust => (S::WHOOSH, 1.0),
+                    Skill::Mist => (S::HORN, 0.7),
+                    Skill::Squall => (S::SQUALL, 0.9),
+                    Skill::Barter => (S::COINS, 0.7),
+                    Skill::Trade => (S::BLINK, 0.8),
                     _ => (S::DOOR, 0.5),
                 };
                 say(e, s, Some(*to), loud, 1.0, 0.1);
             }
+            Event::Burst { at, .. } if heard(*at) => say(e, S::POP, Some(*at), 0.6, 0.9, 0.07),
+            Event::Rose { at, .. } if heard(*at) => say(e, S::ROSE, Some(*at), 0.5, 1.0, 0.12),
             Event::Dug(at, _) if heard(*at) => say(e, S::DIG, Some(*at), 0.6, 1.0, 0.1),
             Event::Crate(at) if heard(*at) => say(e, S::CRATE, Some(*at), 0.8, 1.0, 0.2),
             Event::Attacked { player, at, .. } if Some(*player) == r.me && e.alarm <= 0.0 && at.distance(desk.focus) > 14.0 => {
@@ -366,6 +431,12 @@ pub fn play(r: Res<Round>, desk: Res<Desk>, stage: Res<Stage>, actors: Res<Actor
             (People::Lattice, 0) => S::HEAR_LATTICE,
             (People::Lattice, 1) => S::GO_LATTICE,
             (People::Lattice, _) => S::FIGHT_LATTICE,
+            (People::Toll, 0) => S::HEAR_TOLL,
+            (People::Toll, 1) => S::GO_TOLL,
+            (People::Toll, _) => S::FIGHT_TOLL,
+            (People::Gale, 0) => S::HEAR_GALE,
+            (People::Gale, 1) => S::GO_GALE,
+            (People::Gale, _) => S::FIGHT_GALE,
             (_, 0) => S::HEAR_ANVIL,
             (_, 1) => S::GO_ANVIL,
             _ => S::FIGHT_ANVIL,

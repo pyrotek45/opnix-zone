@@ -41,7 +41,7 @@ struct Aims {
 impl Odd {
     pub fn all(p: People) -> Vec<Odd> {
         let mut out = vec![Odd::Workers, Odd::Guns, Odd::Shell, Odd::Everywhere];
-        let units = || Kind::ALL.iter().copied().filter(move |k| k.def().people == p && k.is_army() && k.def().armed() && !matches!(k, Kind::Grub));
+        let units = || Kind::ALL.iter().copied().filter(move |k| k.def().people == p && k.is_army() && k.def().armed() && !k.is_brief());
         out.extend(units().filter(|k| k.def().needs.len() <= 1 && k.def().worth() < 160.0).map(Odd::Early));
         out.extend(units().map(Odd::Only));
         out.extend(units().filter(|k| k.def().worth() > 90.0 && k.def().worth() < 180.0).take(2).map(Odd::Greedy));
@@ -62,21 +62,6 @@ impl Odd {
             Odd::Early(k) | Odd::Greedy(k) | Odd::Only(k) => Some(k),
             _ => None,
         }
-    }
-}
-
-fn feeder(p: People) -> Kind {
-    match p {
-        People::Bloom => Kind::Sporecap,
-        People::Lattice => Kind::Node,
-        _ => Kind::Hab,
-    }
-}
-fn tap(p: People) -> Kind {
-    match p {
-        People::Bloom => Kind::Siphon,
-        People::Lattice => Kind::Tap,
-        _ => Kind::Smelter,
     }
 }
 
@@ -150,7 +135,7 @@ pub fn play(odd: Odd, w: &World, me: u8) -> Vec<Cmd> {
         *flux -= cost.1 as i32;
     };
     // Room for more, then what is needed for what is wanted, then more bases and more makers.
-    let feed = feeder(people);
+    let feed = people.feeder();
     let room = p.room as i32 - p.used as i32;
     if room < 8 + have(Kind::Muster).max(hqs.len()) as i32 * 4 && p.room < 400 && coming(feed) == 0 && !mine.iter().any(|b| b.kind == feed && !b.done()) {
         build(feed, place(w, me, feed, hq.at, 5, 14), &mut ore, &mut flux);
@@ -160,8 +145,8 @@ pub fn play(odd: Odd, w: &World, me: u8) -> Vec<Cmd> {
     let unit = odd.unit();
     ground(unit.unwrap_or(guard), &mut wanted);
     let needs_flux = unit.is_some_and(|k| k.def().flux > 0) || wanted.iter().any(|k| k.def().flux > 0) || guard.def().flux > 0;
-    if needs_flux && have(tap(people)) < hqs.len().max(1) + (aims.bases > 1) as usize && workers.len() > 13 {
-        let k = tap(people);
+    if needs_flux && have(people.tap()) < hqs.len().max(1) + (aims.bases > 1) as usize && workers.len() > 13 {
+        let k = people.tap();
         let vent = w.bodies.iter().filter(|b| b.kind == Kind::Vent && hqs.iter().any(|h| h.at.distance(b.at) < 11.0)).map(|b| (b.at.x as u16, b.at.y as u16)).find(|s| w.obstacle(me, k, *s).is_none());
         if vent.is_some() && coming(k) == 0 {
             build(k, vent, &mut ore, &mut flux);

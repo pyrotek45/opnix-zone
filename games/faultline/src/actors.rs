@@ -2,7 +2,7 @@
 //! of those who fall. It reads the battle and what happened in it, and never changes it.
 
 use crate::{
-    data::{Flight, Kind, People, Skill, TICKS},
+    data::{Boon, Flight, Kind, People, Skill, TICKS},
     desk::Desk,
     models::{Arm, Motion, parts, stride, struts},
     round::Round,
@@ -62,6 +62,25 @@ struct Life {
     /// How far its legs are drawn in.
     tuck: f32,
     cargo: usize,
+    /// Since a building was done, or let somebody out: it springs. From 1 to 0.
+    spring: f32,
+    /// Since it was chosen: it straightens up. From 1 to 0.
+    heed: f32,
+    /// What it does out of boredom, and how far into it, 0 to 1.
+    idle: Option<(Idle, f32)>,
+    /// Which step it is on, for those whose steps are felt.
+    step: i32,
+    /// It has won, and jumps for it.
+    cheers: bool,
+}
+
+/// What somebody does who has nothing to do.
+#[derive(Clone, Copy, PartialEq)]
+enum Idle {
+    Stretch,
+    Shake,
+    Crouch,
+    Lean,
 }
 
 /// Somebody who has just fallen.
@@ -134,6 +153,8 @@ pub struct Actors {
     tick: u32,
     /// Blows close by lately: how hot the music gets.
     pub heat: f32,
+    /// Who was chosen a frame ago.
+    chosen: Vec<u32>,
 }
 
 impl Actors {
@@ -161,6 +182,19 @@ impl Actors {
     }
 }
 
+/// Houses look at whoever plays, who stands south of them: doors, windows and all.
+pub(crate) const HOUSE_TURN: f32 = TAU * 0.5;
+
+/// How somebody or something stands when it comes.
+fn stands(b: &Body) -> f32 {
+    if b.kind.is_land() {
+        0.0
+    } else if b.solid() {
+        HOUSE_TURN
+    } else {
+        yaw(b.face)
+    }
+}
 pub fn yaw(f: Vec2) -> f32 {
     (-f.x).atan2(-f.y)
 }
@@ -179,6 +213,14 @@ pub fn tall(k: Kind) -> f32 {
         Kind::Titan => 3.2,
         Kind::Behemoth => 2.6,
         Kind::Colossus => 4.4,
+        Kind::King => 2.9,
+        Kind::Catafalque => 2.2,
+        Kind::Gallows => 2.4,
+        Kind::Millstone => 3.1,
+        Kind::Wrecker => 2.2,
+        Kind::Clipper | Kind::Thunderhead => 1.8,
+        Kind::Pendulum => 2.1,
+        Kind::Cinder => 0.5,
         _ if d.size >= 5 => 3.6,
         _ if d.size > 0 => 1.0 + d.size as f32 * 0.55,
         _ if d.flies() => 0.9,
@@ -282,6 +324,22 @@ fn placed(motion: Motion, at: Vec3, p: &Pose, seed: f32) -> Transform {
             t.scale = Vec3::splat(1.0 + (p.clock * 2.3 + seed).sin() * k * 0.12 + k * back - k * 0.6 * blow);
         }
         Motion::Jet => t.scale = v(1.0, 1.0, 0.3 + l.speed + (p.clock * 47.0 + seed).sin() * 0.12),
+        Motion::Mill(w) => t.rotation = Quat::from_rotation_z((l.whirl * w + seed) % TAU),
+        Motion::Hang(k) => {
+            let idle = (p.clock * 2.1 + seed + at.x * 3.0).sin() * 0.12;
+            let walk = (l.gait * TAU * 2.0).sin() * 0.22 * l.moving;
+            t.rotation = Quat::from_rotation_x((walk - l.speed * 0.25 + l.kick * 0.5 + (l.cast * TAU * 2.0).sin() * 0.7) * k) * Quat::from_rotation_z((idle + l.bend * 0.1) * k);
+        }
+        Motion::Sail(k) => {
+            let full = l.speed.min(1.3);
+            let slack = (p.clock * 5.0 + seed).sin() * 0.1 * (1.2 - full).max(0.1);
+            t.rotation = Quat::from_rotation_y((slack - l.bend * 0.1) * k) * Quat::from_rotation_x(slack * 0.4 * k);
+            t.scale = v(1.0, 1.0 + slack * 0.12, 0.45 + full * 0.75 + slack);
+        }
+        Motion::Flame(k) => {
+            let f = (p.clock * 17.0 + seed).sin() * 0.5 + (p.clock * 29.0 + at.x * 9.0).sin() * 0.5;
+            t.scale = v(1.0 - f * k * 0.3, 1.0 + f * k + l.kick * 0.5 + l.cast * 0.6, 1.0 - f * k * 0.3);
+        }
         Motion::Brace(d) => t.translation.y += d * l.down,
     }
     p.sway * t
@@ -369,10 +427,10 @@ pub fn draw(
     let dt = if r.still { 0.0 } else { time.delta_secs().min(0.1) };
     a.clock += dt;
     a.frame += 1;
-    let team = r.me.map(|m| w.team(m));
+    let team = r.eyes().map(|m| w.team(m));
     let (focus, reach) = (desk.focus, desk.reach());
     stage::veil(&mut stage, &mut images, Some(w), team, dt);
-    stage::dress(&mut stage, &mut easel, &mut sparks, focus, reach, dt);
+    stage::dress(&mut stage, &mut easel, &mut sparks, Some(w), focus, reach, dt);
     // What happened.
     for e in &r.events {
         happen(a, &mut sparks, &mut shakes, &stage, &desk, w, team, e, settings.get("shake"));
@@ -380,6 +438,7 @@ pub fn draw(
     let see = |b: &Body| team.is_none_or(|t| w.sees(t, b)) || w.team(b.owner) == team.unwrap_or(9);
     let part = r.part;
     let icons = desk.icons();
+    let chosen = &desk.chosen;
     for b in w.bodies.iter().filter(|b| b.alive()) {
         let at = b.was.lerp(b.at, part);
         let land = b.kind.is_land();
@@ -387,7 +446,7 @@ pub fn draw(
             continue;
         }
         if b.solid() && !land && team.is_some_and(|t| w.team(b.owner) != t) {
-            a.known.insert(b.id, Known { kind: b.kind, owner: b.owner, at: b.at, turn: 0.0 });
+            a.known.insert(b.id, Known { kind: b.kind, owner: b.owner, at: b.at, turn: stands(b) });
         }
         if at.distance_squared(focus) > (reach + 4.0).powi(2) {
             continue;
@@ -395,9 +454,9 @@ pub fn draw(
         let frame = a.frame;
         let clock = a.clock;
         let new = !a.lives.contains_key(&b.id);
-        let l = a.lives.entry(b.id).or_insert_with(|| Life { turn: yaw(b.face), turret: yaw(b.face), at, age: if w.tick < 30 { 9.0 } else { 0.0 }, ..default() });
+        let l = a.lives.entry(b.id).or_insert_with(|| Life { turn: stands(b), turret: stands(b), at, age: if w.tick < 30 { 9.0 } else { 0.0 }, ..default() });
         if l.frame + 1 < frame && !new {
-            (l.at, l.turn, l.turret) = (at, yaw(b.face), yaw(b.face));
+            (l.at, l.turn, l.turret) = (at, stands(b), stands(b));
         }
         l.frame = frame;
         l.age += dt;
@@ -413,9 +472,13 @@ pub fn draw(
             sparks.hoop(to + Vec3::Y * 0.1, Vec3::Y, v(1.2, 0.8, 0.35), 1.0, 0.25);
         }
         l.cargo = b.cargo.len();
+        l.cheers = w.over.is_some_and(|o| o == w.team(b.owner)) && b.kind.is_unit() && b.owner != NOBODY;
+        if chosen.contains(&b.id) && !a.chosen.contains(&b.id) {
+            l.heed = 1.0;
+        }
         let l = l.clone();
         let d = b.kind.def();
-        let mut root = Transform::from_xyz(at.x, ground, at.y).with_rotation(Quat::from_rotation_y(if b.solid() { 0.0 } else { l.turn }));
+        let mut root = Transform::from_xyz(at.x, ground, at.y).with_rotation(Quat::from_rotation_y(l.turn));
         if b.flies() {
             root.translation.y = ground.max(1.0) + FLIGHT + (clock * 1.4 + b.id as f32).sin() * 0.08;
         }
@@ -433,6 +496,41 @@ pub fn draw(
                 let side = sparks.way() * v(1.0, 0.0, 1.0);
                 let vel = side * 1.8 + Vec3::Y * sparks.rng.range(1.6, 3.2);
                 sparks.add(Spark { at: Vec3::new(at.x, ground + 0.05, at.y) + side * b.radius() * 0.7, vel, color: DUST * 0.5, size: 0.1, life: 0.6, fall: 9.0, smoke: true, ..default() });
+            }
+        }
+        if l.spring > 0.0 && d.size > 0 {
+            // Squeezed and stretched, as if it had taken a breath.
+            let k = (l.spring * TAU * 1.6).sin() * l.spring * l.spring * 0.13;
+            root.scale = v(1.0 - k * 0.5, 1.0 + k, 1.0 - k * 0.5);
+        }
+        if d.size > 0 && l.flinch > 0.0 && b.done() {
+            root.translation += v((clock * 71.0).sin(), 0.0, (clock * 63.0).cos()) * 0.035 * l.flinch;
+        }
+        if l.cheers {
+            let beat = clock * 5.5 + b.id as f32 * 1.9;
+            if d.flies() {
+                root.translation.y += (beat * 0.5).sin() * 0.5;
+                root.rotation *= Quat::from_rotation_z((beat * 0.5).cos() * 0.45);
+            } else {
+                root.translation.y += beat.sin().max(0.0) * 0.55 / (0.7 + b.radius());
+                root.rotation *= Quat::from_rotation_y((beat * 0.25).sin() * 0.5);
+            }
+        }
+        // The steps of the heavy ones are felt.
+        if d.size == 0 && !d.flies() && weight(b.kind) > 0.95 && l.moving > 0.4 && stride(b.kind).is_some() {
+            let step = (l.gait * 2.0) as i32;
+            if step != l.step {
+                if let Some(l) = a.lives.get_mut(&b.id) {
+                    l.step = step;
+                }
+                let side = if step % 2 == 0 { 0.5 } else { -0.5 } * b.radius();
+                let foot = root.translation + root.rotation * v(side, 0.06, -b.radius() * 0.5);
+                sparks.puff(foot, DUST * 0.6, 3, 0.2 + b.radius() * 0.18);
+                sparks.hoop(foot, Vec3::Y, DUST * 1.2, b.radius() * 1.2, 0.22);
+                a.stains.push((foot, b.radius() * 0.32, 5.0, 5.0));
+                if desk.far < 40.0 {
+                    a.shake = (a.shake + 0.05 * weight(b.kind)).min(0.35f32.max(a.shake));
+                }
             }
         }
         let sway = sway(&l, b, clock);
@@ -461,6 +559,16 @@ pub fn draw(
                 pose.root.scale = Vec3::splat((0.5 + b.amount as f32 / 60.0).min(1.8));
                 if (b.ends.saturating_sub(w.tick)) > 0 && sparks.rng.chance(dt * 3.0) && lit > 0.4 {
                     smoke(&mut sparks, pose.root.translation + Vec3::Y * 0.3, 0.3);
+                }
+            }
+            Kind::Cinder => {
+                // It glows brighter and stirs the nearer somebody is to getting up.
+                let k = b.queue.first().map_or(0.5, |j| 1.0 - j.left / j.all.max(1.0));
+                pose.root.rotation *= Quat::from_rotation_z((clock * 14.0 + b.id as f32).sin() * 0.12 * k * k);
+                easel.lamp(pose.root.translation + Vec3::Y * 0.5, EMBERS, 10.0 + k * 45.0, 2.5 + k * 1.5);
+                if sparks.rng.chance(dt * (4.0 + k * 18.0)) {
+                    let off = sparks.way() * v(0.3, 0.0, 0.3);
+                    sparks.add(Spark { at: pose.root.translation + off + Vec3::Y * 0.12, vel: v(0.1, 0.9 + k, 0.0), color: EMBERS * 1.4, size: 0.06, life: 0.8, fall: -0.4, ..default() });
                 }
             }
             Kind::Egg => {
@@ -495,12 +603,19 @@ pub fn draw(
         }
         if d.hidden && b.kind != Kind::Lens {
             pose.paint = Some(Paint::Haze(color * 0.25 + v(0.03, 0.05, 0.09)));
-        } else if b.ends > 0 && b.kind == Kind::Grub && b.ends.saturating_sub(w.tick) < 40 && a.frame % 6 < 3 {
+        } else if b.ends > 0 && b.kind.is_brief() && b.ends.saturating_sub(w.tick) < 40 && a.frame % 6 < 3 {
             pose.dim = 0.5;
+        }
+        if d.grows > 0.0 {
+            pose.root.scale *= 0.85 + (w.grown_by(b) - 1.0) * 0.55;
+        }
+        if b.kind == Kind::Echo {
+            (pose.paint, pose.shadow) = (Some(Paint::Haze(GHOST * (0.4 + 0.12 * (clock * 7.0 + b.id as f32).sin()))), false);
         }
         put(&mut easel, b.kind, &pose, b.id as f32 * 1.3);
         extras(a, &mut easel, &mut sparks, w, b, &pose, dt);
     }
+    a.chosen.clone_from(&desk.chosen);
     // Those not seen for a while are forgotten; so are buildings we see are gone.
     let frame = a.frame;
     if frame.is_multiple_of(120) {
@@ -562,6 +677,17 @@ fn live(l: &mut Life, b: &Body, w: &Battle, at: Vec2, part: f32, clock: f32, dt:
     l.flash = (l.flash - dt * 9.0).max(0.0);
     l.flinch = (l.flinch - dt * 5.0).max(0.0);
     l.cast = (l.cast - dt * 1.7).max(0.0);
+    l.spring = (l.spring - dt * 1.5).max(0.0);
+    l.heed = (l.heed - dt * 3.2).max(0.0);
+    if l.cheers {
+        l.wind = (clock * 5.5 + b.id as f32 * 1.9).sin().max(0.0);
+    }
+    // Now and then somebody who stands about does something, and never all of them at once.
+    let bored = !engaged && !l.cheers && l.moving < 0.1 && !b.dug() && d.size == 0 && !working(b) && l.wind < 0.05;
+    let turn_of = clock / IDLE_EVERY + (b.id as f32 * 0.618).fract();
+    let lot = ((turn_of.floor() * 12.99 + seed * 7.7).sin() * 437.6).fract().abs();
+    let into = turn_of.fract() * IDLE_EVERY / IDLE_LASTS;
+    l.idle = (bored && into < 1.0 && lot < 0.7).then(|| (if lot < 0.18 { Idle::Stretch } else if lot < 0.36 { Idle::Shake } else if lot < 0.52 { Idle::Crouch } else { Idle::Lean }, into));
     let step = at - l.at;
     let gone = step.length();
     let quick = if dt > 0.0 { gone / dt } else { 0.0 };
@@ -650,10 +776,38 @@ fn sway(l: &Life, b: &Body, clock: f32) -> Transform {
         pitch += k * 0.12;
     }
     t.translation.y += cast * 0.2 * size;
+    let mut roll = 0.0;
+    if let Some((what, k)) = l.idle {
+        // (In and out of it softly.)
+        let ease = (k * TAU * 0.5).sin().powi(2);
+        match what {
+            Idle::Stretch => {
+                t.translation.y += ease * 0.16 * size;
+                pitch += ease * 0.2;
+            }
+            Idle::Shake => roll = (k * TAU * 5.0).sin() * ease * 0.13,
+            Idle::Crouch => {
+                t.translation.y -= ease * 0.2 * size;
+                pitch -= ease * 0.14;
+            }
+            Idle::Lean => {
+                t.translation.x += (k * TAU).sin() * ease * 0.16 * size;
+                roll = (k * TAU).sin() * ease * -0.12;
+            }
+        }
+    }
+    // Chosen: up, and at attention.
+    let heed = (l.heed * TAU * 0.5).sin();
+    t.translation.y += heed * 0.13 * size;
+    pitch += heed * 0.07;
     t.translation.y -= l.down * 0.1 * size;
-    t.rotation = Quat::from_rotation_z(l.lean.x + (l.gait * TAU).sin() * 0.04 * l.moving) * Quat::from_rotation_x(pitch);
+    t.rotation = Quat::from_rotation_z(roll + l.lean.x + (l.gait * TAU).sin() * 0.04 * l.moving) * Quat::from_rotation_x(pitch);
     t
 }
+
+/// Seconds from one chance to do something out of boredom to the next, and what it takes.
+const IDLE_EVERY: f32 = 5.0;
+const IDLE_LASTS: f32 = 1.5;
 
 /// How high a building stands on its legs.
 const RAISED: f32 = 0.75;
@@ -783,6 +937,38 @@ fn rise(easel: &mut Easel, sparks: &mut Sparks, p: &Pose, b: &Body, dt: f32) {
                 sparks.add(Spark { at: at + off, vel: Vec3::Y * 1.2, color: RAY * 1.5, size: 0.05, life: 0.8, fall: 0.0, ..default() });
             }
         }
+        People::Toll => {
+            // It comes up out of the ground, as if it had only been buried.
+            root.translation.y -= (1.0 - k) * (high + 0.3);
+            root.translation += v((p.clock * 31.0).sin(), 0.0, (p.clock * 37.0).cos()) * 0.02;
+            easel.put("mound", Transform::from_translation(at - Vec3::Y * 0.05).with_scale(v(half * 1.25, 0.5 * (1.0 - k * 0.6), half * 1.25)), Paint::Own);
+            easel.lamp(at + Vec3::Y * 0.8, EMBERS, 34.0, 4.0 + half);
+            if sparks.rng.chance(dt * 16.0) {
+                let t = sparks.rng.range(0.0, TAU);
+                let edge = at + v(t.cos(), 0.05, t.sin()) * half;
+                sparks.puff(edge, DUST * 0.7, 1, 0.4);
+                sparks.add(Spark { at: edge, vel: Vec3::Y * 1.6, color: EMBERS * 1.4, size: 0.06, life: 0.9, fall: -0.3, ..default() });
+            }
+        }
+        People::Gale => {
+            // Let down on ropes under a balloon, swinging less the lower it hangs.
+            let left = (1.0 - k) * (1.0 - k * 0.35);
+            let swing = v((p.clock * 1.1 + b.id as f32).sin(), 0.0, (p.clock * 0.8).cos()) * left * 0.5;
+            root.translation += Vec3::Y * left * 5.0 + swing;
+            root.rotation *= Quat::from_rotation_z((p.clock * 1.1 + b.id as f32).cos() * left * 0.08);
+            let bag = root.translation + Vec3::Y * (high + 1.6 + half * 0.5);
+            let fade = (k * 12.0).min(1.0) * ((1.0 - k) * 14.0).min(1.0);
+            let size = (half * 0.75 + 0.3) * fade;
+            easel.put("ball", Transform::from_translation(bag).with_scale(v(size, size * 1.15, size)), Paint::Tint(v(0.72, 0.66, 0.5)));
+            easel.put("ball", Transform::from_translation(bag).with_scale(v(size * 1.02, size * 0.3, size * 1.02)), Paint::Tint(livery(p.color)));
+            for (x, z) in [(-half, -half), (half, -half), (-half, half), (half, half)] {
+                let corner = root.translation + root.rotation * v(x * 0.8, high * 0.6, z * 0.8);
+                sparks.line(bag - Vec3::Y * size * 0.8, corner, v(0.32, 0.25, 0.15), 0.035);
+                sparks.line(corner - Vec3::Y * high * 0.5, at + v(x * 1.15, 0.05, z * 1.15), v(0.32, 0.25, 0.15), 0.03);
+            }
+            easel.put("ball", Transform::from_translation(at + Vec3::Y * 0.03).with_scale(v(half * (0.5 + k * 0.5), 0.02, half * (0.5 + k * 0.5))), Paint::Haze(Vec3::ZERO));
+            easel.lamp(bag - Vec3::Y * size, FIRE, 46.0 * fade, 6.0);
+        }
         _ => {
             root.translation.y -= (1.0 - k) * high * 0.9;
             let iron = v(0.3, 0.26, 0.2);
@@ -839,7 +1025,7 @@ fn extras(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, w: &Battle, b:
                 sparks.line(hand, at + ahead * 0.95 + Vec3::Y * 0.4, RAY * 1.4, 0.05);
             }
             if sparks.rng.chance(dt * 7.0) {
-                let c = if d.people == People::Bloom { SAP_DUST } else { v(0.6, 0.85, 1.4) };
+                let c = match d.people { People::Bloom => SAP_DUST, People::Toll => EMBERS, _ => v(0.6, 0.85, 1.4) };
                 sparks.spray(at + ahead * 0.8 + Vec3::Y * 0.4, Vec3::Y - ahead * 0.4, c, 3, 2.0, 0.6);
             }
         } else if b.kind == Kind::Rivet && p.moving < 0.2 && matches!(b.orders.front(), Some(Order::Build(..) | Order::Help(_))) && sparks.rng.chance(dt * 12.0) {
@@ -867,6 +1053,64 @@ fn extras(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, w: &Battle, b:
     if b.haste > 0 && d.size == 0 && sparks.rng.chance(dt * 16.0) {
         sparks.add(Spark { at: at + Vec3::Y * 0.4 - ahead * 0.2, vel: -ahead * 2.0, color: FIRE * 1.5, size: 0.09, life: 0.25, ..default() });
     }
+    if b.burn > 0.0 && sparks.rng.chance(dt * 16.0) {
+        let off = sparks.way() * d.radius * 0.6;
+        sparks.add(Spark { at: at + off + Vec3::Y * chest(b.kind), vel: Vec3::Y * 1.5, color: if d.people == People::Toll { FIRE } else { EMBERS } * 1.5, size: 0.14, grow: -0.6, life: 0.4, fall: -1.0, ..default() });
+    }
+    if b.chill > 0 && b.slow == 0 && !b.solid() {
+        // Threads and ropes around the legs.
+        let r = d.radius * 1.05;
+        for i in 0..5 {
+            let t = i as f32 / 5.0 * TAU + b.id as f32;
+            let (p, q) = (v(t.cos() * r, 0.12, t.sin() * r), v((t + 1.9).cos() * r, 0.34, (t + 1.9).sin() * r));
+            sparks.line(at + p, at + q, v(0.75, 0.75, 0.7), 0.025);
+        }
+    }
+    if b.bound.1 > w.tick && b.bound.0 > b.id && let Some(o) = w.get(b.bound.0).filter(|o| o.alive()) {
+        // A chain from one to the other.
+        let to = v(o.at.x, at.y + if o.flies() == b.flies() { 0.0 } else if o.flies() { FLIGHT } else { -FLIGHT }, o.at.y);
+        const LINKS: usize = 14;
+        let hang = |k: f32| at.lerp(to, k) + Vec3::Y * (0.6 - (k * TAU * 0.5).sin() * 0.35 + (a.clock * 3.0 + k * 9.0).sin() * 0.05);
+        for i in (0..LINKS).step_by(2) {
+            sparks.line(hang(i as f32 / LINKS as f32), hang((i as f32 + 1.3) / LINKS as f32), EMBERS * 0.9, 0.06);
+        }
+    }
+    // Wind in the sails: streaks once there is enough for a hard blow.
+    if d.wind > 0.0 && b.wind > 0.6 && sparks.rng.chance(dt * 22.0 * b.wind) {
+        let side = sparks.rng.range(-1.0, 1.0) * d.radius * 1.2;
+        let p = at + p.root.rotation * v(side, sparks.rng.range(0.2, 0.9), d.radius);
+        sparks.line(p, p - ahead * 0.7, WIND * 0.6 * b.wind, 0.025);
+        sparks.add(Spark { at: p, vel: -ahead * 1.5, color: WIND * 0.8, size: 0.05, life: 0.35, ..default() });
+    }
+    // Lights, flags and pipes reach as far as their ring.
+    if let Some((boon, reach)) = d.aura.filter(|_| b.done() && w.works(b)) {
+        let c = match boon { Boon::Mend(_) => v(1.0, 0.62, 0.25), Boon::Haste(_) => WIND, Boon::Guard(_) => v(0.9, 0.85, 1.2), Boon::Mire => ACID };
+        let floor = at - Vec3::Y * if d.flies() { FLIGHT } else { 0.0 } + Vec3::Y * 0.07;
+        circle(sparks, floor, reach, c * if d.size > 0 { 0.1 } else { 0.16 }, 0.045, a.clock * 0.15);
+        if sparks.rng.chance(dt * 7.0) {
+            let t = sparks.rng.range(0.0, TAU);
+            let far = reach * sparks.rng.range(0.1, 1.0);
+            let rise = if boon == Boon::Mire { 0.35 } else { 0.9 };
+            sparks.add(Spark { at: floor + v(t.cos(), 0.0, t.sin()) * far, vel: Vec3::Y * rise, color: c * 0.9, size: 0.055, life: 1.2, fall: -0.2, ..default() });
+        }
+    }
+    if b.kind == Kind::Kettle && sparks.rng.chance(dt * 5.0) {
+        sparks.add(Spark { at: at + Vec3::Y * tall(b.kind) * 0.95, vel: v(0.15, 1.2, 0.0), color: Vec3::splat(0.3), size: 0.12, grow: 2.0, life: 0.9, fall: -0.3, smoke: true, ..default() });
+    }
+    if matches!(b.kind, Kind::Hound | Kind::Pyre | Kind::Censer | Kind::Watchfire) && sparks.rng.chance(dt * 14.0) {
+        let off = sparks.way() * d.radius * 0.4;
+        let high = if b.kind == Kind::Hound { 0.55 } else { tall(b.kind) * 0.8 };
+        sparks.add(Spark { at: at + off + Vec3::Y * high, vel: Vec3::Y * 1.1 - ahead * p.moving, color: FIRE * 1.5, size: 0.13, grow: -0.5, life: 0.45, fall: -0.8, ..default() });
+    }
+    if matches!(b.kind, Kind::Hound | Kind::Lampbearer | Kind::Pyre | Kind::Moth) {
+        easel.lamp(at + Vec3::Y * 0.9, FIRE, if b.kind == Kind::Lampbearer { 60.0 } else { 26.0 }, if b.kind == Kind::Lampbearer { 6.5 } else { 3.5 });
+    }
+    if b.kind == Kind::Thunderhead && sparks.rng.chance(dt * 3.5) {
+        let off = |s: &mut Sparks| v(s.rng.range(-0.7, 0.7), -0.35, s.rng.range(-0.8, 0.8));
+        let (p, q) = (at + off(sparks), at + off(sparks));
+        sparks.bolt(p, q, STORMLIGHT * 1.4, 0.03);
+        a.glow(p, STORMLIGHT, 40.0, 0.1);
+    }
     if b.slow > 0 && sparks.rng.chance(dt * 6.0) {
         sparks.add(Spark { at: at + Vec3::Y * 0.2, vel: Vec3::Y * 0.5, color: ACID * 0.6, size: 0.1, life: 0.6, ..default() });
     }
@@ -885,6 +1129,8 @@ fn extras(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, w: &Battle, b:
         let (c, power) = match d.people {
             People::Anvil => (v(1.0, 0.6, 0.25), 34.0),
             People::Bloom => (v(0.95, 0.4, 0.75), 24.0),
+            People::Toll => (v(1.0, 0.34, 0.14), 36.0),
+            People::Gale => (v(1.0, 0.78, 0.4), 30.0),
             _ => (RAY, 28.0),
         };
         let working = !b.queue.is_empty() && w.works(b);
@@ -901,6 +1147,11 @@ fn extras(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, w: &Battle, b:
     }
 }
 
+/// Embers of the Toll, its echoes, the wind of the Gale and its lightning.
+const EMBERS: Vec3 = v(1.5, 0.36, 0.1);
+const GHOST: Vec3 = v(0.75, 0.9, 0.8);
+const WIND: Vec3 = v(0.55, 1.15, 0.9);
+const STORMLIGHT: Vec3 = v(0.75, 0.9, 1.7);
 const SAP_DUST: Vec3 = v(0.5, 0.9, 0.5);
 
 /// How a weapon looks when it is used.
@@ -908,7 +1159,9 @@ enum Look {
     Tracer(Vec3),
     Rail(Vec3),
     Flame,
-    Volt,
+    /// A long flash and a cloud of smoke.
+    Musket,
+    Volt(Vec3),
     Claw(Vec3),
     Sweep(Vec3),
     Thorns,
@@ -916,13 +1169,34 @@ enum Look {
     Bolt(Vec3),
     Spit(Vec3),
     Rocket,
+    /// A spear or a bolt; a harpoon has its rope behind it.
+    Dart,
+    /// Stones on a rope, turning.
+    Bolas,
 }
 
 fn style(k: Kind, arm: usize) -> Look {
     let a = &k.def().arms[arm];
     match k {
         Kind::Bulwark => Look::Flame,
-        Kind::Wasp => Look::Volt,
+        Kind::Wasp => Look::Volt(VOLT),
+        Kind::Pendulum => Look::Volt(v(1.3, 1.0, 0.4)),
+        Kind::Thunderhead => Look::Volt(STORMLIGHT),
+        Kind::Linesman => Look::Musket,
+        Kind::Kettle => Look::Shell(v(0.75, 0.72, 0.66)),
+        Kind::Puffer => Look::Shell(ACID * 0.8),
+        Kind::Catafalque => Look::Shell(FIRE),
+        Kind::Censer | Kind::Pyre => Look::Shell(EMBERS),
+        Kind::Moth | Kind::Watchfire => Look::Spit(EMBERS),
+        Kind::Spinner => Look::Spit(v(0.95, 0.95, 0.85)),
+        Kind::Gallows => Look::Bolt(EMBERS),
+        Kind::King | Kind::Hound => Look::Claw(EMBERS * 1.3),
+        Kind::Revenant | Kind::Echo => Look::Claw(GHOST * 1.3),
+        Kind::Tusker | Kind::Millstone => Look::Claw(WIND),
+        Kind::Skiff | Kind::Whaler | Kind::Stormcrow | Kind::Boltmast => Look::Dart,
+        Kind::Bola => Look::Bolas,
+        Kind::Cracker => Look::Rocket,
+        Kind::Wrecker => Look::Claw(v(1.0, 0.8, 0.5)),
         Kind::Longbore => Look::Rail(VOLT * 1.6),
         Kind::Thornback => Look::Thorns,
         Kind::Arc => Look::Sweep(v(1.4, 0.7, 0.35)),
@@ -1009,10 +1283,10 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
                     }
                     a.glow(gun + way * 1.2, FIRE, 95.0, 0.28);
                 }
-                Look::Volt => {
-                    a.beam(gun, aim, VOLT * 1.7, 0.05, 0.16, true);
-                    a.glow(aim, VOLT, 60.0, 0.14);
-                    sparks.burst(aim, VOLT * 1.8, 6, 3.0);
+                Look::Volt(c) => {
+                    a.beam(gun, aim, c * 1.7, 0.05, 0.16, true);
+                    a.glow(aim, c, 60.0, 0.14);
+                    sparks.burst(aim, c * 1.8, 6, 3.0);
                 }
                 Look::Claw(c) => {
                     let mid = aim - way * 0.15;
@@ -1047,13 +1321,33 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
                     }
                 }
                 Look::Shell(c) => {
-                    let gun = gun + Vec3::Y * 0.7 + way * 0.9;
-                    sparks.flash(gun, c * 2.0, 0.85, 0.09);
+                    let big = (heavy * 1.15).clamp(0.35, 1.0);
+                    if from_high {
+                        // (Dropped, not shot.)
+                        sparks.flash(gun, c, 0.25, 0.08);
+                        return;
+                    }
+                    let gun = gun + (Vec3::Y * 0.7 + way * 0.9) * big;
+                    sparks.flash(gun, c * 2.0, 0.85 * big, 0.09);
                     sparks.spray(gun, way + Vec3::Y * 0.4, c * 1.6, 12, 7.0, 0.3);
                     sparks.puff(gun, Vec3::splat(0.14), 5, 0.5);
                     sparks.hoop(up(*from, false) + Vec3::Y * 0.1, Vec3::Y, DUST * 2.5, 2.2, 0.3);
-                    a.glow(gun, c, 220.0, 0.12);
-                    jolt(a, *from, 0.1);
+                    a.glow(gun, c, 220.0 * big, 0.12);
+                    jolt(a, *from, 0.1 * big);
+                }
+                Look::Musket => {
+                    a.beam(gun, aim, v(1.6, 1.1, 0.6), 0.035, 0.08, false);
+                    sparks.flash(gun, FIRE * 1.8, 0.4, 0.08);
+                    sparks.puff(gun + way * 0.2, Vec3::splat(0.16), 4, 0.32);
+                    sparks.spray(gun, way, FIRE * 1.6, 6, 6.0, 0.3);
+                    sparks.spray(aim, -way + Vec3::Y * 0.5, FIRE * 1.5, 7, 4.5, 0.5);
+                    a.glow(gun, FIRE, 70.0, 0.1);
+                }
+                Look::Dart | Look::Bolas => {
+                    sparks.spray(gun, way, WIND * 0.5, 2, 3.0, 0.3);
+                    if heavy > 0.75 {
+                        sparks.puff(gun, Vec3::splat(0.14), 3, 0.3);
+                    }
                 }
                 Look::Bolt(c) => {
                     sparks.flash(gun, c * 1.3, 0.24 + heavy * 0.2, 0.09);
@@ -1074,14 +1368,24 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
             let splash = kind.def().arms[*arm as usize].splash;
             match style(*kind, *arm as usize) {
                 Look::Shell(c) => {
-                    sparks.blast(here, c, 0.8);
+                    let big = (weight(*kind) * 1.15).clamp(0.35, 1.0);
+                    sparks.blast(here, c, 0.8 * big);
+                    if matches!(kind, Kind::Kettle | Kind::Puffer) {
+                        // Steam and spores hang in the air.
+                        for _ in 0..9 {
+                            let off = sparks.way() * v(splash, 0.3, splash) * 0.7;
+                            sparks.add(Spark { at: here + off, vel: v(0.2, 0.7, 0.0), color: c * 0.35, size: 0.35, grow: 1.6, life: 1.3, fall: -0.2, drag: 0.5, smoke: true, ..default() });
+                        }
+                        jolt(a, *at, 0.05);
+                        return;
+                    }
                     for _ in 0..9 {
                         let vel = v(sparks.rng.range(-2.5, 2.5), sparks.rng.range(3.0, 6.5), sparks.rng.range(-2.5, 2.5));
                         sparks.add(Spark { at: here, vel, color: DUST * 0.5, size: 0.13, life: 0.9, fall: 11.0, smoke: true, ..default() });
                     }
-                    a.glow(here, c, 260.0, 0.25);
+                    a.glow(here, c, 260.0 * big, 0.25);
                     a.stains.push((stage.at(*at) + Vec3::Y * 0.05, splash * 0.8, 14.0, 14.0));
-                    jolt(a, *at, 0.24);
+                    jolt(a, *at, 0.24 * big);
                     a.heat = (a.heat + 0.04).min(1.0);
                 }
                 Look::Spit(c) => {
@@ -1102,6 +1406,13 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
                         jolt(a, *at, 0.09);
                     }
                 }
+                Look::Dart | Look::Bolas => {
+                    sparks.burst(here, v(0.7, 0.55, 0.35), 5, 3.0);
+                    if weight(*kind) > 0.7 {
+                        sparks.puff(here, DUST, 3, 0.35);
+                        jolt(a, *at, 0.05);
+                    }
+                }
                 _ if *kind == Kind::Popper => pop(a, sparks, stage, *at),
                 _ => sparks.burst(here, FIRE, 5, 3.0),
             }
@@ -1120,12 +1431,28 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
         }
         Event::Died { kind, at, face, owner, .. } => {
             if shows(*at) {
+                // (Who will get up again is only embers until then.)
+                let rests = kind.def().rises > 0.0 && w.bodies.iter().any(|b| b.kind == Kind::Cinder && b.alive() && b.at.distance_squared(*at) < 0.05);
+                if rests {
+                    let p = stage.at(*at) + Vec3::Y * 0.4;
+                    sparks.burst(p, EMBERS * 1.4, 16, 2.6);
+                    sparks.puff(p, Vec3::splat(0.06), 3, 0.3);
+                    a.glow(p, EMBERS, 60.0, 0.3);
+                    return;
+                }
                 fall(a, sparks, stage, *kind, *at, *face, *owner);
                 jolt(a, *at, weight(*kind).powi(2) * 0.3);
             }
             a.heat = (a.heat + 0.03).min(1.0);
         }
-        Event::Born { kind, at, owner, .. } if shows(*at) && *owner != NOBODY && w.tick > 20 => match kind.def().people {
+        Event::Born { kind, at, owner, .. } if shows(*at) && *owner != NOBODY && w.tick > 20 => {
+            // The house it comes from gives a jump.
+            if let Some(h) = w.bodies.iter().filter(|b| b.solid() && b.owner == *owner && b.alive() && !b.kind.is_land() && b.at.distance(*at) < b.size() as f32 + 1.0).min_by(|p, q| p.at.distance_squared(*at).total_cmp(&q.at.distance_squared(*at)))
+                && let Some(l) = a.lives.get_mut(&h.id)
+            {
+                l.spring = 0.7;
+            }
+            match kind.def().people {
             People::Lattice => {
                 let p = up(*at, kind.def().flies());
                 sparks.hoop(p + Vec3::Y * 0.2, Vec3::Y, RAY * 1.6, kind.def().radius * 2.6, 0.4);
@@ -1133,15 +1460,60 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
                 a.glow(p + Vec3::Y, RAY, 90.0, 0.3);
             }
             People::Bloom => sparks.burst(up(*at, kind.def().flies()) + Vec3::Y * 0.3, v(1.0, 0.45, 0.7), 12, 3.4),
+            People::Toll => {
+                let p = up(*at, kind.def().flies()) + Vec3::Y * 0.3;
+                sparks.burst(p, EMBERS * 1.3, 10, 2.4);
+                a.glow(p, EMBERS, 50.0, 0.3);
+            }
+            People::Gale => {
+                let p = up(*at, kind.def().flies());
+                sparks.hoop(p + Vec3::Y * 0.2, Vec3::Y, WIND, kind.def().radius * 2.8, 0.35);
+                sparks.puff(p, DUST, 3, 0.3);
+            }
             _ => sparks.puff(up(*at, false), DUST, 3, 0.35),
-        },
+            }
+        }
+        Event::Leapt { from, to, high, kind } if shows(*to) => {
+            let Look::Volt(c) = style(*kind, 0) else { return };
+            // (Where the last one stood is as high as this one, near enough.)
+            let lift = Vec3::Y * if *high { 0.0 } else { 0.5 };
+            a.beam(up(*from, *high) + lift, up(*to, *high) + lift, c * 1.4, 0.04, 0.18, true);
+            sparks.burst(up(*to, *high) + lift, c * 1.6, 4, 2.6);
+            a.glow(up(*to, *high) + lift, c, 34.0, 0.12);
+        }
+        Event::Burst { kind, at, .. } if shows(*at) => {
+            if kind.def().people == People::Bloom {
+                pop(a, sparks, stage, *at);
+            } else {
+                let p = stage.at(*at) + Vec3::Y * 0.3;
+                sparks.blast(p, EMBERS, 0.5);
+                sparks.hoop(p, Vec3::Y, EMBERS * 1.4, 1.9, 0.3);
+                a.glow(p, FIRE, 130.0, 0.25);
+                a.stains.push((stage.at(*at) + Vec3::Y * 0.05, 1.0, 9.0, 9.0));
+            }
+            jolt(a, *at, 0.1);
+        }
+        Event::Rose { id, at } if shows(*at) => {
+            let p = up(*at, false);
+            sparks.burst(p + Vec3::Y * 0.4, EMBERS * 1.5, 18, 3.4);
+            sparks.hoop(p + Vec3::Y * 0.1, Vec3::Y, EMBERS, 1.5, 0.4);
+            a.glow(p + Vec3::Y * 0.7, EMBERS, 90.0, 0.4);
+            if let Some(l) = a.lives.get_mut(id) {
+                l.cast = 1.0;
+            }
+        }
         Event::Founded { at, kind, .. } if shows(*at) => sparks.puff(up(*at, false), DUST, 6, kind.def().size as f32 * 0.25),
         Event::Built { at, kind, .. } if shows(*at) => {
+            if let Some(l) = w.bodies.iter().find(|b| b.kind == *kind && b.at.distance_squared(*at) < 0.3).and_then(|b| a.lives.get_mut(&b.id)) {
+                l.spring = 1.0;
+            }
             let half = kind.def().size as f32 * 0.6;
             let here = up(*at, false) + Vec3::Y * 0.15;
             let (c, dust) = match kind.def().people {
                 People::Bloom => (ACID, BLOOD * 0.3),
                 People::Lattice => (RAY * 1.5, RAY * 0.1),
+                People::Toll => (EMBERS * 1.3, DUST * 0.6),
+                People::Gale => (WIND * 1.2, DUST),
                 _ => (FIRE * 1.4, DUST),
             };
             sparks.hoop(here, Vec3::Y, c, half * 2.2, 0.5);
@@ -1178,6 +1550,59 @@ fn happen(a: &mut Actors, sparks: &mut Sparks, shakes: &mut Shakes, stage: &Stag
                     sparks.hoop(t, Vec3::Y, v(1.4, 1.1, 0.5), 3.0, 0.7);
                 }
                 Skill::Surge => sparks.burst(t + Vec3::Y * 1.4, ACID * 1.4, 30, 4.0),
+                Skill::Hook => {
+                    a.beam(f + Vec3::Y, t, v(0.6, 0.5, 0.45), 0.09, 0.4, false);
+                    a.beam(f + Vec3::Y, t, EMBERS, 0.03, 0.4, false);
+                    sparks.burst(t, EMBERS * 1.4, 12, 3.5);
+                    sparks.puff(t, DUST, 6, 0.6);
+                    jolt(a, *to, 0.12);
+                }
+                Skill::Gust => {
+                    for (k, long) in [(2.0, 0.22), (5.0, 0.36), (8.0, 0.5)] {
+                        sparks.hoop(f, Vec3::Y, WIND * 1.2, k, long);
+                    }
+                    for i in 0..36 {
+                        let t = i as f32 / 36.0 * TAU;
+                        sparks.add(Spark { at: f, vel: v(t.cos(), 0.15, t.sin()) * 11.0, color: WIND, size: 0.09, life: 0.45, drag: 1.0, ..default() });
+                    }
+                    sparks.puff(f, DUST, 8, 0.7);
+                    jolt(a, *from, 0.18);
+                }
+                Skill::Trade => {
+                    for p in [f, t] {
+                        sparks.hoop(p, Vec3::Y, RAY * 1.6, 1.8, 0.35);
+                        sparks.flash(p, v(1.3, 1.0, 0.5), 0.9, 0.16);
+                        sparks.burst(p, RAY * 1.4, 14, 3.0);
+                        a.glow(p, RAY, 90.0, 0.25);
+                    }
+                    a.beam(f, t, RAY * 1.2, 0.06, 0.3, false);
+                    a.beam(f + Vec3::Y * 0.4, t + Vec3::Y * 0.4, v(1.3, 1.0, 0.5), 0.04, 0.3, false);
+                }
+                Skill::Bind => {
+                    a.beam(f, t, EMBERS * 1.3, 0.06, 0.35, false);
+                    sparks.hoop(t, Vec3::Y, EMBERS * 1.4, 1.6, 0.5);
+                    a.glow(t, EMBERS, 70.0, 0.3);
+                }
+                Skill::Echoes => {
+                    sparks.hoop(t, Vec3::Y, GHOST * 1.3, 2.6, 0.7);
+                    sparks.hoop(f + Vec3::Y, Vec3::Y, EMBERS, 5.0, 0.8);
+                    sparks.burst(t, GHOST, 24, 2.6);
+                    a.glow(t, GHOST, 90.0, 0.5);
+                }
+                Skill::Mist | Skill::Squall => {
+                    sparks.hoop(t, Vec3::Y, WIND, 3.4, 0.6);
+                    sparks.puff(t, Vec3::splat(0.2), 10, 0.9);
+                }
+                Skill::Tithe => {
+                    a.beam(t, t + Vec3::Y * 9.0, EMBERS, 0.16, 0.6, false);
+                    for k in [3.0, 6.0, 9.0] {
+                        sparks.hoop(t + Vec3::Y * 2.5, Vec3::Y, EMBERS * 1.1, k, 0.3 + k * 0.1);
+                    }
+                }
+                Skill::Barter => {
+                    sparks.burst(t + Vec3::Y * 1.5, v(0.35, 0.7, 1.0) * 1.4, 14, 3.4);
+                    sparks.burst(t + Vec3::Y * 1.5, v(0.3, 1.0, 0.4) * 1.4, 14, 3.4);
+                }
                 Skill::Brood | Skill::Snare => sparks.puff(t, DUST, 8, 0.7),
                 Skill::Uproot | Skill::Settle => {
                     sparks.hoop(t - Vec3::Y * 0.4, Vec3::Y, DUST * 2.5, 3.4, 0.5);
@@ -1235,7 +1660,7 @@ fn fall(a: &mut Actors, sparks: &mut Sparks, stage: &Stage, k: Kind, at: Vec2, f
         return;
     }
     // (What bursts, and what was only here for a while, leaves nothing to look at.)
-    if !matches!(k, Kind::Popper | Kind::Egg | Kind::Grub | Kind::Wreck) {
+    if !k.is_pod() && !k.is_brief() && !matches!(k, Kind::Popper | Kind::Puffer | Kind::Wreck) {
         let turned = yaw(face);
         let side = sparks.rng.range(-1.0, 1.0);
         let crawls = matches!(d.people, People::Bloom | People::Wild) && !matches!(k, Kind::Barb | Kind::Husk | Kind::Colossus);
@@ -1269,6 +1694,22 @@ fn fall(a: &mut Actors, sparks: &mut Sparks, stage: &Stage, k: Kind, at: Vec2, f
             for _ in 0..3 + (heavy * 7.0) as usize {
                 let vel = toss(sparks, 2.6 + heavy);
                 a.throw(Chunk { shape: "gem".into(), at: p, vel, turn: Quat::IDENTITY, spin: sparks.way() * 9.0, size: 0.09 + heavy * 0.12, life: 2.2, tint: v(0.55, 0.62, 0.7), burns: false });
+            }
+        }
+        People::Toll => {
+            // Bones, and what burned in them; and what has kept them going is let go of at last.
+            for i in 0..6 + (heavy * 8.0) as usize {
+                let t = i as f32 * 0.9;
+                let off = v(t.cos(), 0.0, t.sin()) * (0.1 + heavy * 0.2);
+                sparks.add(Spark { at: p + off, vel: v(-off.z, 1.3 + i as f32 * 0.12, off.x) * 1.2, color: GHOST * 0.55, size: 0.16 + heavy * 0.1, grow: 0.7, life: 1.5, fall: -0.5, drag: 0.3, ..default() });
+            }
+            sparks.burst(p, EMBERS * 1.5, 12 + (heavy * 26.0) as usize, 3.0 + heavy * 2.0);
+            sparks.puff(p, Vec3::splat(0.05), 3 + (heavy * 5.0) as usize, 0.3 + heavy * 0.5);
+            a.glow(p, EMBERS, 90.0 + heavy * 190.0, 0.4);
+            a.stains.push((ground + Vec3::Y * 0.05, 0.3 + heavy * 0.8, 12.0, 12.0));
+            for _ in 0..4 + (heavy * 9.0) as usize {
+                let vel = toss(sparks, 2.6 + heavy * 1.4);
+                a.throw(Chunk { shape: "cube".into(), at: p, vel, turn: Quat::IDENTITY, spin: sparks.way() * 11.0, size: 0.07 + heavy * 0.06, life: 2.6, tint: v(0.5, 0.45, 0.36), burns: false });
             }
         }
         _ => {
@@ -1311,12 +1752,38 @@ fn shots(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, stage: &Stage, 
                 }
             }
             Look::Rocket => {
-                at.y += (k * TAU * 0.5).sin() * 0.7;
+                at.y += (k * TAU * 0.5).sin() * if s.kind == Kind::Cracker { s.from.distance(s.to) * 0.3 } else { 0.7 };
                 at += way.cross(Vec3::Y) * ((k * 9.0 + s.target as f32).sin() * 0.25 * (1.0 - k));
                 easel.put_light("cone", Transform::from_translation(at).with_rotation(Quat::from_rotation_arc(Vec3::Y, way)).with_scale(v(0.07, 0.34, 0.07)), Paint::Light(if s.kind == Kind::Cathedral { v(1.5, 1.2, 0.6) } else { v(1.2, 1.1, 1.0) }));
                 sparks.add(Spark { at: at - way * 0.2, color: FIRE * 1.3, size: 0.12, grow: -0.5, life: 0.16, ..default() });
                 if a.frame.is_multiple_of(2) {
                     sparks.add(Spark { at: at - way * 0.3, color: Vec3::splat(0.12), size: 0.1, grow: 1.6, life: 0.55, smoke: true, ..default() });
+                }
+            }
+            Look::Dart => {
+                let big = 0.7 + weight(s.kind) * 0.6;
+                let ahead = Quat::from_rotation_arc(Vec3::Y, way);
+                easel.put("rod", Transform::from_translation(at).with_rotation(ahead).with_scale(v(0.025 * big, 0.62 * big, 0.025 * big)), Paint::Tint(v(0.4, 0.27, 0.14)));
+                easel.put_light("cone", Transform::from_translation(at + way * 0.36 * big).with_rotation(ahead).with_scale(v(0.05 * big, 0.16 * big, 0.05 * big)), Paint::Light(WIND * 0.9));
+                if s.kind == Kind::Whaler {
+                    // The rope is still fast to the cart.
+                    let gun = Vec3::new(s.from.x, from, s.from.y);
+                    const PARTS: usize = 8;
+                    let hang = |q: f32| gun.lerp(at, q) - Vec3::Y * (q * TAU * 0.5).sin() * 0.35;
+                    for i in 0..PARTS {
+                        sparks.line(hang(i as f32 / PARTS as f32), hang((i + 1) as f32 / PARTS as f32), v(0.4, 0.32, 0.2), 0.03);
+                    }
+                } else {
+                    sparks.add(Spark { at: at - way * 0.3, color: WIND * 0.3, size: 0.05, grow: -0.5, life: 0.14, ..default() });
+                }
+            }
+            Look::Bolas => {
+                at.y += (k * TAU * 0.5).sin() * 0.4;
+                let t = a.clock * 24.0 + s.target as f32;
+                let off = v(t.cos(), 0.1, t.sin()) * 0.26;
+                sparks.line(at - off, at + off, v(0.55, 0.45, 0.28), 0.03);
+                for o in [-off, off] {
+                    easel.put("ball", Transform::from_translation(at + o).with_scale(Vec3::splat(0.085)), Paint::Tint(v(0.25, 0.22, 0.2)));
                 }
             }
             Look::Bolt(c) => {
@@ -1384,6 +1851,42 @@ fn zones(a: &mut Actors, easel: &mut Easel, sparks: &mut Sparks, stage: &Stage, 
                 circle(sparks, at + Vec3::Y * 0.12, z.reach * (0.3 + 0.7 * (a.clock * 1.3).fract()), PSI * 0.5, 0.05, -a.clock);
                 easel.lamp(at + Vec3::Y * 1.2, PSI, 130.0 + sparks.rng.range(0.0, 90.0), 8.0);
                 a.heat = a.heat.max(0.5);
+            }
+            What::Mist => {
+                let open = (left / 12.0).min(1.0);
+                for i in 0..13 {
+                    let (t, k) = (i as f32 * 2.4 + a.clock * 0.09, ((i as f32 + 0.6) / 13.0).sqrt());
+                    let size = (0.9 + 0.25 * (a.clock * 0.8 + i as f32 * 1.7).sin()) * open;
+                    let p = at + v(t.cos() * k * z.reach * 0.8, 0.5 + 0.2 * (a.clock * 0.6 + i as f32).sin(), t.sin() * k * z.reach * 0.8);
+                    easel.put_light("ball", Transform::from_translation(p).with_scale(v(size * 1.4, size * 0.7, size * 1.4)), Paint::Haze(v(0.11, 0.13, 0.13) * open));
+                }
+                circle(sparks, at + Vec3::Y * 0.1, z.reach, WIND * 0.5 * open, 0.05, a.clock * 0.2);
+            }
+            What::Squall => {
+                // Rings that lean and widen upwards, and what they have picked up.
+                const RINGS: usize = 11;
+                let open = (left / 10.0).min(1.0);
+                for i in 0..RINGS {
+                    let k = i as f32 / RINGS as f32;
+                    let lean = v((a.clock * 2.1 + k * 3.0).sin(), 0.0, (a.clock * 1.7 + k * 3.0).cos()) * k * 0.6;
+                    circle(sparks, at + lean + Vec3::Y * (0.12 + k * 3.4), (0.35 + k * k * z.reach) * open, WIND * (0.65 - k * 0.35) * open, 0.06, -a.clock * (9.0 - k * 5.0));
+                }
+                for _ in 0..2 {
+                    let t = sparks.rng.range(0.0, TAU);
+                    let out = v(t.cos(), 0.0, t.sin());
+                    sparks.add(Spark { at: at + out * z.reach * 0.7, vel: v(-t.sin(), 0.55, t.cos()) * 5.0, color: DUST * 0.9, size: 0.12, life: 0.6, fall: -2.0, smoke: true, ..default() });
+                }
+                easel.lamp(at + Vec3::Y * 1.4, WIND, 40.0, 6.0);
+                a.heat = a.heat.max(0.4);
+            }
+            What::Fire => {
+                let open = (left / 12.0).min(1.0);
+                for _ in 0..2 {
+                    let t = sparks.rng.range(0.0, TAU);
+                    let p = at + v(t.cos(), 0.05, t.sin()) * z.reach * sparks.rng.range(0.0, 1.0f32).sqrt();
+                    sparks.add(Spark { at: p, vel: Vec3::Y * 1.8, color: FIRE * 1.4 * open, size: 0.24, grow: -0.7, life: 0.5, fall: -1.0, ..default() });
+                }
+                easel.lamp(at + Vec3::Y * 0.7, FIRE, (55.0 + sparks.rng.range(0.0, 35.0)) * open, 5.0);
             }
             What::Snare => {
                 const ROOTS: usize = 26;
@@ -1492,5 +1995,5 @@ pub fn stand(easel: &mut Easel, k: Kind, at: Vec3, color: Vec3, turn: f32) {
 /// Something that is not there yet.
 pub fn ghost(easel: &mut Easel, k: Kind, at: Vec3, paint: Paint) {
     let life = Life::default();
-    put(easel, k, &Pose { life: &life, root: Transform::from_translation(at), sway: Transform::IDENTITY, clock: 0.0, moving: 0.0, color: Vec3::ONE, paint: Some(paint), dim: 1.0, shadow: false }, 0.0);
+    put(easel, k, &Pose { life: &life, root: Transform::from_translation(at).with_rotation(Quat::from_rotation_y(if k.is_building() { HOUSE_TURN } else { 0.0 })), sway: Transform::IDENTITY, clock: 0.0, moving: 0.0, color: Vec3::ONE, paint: Some(paint), dim: 1.0, shadow: false }, 0.0);
 }

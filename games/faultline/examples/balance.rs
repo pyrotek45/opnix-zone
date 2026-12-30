@@ -78,7 +78,7 @@ fn games(rounds: u64) {
     let fields: Vec<_> = maps::all().iter().filter(|m| m.land.starts.len() == 2 && m.mode == faultline::rules::Mode::Battle).map(|m| m.land.clone()).collect();
     let mut jobs = Vec::new();
     for a in People::ALL {
-        for b in People::ALL {
+        for b in People::ALL.into_iter().filter(|b| *b != a) {
             for x in 0..plans::of(a).count() as u8 {
                 for n in 0..rounds {
                     // (Everyone meets different ones, the same each time this is run.)
@@ -94,7 +94,18 @@ fn games(rounds: u64) {
         // (Nobody won in time: whoever has clearly more of an army would have.)
         let army = [0, 1].map(|p| w.players[p].tale.line.last().map_or(0, |l| l.0));
         let won = if won < 2 { won } else if army[0] > army[1] * 3 / 2 { 0 } else if army[1] > army[0] * 3 / 2 { 1 } else { won };
-        (won, s, [0, 1].map(|p| w.players[p].tale.clone()))
+        // (Who was made is who fell and who is left.)
+        let tales = [0u8, 1].map(|p| {
+            let mut t = w.players[p as usize].tale.clone();
+            for b in w.mine(p).filter(|b| b.alive() && b.kind.is_army()) {
+                match t.dead.iter_mut().find(|d| d.0 == b.kind) {
+                    Some(d) => d.1 += 1,
+                    None => t.dead.push((b.kind, 1)),
+                }
+            }
+            t
+        });
+        (won, s, tales)
     });
     let mut table = std::collections::BTreeMap::<(String, String), (f32, u32)>::new();
     let mut byplan = std::collections::BTreeMap::<String, (f32, u32)>::new();
@@ -111,8 +122,21 @@ fn games(rounds: u64) {
             (e.0, e.1) = (e.0 + v, e.1 + 1);
         }
     }
-    for ((a, b), (won, n)) in table {
-        println!("{a:14} against {b:14} {:>3.0}% of {n}", won / n as f32 * 100.0);
+    // Each pair from both seats, as a table: the row against the column.
+    print!("{:14}", "");
+    People::ALL.iter().for_each(|b| print!("{:>12}", b.name().trim_start_matches("THE ")));
+    println!("{:>12}", "ALL");
+    for a in People::ALL {
+        let of = |a: People, b: People| table.get(&(a.name().to_string(), b.name().to_string())).copied().unwrap_or_default();
+        print!("{:14}", a.name());
+        let mut all = (0.0, 0);
+        for b in People::ALL {
+            let (x, y) = (of(a, b), of(b, a));
+            let (won, n) = (x.0 + y.1 as f32 - y.0, x.1 + y.1);
+            all = (all.0 + won, all.1 + n);
+            if n == 0 { print!("{:>12}", "-") } else { print!("{:>12.0}", won / n as f32 * 100.0) }
+        }
+        println!("{:>12.0}", all.0 / all.1.max(1) as f32 * 100.0);
     }
     for (p, (won, n)) in byplan {
         println!("{p:34} {:>3.0}% of {n}", won / n as f32 * 100.0);
@@ -127,6 +151,28 @@ fn games(rounds: u64) {
             print!("  {minute}: {:.0}/{:.0}/{:.0}", mean(|l| l.1 as f32), mean(|l| l.0 as f32), mean(|l| l.2 as f32));
         }
         println!();
+    }
+    // What each kind brought in for its price, against each people: 1.0 is even.
+    println!("worth destroyed for each worth made (and its share of the army), against each");
+    for people in People::ALL {
+        for k in Kind::ALL.iter().copied().filter(|k| k.def().people == people && k.is_army()) {
+            let mut line = format!("{:14}", k.def().name);
+            for foe in People::ALL {
+                let (mut made, mut felled, mut all) = (0.0, 0.0, 0.0);
+                for (j, o) in jobs.iter().zip(&out) {
+                    for (mine, theirs, t) in [(j.0, j.2, &o.2[0]), (j.2, j.0, &o.2[1])] {
+                        if mine == people && theirs == foe {
+                            let army = |d: &&(Kind, u16)| d.0.is_army();
+                            made += t.dead.iter().filter(|d| d.0 == k).map(|d| d.0.def().worth() * d.1 as f32).sum::<f32>();
+                            all += t.dead.iter().filter(army).map(|d| d.0.def().worth() * d.1 as f32).sum::<f32>();
+                            felled += t.felled.iter().filter(|d| d.0 == k).map(|d| d.1 as f32).sum::<f32>();
+                        }
+                    }
+                }
+                if made > 0.0 { line += &format!("{:>7.2} {:>3.0}%", felled / made, made / all.max(1.0) * 100.0) } else { line += "      -     " }
+            }
+            println!("{line}");
+        }
     }
     time.sort_by(f32::total_cmp);
     println!("minutes: shortest {:.1} middle {:.1} longest {:.1}; not finished {open} of {}", time[0] / 60.0, time[time.len() / 2] / 60.0, time[time.len() - 1] / 60.0, time.len());
@@ -143,7 +189,7 @@ fn odd(level: Option<usize>) {
         let (won, s, w) = against(field.clone(), *p, *o, (*f, level, *plan), 11, 14);
         (won, s, [w.army(0), w.army(1)], [w.players[0].tale.best, w.players[1].tale.best], w.mine(0).filter(|b| b.kind.is_building()).count())
     });
-    for (j, o) in jobs.chunks(3).zip(out.chunks(3)) {
+    for (j, o) in jobs.chunks(People::ALL.len()).zip(out.chunks(People::ALL.len())) {
         print!("{:14} {:<18}", j[0].0.name(), format!("{:?}", j[0].1));
         for (won, s, army, best, houses) in o {
             print!(" | {} {:>4.1} army {:>5}/{:<5} best {:>5}/{:<5} h{:<2}", match won { Some(true) => "WON ", Some(false) => "lost", None => "open" }, s / 60.0, army[0], army[1], best[0], best[1], houses);
@@ -156,7 +202,7 @@ fn odd(level: Option<usize>) {
 fn tale(args: &[String]) {
     use faultline::oddities::{Odd, play};
     let n = |i: usize, d: usize| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
-    let (p, f) = (People::ALL[n(0, 0) % 3], People::ALL[n(2, 2) % 3]);
+    let (p, f) = (People::ALL[n(0, 0) % People::ALL.len()], People::ALL[n(2, 2) % People::ALL.len()]);
     let all = Odd::all(p);
     let odd = all[n(1, 0) % all.len()];
     println!("{} {odd:?} against {}", p.name(), f.name());
@@ -187,7 +233,7 @@ fn tale(args: &[String]) {
 /// One game, told as it goes: people plan people plan [map] [seed].
 fn watch(args: &[String]) {
     let n = |i: usize, d: usize| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
-    let (a, b) = (People::ALL[n(0, 0) % 3], People::ALL[n(2, 1) % 3]);
+    let (a, b) = (People::ALL[n(0, 0) % People::ALL.len()], People::ALL[n(2, 1) % People::ALL.len()]);
     let land = maps::all()[n(4, 0)].land.clone();
     let seat = |p, i: u8, plan| Some(faultline::world::Seat { people: p, team: i, start: i, bot: Some((Level::Brutal, plan)) });
     let mut w = World::new(land, &[seat(a, 0, n(1, 0) as u8), seat(b, 1, n(3, 0) as u8)], n(5, 1) as u64, faultline::rules::Mode::Battle);
@@ -244,7 +290,7 @@ fn step() {
     for p in People::ALL {
         for x in 0..plans::of(p).count() as u8 {
             for (seed, swapped) in [(7, false), (7, true), (19, false), (19, true)] {
-                jobs.push((p, x, People::ALL[(x as usize + p as usize + seed as usize / 12) % 3], seed, swapped));
+                jobs.push((p, x, People::ALL[(x as usize + p as usize + seed as usize / 12) % People::ALL.len()], seed, swapped));
             }
         }
     }
@@ -259,7 +305,7 @@ fn levels() {
     for pair in [(Level::Medium, Level::Easy), (Level::Hard, Level::Medium), (Level::Brutal, Level::Hard), (Level::Brutal, Level::Easy)] {
         for p in People::ALL {
             for x in 0..plans::of(p).count() as u8 {
-                jobs.push((pair, p, x, People::ALL[(x as usize + p as usize) % 3]));
+                jobs.push((pair, p, x, People::ALL[(x as usize + p as usize) % People::ALL.len()]));
             }
         }
     }

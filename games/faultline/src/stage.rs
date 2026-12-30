@@ -74,8 +74,19 @@ pub struct Stage {
     shade: Vec<[f32; 2]>,
     stands: Option<Arc<Land>>,
     glows: Vec<Vec3>,
+    /// Small things that lie and grow about, only to be looked at.
+    litter: Vec<Litter>,
     clock: f32,
     pub again: bool,
+}
+
+/// A handful of small things in one place.
+struct Litter {
+    /// Which of the mood's.
+    sort: usize,
+    at: Vec2,
+    turn: f32,
+    size: f32,
 }
 
 #[derive(Component)]
@@ -244,8 +255,169 @@ fn raise(easel: &mut Easel, stage: &mut Stage, land: &Arc<Land>) {
             }
         }
     }
+    easel.build(far_off(land, &lay, &look));
+    stage.litter = strew(land, &lay);
     easel.air = Some((look.air)());
     (stage.heights, stage.lay) = (heights, lay);
+}
+
+/// Different handfuls each mood has.
+const LITTERS: usize = 7;
+/// Tiles from one to the next, and what is kept free around the first bases.
+const LITTER_APART: f32 = 1.9;
+const LITTER_FREE: f32 = 5.0;
+
+/// How often a place has something somebody left, and how far these are from each other.
+const FINDS: f32 = 0.2;
+const FINDS_APART: f32 = 7.0;
+
+/// Of a mood's handfuls: those that grow or lie in drifts, and those that are found once.
+fn growing(m: Mood) -> (&'static [usize], &'static [usize]) {
+    match m {
+        Mood::Dusk => (&[0, 1, 6], &[2, 3, 4, 5]),
+        Mood::Jungle => (&[0, 2, 1, 5, 3, 6], &[4]),
+        Mood::Frost => (&[1, 0, 2, 6], &[3, 4, 5]),
+        Mood::Ember => (&[0, 3, 5, 1, 6], &[2, 4]),
+    }
+}
+
+/// Where small things lie: in drifts, on level ground, and never where somebody means to build first.
+fn strew(land: &Land, lay: &Lay) -> Vec<Litter> {
+    let mut out = Vec::new();
+    let mut rng = oz_core::rng::Rng::new(land.wide as u64 * 977 + land.mood as u64 * 31 + land.tall as u64);
+    let (across, down) = ((lay.wide as f32 / LITTER_APART) as usize, (lay.tall as f32 / LITTER_APART) as usize);
+    for y in 1..down {
+        for x in 1..across {
+            let at = Vec2::new(x as f32 + rng.range(-0.4, 0.4), y as f32 + rng.range(-0.4, 0.4)) * LITTER_APART;
+            let (thick, turn, size) = (fbm(91, at.x * 0.13, at.y * 0.13, 3) + rng.range(-0.25, 0.25), rng.range(0.0, TAU), rng.range(0.75, 1.2));
+            let level = |p: Vec2| land.index(p.x as i32, p.y as i32).filter(|i| !land.ramp[*i]).map_or(0, |i| land.level[i]);
+            let here = level(at);
+            let flat = here > 0 && (0..6).all(|i| level(at + Vec2::from_angle(i as f32) * 1.5) == here);
+            let taken = land.starts.iter().any(|s| middle(*s).distance(at) < LITTER_FREE) || land.ores.iter().any(|o| middle(o.0).distance(at) < 1.6) || land.vents.iter().any(|s| middle(*s).distance(at) < 2.4) || land.props.iter().any(|p| middle(p.1).distance(at) < 1.1);
+            if thick < -0.05 || !flat || taken {
+                continue;
+            }
+            // (What grows keeps together; what somebody left lies by itself, and seldom.)
+            let (grows, left) = growing(land.mood);
+            let find = rng.chance(FINDS) && out.iter().all(|g: &Litter| !left.contains(&g.sort) || g.at.distance(at) > FINDS_APART);
+            let patch = (value(17, at.x * 0.09 + 3.0, at.y * 0.09) * 0.5 + 0.5) * grows.len() as f32 + rng.range(-0.6, 0.6);
+            let sort = if find { left[rng.range(0.0, left.len() as f32) as usize % left.len()] } else { grows[patch.max(0.0) as usize % grows.len()] };
+            out.push(Litter { sort, at, turn, size });
+        }
+    }
+    out
+}
+
+/// What stands past the edge of the map, so that the world does not end with it, and needles of
+/// rock down in the fault.
+fn far_off(land: &Land, lay: &Lay, look: &Look) -> Sculpt {
+    let mood = land.mood;
+    let mut s = Sculpt::new();
+    let mut rng = oz_core::rng::Rng::new(lay.wide as u64 * 7919 + mood as u64);
+    let (wide, tall) = (lay.wide as f32, lay.tall as f32);
+    let rock = look.cliff * 0.9;
+    let mesa = |s: &mut Sculpt, at: Vec3, r: f32, h: f32, k: f32| {
+        s.of(Surface::Stone).rod(at - Vec3::Y * 3.0, at + Vec3::Y * h * 0.55, r * 1.25, r, rock * k).rod(at + Vec3::Y * h * 0.55, at + Vec3::Y * h, r * 1.06, r * 0.86, rock * k * 1.2).ball(at + v(r * 0.8, h * 0.2, r * 0.3), v(r * 0.7, h * 0.4, r * 0.6), rock * k * 0.85);
+    };
+    for i in 0..64 {
+        // Around the map, one after the other, nearer and farther.
+        let along = (i as f32 + rng.range(-0.3, 0.3)) / 64.0 * 4.0;
+        let out = rng.range(4.0, 34.0);
+        let (side, k) = (along.max(0.0) as usize % 4, along.max(0.0).fract());
+        let at = match side {
+            0 => v(k * wide, 0.0, -out),
+            1 => v(wide + out, 0.0, k * tall),
+            2 => v((1.0 - k) * wide, 0.0, tall + out),
+            _ => v(-out, 0.0, (1.0 - k) * tall),
+        };
+        // (Low in front, where the eye looks over it.)
+        let h = rng.range(0.4, 1.5) + if side == 2 { 0.0 } else { out * 0.09 };
+        let r = rng.range(1.2, 3.4);
+        mesa(&mut s, at, r, h, 1.0);
+        let top = at + Vec3::Y * h;
+        match (mood, i % 4) {
+            (Mood::Dusk, 0) => {
+                // A derrick, long still; its lamp is not.
+                let iron = v(0.2, 0.13, 0.11);
+                for (x, z) in [(-0.7, -0.7), (0.7, -0.7), (-0.7, 0.7), (0.7, 0.7)] {
+                    s.of(Surface::Corroded).rod(top + v(x, 0.0, z), top + v(x * 0.2, 4.6, z * 0.2), 0.09, 0.05, iron);
+                }
+                for k in [1.2, 2.4, 3.6] {
+                    let w = 0.7 * (1.0 - k / 5.8);
+                    s.of(Surface::Corroded).block(top + v(0.0, k, 0.0), v(w * 2.0, 0.07, w * 2.0), iron);
+                }
+                s.glow(3.0).ball(top + v(0.0, 4.75, 0.0), Vec3::splat(0.13), v(1.0, 0.25, 0.1));
+            }
+            (Mood::Dusk | Mood::Ember, 1) => {
+                let stone = v(0.25, 0.22, 0.22);
+                s.of(Surface::Concrete).block(top + v(0.0, 1.5, 0.0), v(1.5, 3.2, 1.5), stone).block_at(Transform::from_translation(top + v(0.3, 3.3, 0.1)).with_rotation(Quat::from_rotation_z(0.3)), v(1.0, 0.8, 1.2), stone * 0.9);
+                for k in [0.9, 1.7, 2.5] {
+                    s.glow(1.6).block(top + v(0.0, k, 0.77), v(0.26, 0.34, 0.03), look.lamp);
+                }
+            }
+            (Mood::Ember, _) => {
+                s.glow(1.9).rod(top + v(0.0, -0.1, 0.0), top + v(0.0, 0.06, 0.0), r * 0.5, r * 0.45, look.glow);
+                s.glow(1.5).rod(top + v(r * 0.4, 0.0, r * 0.7), at + v(r * 0.7, -1.4, r * 1.1), 0.16, 0.3, look.glow);
+            }
+            (Mood::Jungle, 0..=2) => {
+                let (h, w) = (rng.range(2.4, 5.0), rng.range(1.2, 2.2));
+                s.of(Surface::Planks).rod(top - Vec3::Y * 0.3, top + v(0.3, h, 0.1), 0.34, 0.2, v(0.2, 0.18, 0.17));
+                s.of(Surface::Foliage).ball(top + v(0.3, h, 0.1), v(w, w * 0.32, w), v(0.08, 0.28, 0.25)).ball(top + v(0.3, h + w * 0.3, 0.1), v(w * 0.6, w * 0.3, w * 0.6), v(0.12, 0.38, 0.3));
+                for (_, q) in around(7) {
+                    s.glow(1.5).ball(top + v(0.3, h - w * 0.13, 0.1) + q * w * 0.7, v(0.13, 0.08, 0.13), v(0.3, 1.0, 0.8));
+                }
+            }
+            (Mood::Frost, 0 | 2) => {
+                for (_, q) in around(4) {
+                    let h = rng.range(1.5, 4.5);
+                    s.of(Surface::Stone).gem(top + q * 0.7 + Vec3::Y * h * 0.35, v(0.55, h, 0.5), v(0.42, 0.62, 0.86));
+                }
+                s.glow(0.9).gem(top + Vec3::Y * 0.7, v(0.3, 1.6, 0.3), look.glow);
+            }
+            (Mood::Frost, _) => {
+                s.of(Surface::Soil).ball(top, v(r * 0.95, 0.35, r * 0.95), v(0.7, 0.75, 0.82));
+            }
+            _ => {}
+        }
+    }
+    // The ground breaks off into the fault: rock along every edge of it, some of it loose.
+    let step = |x: i32, y: i32| (x >= 0 && y >= 0).then(|| land.index(x, y)).flatten().map_or(0, |i| if land.ramp[i] { 9 } else { land.level[i] });
+    for y in 0..lay.tall as i32 {
+        for x in 0..lay.wide as i32 {
+            let here = step(x, y);
+            if here == 0 || here == 9 {
+                continue;
+            }
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if step(x + dx, y + dy) != 0 || rng.chance(0.25) {
+                    continue;
+                }
+                let away = v(dx as f32, 0.0, dy as f32);
+                let edge = v(x as f32 + 0.5, 0.0, y as f32 + 0.5) + away * 0.5 + away.cross(Vec3::Y) * rng.range(-0.4, 0.4);
+                let top = lay.corners[y as usize * (lay.wide + 1) + x as usize].max(lay.corners[(y as usize + 1) * (lay.wide + 1) + x as usize + 1]);
+                let (r, c) = (rng.range(0.4, 0.85), rock * rng.range(0.8, 1.2));
+                let mid = edge + away * rng.range(0.15, 0.5);
+                s.of(Surface::Stone).rod(mid - Vec3::Y * 2.6, mid + Vec3::Y * (top - rng.range(0.25, 0.8)), r * 1.25, r * 0.8, c).ball(mid + Vec3::Y * (top - rng.range(0.3, 0.7)), v(r, r * 0.55, r * 0.9), c * 1.1);
+                if rng.chance(0.35) {
+                    let r = rng.range(0.16, 0.36);
+                    s.ball(edge - away * r * 0.6 + Vec3::Y * (top + r * 0.15), v(r, r * 0.75, r * 0.9), c * 1.25);
+                }
+            }
+        }
+    }
+    // Needles, where the fault is wide enough to look down into.
+    for y in (1..lay.tall).step_by(3) {
+        for x in (1..lay.wide).step_by(3) {
+            let at = Vec2::new(x as f32 + rng.range(-1.0, 1.0), y as f32 + rng.range(-1.0, 1.0));
+            let low = |p: Vec2| p.x > 0.0 && p.y > 0.0 && p.x < wide && p.y < tall && lay.corners[p.y as usize * (lay.wide + 1) + p.x as usize] < 0.01;
+            if rng.chance(0.45) && (0..8).all(|i| low(at + Vec2::from_angle(i as f32 * TAU / 8.0) * 1.7)) {
+                let (h, r) = (rng.range(0.5, 1.5), rng.range(0.25, 0.65));
+                let foot = v(at.x, GLOW_AT - 0.3, at.y);
+                s.of(Surface::Stone).rod(foot, foot + v(0.1, h, 0.05), r, r * 0.35, look.cliff * 0.7).ball(foot + v(r * 0.8, 0.2, 0.2), v(r * 0.7, 0.4, r * 0.7), look.cliff * 0.55);
+            }
+        }
+    }
+    s
 }
 
 /// What glows at the bottom, out past the edges of the map: crust with light in its cracks.
@@ -409,6 +581,17 @@ fn props(easel: &mut Easel) {
                 }
             }
         });
+        drop(shape);
+        for sort in 0..LITTERS {
+            let mut s = Sculpt::new();
+            litter(&mut s, m, &l, sort);
+            easel.shape(format!("litter{}{sort}", m as u8), s);
+        }
+        let mut shape = |p: Prop, f: &dyn Fn(&mut Sculpt)| {
+            let mut s = Sculpt::new();
+            f(&mut s);
+            easel.shape(format!("{}{}", p.name(), m as u8), s);
+        };
         shape(Prop::Lamp, &|s| {
             s.of(Surface::Grime).rod(Vec3::ZERO, v(0.0, 0.22, 0.0), 0.26, 0.2, v(0.16, 0.16, 0.17)).rod(v(0.0, 0.2, 0.0), v(0.0, 2.1, 0.0), 0.06, 0.05, v(0.16, 0.16, 0.17)).rod(v(0.0, 2.05, 0.0), v(0.0, 2.2, -0.45), 0.05, 0.04, v(0.16, 0.16, 0.17)).rod(v(0.0, 2.2, -0.45), v(0.0, 2.06, -0.45), 0.2, 0.24, v(0.2, 0.19, 0.18));
             s.glow(3.2).ball(v(0.0, 2.04, -0.45), v(0.15, 0.09, 0.15), l.lamp);
@@ -421,8 +604,199 @@ fn props(easel: &mut Easel) {
     }
 }
 
+/// One handful of small things: grass, stones, bones, scrap, by the mood of the place.
+fn litter(s: &mut Sculpt, m: Mood, l: &Look, sort: usize) {
+    let mut rng = oz_core::rng::Rng::new(m as u64 * 100 + sort as u64 + 5);
+    // Somewhere within so many tiles of the middle.
+    let mut spots = |n: usize, far: f32| -> Vec<(Vec3, f32)> { (0..n).map(|i| { let (a, k) = (i as f32 * 2.399 + rng.range(-0.4, 0.4), ((i as f32 + 0.5) / n as f32).sqrt()); (v(a.cos(), 0.0, a.sin()) * k * far, rng.unit()) }).collect() };
+    // Blades that lean away from each other.
+    let tuft = |s: &mut Sculpt, at: Vec3, n: usize, high: f32, c: Vec3| {
+        for (i, (_, w)) in around(n).enumerate() {
+            let h = high * (0.7 + (i * 5 % 4) as f32 * 0.13);
+            s.of(Surface::Foliage).rod(at + w * 0.03, at + w * (0.12 + h * 0.22) + Vec3::Y * h, 0.028, 0.004, c * (0.8 + (i % 3) as f32 * 0.2));
+        }
+    };
+    let stones = |s: &mut Sculpt, all: Vec<(Vec3, f32)>, size: f32, c: Vec3| {
+        for (p, k) in all {
+            let r = size * (0.5 + k);
+            s.of(Surface::Stone).ball(p + Vec3::Y * r * 0.25, v(r, r * 0.65, r * 0.85), c * (0.8 + k * 0.4));
+        }
+    };
+    let rib = |s: &mut Sculpt, at: Vec3, high: f32, c: Vec3| {
+        s.of(Surface::Enamel).rod(at + v(-0.5, 0.05, 0.0), at + v(0.5, 0.07, 0.0), 0.045, 0.03, c);
+        for i in 0..5 {
+            let x = -0.4 + i as f32 * 0.18;
+            for z in [-1.0, 1.0] {
+                let h = high * (1.0 - (i as f32 - 2.0).abs() * 0.18);
+                s.rod(at + v(x, 0.05, 0.0), at + v(x, h * 0.75, z * h * 0.7), 0.025, 0.02, c).rod(at + v(x, h * 0.75, z * h * 0.7), at + v(x, h, z * h * 0.35), 0.02, 0.008, c);
+            }
+        }
+    };
+    let bone = v(0.62, 0.56, 0.46);
+    let rust = v(0.36, 0.19, 0.11);
+    match (m, sort) {
+        (Mood::Dusk, 0) => spots(7, 0.95).into_iter().for_each(|(p, k)| tuft(s, p, 6, 0.24 + k * 0.2, v(0.44, 0.34, 0.16))),
+        (Mood::Dusk, 1) => {
+            spots(5, 0.9).into_iter().for_each(|(p, k)| tuft(s, p, 5, 0.18 + k * 0.14, v(0.3, 0.32, 0.17)));
+            for (p, k) in spots(6, 0.8) {
+                s.of(Surface::Foliage).rod(p, p + Vec3::Y * (0.2 + k * 0.12), 0.012, 0.01, v(0.2, 0.26, 0.12)).ball(p + Vec3::Y * (0.22 + k * 0.12), v(0.055, 0.04, 0.055), v(0.75, 0.16, 0.1));
+            }
+        }
+        (Mood::Dusk, 2) | (Mood::Ember, 2) => rib(s, Vec3::ZERO, 0.42, if m == Mood::Ember { bone * 0.5 } else { bone }),
+        (Mood::Dusk, 3) => {
+            // Something with a wheel, long ago.
+            s.of(Surface::Corroded).ring(v(0.1, 0.16, 0.0), v(0.35, 1.0, 0.2).normalize(), 0.4, 0.045, rust);
+            for (_, w) in around(5) {
+                s.rod(v(0.1, 0.16, 0.0), v(0.1, 0.16, 0.0) + (Quat::from_rotation_arc(Vec3::Y, v(0.35, 1.0, 0.2).normalize()) * w) * 0.38, 0.025, 0.02, rust);
+            }
+            s.block_at(Transform::from_xyz(-0.55, 0.08, 0.35).with_rotation(Quat::from_euler(EulerRot::XYZ, 0.2, 0.7, 0.12)), v(0.5, 0.06, 0.3), rust * 0.8);
+        }
+        (Mood::Dusk, 4) => {
+            // A piece of road nobody uses.
+            for (i, (x, z)) in [(-0.5, -0.4), (0.15, -0.45), (-0.4, 0.25), (0.3, 0.2), (0.75, -0.2)].into_iter().enumerate() {
+                s.of(Surface::Concrete).block_at(Transform::from_xyz(x, 0.02, z).with_rotation(Quat::from_euler(EulerRot::XYZ, 0.05 * (i as f32 - 2.0), i as f32 * 0.09, 0.03)), v(0.56, 0.09, 0.52), v(0.3, 0.28, 0.27) * (0.85 + (i % 3) as f32 * 0.12));
+            }
+            tuft(s, v(-0.08, 0.0, -0.08), 6, 0.24, v(0.36, 0.32, 0.16));
+        }
+        (Mood::Dusk, 5) => {
+            for x in [-0.8, 0.0, 0.75] {
+                s.of(Surface::Planks).rod(v(x, -0.05, 0.0), v(x + 0.06, 0.55, 0.03), 0.045, 0.04, v(0.22, 0.16, 0.12));
+            }
+            s.rod(v(-0.85, 0.4, 0.0), v(0.05, 0.36, 0.02), 0.03, 0.03, v(0.26, 0.18, 0.13)).rod(v(-0.02, 0.42, 0.0), v(0.7, 0.08, 0.2), 0.03, 0.03, v(0.24, 0.17, 0.12));
+        }
+        (Mood::Jungle, 0 | 1) => {
+            // Ferns.
+            for (p, k) in spots(3 + sort, 0.85) {
+                for (_, w) in around(7) {
+                    let (mid, end) = (p + w * 0.2 + Vec3::Y * (0.24 + k * 0.1), p + w * (0.42 + k * 0.12) + Vec3::Y * 0.12);
+                    s.of(Surface::Foliage).rod(p, mid, 0.03, 0.05, v(0.09, 0.27, 0.12)).rod(mid, end, 0.05, 0.006, v(0.13, 0.36, 0.15));
+                }
+            }
+        }
+        (Mood::Jungle, 2 | 3) => {
+            for (p, k) in spots(8, 0.85) {
+                let h = 0.1 + k * 0.26;
+                s.of(Surface::Enamel).rod(p, p + v(0.02, h, 0.0), 0.03, 0.02, v(0.6, 0.62, 0.55));
+                let c = if sort == 2 { v(0.2, 0.95, 0.75) } else { v(0.65, 0.35, 1.0) };
+                s.of(Surface::Foliage).ball(p + v(0.02, h, 0.0), v(0.09 + k * 0.06, 0.05, 0.09 + k * 0.06), c * 0.4);
+                s.glow(1.1).ball(p + v(0.02, h - 0.025, 0.0), v(0.07 + k * 0.05, 0.022, 0.07 + k * 0.05), c);
+            }
+        }
+        (Mood::Jungle, 4) => {
+            for i in 0..4 {
+                let z = i as f32 * 0.35 - 0.55;
+                let mut last = v(-0.95, 0.0, z);
+                for j in 1..=6 {
+                    let k = j as f32 / 6.0;
+                    let next = v(-0.95 + k * 1.9, (k * TAU * 1.5 + i as f32).sin().max(-0.2) * 0.14 + 0.03, z + (k * 5.0 + i as f32 * 2.0).sin() * 0.16);
+                    s.of(Surface::Planks).rod(last, next, 0.05, 0.045, v(0.16, 0.13, 0.11));
+                    last = next;
+                }
+            }
+        }
+        (Mood::Jungle, 5) => {
+            for (p, k) in spots(5, 0.8) {
+                for (_, w) in around(5) {
+                    s.of(Surface::Foliage).ball(p + w * 0.14 + Vec3::Y * (0.07 + k * 0.05), v(0.13, 0.025, 0.13), v(0.1, 0.32, 0.2));
+                }
+                s.glow(1.3).ball(p + Vec3::Y * (0.16 + k * 0.05), v(0.045, 0.06, 0.045), v(1.0, 0.45, 0.65));
+            }
+        }
+        (Mood::Frost, 0) => {
+            for (p, k) in spots(6, 0.8) {
+                let h = 0.2 + k * 0.45;
+                s.of(Surface::Enamel).gem(p + Vec3::Y * h * 0.4, v(0.1 + k * 0.05, h, 0.1), v(0.45, 0.66, 0.9));
+            }
+            s.glow(0.7).gem(v(0.1, 0.1, 0.05), v(0.08, 0.3, 0.08), l.glow);
+        }
+        (Mood::Frost, 1 | 2) => {
+            for (p, k) in spots(3, 0.6) {
+                s.of(Surface::Soil).ball(p, v(0.75 + k * 0.35, 0.05 + k * 0.035, 0.5), v(0.60, 0.66, 0.74));
+            }
+            spots(4, 0.9).into_iter().for_each(|(p, k)| tuft(s, p, 5, 0.2 + k * 0.14, v(0.5, 0.56, 0.55)));
+        }
+        (Mood::Frost, 3) => {
+            // A pipe that froze and burst.
+            s.of(Surface::Grime).rod(v(-0.9, 0.1, -0.1), v(-0.05, 0.13, 0.05), 0.13, 0.13, v(0.26, 0.28, 0.31)).rod(v(0.3, 0.1, 0.12), v(0.95, 0.09, 0.25), 0.13, 0.13, v(0.26, 0.28, 0.31)).rod(v(-0.12, 0.13, 0.04), v(-0.02, 0.13, 0.055), 0.17, 0.17, v(0.32, 0.33, 0.36));
+            for (p, k) in spots(4, 0.22) {
+                s.of(Surface::Enamel).gem(p + v(0.12, 0.12, 0.08), v(0.1, 0.25 + k * 0.2, 0.1), v(0.5, 0.7, 0.9));
+            }
+        }
+        (Mood::Frost, 4) => {
+            stones(s, spots(5, 0.8), 0.22, l.cliff * 1.15);
+            for (p, k) in spots(5, 0.8) {
+                s.of(Surface::Soil).ball(p + Vec3::Y * (0.13 + k * 0.1), v(0.16, 0.05, 0.14), v(0.78, 0.82, 0.88));
+            }
+        }
+        (Mood::Frost, 5) => rib(s, Vec3::ZERO, 0.5, v(0.68, 0.7, 0.7)),
+        (Mood::Ember, 0) => {
+            for (p, k) in spots(7, 0.9) {
+                let r = 0.09 + k * 0.13;
+                s.of(Surface::Stone).ball(p + Vec3::Y * r * 0.3, v(r, r * 0.7, r), v(0.09, 0.075, 0.08));
+                if k > 0.5 {
+                    s.glow(1.5).ball(p + v(0.02, r * 0.55, 0.05), v(r * 0.45, r * 0.45, r * 0.4), l.glow);
+                }
+            }
+        }
+        (Mood::Ember, 1) => {
+            for (p, k) in spots(3, 0.7) {
+                s.of(Surface::Planks).rod(p - Vec3::Y * 0.05, p + v(0.05, 0.25 + k * 0.35, 0.0), 0.12, 0.06, v(0.06, 0.05, 0.05));
+                s.glow(1.4).ball(p + v(0.05, 0.25 + k * 0.35, 0.0), v(0.045, 0.02, 0.045), l.glow);
+            }
+        }
+        (Mood::Ember, 3) => {
+            for (p, k) in spots(6, 0.8) {
+                s.of(Surface::Enamel).gem(p + Vec3::Y * 0.1, v(0.13, 0.25 + k * 0.4, 0.09), v(0.09, 0.07, 0.1));
+            }
+        }
+        (Mood::Ember, 4) => {
+            // Links of something that held something.
+            for i in 0..7 {
+                let x = i as f32 * 0.26 - 0.8;
+                s.of(Surface::Corroded).ring(v(x, 0.09, (x * 3.0).sin() * 0.2), if i % 2 == 0 { v(0.1, 1.0, 0.1) } else { v(0.2, 0.35, 1.0) }.normalize(), 0.14, 0.035, v(0.2, 0.13, 0.1));
+            }
+        }
+        (Mood::Ember, 5) => {
+            for (p, k) in spots(3, 0.6) {
+                s.of(Surface::Soil).ball(p, v(0.6 + k * 0.3, 0.045 + k * 0.03, 0.42), v(0.17, 0.15, 0.155));
+            }
+            spots(3, 0.8).into_iter().for_each(|(p, _)| tuft(s, p, 4, 0.2, v(0.12, 0.09, 0.08)));
+        }
+        _ => {
+            stones(s, spots(6, 0.95), 0.12, l.cliff * 1.15);
+            spots(2, 0.9).into_iter().for_each(|(p, _)| tuft(s, p, 5, 0.2, l.moss * 1.3));
+        }
+    }
+}
+
+/// Seconds from one flight of birds to the next, and how long one takes to cross.
+const FLOCK_EVERY: f32 = 23.0;
+const FLOCK_CROSSES: f32 = 9.0;
+
+/// Birds, bats, or whatever it is that flies there: a loose wedge of them, now and then.
+fn flock(easel: &mut Easel, mood: Mood, focus: Vec2, reach: f32, clock: f32) {
+    let (no, into) = ((clock / FLOCK_EVERY).floor(), clock % FLOCK_EVERY / FLOCK_CROSSES);
+    if into >= 1.0 {
+        return;
+    }
+    let way = Vec2::from_angle(no * 2.4 + 0.5);
+    let mid = focus + way * (into - 0.5) * reach * 2.4 + way.perp() * (no * 1.7).sin() * reach * 0.3;
+    let c = match mood { Mood::Jungle => v(0.1, 0.4, 0.4), Mood::Frost => v(0.75, 0.78, 0.82), _ => v(0.05, 0.04, 0.05) };
+    let turn = Quat::from_rotation_y((-way.x).atan2(-way.y));
+    for i in 0..7 {
+        let (rank, side) = ((i + 1) / 2, if i % 2 == 0 { 1.0 } else { -1.0 });
+        let p = mid - way * rank as f32 * 0.9 + way.perp() * side * rank as f32 * 0.75;
+        let at = v(p.x, 6.2 + (clock * 1.3 + i as f32).sin() * 0.25, p.y);
+        let beat = (clock * 9.0 + i as f32 * 1.3).sin() * 0.7;
+        for s in [-1.0, 1.0] {
+            let wing = turn * Quat::from_rotation_z(s * beat);
+            easel.put_light("ball", Transform::from_translation(at + wing * v(s * 0.17, 0.0, 0.0)).with_rotation(wing).with_scale(v(0.19, 0.012, 0.075)), Paint::Tint(c));
+        }
+    }
+}
+
 /// Each frame: props in sight, light out of the fault, and what drifts in the air.
-pub fn dress(stage: &mut Stage, easel: &mut Easel, sparks: &mut Sparks, focus: Vec2, reach: f32, dt: f32) {
+pub fn dress(stage: &mut Stage, easel: &mut Easel, sparks: &mut Sparks, w: Option<&Battle>, focus: Vec2, reach: f32, dt: f32) {
     let Some(land) = stage.land.clone() else { return };
     let l = look(land.mood);
     stage.clock += dt;
@@ -441,6 +815,16 @@ pub fn dress(stage: &mut Stage, easel: &mut Easel, sparks: &mut Sparks, focus: V
             easel.lamp(stage.at(mid) + Quat::from_rotation_y(turn) * Vec3::new(0.0, 1.9, -0.45), l.lamp, 90.0, 9.0);
         }
     }
+    // Small things, but for where a house stands on them.
+    let houses: Vec<(Vec2, f32)> = w.map_or(Vec::new(), |w| w.bodies.iter().filter(|b| b.solid() && b.alive()).map(|b| (b.at, b.size() as f32 * 0.5 + 0.9)).collect());
+    for g in stage.litter.iter().filter(|g| g.at.distance_squared(focus) < reach * reach) {
+        let lit = 1.0 - stage.dark(g.at) * 0.95;
+        if houses.iter().any(|(at, r)| at.distance_squared(g.at) < r * r) {
+            continue;
+        }
+        easel.put_light(&format!("litter{}{}", land.mood as u8, g.sort), Transform::from_translation(stage.at(g.at)).with_rotation(Quat::from_rotation_y(g.turn)).with_scale(Vec3::splat(g.size)), Paint::Tint(Vec3::splat((lit * 6.0).round() / 6.0)));
+    }
+    flock(easel, land.mood, focus, reach, stage.clock);
     for (i, g) in stage.glows.iter().enumerate() {
         if Vec2::new(g.x, g.z).distance_squared(focus) < reach * reach * 0.6 {
             let beat = 1.0 + 0.2 * (stage.clock * 1.3 + i as f32 * 1.7).sin();

@@ -15,6 +15,7 @@ pub mod actors;
 pub mod data;
 pub mod desk;
 pub mod editor;
+mod gale;
 pub mod heard;
 pub mod land;
 pub mod maps;
@@ -31,6 +32,7 @@ pub mod round;
 pub mod rules;
 pub mod stage;
 mod staging;
+mod toll;
 pub mod table;
 pub mod world;
 
@@ -69,10 +71,10 @@ static COMMON: [Deed; 7] = [
 pub static GAME: Game = Game {
     title: "FAULTLINE",
     id: "faultline",
-    tagline: "THREE PEOPLES, ONE CRACK IN THE WORLD, AND EVERYTHING IN IT",
+    tagline: "FIVE PEOPLES, ONE CRACK IN THE WORLD, AND EVERYTHING IN IT",
     port: 27_681,
-    version: 3,
-    most: 6,
+    version: 4,
+    most: 8,
     accent: Vec3::new(1.0, 0.62, 0.22),
     common: &COMMON,
     pointer: true,

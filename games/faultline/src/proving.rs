@@ -94,7 +94,7 @@ pub fn battle(a: &Crowd, b: &Crowd, how: Trial) -> Outcome {
         }
         flush(&mut rank, x, y);
     }
-    let sum = |w: &World, side: u8| w.bodies.iter().filter(|b| b.owner == side && b.kind.is_army() && b.kind != Kind::Grub).map(|b| b.kind.def().worth() * ((b.hp.max(0.0) + b.shield) / (w.full(b.kind) + b.kind.def().shield))).sum::<f32>();
+    let sum = |w: &World, side: u8| w.bodies.iter().filter(|b| b.owner == side && b.kind.is_army() && !b.kind.is_brief()).map(|b| b.kind.def().worth() * ((b.hp.max(0.0) + b.shield) / (w.full(b.kind) + b.kind.def().shield))).sum::<f32>();
     let start = [sum(&w, 0), sum(&w, 1)];
     let ids = |w: &World, side: u8| w.bodies.iter().filter(|b| b.owner == side && b.alive()).map(|b| b.id).collect::<Vec<u32>>();
     let mut cmds: Vec<(u8, Cmd)> = Vec::new();
@@ -167,6 +167,7 @@ fn hands(w: &World, side: u8, waits: bool, out: &mut Vec<(u8, Cmd)>) {
                     cast(Skill::Mend, t.at, t.id);
                 }
             }
+            _ if let Some((skill, at, who)) = crate::mind::trick(w, b, &mine, &foes) => cast(skill, at, who),
             Kind::Prism if b.shield < 5.0 && b.rest == 0 && me.knows(Study::Blink) => cast(Skill::Blink, b.at + (b.at - foe.at).normalize_or(Vec2::X) * 5.0, 0),
             _ => {}
         }
@@ -196,7 +197,7 @@ pub fn duel(a: Kind, b: Kind, studied: bool) -> f32 {
 
 /// Units judged in duels: everything that shoots, but not what only fights once.
 pub fn fighters() -> Vec<Kind> {
-    Kind::ALL.iter().copied().filter(|k| k.is_army() && k.def().armed() && k.def().people != People::Wild && !matches!(k, Kind::Grub | Kind::Burr | Kind::Warden)).collect()
+    Kind::ALL.iter().copied().filter(|k| k.is_army() && k.def().armed() && k.def().people != People::Wild && !k.is_brief() && !crate::odds::helps(*k) && !matches!(k, Kind::Burr)).collect()
 }
 
 /// A whole game between bots; `swapped`: the first starts where the second would. Who won (255: nobody in time), after how many seconds, and the world.

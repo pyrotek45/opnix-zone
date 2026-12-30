@@ -46,6 +46,18 @@ struct Shown {
     places: Vec<Place>,
     /// So that guests know a map only the host has.
     starts: u8,
+    /// Who only looks on, by their seats in the room.
+    watchers: Vec<u8>,
+    practice: bool,
+}
+
+/// What a player asks the host for: their people, side and build order, and whether they play at all.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct Wish {
+    pub people: u8,
+    pub team: u8,
+    pub plan: u8,
+    pub watch: bool,
 }
 
 #[derive(Resource)]
@@ -57,11 +69,15 @@ pub struct Table {
     pub places: [Place; 6],
     /// What a guest sees of the host's.
     pub theirs: Option<(String, Mode, u8)>,
+    /// Whether the host's is for practice.
+    told: bool,
     /// To be played instead of a new game.
     pub tape: Option<Tape>,
     /// My own wishes, sent to the host.
-    pub wish: (u8, u8, u8),
-    wished: (u8, u8, u8),
+    pub wish: Wish,
+    wished: Option<Wish>,
+    /// Those who only look on. Their places go to bots, or to friends.
+    pub watchers: Vec<u8>,
     /// A map just being made, to be tried.
     pub trying: Option<Arc<Land>>,
     pub sort: Sort,
@@ -71,7 +87,7 @@ pub struct Table {
 
 impl Default for Table {
     fn default() -> Self {
-        let mut t = Self { map: 0, own: Vec::new(), speed: 2, places: [Place { plan: ANY, ..Place::default() }; 6], theirs: None, tape: None, wish: (0, 0, ANY), wished: (250, 0, 0), trying: None, sort: Sort::Duel, level: Level::Medium };
+        let mut t = Self { map: 0, own: Vec::new(), speed: 2, places: [Place { plan: ANY, ..Place::default() }; 6], theirs: None, told: false, tape: None, wish: Wish { plan: ANY, ..Wish::default() }, wished: None, watchers: Vec::new(), trying: None, sort: Sort::Duel, level: Level::Medium };
         t.places[1] = Place { who: Who::Bot(Level::Medium), people: ANY, team: 1, plan: ANY };
         t
     }
@@ -80,6 +96,8 @@ impl Default for Table {
 /// What kind of game is looked for; the maps to choose from follow from it.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Sort {
+    /// With a build order beside the picture, and nobody at all to fight if so wished.
+    Practice,
     #[default]
     Duel,
     Pairs,
@@ -93,9 +111,10 @@ pub enum Sort {
 }
 
 impl Sort {
-    pub const ALL: [Sort; 7] = [Sort::Duel, Sort::Pairs, Sort::Triples, Sort::Together, Sort::Holdout, Sort::Story, Sort::Own];
+    pub const ALL: [Sort; 8] = [Sort::Practice, Sort::Duel, Sort::Pairs, Sort::Triples, Sort::Together, Sort::Holdout, Sort::Story, Sort::Own];
     pub fn name(self) -> &'static str {
         match self {
+            Sort::Practice => "PRACTICE",
             Sort::Duel => "1 AGAINST 1",
             Sort::Pairs => "2 AGAINST 2",
             Sort::Triples => "3 AGAINST 3",
@@ -116,6 +135,8 @@ pub struct Deal {
     pub seed: u64,
     pub speed: u8,
     pub places: Vec<Option<Dealt>>,
+    /// The build orders are shown while it is played.
+    pub practice: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -161,7 +182,7 @@ impl Table {
             match s {
                 Sort::Own => *i >= made,
                 _ if *i >= made => false,
-                Sort::Duel => mode == Mode::Battle && n == 2,
+                Sort::Duel | Sort::Practice => mode == Mode::Battle && n == 2,
                 Sort::Pairs => mode == Mode::Battle && n == 4,
                 Sort::Triples => mode == Mode::Battle && n == 6,
                 Sort::Together => mode == Mode::Battle && n >= 4,
@@ -183,10 +204,13 @@ impl Table {
     /// Sits people down where there is room, and gives each side of the map a team.
     pub fn tidy(&mut self, room: &Room) {
         let (n, mode) = (self.starts(), self.chosen().1);
-        let here: Vec<u8> = room.seats().iter().map(|s| s.id).collect();
+        let all: Vec<u8> = room.seats().iter().map(|s| s.id).collect();
+        self.watchers.retain(|w| all.contains(w));
+        let here: Vec<u8> = all.into_iter().filter(|id| !self.watchers.contains(id)).collect();
         for p in &mut self.places {
             if let Who::Person(id) = p.who && !here.contains(&id) {
-                p.who = Who::Nobody;
+                // (Whoever gets up to look on leaves a bot behind; whoever is gone, an empty chair.)
+                p.who = if self.watchers.contains(&id) && mode == Mode::Battle { Who::Bot(self.level) } else { Who::Nobody };
             }
         }
         for i in n..6 {
@@ -203,7 +227,7 @@ impl Table {
             let near = (0..n).find(|i| self.sort == Sort::Together && self.places[*i].team == 0 && !matches!(self.places[*i].who, Who::Person(_)));
             let free = near.or_else(|| (0..n).find(|i| self.places[*i].who == Who::Nobody)).or_else(|| (0..n).find(|i| matches!(self.places[*i].who, Who::Bot(_))));
             if let Some(i) = free {
-                self.places[i] = Place { who: Who::Person(id), people: if id == room.me { self.wish.0 } else { 0 }, plan: ANY, ..self.places[i] };
+                self.places[i] = Place { who: Who::Person(id), people: if id == room.me { self.wish.people } else { 0 }, plan: ANY, ..self.places[i] };
             }
         }
         if mode != Mode::Battle {
@@ -236,12 +260,30 @@ impl Table {
         }
         self.tidy(room);
     }
+    /// Sits down, or gets up to look on.
+    pub fn watch(&mut self, room: &Room, on: bool) {
+        self.wish.watch = on;
+        if room.hosting() {
+            self.seat(room.me, on);
+            self.tidy(room);
+        }
+    }
+    fn seat(&mut self, id: u8, watch: bool) {
+        self.watchers.retain(|w| *w != id);
+        if watch {
+            self.watchers.push(id);
+        }
+    }
+    /// Whether build orders are shown in the game to come.
+    pub fn practice(&self) -> bool {
+        if self.theirs.is_some() { self.told } else { self.sort == Sort::Practice }
+    }
     /// What stands in the way of a start.
     pub fn trouble(&self) -> Option<&'static str> {
         let on: Vec<&Place> = self.places[..self.starts()].iter().filter(|p| p.who != Who::Nobody).collect();
         if on.is_empty() {
             Some("NOBODY PLAYS")
-        } else if self.chosen().1 == Mode::Battle && on.iter().all(|p| p.team == on[0].team) {
+        } else if !self.practice() && self.chosen().1 == Mode::Battle && on.iter().all(|p| p.team == on[0].team) {
             Some("EVERYONE IS ON ONE TEAM: NOBODY TO FIGHT")
         } else {
             None
@@ -259,13 +301,13 @@ impl Table {
         let mut worn: Vec<u8> = room.seats().iter().map(|s| s.color).collect();
         let mut names: Vec<&str> = BOTS.to_vec();
         let places = self.places[..self.starts()].iter().map(|p| {
-            let people = People::ALL[if p.people == ANY { roll(3) } else { p.people as usize % 3 }];
+            let people = People::ALL[if p.people == ANY { roll(People::ALL.len()) } else { p.people as usize % People::ALL.len() }];
             let plans = plans::of(people).count();
             let plan = if p.plan == ANY { roll(plans) as u8 } else { p.plan % plans.max(1) as u8 };
             let d = |name, color, person, bot, plan| Some(Dealt { name, color, people, team: p.team, person, bot, plan });
             match p.who {
                 Who::Nobody => None,
-                Who::Person(id) => d(room.name(id), room.seat(id).map_or(0, |s| s.color), Some(id), None, p.plan),
+                Who::Person(id) => d(room.name(id), room.seat(id).map_or(0, |s| s.color), Some(id), None, if self.sort == Sort::Practice { p.plan } else { ANY }),
                 Who::Bot(level) => {
                     let color = (0..crate::GAME.colors.len() as u8).find(|c| !worn.contains(c)).unwrap_or(0);
                     worn.push(color);
@@ -273,11 +315,11 @@ impl Table {
                 }
             }
         }).collect();
-        Deal { land: land.write(), map: land.name.clone(), mode, seed, speed: self.speed, places }
+        Deal { land: land.write(), map: land.name.clone(), mode, seed, speed: self.speed, places, practice: self.sort == Sort::Practice }
     }
     pub fn pack(&self) -> Vec<u8> {
         let (land, mode) = self.chosen();
-        bincode::serialize(&Shown { map: land.name.clone(), mode, speed: self.speed, places: self.places.to_vec(), starts: self.starts() as u8 }).unwrap_or_default()
+        bincode::serialize(&Shown { map: land.name.clone(), mode, speed: self.speed, places: self.places.to_vec(), starts: self.starts() as u8, watchers: self.watchers.clone(), practice: self.sort == Sort::Practice }).unwrap_or_default()
     }
     pub fn unpack(&mut self, bytes: &[u8]) {
         let Ok(s) = bincode::deserialize::<Shown>(bytes) else { return };
@@ -285,6 +327,7 @@ impl Table {
             *p = *t;
         }
         self.speed = s.speed;
+        (self.watchers, self.told) = (s.watchers, s.practice);
         self.theirs = Some((s.map, s.mode, s.starts));
     }
     /// The place this machine's player sits in.
@@ -307,7 +350,7 @@ pub fn run(mut table: ResMut<Table>, mut room: ResMut<Room>, profile: Res<Profil
     if !*begun {
         *begun = true;
         let n = |k: &str, d: u8| profile.get(k).try_into().unwrap_or(d);
-        table.wish = (n("people", 0), 0, ANY);
+        table.wish.people = n("people", 0);
         table.own = crate::editor::shelf();
     }
     if room.playing() || room.seats().is_empty() {
@@ -317,21 +360,30 @@ pub fn run(mut table: ResMut<Table>, mut room: ResMut<Room>, profile: Res<Profil
     if room.hosting() {
         t.theirs = None;
         for (from, up) in room.hear::<Up>() {
-            if let (Up::Wish(people, team, plan), Some(p)) = (up, t.places.iter_mut().find(|p| p.who == Who::Person(from))) {
-                (p.people, p.plan) = (if people < 3 { people } else { ANY }, plan);
-                if team < 6 {
-                    p.team = team;
+            let Up::Wish(wish) = up else { continue };
+            if t.watchers.contains(&from) != wish.watch {
+                t.seat(from, wish.watch);
+                t.tidy(&room);
+            }
+            if let Some(p) = t.places.iter_mut().find(|p| p.who == Who::Person(from)) {
+                (p.people, p.plan) = (if (wish.people as usize) < People::ALL.len() { wish.people } else { ANY }, wish.plan);
+                if wish.team < 6 {
+                    p.team = wish.team;
                 }
             }
         }
         t.tidy(&room);
-    } else if room.online() && !room.joining() && let Some(i) = t.mine(&room) {
-        if t.wished.0 == 250 {
-            t.wish.1 = t.places[i].team;
+    } else if room.online() && !room.joining() && t.theirs.is_some() {
+        if t.wished.is_none() {
+            // (Sat down on the side the host has room on.)
+            let Some(i) = t.mine(&room) else { return };
+            (t.wish.team, t.wish.watch) = (t.places[i].team, false);
         }
-        if t.wish != t.wished {
-            t.wished = t.wish;
-            room.say(&Up::Wish(t.wish.0, t.wish.1, t.wish.2));
+        if t.wished != Some(t.wish) {
+            t.wished = Some(t.wish);
+            room.say(&Up::Wish(t.wish));
         }
+    } else {
+        t.wished = None;
     }
 }
