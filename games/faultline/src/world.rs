@@ -70,6 +70,12 @@ const ECHO_SECONDS: f32 = 16.0;
 /// How near a bellringer somebody has to fall to give it strength, and how much.
 const KNELL_REACH: f32 = 9.0;
 const KNELL_ENERGY: f32 = 8.0;
+/// Whoever stays within this many tiles while on their way, for so many seconds, has arrived if the
+/// goal is near, and after much longer gives it up wherever it is.
+const TREAD: f32 = 0.9;
+const TREAD_SHORT: f32 = 4.0;
+const TREAD_LONG: f32 = 15.0;
+const TREAD_NEAR: f32 = 4.5;
 /// Most of the fallen that count for one tithe.
 const TITHE_MOST: u16 = 10;
 /// Ticks between two looks at who stands near a lamp, a flag or a mire.
@@ -185,6 +191,8 @@ pub struct Body {
     pub post: Vec2,
     /// Where its last step began.
     last: Vec2,
+    /// Where they have been treading about, and since when.
+    tread: (Vec2, u32),
     /// Growth around it has come this far.
     pub reach: f32,
     /// Fired this tick, and so stands.
@@ -1542,7 +1550,8 @@ impl World {
                     if queue {
                         self.give(i, Order::Cast(skill, spot, 0), true);
                     } else {
-                        // At once, and then on with whatever it was doing.
+                        // At once, and then on with whatever it was doing. (The last word counts.)
+                        self.bodies[i].orders.retain(|o| !matches!(o, Order::Cast(s, ..) if *s == skill));
                         self.bodies[i].orders.push_front(Order::Cast(skill, spot, 0));
                     }
                 }
@@ -2412,10 +2421,11 @@ impl World {
         (b.hurt, b.hurt_by) = (tick, by);
         let (victim, at, base, id) = (b.owner, b.at, b.kind.is_building() || b.kind.is_worker(), b.id);
         // Those with nothing to do answer.
-        if b.idle() && b.target == 0 && b.kind.def().armed() && !b.kind.is_worker() && b.stance == Stance::Up {
-            b.target = by;
+        // (Not to a friend who was told to strike them.)
+        if b.idle() && b.target == 0 && b.kind.def().armed() && !b.kind.is_worker() && b.stance == Stance::Up && self.hostile(victim, owner) {
+            self.bodies[i].target = by;
         }
-        let fell = before > 0.0 && b.hp <= 0.0;
+        let fell = before > 0.0 && self.bodies[i].hp <= 0.0;
         // And so do idle friends beside them. (Who was told to hold, or anything else, does that.)
         if first && by != 0 {
             let team = self.team(victim);
@@ -2555,6 +2565,7 @@ impl World {
         if d.roams && matches!(order, Order::Move(..) | Order::Follow(_)) {
             self.pass_by(b);
         }
+        let goal = if let Order::Move(to, _) | Order::Fight(to, _) = order { Some(to) } else { None };
         let done = match order {
             Order::Move(to, hub) => {
                 let there = self.go_to(b, to, hub, 0.05);
@@ -2601,6 +2612,12 @@ impl World {
             Order::Board(id) => self.board(b, id),
             Order::Cast(skill, at, who) => self.perform(b, skill, at, who),
         };
+        // Whoever dances on the spot is as near as they will get.
+        let still = self.tick.saturating_sub(b.tread.1);
+        let done = done || goal.is_some_and(|to| still >= ticks(TREAD_SHORT) && (b.at.distance(to) < TREAD_NEAR || still >= ticks(TREAD_LONG)));
+        if done || goal.is_none() || b.firing == self.tick || b.tread.0.distance_squared(b.at) > TREAD.powi(2) {
+            b.tread = (b.at, self.tick);
+        }
         if done {
             b.orders.pop_front();
             (b.target, b.stuck, b.work) = (0, 0, 0);

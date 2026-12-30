@@ -432,6 +432,22 @@ fn a_house_of_the_gale_needs_a_rope_and_costs_once() {
     assert_eq!((w.count(0, Kind::Deck), before - w.players[0].ore), (1, w.cost(Kind::Deck).0));
 }
 
+/// A crowd sent to a place that is walled in settles down before it instead of dancing there for ever.
+#[test]
+fn who_cannot_get_nearer_has_arrived() {
+    let mut w = field(People::Anvil, People::Lattice);
+    let goal = Vec2::new(36.0, 24.0);
+    for (x, y) in [(-2, -2), (0, -2), (2, -2), (-2, 0), (2, 0), (-2, 2), (0, 2), (2, 2)] {
+        put(&mut w, Kind::Hab, 0, goal.x + x as f32, goal.y + y as f32);
+    }
+    let crowd: Vec<u32> = (0..14).map(|i| put(&mut w, Kind::Pike, 0, 26.0 + (i % 4) as f32, 22.0 + (i / 4) as f32)).collect();
+    w.step(vec![(0, Cmd::Order { units: crowd.clone(), want: Want::Move(goal), queue: false })]);
+    run(&mut w, 30.0);
+    let going = crowd.iter().filter_map(|i| w.get(*i)).filter(|b| !b.orders.is_empty()).count();
+    let who: Vec<String> = crowd.iter().filter_map(|i| w.get(*i)).filter(|b| !b.orders.is_empty()).map(|b| format!("{} {:?}", b.at, b.orders)).collect();
+    assert_eq!(going, 0, "they are still on their way: {who:#?}");
+}
+
 /// What everything of a player's has cost: nothing may make this grow but work.
 fn wealth(w: &World, p: u8) -> (u32, u32) {
     let price = |k: Kind| {
@@ -471,7 +487,7 @@ fn brief(w: &World, cmds: &[(u8, Cmd)]) -> String {
 /// nothing breaks, nobody gets rich, and nobody moves what is not theirs.
 #[test]
 fn nonsense_and_hammering_get_nobody_anything() {
-    for (seed, people) in [(1u64, People::Anvil), (2, People::Bloom), (3, People::Lattice), (4, People::Anvil), (5, People::Bloom), (6, People::Lattice)] {
+    for (seed, people) in [(1u64, People::Anvil), (2, People::Bloom), (3, People::Lattice), (4, People::Anvil), (5, People::Bloom), (6, People::Lattice), (7, People::Toll), (8, People::Gale), (9, People::Toll), (10, People::Gale)] {
         let mut rng = Rng::new(seed);
         let mut w = World::new(maps::all()[seed as usize % 3].land.clone(), &[Some(Seat { people, team: 0, start: 0, bot: None }), Some(Seat { people: People::Anvil, team: 1, start: 1, bot: None })], seed, Mode::Battle);
         (w.players[0].ore, w.players[0].flux) = (6000, 6000);
@@ -492,10 +508,10 @@ fn nonsense_and_hammering_get_nobody_anything() {
                 let place = |rng: &mut Rng| match rng.below(30) { 0 => Vec2::NAN, 1 => Vec2::splat(f32::INFINITY), 2 => Vec2::splat(-1e9), _ => home + Vec2::new(rng.range(-12.0, 25.0), rng.range(-12.0, 25.0)) };
                 let kind = |rng: &mut Rng| Kind::ALL[rng.below(Kind::ALL.len())];
                 let spot = |rng: &mut Rng| if rng.chance(0.03) { (u16::MAX, u16::MAX) } else { ((home.x + rng.range(-9.0, 20.0)) as u16, (home.y + rng.range(-9.0, 20.0)) as u16) };
-                const SKILLS: [Skill; 16] = [Skill::Redline, Skill::Dig, Skill::Blink, Skill::Barrier, Skill::Storm, Skill::Mend, Skill::Load, Skill::Unload, Skill::Detonate, Skill::Brood, Skill::Snare, Skill::Overdrive, Skill::Surge, Skill::Quicken, Skill::Uproot, Skill::Settle];
+                const SKILLS: [Skill; 25] = [Skill::Redline, Skill::Dig, Skill::Blink, Skill::Barrier, Skill::Storm, Skill::Mend, Skill::Load, Skill::Unload, Skill::Detonate, Skill::Brood, Skill::Snare, Skill::Overdrive, Skill::Surge, Skill::Quicken, Skill::Uproot, Skill::Settle, Skill::Barter, Skill::Tithe, Skill::Hook, Skill::Gust, Skill::Mist, Skill::Squall, Skill::Echoes, Skill::Bind, Skill::Trade];
                 let queue = rng.chance(0.3);
                 let c = match rng.below(12) {
-                    0 | 1 => Cmd::Order { units: some(&mut rng), want: match rng.below(7) { 0 => Want::Move(place(&mut rng)), 1 => Want::Fight(place(&mut rng)), 2 => Want::Smart(one(&mut rng)), 3 => Want::Line(place(&mut rng), place(&mut rng), queue), 4 => Want::Patrol(place(&mut rng)), 5 => Want::Hold, _ => Want::Smart(one(&mut rng)) }, queue },
+                    0 | 1 => Cmd::Order { units: some(&mut rng), want: match rng.below(7) { 0 => Want::Move(place(&mut rng)), 1 => Want::Fight(place(&mut rng)), 2 => Want::Smart(one(&mut rng)), 3 => Want::Line(place(&mut rng), place(&mut rng), queue), 4 => Want::Patrol(place(&mut rng)), 5 => Want::Hold, _ => Want::Strike(one(&mut rng)) }, queue },
                     2 | 3 => Cmd::Build { units: ids.clone(), kind: kind(&mut rng), at: spot(&mut rng), queue },
                     4 | 5 => Cmd::Make { from: if rng.chance(0.5) { ids.clone() } else { some(&mut rng) }, kind: kind(&mut rng) },
                     6 => Cmd::Learn { from: ids.clone(), study: Study::ALL[rng.below(Study::COUNT)] },
@@ -504,7 +520,7 @@ fn nonsense_and_hammering_get_nobody_anything() {
                     9 => Cmd::Rally { from: some(&mut rng), at: place(&mut rng), on: one(&mut rng) },
                     10 if rng.chance(0.1) => Cmd::Ping(Vec2::splat(f32::MAX)),
                     10 => Cmd::Gift { to: rng.below(8) as u8, ore: u32::MAX, flux: u32::MAX },
-                    _ => Cmd::Cast { units: ids.clone(), skill: SKILLS[rng.below(16)], at: place(&mut rng), who: one(&mut rng), queue },
+                    _ => Cmd::Cast { units: ids.clone(), skill: SKILLS[rng.below(SKILLS.len())], at: place(&mut rng), who: one(&mut rng), queue },
                 };
                 // (Hammered: the same again in the same moment.)
                 for _ in 0..=rng.below(3) {
@@ -514,11 +530,14 @@ fn nonsense_and_hammering_get_nobody_anything() {
             let (before, mined, wrecks) = (wealth(&w, 0), (w.players[0].tale.mined, w.players[0].tale.drawn), w.bodies.iter().filter(|b| b.kind == Kind::Wreck).map(|b| b.amount as u32).sum::<u32>());
             w.step(cmds.clone());
             let after = wealth(&w, 0);
-            let crates = w.events.iter().filter(|e| matches!(e, Event::Crate(_))).count() as u32 * CRATE_ORE;
+            // (Crates from above, trade and tithe are paid with energy: at most this much each.)
+            const TRADE: (u32, u32) = (190, 90);
+            let paid = w.events.iter().filter(|e| matches!(e, Event::Crate(_))).count() as u32;
+            let crates = paid * CRATE_ORE.max(TRADE.0);
             let earned = w.players[0].tale.mined - mined.0 + crates + 1;
             // (A wreck is cut up: at most what lay there.)
             assert!(after.0 <= before.0 + earned + wrecks.min(30), "seed {seed} tick {}: ore {} to {}: {}", w.tick, before.0, after.0, brief(&w, &cmds));
-            assert!(after.1 <= before.1 + w.players[0].tale.drawn - mined.1 + 1, "seed {seed} tick {}: flux {} to {}: {}", w.tick, before.1, after.1, brief(&w, &cmds));
+            assert!(after.1 <= before.1 + w.players[0].tale.drawn - mined.1 + paid * TRADE.1 + 1, "seed {seed} tick {}: flux {} to {}: {}", w.tick, before.1, after.1, brief(&w, &cmds));
             assert!(w.players[0].used <= w.players[0].room.max(w.players[0].used.min(faultline::world::CROWD)));
             assert!(w.bodies.iter().all(|b| b.at.is_finite() && b.hp.is_finite() && b.at.cmpge(Vec2::ZERO).all()), "somebody is nowhere");
         }

@@ -778,7 +778,7 @@ impl Mind {
             let mut wish = base;
             if self.level > Level::Easy && all > 0.0 && k.def().armed() {
                 let good: f32 = seen.iter().map(|(o, n)| suits(k, *o) * n).sum::<f32>() / all;
-                wish = (base + if self.level.skilled() { 1.2 } else { 0.4 }) * good * good;
+                wish = (base + if self.level.skilled() { 2.2 } else { 0.4 }) * good * good;
                 if self.level.skilled() {
                     wish *= paid(&w.players[v.me as usize].tale, k);
                 }
@@ -791,9 +791,10 @@ impl Mind {
                 Kind::Kite => 1,
                 Kind::Lampbearer | Kind::Foghorn | Kind::Bellringer | Kind::Wrecker => 3,
                 Kind::Hound if base < 3.0 => 4,
+                Kind::Burr if base < 1.5 => 3,
                 Kind::Burr | Kind::Shade => 5,
                 Kind::Wasp if base < 3.0 => 3,
-                Kind::Popper => 14,
+                Kind::Popper => 8,
                 Kind::Lance | Kind::Lamprey => {
                     // Only good for one thing: as many as there is work for.
                     let air: f32 = seen.iter().filter(|(o, _)| o.def().flies()).map(|x| x.1).sum();
