@@ -725,7 +725,7 @@ pub fn host_setup(rules: Rules, player_name: impl Into<String>, addr: &str, dedi
     host_setup_with(rules, player_name, addr, dedicated, board)
 }
 
-/// Message boards of one's own that join codes also go through; none unless set (see [`Boards::chosen`]).
+/// The message boards that join codes also go through (see [`Boards::chosen`]).
 pub fn default_board() -> Boards {
     Boards::chosen()
 }

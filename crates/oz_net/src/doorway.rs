@@ -7,7 +7,7 @@
 
 use crate::{
     dht::Dht,
-    lan::{PortStatus, open_port},
+    lan::{LEASE, PortStatus, is_internet, open_port},
     meet::candidates,
     rendezvous::{Boards, Rendezvous},
     stun::Stun,
@@ -20,52 +20,92 @@ use std::{
 
 pub use crate::wire::bind_v6;
 
+/// How far others can find us under our code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Reach {
+    /// Only within this network, or with our address: codes are not looked up.
+    #[default]
+    Near,
+    /// Still telling the world.
+    Asking,
+    /// Nobody out there answers. This network keeps such questions in, or is offline.
+    Unanswered,
+    /// We are found, but our router lets in only those whose own router is easy to get through.
+    Strict,
+    /// From anywhere.
+    Anywhere,
+}
+
+/// Nobody answering for this long is more than being slow.
+const SLOW: Duration = Duration::from_secs(15);
+
 pub struct Doorway {
     port: u16,
     v6: Option<SocketAddr>,
     began: Instant,
-    /// Whether to ask the phone book nobody owns (see [`crate::dht`]). Without it only friends
-    /// with our address find us.
+    /// Whether to ask anybody outside: the phone book nobody owns (see [`crate::dht`]) and public
+    /// boards. Without it only friends in the house, or with our address, find us.
     lookup: bool,
     stun: Option<Stun>,
     router: Option<Arc<Mutex<PortStatus>>>,
+    router_asked: Instant,
     dht: Option<Dht>,
+    /// The same phone book for IPv6, where routers do not change addresses: it often gets
+    /// through where IPv4 cannot.
+    dht6: Option<Dht>,
+    looked: Instant,
+    /// Someone else was listed under the code.
+    led: bool,
     board: Option<Rendezvous>,
 }
 
 impl Doorway {
     /// For the socket on `port`; `v6` is where its IPv6 twin is reached, if there is one.
     pub fn new(port: u16, v6: Option<SocketAddr>, lookup: bool) -> Self {
-        Self { port, v6, began: Instant::now(), lookup, stun: lookup.then(Stun::start), router: Some(open_port(port)), dht: None, board: None }
+        Self { port, v6, began: Instant::now(), lookup, stun: lookup.then(Stun::start), router: Some(open_port(port)), router_asked: Instant::now(), dht: None, dht6: None, looked: Instant::now(), led: false, board: None }
     }
 
     /// Asks nobody outside: for the local network alone, and for tests.
     pub fn quiet(port: u16) -> Self {
-        Self { port, v6: None, began: Instant::now(), lookup: false, stun: None, router: None, dht: None, board: None }
+        Self { port, v6: None, began: Instant::now(), lookup: false, stun: None, router: None, router_asked: Instant::now(), dht: None, dht6: None, looked: Instant::now(), led: false, board: None }
     }
 
     /// Lets those who look for `code` find us.
     pub fn host(&mut self, code: &str, boards: Boards) {
-        self.dht = self.lookup.then(|| Dht::meet(code));
-        self.board = self.router.is_some().then(|| Rendezvous::host(boards, code.into()));
+        self.look_up(code);
+        self.board = self.router.is_some().then(|| Rendezvous::host(self.allowed(boards), code.into()));
     }
 
     /// Looks for whoever hosts `code`.
     pub fn join(&mut self, code: &str, boards: Boards) {
+        self.look_up(code);
+        self.board = self.router.is_some().then(|| Rendezvous::join(self.allowed(boards), code.into()));
+    }
+
+    fn allowed(&self, boards: Boards) -> Boards {
+        if self.lookup { boards } else { Boards::home() }
+    }
+
+    fn look_up(&mut self, code: &str) {
         self.dht = self.lookup.then(|| Dht::meet(code));
-        self.board = self.router.is_some().then(|| Rendezvous::join(boards, code.into()));
+        self.dht6 = (self.lookup && self.v6.is_some()).then(|| Dht::meet_six(code));
+        if let Some(dht) = &mut self.dht {
+            dht.introduce = self.dht6.is_some();
+        }
+        (self.looked, self.led) = (Instant::now(), false);
     }
 
     /// Stops both.
     pub fn rest(&mut self) {
         // (Our address is still worth knowing, for the others in the room.)
         self.dht = self.lookup.then(Dht::mirror);
+        self.dht6 = None;
         self.board = None;
     }
 
     /// Takes a packet that was meant for finding each other.
     pub fn handle(&mut self, packet: &[u8], from: SocketAddr) -> bool {
-        self.stun.as_mut().is_some_and(|s| s.handle(packet)) || self.dht.as_mut().is_some_and(|d| d.handle(packet, from))
+        self.stun.as_mut().is_some_and(|s| s.handle(packet)) || if from.is_ipv6() { &mut self.dht6 } else { &mut self.dht }.as_mut().is_some_and(|d| d.handle(packet, from))
     }
 
     /// Whether a packet could be for [`Self::handle`] at all. Cheap: it sees every packet.
@@ -91,21 +131,62 @@ impl Doorway {
 
     /// Whether our address on the internet is known.
     pub fn is_public(&self) -> bool {
-        let router = self.router.as_ref().is_some_and(|r| r.lock().is_ok_and(|r| matches!(*r, PortStatus::Open(_))));
-        router || self.internet().is_some() || self.v6.is_some()
+        self.is_forwarded() || self.internet().is_some() || self.v6.is_some()
+    }
+
+    /// Whether the router lets everyone through to us.
+    fn is_forwarded(&self) -> bool {
+        self.router.as_ref().is_some_and(|r| r.lock().is_ok_and(|r| matches!(*r, PortStatus::Open(ip) if is_internet(ip))))
+    }
+
+    /// Whether friends elsewhere who look for the code would find us now.
+    pub fn reach(&self) -> Reach {
+        let all = || [&self.dht, &self.dht6].into_iter().flatten();
+        if !self.lookup || self.dht.is_none() {
+            Reach::Near
+        } else if all().any(Dht::is_listed) || self.board.as_ref().is_some_and(Rendezvous::is_listed) {
+            if self.dht.as_ref().is_some_and(Dht::is_strict) && self.v6.is_none() && !self.is_forwarded() { Reach::Strict } else { Reach::Anywhere }
+        } else if self.looked.elapsed() > SLOW && !all().any(Dht::is_answered) {
+            Reach::Unanswered
+        } else {
+            Reach::Asking
+        }
+    }
+
+    /// Whether somebody else is, or was a moment ago, listed under the code. If none of their
+    /// addresses answers, it is the routers' doing.
+    pub fn has_lead(&self) -> bool {
+        self.led || self.board.as_ref().is_some_and(Rendezvous::found_host)
     }
 
     /// Keeps looking, and returns addresses to try. They can come more than once: a friend who
-    /// asks again wants to be tried again. `socket` is the IPv4 one.
-    pub fn poll(&mut self, socket: &UdpSocket) -> Vec<SocketAddr> {
+    /// asks again wants to be tried again. `six` is the IPv6 twin of `socket`.
+    pub fn poll(&mut self, socket: &UdpSocket, six: Option<&UdpSocket>) -> Vec<SocketAddr> {
         let mut found = Vec::new();
         if let Some(stun) = &mut self.stun {
             stun.poll(socket);
         }
+        if self.router.is_some() && self.router_asked.elapsed() > LEASE / 2 {
+            // It forgets after a while.
+            (self.router, self.router_asked) = (Some(open_port(self.port)), Instant::now());
+        }
+        let forwarded = self.is_forwarded();
         if let Some(dht) = &mut self.dht {
+            if forwarded {
+                dht.set_forwarded(self.port);
+            }
             dht.poll(socket);
             found.extend(dht.take_peers());
+            if let Some(dht6) = &mut self.dht6 {
+                dht6.meet_nodes(dht.take_strangers());
+            }
         }
+        if let (Some(dht6), Some(six)) = (&mut self.dht6, six) {
+            dht6.poll(six);
+            found.extend(dht6.take_peers());
+        }
+        let own: Vec<_> = [self.internet(), self.v6].into_iter().flatten().map(|a| a.ip()).collect();
+        self.led |= found.iter().any(|a| !own.contains(&a.ip()));
         // A moment for the public address, so the first post already carries it.
         let ours = (self.is_public() || self.began.elapsed() > Duration::from_secs(2)).then(|| self.ours());
         if let Some(board) = &self.board {
@@ -115,8 +196,8 @@ impl Doorway {
             found.extend(board.host_addrs());
             found.extend(board.take_joiners().into_iter().flatten());
         }
-        let own = self.internet();
-        found.retain(|a| Some(*a) != own);
+        let own = [self.internet(), self.v6];
+        found.retain(|a| !own.contains(&Some(*a)));
         found
     }
 }
@@ -143,7 +224,7 @@ mod tests {
         let port = socket.local_addr().unwrap().port();
         let mut door = Doorway::quiet(port);
         door.host("K7Q4MZ", Boards(Vec::new()));
-        assert!(door.poll(&socket).is_empty());
+        assert!(door.poll(&socket, None).is_empty());
         assert!(door.ours().contains(&SocketAddr::from(([127, 0, 0, 1], port))));
     }
 }

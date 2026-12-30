@@ -15,6 +15,7 @@ use crate::{
     plain,
 };
 use bevy::prelude::*;
+use oz_net::doorway::Reach;
 
 pub const CHAT: f32 = 350.0;
 /// A row of the list with the gap below it.
@@ -40,7 +41,14 @@ fn top(desk: &Desk) -> El {
     let act = Act::CopyCode;
     let code = desk.view.code.as_ref().map(|c| c.pretty()).unwrap_or_default();
     let lit = desk.lit(&act);
-    let reach = if desk.view.locked { ("Locked", hue::AMBER) } else if desk.view.reachable { ("Friends anywhere can join", hue::GREEN) } else { ("Friends on this network can join", hue::SOFT) };
+    let reach = match desk.view.reach {
+        _ if desk.view.locked => ("Locked", hue::AMBER),
+        Reach::Anywhere => ("Friends anywhere can join", hue::GREEN),
+        Reach::Asking => ("Getting ready for friends", hue::SOFT),
+        Reach::Strict => ("Strict router: some cannot join", hue::AMBER),
+        Reach::Unanswered => ("Not findable: send an invite", hue::AMBER),
+        Reach::Near => ("Friends on this network can join", hue::SOFT),
+    };
     let plate = ring(
         row().gap(12.0).pad(16.0, 0.0).high(56.0).round(15.0).back(if lit { hue::LIFTED } else { hue::PANEL }).kid(
             col().kid(bold(code, 24.0, hue::INK)).kid(row().gap(6.0).kid(el().wide(7.0).high(7.0).round(4.0).back(reach.1)).kid(text(reach.0, 12.0, hue::SOFT))),

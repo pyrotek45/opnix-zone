@@ -3,8 +3,8 @@
 #   packaging/build-appimage.sh            # all of them
 #   packaging/build-appimage.sh opnix_zone # just the one with every game
 #   packaging/build-appimage.sh iron_town  # just one
-# Needs: cargo, curl, mksquashfs (squashfs-tools) and the ALSA and udev
-# headers (libasound2-dev libudev-dev).
+# Needs: cargo, curl, mksquashfs (squashfs-tools) and the ALSA, udev and
+# Wayland headers (libasound2-dev libudev-dev libwayland-dev).
 #
 # An AppImage is the AppImage runtime (a small static launcher) followed by a
 # squashfs image of the app folder; we assemble exactly that.

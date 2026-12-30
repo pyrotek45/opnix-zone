@@ -506,7 +506,7 @@ impl<In: DeserializeOwned, Out: Serialize> Host<In, Out> {
         self.dht = Some(Dht::meet(code));
     }
 
-    /// Finds out what this socket looks like from the internet, without any company's server.
+    /// Finds out what this socket looks like from the internet: the DHT and a few public servers say it.
     pub fn discover_public_address(&mut self) {
         self.stun.get_or_insert_with(Stun::start);
         self.dht.get_or_insert_with(Dht::mirror);
@@ -775,7 +775,7 @@ impl<In: DeserializeOwned, Out: Serialize> Client<In, Out> {
         self.dht = Some(Dht::meet(code));
     }
 
-    /// Finds out what this socket looks like from the internet, without any company's server.
+    /// Finds out what this socket looks like from the internet: the DHT and a few public servers say it.
     pub fn discover_public_address(&mut self) {
         self.stun.get_or_insert_with(Stun::start);
         self.dht.get_or_insert_with(Dht::mirror);
@@ -835,7 +835,10 @@ impl<In: DeserializeOwned, Out: Serialize> Client<In, Out> {
             self.dht = None;
         } else if let Some(dht) = &mut self.dht {
             dht.poll(self.socket.v4());
-            let found = dht.take_peers();
+            // (We are listed there ourselves, and are not who we look for.)
+            let own = dht.public;
+            let mut found = dht.take_peers();
+            found.retain(|a| Some(*a) != own);
             self.add_candidates(&found);
         }
         if self.established {

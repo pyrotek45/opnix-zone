@@ -868,7 +868,7 @@ mod tests {
     #[test]
     fn a_friend_finds_the_room_by_nothing_but_its_code() {
         let (a, b) = (settings("Ann"), settings("Bo"));
-        let mut host = Online::with(Lobby::open(0, Some(Boards::chosen())).unwrap(), &a);
+        let mut host = Online::with(Lobby::open(0, Some(Boards::home())).unwrap(), &a);
         let code = host.code().unwrap();
         assert!(oz_net::rendezvous::normalize_code(&code).is_some(), "{code} is a code, not an address");
         let mut guest = Online::join(&code).unwrap();

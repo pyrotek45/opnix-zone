@@ -235,7 +235,7 @@ creatures, words and sound. It knows nothing of any game, nor of shooting: the s
 * [`oz_net::doorway`](oz_net.md#oz_netdoorway): Finding each other for programs that bring their own transport.
 * [`oz_net::lan`](oz_net.md#oz_netlan): Finding games and getting reachable without any cloud service.
 * [`oz_net::meet`](oz_net.md#oz_netmeet): Everything it takes for two players to find each other, in one place: a game opens a [`Lobby`] or an [`Attempt`], polls it every frame, and is handed a working connection.
-* [`oz_net::rendezvous`](oz_net.md#oz_netrendezvous): Join codes, and message boards of one's own as a second way for them to work.
+* [`oz_net::rendezvous`](oz_net.md#oz_netrendezvous): Join codes, and the message boards that are their second way to work.
 
 ## [`oz_rack`](oz_rack.md)
 

@@ -202,7 +202,7 @@ pub static TIPS: [&str; 32] = [
 ];
 
 pub static FRIENDS: [Said; 9] = [
-    ("Getting together", "One of you takes Play With Friends on the front page, opens the door and reads out the code. The others type it. There is no account, no shop and no company in the middle: the games find each other, and talk to each other."),
+    ("Getting together", "One of you takes Play With Friends on the front page, opens the door and reads out the code. The others type it. There is no account and no shop. Free public services help the games find each other; after that they talk straight to each other."),
     ("Whose story", "The story is the host's. Everyone brings their own delver, and takes home everything they found and learnt."),
     ("Falling", "You do not die at once. You lie there, and a friend can get you up. Clear the ground first: two of you down is much worse than one."),
     ("More of you, more of them", "Each friend brings more of them, and makes all of them tougher. It is not free help. It pays when you do things together: one draws, one breaks, one finishes."),

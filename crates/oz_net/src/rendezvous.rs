@@ -1,10 +1,11 @@
-//! Join codes, and message boards of one's own as a second way for them to work.
+//! Join codes, and the message boards that are their second way to work.
 //!
-//! **No board outside is used unless you name one.** Within one house a board of our own does
-//! ([`crate::house`]); everywhere else codes work through [`crate::dht`], which no one owns,
-//! so nothing here depends on a service that could close, cost money or run into a limit. Who
-//! runs an [ntfy](https://ntfy.sh) or MQTT server of their own can list it in `OPNIX_BOARD`:
-//! boards answer a few seconds sooner and cover networks that block the DHT.
+//! **Two ways at once, and either is enough.** [`crate::dht`] belongs to no one and cannot close.
+//! Public boards answer sooner, carry every address a player has (IPv6 and forwarded ports as
+//! well) and cover networks that block the DHT. They were left out once, and friends stopped
+//! finding each other: so they stay, several of them, each run by somebody else. If all of them
+//! closed, codes would still work. Within one house a board of our own does ([`crate::house`]).
+//! `OPNIX_BOARD` names other boards instead, or `none`.
 //!
 //! A host gets a short code like `K7Q4MZ`. Host and joiner both post where
 //! they can be reached (LAN address, the public address STUN reported, a
@@ -44,6 +45,8 @@ const ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const CODE_LEN: usize = 6;
 /// A host's post is refreshed this often, well inside the boards' message lifetime.
 const REFRESH: Duration = Duration::from_secs(3 * 3600);
+/// Boards outside that anyone may use. Any one of them working is enough.
+const PUBLIC_BOARDS: &str = "https://ntfy.sh,mqtt://broker.hivemq.com:1883,mqtt://broker.emqx.io:1883";
 /// When a joiner repeats its post, in case the host was not listening yet.
 const JOINER_REPEATS: [u64; 3] = [2, 8, 18];
 
@@ -57,6 +60,10 @@ pub trait Board: Send + Sync + 'static {
     fn follow(&self, topic: &str, stop: &dyn Fn() -> bool, line: &mut dyn FnMut(String)) -> io::Result<()>;
     /// Takes back the post in `slot`, on boards that keep posts until told otherwise.
     fn retract(&self, _topic: &str, _slot: &str) {}
+    /// Whether it reaches further than our own network.
+    fn is_outside(&self) -> bool {
+        true
+    }
 }
 
 /// An ntfy server (<https://ntfy.sh> or self-hosted).
@@ -164,12 +171,18 @@ impl From<Arc<dyn Board>> for Boards {
 }
 
 impl Boards {
-    /// The local network ([`crate::house`]), and the comma-separated `OPNIX_BOARD` list if it is
-    /// set (`https://ntfy.example.org,mqtt://broker.example.org:1883`). Nothing outside
-    /// unless you name it.
+    /// The local network ([`crate::house`]) and the public boards, or the comma-separated
+    /// `OPNIX_BOARD` list instead of those if it is set
+    /// (`https://ntfy.example.org,mqtt://broker.example.org:1883`; `none` for nothing outside).
     pub fn chosen() -> Self {
-        let own = std::env::var("OPNIX_BOARD").ok().filter(|list| list != "none").map_or_else(Vec::new, |list| Self::parse(&list).0);
-        Self([Arc::new(crate::house::House::default()) as Arc<dyn Board>].into_iter().chain(own).collect())
+        let list = std::env::var("OPNIX_BOARD").unwrap_or_else(|_| PUBLIC_BOARDS.into());
+        let outside = if list == "none" { Vec::new() } else { Self::parse(&list).0 };
+        Self(Self::home().0.into_iter().chain(outside).collect())
+    }
+
+    /// The local network alone.
+    pub fn home() -> Self {
+        Self(vec![Arc::new(crate::house::House::default())])
     }
 
     pub fn parse(list: &str) -> Self {
@@ -280,6 +293,8 @@ struct Shared {
     joiners: Vec<Vec<SocketAddr>>,
     /// The last problem with each board (`None` = fine or not tried yet), for the UI.
     trouble: Vec<Option<String>>,
+    /// A board that reaches beyond this network has our addresses.
+    listed: bool,
     /// The host's post was found (joiner side).
     found: bool,
     stop: bool,
@@ -372,6 +387,11 @@ impl Rendezvous {
         self.shared.lock().map(|s| s.theirs.clone()).unwrap_or_default()
     }
 
+    /// Whether friends elsewhere can read where we are.
+    pub fn is_listed(&self) -> bool {
+        self.shared.lock().is_ok_and(|s| s.listed)
+    }
+
     pub fn found_host(&self) -> bool {
         self.shared.lock().is_ok_and(|s| s.found)
     }
@@ -453,6 +473,11 @@ fn post_loop(shared: &Mutex<Shared>, secret: &Secret, board: &dyn Board, index: 
                     posted = Some((addrs, Instant::now()));
                     wait = Backoff::default();
                     report(shared, index, None);
+                    if board.is_outside()
+                        && let Ok(mut s) = shared.lock()
+                    {
+                        s.listed = true;
+                    }
                 }
                 Err(e) => {
                     report(shared, index, Some(format!("{e}")));

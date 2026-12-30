@@ -132,12 +132,15 @@ Listen-server model: the host owns the simulation and also plays.
 (segments, cumulative + selective acks, RTT-based resends) and a latest-only
 lane (fragmented, never resent, stale messages dropped). Players find
 each other under a join code through `oz_net::dht`, the BitTorrent DHT, which
-nobody runs; it also reports the socket's internet address.
+nobody runs; it also reports the socket's internet address. Nothing there is done only once: nodes
+leave and packets get lost, so an address is left again until a node confirms it, and a friend who
+stays listed is handed out again (they may be on their second try).
 In one house `oz_net::house` finds the other side without any of that, and `oz_net::doorway`
-watches the ways in for whoever holds the socket (Sluice does, QUIC and all). No company's
-service is used by default: `oz_net::rendezvous` (encrypted posts on message boards) and
-`oz_net::stun` do nothing until someone names a board or server of their own in `OPNIX_BOARD`
-or `OPNIX_STUN`. `Host::punch` then opens
+watches the ways in for whoever holds the socket (Sluice does, QUIC and all). It asks the DHT's IPv6 half too, and its `reach` says
+whether friends elsewhere would really find us. Beside the DHT, `oz_net::rendezvous`
+(encrypted posts on public message boards) and `oz_net::stun` (which address do we have?) are a
+second way that is quicker and covers networks that block it; either way alone is enough.
+`OPNIX_BOARD` and `OPNIX_STUN` name others, or `none`. `Host::punch` then opens
 the host's router toward the joiner. New games should use `oz_net::meet`:
 `Lobby::open` and `Attempt::join` do all of this behind one `poll` each, and
 `Lobby::invite` gives an address to paste that looks nothing up anywhere.

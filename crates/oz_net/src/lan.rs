@@ -126,6 +126,21 @@ pub enum PortStatus {
     Unavailable(String),
 }
 
+/// How long a router is asked to forward a port.
+pub const LEASE: Duration = Duration::from_secs(4 * 3600);
+
+/// Whether an address can be reached from the internet. A router behind another router (or behind
+/// the provider's) has one that cannot, whatever it forwards.
+pub fn is_internet(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let shared = ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64;
+            !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast() || shared)
+        }
+        IpAddr::V6(ip) => ip.segments()[0] & 0xe000 == 0x2000,
+    }
+}
+
 /// Asks the router to forward `port` (UDP) to this machine, in a background thread.
 pub fn open_port(port: u16) -> Arc<Mutex<PortStatus>> {
     let status = Arc::new(Mutex::new(PortStatus::Trying));
@@ -150,7 +165,9 @@ fn forward(port: u16) -> PortStatus {
     };
     let Some(IpAddr::V4(local)) = local_ip() else { return PortStatus::Unavailable("NO LOCAL ADDRESS".into()) };
     let local = SocketAddr::new(IpAddr::V4(local), port);
-    if gateway.add_port(PortMappingProtocol::UDP, port, local, 4 * 3600, "Opnix Zone").is_err() {
+    // (Some routers know only forwards without an end.)
+    let open = |seconds| gateway.add_port(PortMappingProtocol::UDP, port, local, seconds, "Opnix Zone").is_ok();
+    if !open(LEASE.as_secs() as u32) && !open(0) {
         return PortStatus::Unavailable("ROUTER REFUSED THE PORT".into());
     }
     match gateway.get_external_ip() {

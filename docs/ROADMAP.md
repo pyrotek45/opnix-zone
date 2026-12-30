@@ -54,10 +54,10 @@ co-op modes are planned:
   like a good shot. Nothing here can tell.
 * **No relay.** Join codes punch through ordinary home routers, but two
   players both behind symmetric NAT need a forwarded UDP port or a VPN. A
-  relay fallback would need a public server.
-* **Join codes can take a while.** The DHT needs nobody's service, but searching
-  it can take several seconds. Networks that block it need a direct invite, an
-  IP address or the same LAN.
+  relay fallback would need a public server. IPv6 helps there, when both have it.
+* **Join codes can take a while without the boards.** The DHT needs nobody's
+  service, but searching it can take several seconds. Networks that block it fall
+  back on the public boards, a direct invite, an IP address or the same LAN.
 * **Snapshots are full-state.** They are compact, but very large matches will
   want delta compression and interest management.
 * **Mining logistics are abstract.** Drills feed the shared stock directly;

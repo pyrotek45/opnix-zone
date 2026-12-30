@@ -15,7 +15,7 @@ use super::{
     words::{self, Bits, FileId, Known, Line, MAX_SAY, MAX_TEXT, Offer, PeerId, Profile, Say},
 };
 use oz_net::{
-    doorway::Doorway,
+    doorway::{Doorway, Reach},
     lan::{Beacon, Finder, Found},
     meet::{read_invite, write_invite},
     rendezvous::Boards,
@@ -209,8 +209,8 @@ pub struct View {
     pub code: Option<Code>,
     /// The code with our addresses.
     pub invite: Option<String>,
-    /// Friends elsewhere can find us by now.
-    pub reachable: bool,
+    /// Whether friends elsewhere can find us by now.
+    pub reach: Reach,
     pub locked: bool,
     pub people: Vec<Person>,
     pub cards: Vec<Card>,
@@ -698,7 +698,7 @@ impl Room {
     fn tick(&mut self) {
         let now = Instant::now();
         if self.code.is_some() {
-            for addr in self.door.poll(&self.open.v4) {
+            for addr in self.door.poll(&self.open.v4, self.open.v6.as_ref()) {
                 self.aim(addr, HOPE);
             }
             self.probe(now);
@@ -727,7 +727,7 @@ impl Room {
         if let Some(seeking) = &self.seeking {
             self.dirty = true;
             if seeking.since.elapsed() > LOOK && !seeking.knocking {
-                let why = if seeking.found { "Found the room, but neither router lets the other in. Try an invite, or another network." } else { "No room with that code. Is it still open?" };
+                let why = self.why_not();
                 self.fail(why.into());
             }
         }
@@ -1514,6 +1514,22 @@ impl Room {
 
     // Showing it.
 
+    /// Whoever keeps the code findable knows best whether it is; the others go by their address.
+    fn reach(&self) -> Reach {
+        if self.setup.lookup && self.hosting == Some(false) && self.door.is_public() { Reach::Anywhere } else { self.door.reach() }
+    }
+
+    /// What a search that led nowhere ends with.
+    fn why_not(&self) -> &'static str {
+        if self.seeking.as_ref().is_some_and(|s| s.found) || self.door.has_lead() {
+            "Your friend's room is there, but the routers in between do not let you through. If one of you switches to another network, such as a phone's hotspot, it may work."
+        } else if self.door.reach() == Reach::Unanswered {
+            "This network does not let codes be looked up. Ask your friend for an invite instead (they press Ctrl I), or try another network."
+        } else {
+            "No room with that code. Is it still open?"
+        }
+    }
+
     fn show(&self) {
         let phase = match (&self.seeking, &self.failed) {
             (Some(s), _) if s.knocking => Phase::Knocking(s.check),
@@ -1558,7 +1574,7 @@ impl Room {
             phase,
             invite: self.code.as_ref().filter(|_| self.is_in() && !ours.is_empty()).map(|c| format!("{}/{}", c.pretty(), write_invite(&ours))),
             code: self.code.clone(),
-            reachable: self.door.is_public(),
+            reach: self.reach(),
             locked: self.locked,
             up: people.iter().map(|p| p.up).sum(),
             down: people.iter().map(|p| p.down).sum(),

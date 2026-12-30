@@ -4054,7 +4054,7 @@ Loopback-only hosts (tests, local experiments) skip LAN discovery and router set
 pub fn default_board() -> Boards
 ```
 
-Message boards of one's own that join codes also go through; none unless set (see [`Boards::chosen`]).
+The message boards that join codes also go through (see [`Boards::chosen`]).
 
 ```rust
 pub fn host_setup_with(

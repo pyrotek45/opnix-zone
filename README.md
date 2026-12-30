@@ -85,19 +85,20 @@ and enter the code. Horde currently starts when the host opens the match, and
 players can join it in progress.
 
 * **Over the internet:** the code is all anyone needs, and it does not depend
-  on any company's service. The games look the code up in the BitTorrent
+  on any one service. The games look the code up in the BitTorrent
   "mainline" DHT, a phone book shared by millions of ordinary computers that
   nobody owns, and leave their address there for each other. Then they send
   packets straight at each other. That "hole punching" opens both home
   routers, so no ports have to be forwarded and nobody needs Hamachi or
   another VPN. Game traffic goes directly between players. Both sides also ask
   their own router for a UPnP port, and use IPv6 when they have it.
-* **No company in between, free for good:** no game server, message board, address
-  service or account is involved, so there is nothing that can close, cost money
-  or run into anybody's limit. Meeting takes a few tiny packets; it can take some
-  seconds. If you run a board or a STUN server of your own, `OPNIX_BOARD`
-  (for example `OPNIX_BOARD=https://ntfy.example.org`) and `OPNIX_STUN`
-  (`host:port`) add it.
+* **What is used to find each other, all of it free:** beside the DHT, both sides leave their
+  addresses, encrypted, on public message boards (ntfy.sh and two public MQTT brokers) and ask
+  public STUN servers (Google, Cloudflare, Nextcloud) for their own address. That is quicker and
+  works where the DHT is blocked. These services see your internet address, never the code or the
+  game. If they all closed, codes would still work. There is no game server and no account.
+  `OPNIX_BOARD=none` and `OPNIX_STUN=none` leave them out; the same variables can name your own
+  (`OPNIX_BOARD=https://ntfy.example.org`, `OPNIX_STUN=host:port`).
 * **Same network (LAN):** the code works here too, even without internet: computers in
   one house answer each other directly. A direct address works as well.
 * **By address:** the Join field also takes an IP (or `ip:port`).

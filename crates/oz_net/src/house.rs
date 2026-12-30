@@ -100,6 +100,10 @@ impl Board for House {
         Ok(())
     }
 
+    fn is_outside(&self) -> bool {
+        false
+    }
+
     fn retract(&self, topic: &str, slot: &str) {
         if let Ok(mut posts) = self.posts.lock() {
             posts.retain(|(t, s, _)| t != topic || s != slot);
@@ -116,13 +120,13 @@ mod tests {
     fn two_in_one_house_find_each_other_with_nothing_outside() {
         let code = new_code();
         let (host_at, guest_at) = ("192.168.1.20:27650".parse().unwrap(), "192.168.1.30:5000".parse().unwrap());
-        let host = Rendezvous::host(Boards::chosen(), code.clone());
+        let host = Rendezvous::host(Boards::home(), code.clone());
         host.set_ours(vec![host_at]);
         // (The other way round, too: whoever comes second finds the first.)
         std::thread::sleep(Duration::from_millis(300));
-        let guest = Rendezvous::join(Boards::chosen(), code);
+        let guest = Rendezvous::join(Boards::home(), code);
         guest.set_ours(vec![guest_at]);
-        let stranger = Rendezvous::join(Boards::chosen(), new_code());
+        let stranger = Rendezvous::join(Boards::home(), new_code());
         let start = Instant::now();
         let mut joiners = Vec::new();
         while guest.host_addrs().is_empty() || joiners.is_empty() {
