@@ -85,7 +85,7 @@ pub static PLANS: &[Plan] = &[
     Plan {
         name: "ALL THOSE WINGS", people: People::Bloom, push: 480, about: "GNATS IN AND OUT OF EVERY MINERAL LINE UNTIL THEY STOP LEAVING HOME. THEN THE GROUND IS YOURS. PIKES IN NUMBERS ARE THE CURE.",
         steps: &[(13, Put(K::Sporecap)), (17, Expand), (18, Put(K::Den)), (18, Put(K::Siphon)), (20, Put(K::Sporecap)), (20, Have(K::Nurse, 2)), (22, Have(K::Skitter, 4)), (24, Put(K::Vat)), (26, Put(K::Siphon)), (29, Put(K::Aerie)), (32, Put(K::Sporecap)), (34, Put(K::Pit)), (38, Have(K::Gnat, 5)), (44, Put(K::Siphon)), (48, Expand), (54, Put(K::Thicket))],
-        army: &[(K::Gnat, 3), (K::Spitter, 4), (K::Barb, 4), (K::Skitter, 5), (K::Lamprey, 1), (K::Puffer, 1)],
+        army: &[(K::Gnat, 2), (K::Spitter, 5), (K::Barb, 4), (K::Skitter, 5), (K::Lamprey, 1), (K::Puffer, 1)],
     },
     Plan {
         name: "HARROW HILL", people: People::Bloom, push: 760, about: "FOUR HIVES, THORNBACKS IN THE PATHS, AND BEHEMOTHS WHEN THE SKY TURNS RED. SLOW. DO NOT LET IT HAPPEN.",
@@ -94,9 +94,9 @@ pub static PLANS: &[Plan] = &[
     },
     // ---- Lattice ----------------------------------------------------------------------------
     Plan {
-        name: "FOUR CORNERS", people: People::Lattice, push: 290, about: "FOUR GATES, ONE NODE NEAR THEIR BASE, AND EVERYTHING PROJECTED STRAIGHT INTO THE FIGHT. FIND THE NODE AND IT IS OVER.",
+        name: "FOUR CORNERS", people: People::Lattice, push: 325, about: "FOUR GATES, ONE NODE NEAR THEIR BASE, AND EVERYTHING PROJECTED STRAIGHT INTO THE FIGHT. FIND THE NODE AND IT IS OVER.",
         steps: &[(14, Put(K::Node)), (15, Put(K::Gate)), (16, Put(K::Tap)), (19, Put(K::Focus)), (20, Put(K::Node)), (21, Put(K::Gate)), (22, Put(K::Gate)), (23, Have(K::Sentinel, 2)), (24, Put(K::Gate)), (28, Have(K::Prism, 3)), (30, Put(K::Node)), (44, Expand)],
-        army: &[(K::Sentinel, 5), (K::Prism, 5), (K::Warden, 1)],
+        army: &[(K::Sentinel, 6), (K::Prism, 3), (K::Glint, 1), (K::Warden, 1)],
     },
     Plan {
         name: "THE LONG COUNT", people: People::Lattice, push: 470, about: "TWO BASES, THEN SENTINELS, MAULS AND ARCS WITH A WARDEN BEHIND THEM. THE STRONGEST WALK ACROSS THE MAP THERE IS. IT HAS TO WALK, THOUGH.",
@@ -115,8 +115,8 @@ pub static PLANS: &[Plan] = &[
     },
     Plan {
         name: "SAINTS", people: People::Lattice, push: 500, about: "HALOS FROM TWO SPIRES, BURNING THROUGH ARMOR AND BASES. PIKES AND BARBS IN NUMBERS BRING THEM DOWN, SO BRING SENTINELS.",
-        steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (16, Put(K::Tap)), (19, Put(K::Focus)), (20, Expand), (21, Put(K::Tap)), (22, Put(K::Node)), (23, Have(K::Prism, 2)), (25, Put(K::Gate)), (26, Put(K::Spire)), (27, Have(K::Sentinel, 2)), (28, Put(K::Beamer)), (30, Have(K::Halo, 1)), (32, Put(K::Tap)), (34, Put(K::Gate)), (36, Put(K::Spire)), (38, Put(K::Archive)), (44, Have(K::Halo, 3)), (52, Expand)],
-        army: &[(K::Halo, 3), (K::Sentinel, 6), (K::Prism, 5), (K::Pendulum, 1)],
+        steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (16, Put(K::Tap)), (19, Put(K::Focus)), (20, Expand), (21, Put(K::Tap)), (22, Put(K::Node)), (23, Have(K::Prism, 2)), (25, Put(K::Gate)), (26, Put(K::Spire)), (27, Have(K::Sentinel, 2)), (28, Put(K::Beamer)), (30, Have(K::Halo, 1)), (32, Put(K::Tap)), (34, Put(K::Gate)), (36, Have(K::Prism, 5)), (38, Put(K::Archive)), (40, Put(K::Spire)), (44, Have(K::Halo, 3)), (52, Expand)],
+        army: &[(K::Halo, 2), (K::Sentinel, 5), (K::Prism, 6), (K::Pendulum, 1)],
     },
     Plan {
         name: "GLASS VALLEY", people: People::Lattice, push: 520, about: "FAST SENTINELS IN FRONT, THE CHORUS BEHIND, DISCORD OVER ALL OF IT. SWARMS DIE BY THE DOZEN. SPREAD OUT AND SNIPE THE CHORUS.",
@@ -125,7 +125,7 @@ pub static PLANS: &[Plan] = &[
     },
     Plan {
         name: "NO BELL IN IT", people: People::Lattice, push: 700, about: "BEAMERS AND PATIENCE UNTIL THE FIRST CATHEDRAL RISES. THEN THREE. LANCES AND LAMPREYS ARE THE ONLY GOOD ANSWER.",
-        steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (17, Put(K::Tap)), (20, Expand), (20, Put(K::Focus)), (22, Put(K::Node)), (23, Have(K::Prism, 2)), (24, Put(K::Tap)), (26, Put(K::Gate)), (28, Put(K::Beamer)), (30, Have(K::Sentinel, 4)), (32, Put(K::Spire)), (34, Put(K::Gate)), (36, Put(K::Node)), (40, Have(K::Halo, 2)), (46, Expand), (48, Put(K::Obelisk)), (54, Put(K::Tap)), (58, Put(K::Spire)), (64, Have(K::Cathedral, 1)), (66, Put(K::Archive)), (70, Learn(Study::Arms))],
+        steps: &[(14, Put(K::Node)), (16, Put(K::Gate)), (17, Put(K::Tap)), (20, Expand), (20, Put(K::Focus)), (22, Put(K::Node)), (23, Have(K::Prism, 2)), (24, Put(K::Tap)), (26, Put(K::Gate)), (28, Put(K::Beamer)), (30, Have(K::Sentinel, 4)), (32, Put(K::Gate)), (34, Have(K::Prism, 5)), (36, Put(K::Spire)), (36, Put(K::Node)), (40, Have(K::Halo, 2)), (46, Expand), (48, Put(K::Obelisk)), (54, Put(K::Tap)), (58, Put(K::Spire)), (64, Have(K::Cathedral, 1)), (66, Put(K::Archive)), (70, Learn(Study::Arms))],
         army: &[(K::Cathedral, 4), (K::Halo, 2), (K::Sentinel, 6), (K::Prism, 5), (K::Arc, 1)],
     },
     // ---- Toll -------------------------------------------------------------------------------

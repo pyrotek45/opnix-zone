@@ -195,6 +195,16 @@ impl View<'_> {
     }
 }
 
+/// How well a kind has done in this game: above 1 it took more than was lost with it. What anyone
+/// can see of their own army; the good ones make more of what works.
+fn paid(tale: &crate::world::Tale, k: Kind) -> f32 {
+    /// Worth on both sides that a first fight or two may cost without meaning anything.
+    const DOUBT: f32 = 350.0;
+    let took = tale.felled.iter().find(|f| f.0 == k).map_or(0.0, |f| f.1 as f32);
+    let lost = tale.dead.iter().find(|f| f.0 == k).map_or(0.0, |f| f.1 as f32 * k.def().worth());
+    ((took + DOUBT) / (lost + DOUBT)).clamp(0.45, 1.7)
+}
+
 /// The buildings a kind rests on that are not there yet, the nearest first.
 fn missing(v: &View, k: Kind) -> Vec<Kind> {
     let mut line: Vec<Kind> = k.def().needs.to_vec();
@@ -769,6 +779,9 @@ impl Mind {
             if self.level > Level::Easy && all > 0.0 && k.def().armed() {
                 let good: f32 = seen.iter().map(|(o, n)| suits(k, *o) * n).sum::<f32>() / all;
                 wish = (base + if self.level.skilled() { 1.2 } else { 0.4 }) * good * good;
+                if self.level.skilled() {
+                    wish *= paid(&w.players[v.me as usize].tale, k);
+                }
             }
             // Some of these are enough.
             let most = match k {
