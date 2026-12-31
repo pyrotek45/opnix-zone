@@ -99,7 +99,7 @@ pub static GAME: Game = Game {
         Deed { id: "act", title: "GO THERE", about: "WALK, STRIKE, GATHER, MEND: WHATEVER FITS. DRAG: STAND IN A LINE", keys: [Some(Bind::Mouse(MouseButton::Right)), None], pad: Some(G::West) },
         Deed { id: "cancel", title: "NEVER MIND", about: "DROPS WHAT YOU WERE ABOUT TO DO, OR THE LAST THING ORDERED", keys: key(KeyCode::Escape), pad: Some(G::East) },
         Deed { id: "army", title: "WHOLE ARMY", about: "ALL WHO FIGHT. TWICE: LOOK AT THEM", keys: key(KeyCode::F2), pad: Some(G::North) },
-        Deed { id: "worker", title: "IDLE WORKER", about: "THE NEXT WHO HAS NOTHING TO DO", keys: key(KeyCode::F1), pad: Some(G::DPadLeft) },
+        Deed { id: "worker", title: "A WORKER", about: "THE NEXT WHO HAS NOTHING TO DO, OR ELSE ONE FROM THE ORE", keys: key(KeyCode::F1), pad: Some(G::DPadLeft) },
         Deed { id: "next", title: "NEXT KIND", about: "WHOSE ORDERS ARE SHOWN, AMONG THOSE CHOSEN", keys: key(KeyCode::Tab), pad: Some(G::DPadRight) },
         Deed { id: "home", title: "NEXT BASE", about: "YOUR HEADQUARTERS, ONE AFTER ANOTHER", keys: key(KeyCode::Backspace), pad: Some(G::DPadDown) },
         Deed { id: "alarm", title: "WHERE IT HAPPENED", about: "LOOK AT THE LAST ATTACK OR PING", keys: key(KeyCode::Space), pad: Some(G::DPadUp) },

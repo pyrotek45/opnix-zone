@@ -464,7 +464,7 @@ pub fn show(
     look.card(p);
     look.coach(p);
     look.advise(p, dt);
-    look.box_and_pointer();
+    look.box_and_pointer(p.need.is_some() && p.needed > SETTLES);
 }
 
 /// Something a book of the onlookers tells of.
@@ -532,7 +532,7 @@ fn news(p: &mut Panel, l: &mut Look, dt: f32) {
     }
     // (With something in the hand the pointer already says it.)
     if p.why.1 > 0.0 && !matches!(l.d.aim, Some(Aiming::Build(_) | Aiming::Project(_))) {
-        l.hud.write(At::Bottom, Vec2::new(0.0, -HIGH - 66.0), 21.0, WARN, p.why.1.min(1.0), p.why.0.clone(), true);
+        l.hud.write(At::Bottom, Vec2::new(0.0, -HIGH - 62.0), 21.0, WARN, p.why.1.min(1.0), p.why.0.clone(), true);
     }
     if r.over > 0.0 {
         let (text, color) = match r.last.as_ref().and_then(|l| l.won) {
@@ -1130,7 +1130,7 @@ impl Look<'_> {
         }
         let Some(need) = p.need.filter(|_| p.needed > SETTLES && self.r.over <= 0.0) else { return };
         let name = |k: Kind| k.def().name;
-        let build = format!("CHOOSE A WORKER, THEN BUILD, THEN {}", if let Need::Room(k) | Need::Yard(k) | Need::Tap(k) = need { name(k) } else { "" });
+        let build = format!("{}: CHOOSE A WORKER, THEN BUILD, THEN {}", self.prompt(desk::WORKER), if let Need::Room(k) | Need::Yard(k) | Need::Tap(k) = need { name(k) } else { "" });
         let (what, how) = match need {
             Need::Room(_) => ("NO ROOM FOR MORE UNITS".to_string(), build),
             Need::Idle(n) => (if n == 1 { "A WORKER HAS NOTHING TO DO".into() } else { format!("{n} WORKERS HAVE NOTHING TO DO") }, format!("{}: CHOOSE ONE   {} ON ORE: GATHER", self.prompt(desk::WORKER), self.prompt(desk::ACT))),
@@ -1142,12 +1142,12 @@ impl Look<'_> {
             Need::Attack => ("YOUR ARMY IS READY".into(), format!("{}: CHOOSE THEM ALL   {}: ATTACK WHERE YOU POINT", self.prompt(desk::ARMY), self.prompt(desk::CHARGE))),
         };
         let k = ((p.needed - SETTLES) * 3.0).min(1.0);
-        let y = -HIGH - 142.0;
+        let y = -HIGH - 116.0;
         self.hud.write(At::Bottom, Vec2::new(0.0, y), 19.0, GOLD, k, what, true);
         self.hud.write(At::Bottom, Vec2::new(0.0, y + 22.0), 14.0, INK, k, how, false);
     }
 
-    fn box_and_pointer(&mut self) {
+    fn box_and_pointer(&mut self, hinted: bool) {
         let d = self.d;
         if let Some(from) = d.boxed {
             let (lo, hi) = (from.min(d.pointer) * self.hud.area, from.max(d.pointer) * self.hud.area);
@@ -1184,7 +1184,7 @@ impl Look<'_> {
             };
             self.hud.loud(at, Vec2::new(0.0, 32.0), 16.0, GOLD, text);
         }
-        if self.settings.on("show_tips") && self.w.seconds() < 40.0 && self.r.me.is_some() && d.aim.is_none() {
+        if !hinted && self.settings.on("show_tips") && self.w.seconds() < 40.0 && self.r.me.is_some() && d.aim.is_none() {
             let pad = self.menu.device.is_pad();
             let (choose, act, queue) = (self.prompt(desk::CHOOSE), self.prompt(desk::ACT), self.prompt(desk::QUEUE));
             if d.grouping {

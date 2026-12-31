@@ -220,6 +220,10 @@ impl Kind {
         matches!(self, Kind::Grub | Kind::Shard | Kind::Echo)
     }
     /// Units that go to war.
+    /// A gun that digs in: from then on it stays until it is told to get up, whatever else it hears.
+    pub fn is_dug_gun(self) -> bool {
+        matches!(self, Kind::Howitzer | Kind::Burr)
+    }
     pub fn is_army(self) -> bool {
         self.is_unit() && !self.is_worker()
     }

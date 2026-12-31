@@ -42,7 +42,7 @@ pub const GROUP_KEYS: [Do; 8] = [CHOOSE, ACT, ARMY, CANCEL, WORKER, NEXT, BASE, 
 
 const NEAREST: f32 = 17.0;
 const FARTHEST: f32 = 74.0;
-const USUAL: f32 = 36.0;
+const USUAL: f32 = 39.0;
 /// From here on units are drawn as marks.
 const MARKS_FROM: f32 = 58.0;
 /// How wide the picture is, in degrees: narrow, so that nothing leans at the edges.
@@ -423,7 +423,13 @@ pub fn run(
     let team = r.eyes().map(|m| w.team(m));
     d.chosen.retain(|id| w.get(*id).is_some_and(|b| b.alive() && team.is_none_or(|t| w.sees(t, b))));
     for h in &mut d.herds {
-        h.retain(|id| w.get(*id).is_some_and(Body::alive));
+        // (Whoever is on board still belongs to their group, and does when they come down.)
+        for e in &r.events {
+            if let Event::Down { was, id } = e {
+                h.iter_mut().filter(|x| *x == was).for_each(|x| *x = *id);
+            }
+        }
+        h.retain(|id| w.get(*id).is_some_and(Body::alive) || w.bodies.iter().any(|b| b.cargo.iter().any(|c| c.id == *id)));
     }
     r.world = Some(w);
     let busy = shell.busy();
@@ -609,8 +615,6 @@ pub fn look(d: &mut Desk, easel: &mut Easel, stage: &Stage, hud: &Hud, play: &Pl
     d.far += (d.goal_far - d.far) * (dt * 9.0).min(1.0);
     let tilt = pitch(d.far);
     let mid = Vec3::new(d.focus.x, 3.0, d.focus.y);
-    // (What is behind the panels at the bottom should not be the middle.)
-    let mid = mid + Vec3::Z * d.far * 0.045;
     let eye = mid + Vec3::new(0.0, tilt.sin(), tilt.cos()) * d.far;
     easel.eye = Transform::from_translation(eye).looking_at(mid, Vec3::Y);
     easel.wider = WIDE - settings.get("fov");
@@ -655,7 +659,9 @@ fn nearest(w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, pointer: Vec2, t
         let mid = body_at(stage, b, part);
         let Some(p) = hud.find(&easel.eye, easel.fov, mid) else { continue };
         let Some(q) = hud.find(&easel.eye, easel.fov, mid + easel.eye.rotation * Vec3::X * b.radius().max(0.35)) else { continue };
-        let r = (q.x - p.x).abs() * hud.area.x * if b.kind.is_building() { 0.95 } else { 1.25 } + 4.0;
+        // (Who walks is hard to hit: next to them is close enough.)
+        let slack = if !b.kind.is_unit() { 4.0 } else if b.at == b.was { 7.0 } else { 13.0 } * hud.grown().max(1.0);
+        let r = (q.x - p.x).abs() * hud.area.x * if b.kind.is_building() { 0.95 } else { 1.25 } + slack;
         let far = (p * hud.area).distance(at);
         if far < r {
             let score = far / r + if b.kind.is_building() || b.kind.is_land() { 1.0 } else { 0.0 } - if b.flies() { 0.3 } else { 0.0 };
@@ -667,10 +673,15 @@ fn nearest(w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, pointer: Vec2, t
     best.map(|b| b.1)
 }
 
-/// Those in the box, on the screen.
+/// Those the box touches, on the screen.
 fn inside(w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, a: Vec2, b: Vec2, part: f32) -> Vec<u32> {
     let (lo, hi) = (a.min(b), a.max(b));
-    w.bodies.iter().filter(|b| b.alive() && !b.kind.is_land() && !b.kind.is_pod()).filter(|b| hud.find(&easel.eye, easel.fov, body_at(stage, b, part)).is_some_and(|p| p.cmpge(lo).all() && p.cmple(hi).all())).map(|b| b.id).collect()
+    w.bodies.iter().filter(|b| b.alive() && !b.kind.is_land() && !b.kind.is_pod()).filter(|b| {
+        let mid = body_at(stage, b, part);
+        let (Some(p), Some(q)) = (hud.find(&easel.eye, easel.fov, mid), hud.find(&easel.eye, easel.fov, mid + easel.eye.rotation * Vec3::X * b.radius() * 0.6)) else { return false };
+        let r = (q.x - p.x).abs() * Vec2::new(1.0, hud.area.x / hud.area.y.max(1.0));
+        (p + r).cmpge(lo).all() && (p - r).cmple(hi).all()
+    }).map(|b| b.id).collect()
 }
 
 fn mine(w: &Battle, me: Option<u8>, b: &Body) -> bool {
@@ -815,7 +826,13 @@ fn shortcuts(d: &mut Desk, w: &Battle, me: Option<u8>, play: &Play) {
     if play.hit(WORKER) {
         let idle: Vec<&Body> = w.mine(m).filter(|b| b.kind.is_worker() && b.idle()).collect();
         if idle.is_empty() {
-            d.told.push(Told::No);
+            // Nobody idle: then one from the ore, empty-handed and near to where one looks.
+            let near = |b: &&Body| b.at.distance_squared(d.focus) + if b.load > 0 { 60.0 } else { 0.0 } + if d.chosen.contains(&b.id) { 900.0 } else { 0.0 };
+            let one = w.mine(m).filter(|b| b.kind.is_worker() && matches!(b.orders.front(), Some(Order::Gather(_)))).min_by(|a, b| near(a).total_cmp(&near(b))).map(|b| b.id);
+            match one {
+                Some(id) => d.choose(w, vec![id], false),
+                None => d.told.push(Told::No),
+            }
         } else if play.held(QUEUE) {
             d.choose(w, idle.iter().map(|b| b.id).collect(), false);
         } else {

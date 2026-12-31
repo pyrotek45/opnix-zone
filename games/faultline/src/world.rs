@@ -32,6 +32,8 @@ const BARTER_ORE: u32 = 190;
 /// Eggs a hive has by itself, at most; and with its surge.
 const EGGS: u8 = 3;
 const EGGS_MOST: u8 = 12;
+/// Seconds of being quickened left up to which it may be done again.
+const QUICK_ENOUGH: f32 = 3.0;
 const EGG_SECONDS: f32 = 8.5;
 const ORE_LOAD: u8 = 5;
 const FLUX_LOAD: u8 = 4;
@@ -399,6 +401,8 @@ pub enum Event {
     Fired { id: u32, kind: Kind, arm: u8, from: Vec2, to: Vec2, target: u32, high: bool },
     Landed { kind: Kind, arm: u8, at: Vec2, high: bool },
     Struck(u32),
+    /// Somebody came out of a transport, and has another number from now on.
+    Down { was: u32, id: u32 },
     Died { kind: Kind, at: Vec2, face: Vec2, owner: u8, seen: u8 },
     Born { id: u32, kind: Kind, owner: u8, at: Vec2 },
     Founded { kind: Kind, owner: u8, at: Vec2 },
@@ -1093,7 +1097,15 @@ impl World {
     }
 
     fn order(&mut self, player: u8, units: &[u32], want: Want, queue: bool) {
-        let who = self.mine_of(player, units);
+        let mut who = self.mine_of(player, units);
+        // A gun that is dug in does not hear "go there", and does not walk off to it when it gets up later.
+        if !matches!(want, Want::Hold | Want::Stop | Want::Strike(_)) && !queue && !who.is_empty() {
+            let foe = if let Want::Smart(id) = want { self.get(id).is_some_and(|t| t.owner != NOBODY && self.hostile(player, t.owner)) } else { false };
+            who.retain(|i| foe || !(self.bodies[*i].kind.is_dug_gun() && matches!(self.bodies[*i].stance, Stance::Dug | Stance::Digging(_))));
+            if who.is_empty() {
+                return self.cannot(player, "DUG IN: IT HAS TO GET UP FIRST");
+            }
+        }
         if who.is_empty() {
             return;
         }
@@ -1152,10 +1164,20 @@ impl World {
                 for i in who {
                     let b = &self.bodies[i];
                     let people = b.kind.def().people;
+                    // A transport that is sent to somebody of ours on foot takes them aboard.
+                    if b.kind == Kind::Skyhook && matches!(want, Want::Smart(_)) && t.owner == b.owner && t.kind.is_unit() && !t.flies() && !t.dug() {
+                        let hook = b.id;
+                        self.give(i, Order::Follow(id), queue);
+                        if let Some(n) = self.place(id).filter(|_| !queue) {
+                            self.give(n, Order::Board(hook), false);
+                        }
+                        continue;
+                    }
                     let order = if t.id == b.id {
                         continue;
                     } else if foe || matches!(want, Want::Strike(_)) && t.owner != NOBODY {
-                        if b.kind.def().armed() { Order::Strike(id) } else { Order::Follow(id) }
+                        // (Whoever has nothing that reaches them goes along with the others.)
+                        if b.kind.def().arms.iter().any(|a| if t.flies() { a.air } else { a.ground }) { Order::Strike(id) } else { Order::Follow(id) }
                     } else if b.kind.is_worker() && (t.kind == Kind::Ore || t.kind.is_tap() && t.owner == b.owner && t.done()) {
                         Order::Gather(id)
                     } else if b.kind.is_worker() && b.load > 0 && t.kind.is_hq() && t.owner == b.owner && t.done() {
@@ -1404,6 +1426,10 @@ impl World {
         // (What fell or was given up in this same step is still in the list, but pays nothing back.)
         let Some(i) = self.place(id).filter(|i| self.bodies[*i].alive() && self.commands(player, self.bodies[*i].owner)) else { return };
         let (owner, kind) = (self.bodies[i].owner, self.bodies[i].kind);
+        // (Whoever fell is not sold: getting up again was not paid for.)
+        if kind == Kind::Cinder {
+            return;
+        }
         if kind == Kind::Egg {
             (self.bodies[i].hp, self.bodies[i].ends) = (0.0, 1);
             if let Some(Job { task: Task::Make(k), .. }) = self.bodies[i].queue.first() {
@@ -1497,7 +1523,10 @@ impl World {
             }
             Skill::Detonate => able.into_iter().for_each(|i| self.bodies[i].orders = VecDeque::from([Order::Cast(skill, self.bodies[i].at, 0)])),
             Skill::Surge | Skill::Overdrive | Skill::Barter | Skill::Tithe => {
-                let Some(i) = able.into_iter().find(|i| ready(&self.bodies[*i])) else { return self.cannot(player, "NOT ENOUGH ENERGY") };
+                let Some(i) = able.iter().copied().filter(|i| ready(&self.bodies[*i])).find(|i| skill != Skill::Surge || self.bodies[*i].eggs < EGGS_MOST) else {
+                    let full = able.iter().any(|i| ready(&self.bodies[*i]));
+                    return self.cannot(player, if full { "THIS HIVE IS FULL OF EGGS" } else { "NOT ENOUGH ENERGY" });
+                };
                 self.bodies[i].energy -= d.energy;
                 let at = self.bodies[i].at;
                 if skill == Skill::Surge {
@@ -1542,6 +1571,9 @@ impl World {
             Skill::Quicken => {
                 let Some(i) = able.into_iter().find(|i| ready(&self.bodies[*i])) else { return self.cannot(player, "NOT ENOUGH ENERGY") };
                 let Some(t) = self.place(who).filter(|t| self.bodies[*t].owner == owner && self.bodies[*t].kind.is_building() && self.bodies[*t].done()) else { return self.cannot(player, "CHOOSE ONE OF YOUR BUILDINGS") };
+                if self.bodies[t].haste > ticks(QUICK_ENOUGH) as u16 {
+                    return self.cannot(player, "IT IS QUICK ALREADY");
+                }
                 self.bodies[i].energy -= d.energy;
                 self.bodies[t].haste = ticks(20.0) as u16;
                 let (from, to) = (self.bodies[i].at, self.bodies[t].at);
@@ -1850,6 +1882,11 @@ impl World {
         // (A gate has no jobs that could go quicker: it rests less.)
         if b.kind == Kind::Gate && b.haste > 0 && self.tick.is_multiple_of(2) {
             b.rest = b.rest.saturating_sub(1);
+            // (Guns are loaded on board too.)
+            for c in &mut b.cargo {
+                c.rest = c.rest.saturating_sub(1);
+                c.cool.iter_mut().for_each(|k| *k = k.saturating_sub(1));
+            }
         }
         if !b.done() {
             self.come_to_be(b);
@@ -1999,6 +2036,8 @@ impl World {
                     let mut orders = VecDeque::new();
                     if let Some((to, on)) = b.rally {
                         let ore = self.get(on).filter(|t| t.kind == Kind::Ore || t.kind.is_tap()).map(|t| t.id);
+                        // (That rock is used up: then the next one beside it.)
+                        let ore = ore.or_else(|| if k.is_worker() && on != 0 && self.get(on).is_none() { self.next_ore(to, 0) } else { None });
                         orders.push_back(match ore {
                             Some(id) if k.is_worker() => Order::Gather(id),
                             _ if k.def().flies() => Order::Move(to, to),
@@ -2559,8 +2598,13 @@ impl World {
             if armed && matches!(order, Order::Fight(..)) && (self.guard(b, 0.0, false) || self.tick % 4 != b.id % 4) {
                 return;
             }
+            // (A gun in the ground cannot go along, and does not keep it for later.)
+            if b.kind.is_dug_gun() && !matches!(order, Order::Strike(_)) {
+                b.orders.pop_front();
+                return;
+            }
             // Digging was the last word: whoever wants to walk gets up first.
-            if matches!(order, Order::Move(..) | Order::Fight(..) | Order::Follow(_) | Order::Patrol(..)) && b.kind != Kind::Howitzer && b.kind != Kind::Burr {
+            if matches!(order, Order::Move(..) | Order::Fight(..) | Order::Follow(_) | Order::Patrol(..) | Order::Board(_)) && !b.kind.is_dug_gun() {
                 b.stance = Stance::Rising(self.digs_in(b.owner, b.kind).1);
             } else if let Order::Strike(id) = order {
                 // Guns that are dug in shoot at whom they are told to, as long as they can.
@@ -2597,14 +2641,27 @@ impl World {
             }
             Order::Strike(id) => {
                 b.target = id;
-                !self.strike(b, true)
+                if self.strike(b, true) {
+                    false
+                } else if let Some(at) = self.get(id).filter(|t| t.alive() && !self.sees(self.team(b.owner), t)).map(|t| t.at) {
+                    // Out of sight: on to where they were last seen, and at whoever is there.
+                    b.orders[0] = Order::Fight(if b.flies() { at } else { self.paths.0.nearest(at) }, at);
+                    b.target = 0;
+                    false
+                } else {
+                    true
+                }
             }
             Order::Follow(id) => match self.get(id).filter(|t| t.alive()).map(Body::clone_lite) {
                 Some(t) if self.sees(self.team(b.owner), &t) => {
                     self.close_in(b, &t, 0.8);
                     false
                 }
-                _ => true,
+                Some(t) => {
+                    b.orders[0] = Order::Move(if b.flies() { t.at } else { self.paths.0.nearest(t.at) }, t.at);
+                    false
+                }
+                None => true,
             },
             Order::Patrol(to, back) => {
                 if armed && self.guard(b, self.farthest(b).max(6.0) + 1.5, true) {
@@ -2928,6 +2985,7 @@ impl World {
             }
             let id = self.next;
             self.next += 1;
+            self.events.push(Event::Down { was: c.id, id });
             self.bodies.push(Body { id, at: spot, was: spot, post: spot, target: 0, ..c });
         }
         left
@@ -2959,7 +3017,9 @@ impl World {
                     k -= 0.5;
                     spot = b.at + way.normalize_or(b.face) * k;
                 }
-                if k > 0.5 && self.seen_at(self.team(b.owner), spot) >= 2 {
+                if self.seen_at(self.team(b.owner), spot) < 2 {
+                    self.cannot(b.owner, "NOBODY OF YOURS SEES THAT PLACE");
+                } else if k > 0.5 {
                     self.events.push(Event::Used { skill, owner: b.owner, from: b.at, to: spot });
                     (b.at, b.was, b.rest, b.way_until) = (spot, spot, ticks(d.rest) as u16, 0);
                 }
@@ -3009,6 +3069,9 @@ impl World {
         }
         if b.at.distance(to) > d.range {
             self.go(b, to, self.paths.0.nearest(to).floor().as_ivec2(), 1, d.range * 0.98);
+            if b.stuck > 80 {
+                self.cannot(b.owner, "TOO FAR, AND NO WAY THERE");
+            }
             return b.stuck > 80;
         }
         b.face = (to - b.at).normalize_or(b.face);
