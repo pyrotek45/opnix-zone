@@ -325,7 +325,7 @@ pub fn drop(desk: &Desk) -> Option<El> {
         (true, None) => "Everyone in the room can have them".into(),
         _ => "A new room opens with them in it".into(),
     };
-    let inner = col().gap(14.0).node(|n| n.align_items = AlignItems::Center).rises().kid(icon(sign::DOWN, 92.0, hue::AQUA)).kid(bold(format!("Let go to share {}", plain::count(desk.hovering, "thing", "things")), 38.0, hue::INK)).kid(text(to, 18.0, hue::SOFT));
+    let inner = col().gap(14.0).node(|n| n.align_items = AlignItems::Center).rises().kid(icon(sign::DOWN, 92.0, hue::AQUA)).kid(bold("Let go to share", 38.0, hue::INK)).kid(text(to, 18.0, hue::SOFT));
     let frame = el().full().tall().round(28.0).edge(hue::AQUA).back(Color::srgba(0.02, 0.10, 0.13, 0.965)).centre().kid(inner).node(|n| n.border = UiRect::all(Val::Px(3.0)));
     Some(el().full().tall().at(Val::ZERO, Val::ZERO).above(50).pad(22.0, 22.0).kid(frame))
 }

@@ -5694,6 +5694,7 @@ dependencies = [
  "oz_shell",
  "quinn",
  "quinn-udp",
+ "raw-window-handle",
  "rcgen",
  "ring",
  "rustls",
@@ -5701,6 +5702,7 @@ dependencies = [
  "socket2",
  "spake2",
  "tokio",
+ "wayland-client",
  "winit",
  "zstd",
 ]

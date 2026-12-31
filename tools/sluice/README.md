@@ -67,8 +67,6 @@ What you should know:
 * **A few networks let nobody in**, often at companies and with mobile phones. If a third friend in
   the room can reach both sides, what they share is passed on through that friend, who could read it
   if they changed their program. The screen says "through" and their name when that happens.
-* On Linux files can be dropped only onto X11 windows, so Sluice opens one where it can. Under
-  Wayland alone, paste or pick them. `SLUICE_WAYLAND=1` asks for a Wayland window.
 
 ## How it is made
 

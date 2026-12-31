@@ -45,5 +45,11 @@ fs4 = { version = "0.13", default-features = false, features = ["sync"] }
 # Little pictures of the pictures people share.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
 
+# Files dropped onto the window under Wayland, which the window library does not take. (The versions
+# it has itself.)
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = { version = "0.31", features = ["system"] }
+raw-window-handle = "0.6"
+
 [lints]
 workspace = true

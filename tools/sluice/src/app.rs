@@ -69,6 +69,8 @@ fn window(first: First) {
         .add_systems(Update, (keep_up, drive::drive, drive::pointer, describe, apply).chain())
         .add_systems(PostUpdate, (leave, report))
         .add_systems(Last, pace);
+    #[cfg(target_os = "linux")]
+    crate::landing::install(&mut app);
     shots::install(&mut app);
     app.run();
     clip::forget();
@@ -90,8 +92,6 @@ fn begin(mut commands: Commands, mut desk: ResMut<Desk>, options: Res<Options>, 
         Err(e) => desk.toast(sound::Fx::Trouble, format!("Could not start: {e}")),
     }
     desk.look_at_clipboard();
-    // (Windows of Wayland's own kind take no dropped files yet; copied ones they do.)
-    desk.drops = !cfg!(target_os = "linux") || std::env::var_os("WAYLAND_DISPLAY").is_none_or(|w| w.is_empty());
 }
 
 fn keep_up(time: Res<Time<Real>>, mut desk: ResMut<Desk>, mut options: ResMut<Options>, windows: Query<&Window, With<PrimaryWindow>>, mut slow: Local<(f32, f32, bool)>) {
