@@ -6,7 +6,11 @@
 //! metre, see [`surface_uv`]); the shader (`surfaces.wesl`) projects that layer onto the
 //! geometry in world space from all three axes and blends by the normal, so boxes, hulls
 //! and terrain need no unwrapping. The paint stays the colour, the texture adds the
-//! brickwork, the rust and the relief. Layer 0 is plain: no texture.
+//! brickwork, the rust and the relief. Layer 0 is plain: no texture. A quarter over the number of the
+//! layer says that it may be laid down in shifted patches, for what would show that it repeats.
+//!
+//! What moves is drawn with [`Surfaces::moving`] instead: the same, laid on in the thing's own
+//! space. With the other one the texture stays where it is while the thing goes through it.
 
 #![allow(dead_code)] // The `AsBindGroup` derive emits helpers that are never called.
 
@@ -38,6 +42,9 @@ pub struct SurfaceMaps {
     /// the detail stays at full strength before fading toward the plain paint.
     #[uniform(104)]
     pub strength: Vec4,
+    /// x: 1 if the texture goes with the thing it is on, 0 if it is laid on in the world.
+    #[uniform(105)]
+    pub moves: Vec4,
 }
 
 impl MaterialExtension for SurfaceMaps {
@@ -46,16 +53,34 @@ impl MaterialExtension for SurfaceMaps {
     }
 }
 
-/// The world material, for anything static built from painted parts.
+/// The textured materials, for anything built from painted parts.
 #[derive(Resource)]
 pub struct Surfaces {
+    /// For what stands still: the texture is laid on in the world, without a seam between pieces.
     pub material: Handle<Textured>,
+    /// For what moves: the texture is laid on the thing and goes with it.
+    pub moving: Handle<Textured>,
+}
+
+impl Surfaces {
+    /// Both, for a game that changes how they look.
+    pub fn both(&self) -> [&Handle<Textured>; 2] {
+        [&self.material, &self.moving]
+    }
 }
 
 /// UV that selects `paint`'s surface for a vertex (see the module docs).
 pub fn surface_uv(paint: Paint) -> [f32; 2] {
-    let surface = paint.surface();
-    [surface.layer() as f32, 1.0 / surface.tile()]
+    uv_of(paint.surface())
+}
+
+/// Added to the layer of what may lie anywhere (see [`Surface::loose`]): the shader shifts it from patch to
+/// patch, so that no wall has the same stain on each of its panels.
+const LOOSE: f32 = 0.25;
+
+/// UV that selects a surface whatever the paint is.
+pub fn uv_of(surface: Surface) -> [f32; 2] {
+    [surface.layer() as f32 + if surface.loose() { LOOSE } else { 0.0 }, 1.0 / surface.tile()]
 }
 
 /// UV for a terrain vertex: rippled sand in the desert, earth everywhere else.
@@ -120,14 +145,28 @@ fn setup_surfaces(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut
         detail.push(maps.detail);
         normal.push(maps.normal);
     }
-    let maps = SurfaceMaps { detail: images.add(array_image(&detail, false)), normal: images.add(array_image(&normal, true)), strength: Vec4::new(1.0, 1.0, 60.0, 0.0) };
-    let material = materials.add(Textured { base: StandardMaterial { perceptual_roughness: 0.92, ..default() }, extension: maps });
-    commands.insert_resource(Surfaces { material });
+    let maps = SurfaceMaps { detail: images.add(array_image(&detail, false)), normal: images.add(array_image(&normal, true)), strength: Vec4::new(1.0, 1.0, 60.0, 0.0), moves: Vec4::ZERO };
+    let base = StandardMaterial { perceptual_roughness: 0.92, ..default() };
+    let moving = materials.add(Textured { base: base.clone(), extension: SurfaceMaps { moves: Vec4::X, ..maps.clone() } });
+    let material = materials.add(Textured { base, extension: maps });
+    commands.insert_resource(Surfaces { material, moving });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_shader_can_be_read() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut read = 0;
+        for file in std::fs::read_dir(folder).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "wesl")) {
+            let text = std::fs::read_to_string(&file).unwrap();
+            if let Err(wrong) = text.parse::<wgsl_parse::syntax::TranslationUnit>() { panic!("{}: {wrong}", file.display()) }
+            read += 1;
+        }
+        assert!(read > 3);
+    }
 
     #[test]
     fn the_arrays_hold_every_surface_and_every_mip() {

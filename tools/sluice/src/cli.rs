@@ -82,6 +82,9 @@ impl Ticker {
     }
 }
 
+/// How long after coming in a room can look empty although it is not.
+const OFFERS_COME: Duration = Duration::from_secs(4);
+
 /// Runs `send` and `get`. Returns the exit code.
 pub fn run(order: Order, mut setup: Setup) -> i32 {
     let (files, join) = match order {
@@ -137,9 +140,11 @@ pub fn run(order: Order, mut setup: Setup) -> i32 {
             Phase::Looking(_) => out.show("looking for the room..."),
             Phase::Connecting(_) => out.show("connecting..."),
             Phase::In => {}
-            Phase::Out | Phase::Knocking(_) => continue,
+            Phase::Out | Phase::Knocking(_) => {}
         }
         if view.phase != Phase::In {
+            // (The wait for the first offers starts when we are inside.)
+            calm = Instant::now();
             continue;
         }
         if sending {
@@ -159,7 +164,7 @@ pub fn run(order: Order, mut setup: Setup) -> i32 {
             began.get_or_insert_with(Instant::now);
         }
         let busy = view.cards.iter().any(|c| matches!(c.state, State::Getting(_) | State::Waiting(_)));
-        if busy || wanted > 0 || view.cards.is_empty() && calm.elapsed() < Duration::from_secs(1) && began.is_none() {
+        if busy || wanted > 0 || view.cards.is_empty() && calm.elapsed() < OFFERS_COME && began.is_none() {
             if busy || wanted > 0 {
                 calm = Instant::now();
             }

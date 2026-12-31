@@ -1,0 +1,26 @@
+[package]
+name = "coldstart"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["audio"]
+audio = ["oz_engine/audio", "oz_shell/audio"]
+profile = ["oz_engine/profile"]
+
+[dependencies]
+oz_core.workspace = true
+oz_engine.workspace = true
+oz_shell.workspace = true
+oz_sound.workspace = true
+oz_input.workspace = true
+oz_net.workspace = true
+glam.workspace = true
+serde.workspace = true
+bincode.workspace = true
+bevy.workspace = true
+
+[lints]
+workspace = true

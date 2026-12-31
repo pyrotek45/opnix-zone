@@ -447,6 +447,16 @@ impl BlockModel {
         self
     }
 
+    /// A ball, or an egg if its three sizes differ.
+    pub fn ball(self, paint: Paint, pos: [f32; 3], size: [f32; 3]) -> Self {
+        // Three rings between two poles: round enough for something small, and few triangles.
+        const ROUND: usize = 8;
+        let at = |up: f32, turn: f32| { let out = (1.0 - up * up).sqrt(); [pos[0] + size[0] * 0.5 * out * turn.cos(), pos[1] + size[1] * 0.5 * up, pos[2] + size[2] * 0.5 * out * turn.sin()] };
+        let rings = [-0.7, 0.0, 0.7].into_iter().flat_map(|up| (0..ROUND).map(move |n| (up, n as f32 / ROUND as f32 * std::f32::consts::TAU)));
+        let points: Vec<[f32; 3]> = [(-1.0, 0.0), (1.0, 0.0)].into_iter().chain(rings).map(|(up, turn)| at(up, turn)).collect();
+        self.hull_points(paint, &points)
+    }
+
     /// Rotates the most recently added part (XYZ Euler, degrees).
     pub fn rotated(mut self, degrees: [f32; 3]) -> Self {
         if let Some(part) = self.parts.last_mut() {

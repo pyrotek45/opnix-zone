@@ -77,7 +77,9 @@ Add the crate to `games/opnix_zone/Cargo.toml` and an entry to `GAMES` in
 `games/opnix_zone/src/games.rs`: its name, a line about it, its color, its `run`, its server if
 it has one, the sound of picking it, and a function that builds a little scene from its own
 models. The menu, the command line and the way back follow from that. Name it in the
-`packaging/` scripts too if it should also come as a download of its own.
+`packaging/` scripts and `.github/workflows/release.yml` too, for its own download. A test in
+`games/opnix_zone` fails when a folder in `games/` is missing in one of these. The program with all
+games is built from the latest of each: see `packaging/latest.sh`.
 
 ## 6. Test it headlessly
 

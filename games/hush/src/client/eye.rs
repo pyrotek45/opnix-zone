@@ -23,7 +23,7 @@ use bevy::{camera::RenderTarget, core_pipeline::tonemapping::Tonemapping, light:
 use oz_engine::{art::Art, retro::Retro};
 use oz_input::hands::{Devices, LookStick};
 use std::f32::consts::{PI, TAU};
-use oz_core::noise::smooth;
+use oz_core::{noise::smooth, swing::{Pose, Way, pose}};
 use oz_engine::sculpt::Shape;
 
 /// How near the mist comes to the eye.
@@ -150,31 +150,8 @@ const INKS: [u32; 46] = [
 #[derive(Resource)]
 pub struct Target(pub Handle<Image>);
 
-#[derive(Clone, Copy)]
-struct Pose {
-    at: Vec3,
-    /// Yaw (left), pitch (up), and roll of the wrist, in degrees.
-    turn: Vec3,
-}
-
-const fn pose(x: f32, y: f32, z: f32, yaw: f32, pitch: f32, roll: f32) -> Pose {
-    Pose { at: Vec3::new(x, y, z), turn: Vec3::new(yaw, pitch, roll) }
-}
-
-impl Pose {
-    fn to(self, other: Self, t: f32) -> Self {
-        Self { at: self.at.lerp(other.at, t), turn: self.turn.lerp(other.turn, t) }
-    }
-    /// The same, by the other hand.
-    fn mirror(self) -> Self {
-        Self { at: self.at * Vec3::new(-1.0, 1.0, 1.0), turn: self.turn * Vec3::new(-1.0, 1.0, -1.0) }
-    }
-    fn quat(self) -> Quat {
-        Quat::from_euler(EulerRot::YXZ, self.turn.x.to_radians(), self.turn.y.to_radians(), self.turn.z.to_radians())
-    }
-    fn place(self) -> Transform {
-        Transform { translation: self.at, rotation: self.quat(), scale: Vec3::ONE }
-    }
+fn put(p: Pose) -> Transform {
+    Transform { translation: p.at, rotation: p.quat(), scale: Vec3::ONE }
 }
 
 fn rest(w: Weapon) -> Pose {
@@ -251,50 +228,35 @@ fn blow(path: Path, w: Weapon) -> [Pose; 3] {
 }
 
 fn usual_blow(path: Path, w: Weapon) -> [Pose; 3] {
-    let long = if matches!(w, Weapon::Greatblade | Weapon::Scythe | Weapon::Maul | Weapon::Halberd) { 1.0 } else { 0.0 };
-    match path {
-        Path::Right => [pose(0.60, -0.10, -0.42, -72.0 - long * 14.0, 26.0, -70.0), pose(0.10, -0.16, -0.72, 6.0, 4.0, -88.0), pose(-0.44, -0.26, -0.48, 86.0, -10.0, -98.0)],
-        Path::Left => [pose(-0.42, -0.06, -0.46, 78.0 + long * 10.0, 24.0, 72.0), pose(0.04, -0.16, -0.72, -4.0, 4.0, 88.0), pose(0.58, -0.28, -0.46, -80.0, -12.0, 98.0)],
-        Path::Over => [pose(0.26, 0.16, -0.30, 8.0, 118.0, -8.0), pose(0.08, -0.10, -0.74, 6.0, 8.0, 0.0), pose(0.00, -0.50, -0.56, 6.0, -52.0, 4.0)],
-        Path::Slam => [pose(0.16, 0.26, -0.24, 4.0, 138.0, 0.0), pose(0.04, -0.14, -0.76, 3.0, 2.0, 0.0), pose(0.02, -0.52, -0.62, 2.0, -48.0, 0.0)],
-        Path::Up => [pose(0.34, -0.60, -0.36, -6.0, -58.0, -20.0), pose(0.10, -0.20, -0.72, 4.0, 12.0, -10.0), pose(-0.06, 0.18, -0.46, 14.0, 104.0, 0.0)],
-        Path::Thrust => [pose(0.34, -0.24, -0.08, 5.0, 5.0, -30.0), pose(0.08, -0.14, -1.02, 3.0, 2.0, -60.0), pose(0.10, -0.16, -0.94, 4.0, 3.0, -60.0)],
-        Path::Spin => [pose(0.62, -0.16, -0.36, -104.0, 10.0, -84.0), pose(0.08, -0.18, -0.74, 8.0, 0.0, -90.0), pose(-0.52, -0.22, -0.34, 128.0, -4.0, -94.0)],
-        Path::Shot => match w {
+    let long = matches!(w, Weapon::Greatblade | Weapon::Scythe | Weapon::Maul | Weapon::Halberd);
+    let way = match path {
+        Path::Right => Way::Right,
+        Path::Left => Way::Left,
+        Path::Over => Way::Over,
+        Path::Slam => Way::Slam,
+        Path::Up => Way::Up,
+        Path::Thrust => Way::Thrust,
+        Path::Spin => Way::Spin,
+        Path::Shot => return match w {
             Weapon::Bow => [pose(0.02, -0.12, -0.80, 2.0, 0.0, -8.0), pose(0.02, -0.12, -0.78, 2.0, 3.0, -8.0), pose(0.10, -0.24, -0.76, 4.0, -4.0, -18.0)],
             Weapon::Crossbow => [pose(0.12, -0.17, -0.56, 3.0, 2.0, -4.0), pose(0.10, -0.15, -0.62, 3.0, 1.0, 0.0), pose(0.16, -0.12, -0.46, 4.0, 24.0, 0.0)],
             _ => [pose(0.40, -0.16, -0.40, 4.0, 84.0, -8.0), pose(0.16, -0.20, -0.80, 4.0, 14.0, 0.0), pose(0.14, -0.30, -0.74, 4.0, -8.0, 0.0)],
         },
-    }
+    };
+    oz_core::swing::blow(way, long)
 }
 
 /// Where the weapon is, this long into a blow.
 fn swing(w: Weapon, path: Path, t: f32, wind: f32, rest_for: f32) -> Pose {
-    let home = rest(w);
-    let [back, mid, end] = blow(path, w);
-    let draw = wind * 0.58;
-    if t < draw {
-        let k = 1.0 - (1.0 - t / draw).powi(3);
-        let mut p = home.to(back, k);
-        if w == Weapon::Flail {
-            // Its head goes once round on the way.
-            let a = (1.0 - t / draw) * TAU;
-            p.at += Vec3::new(a.sin() * 0.07, (1.0 - a.cos()) * 0.04, 0.0);
-            p.turn.z += a.to_degrees();
-        }
-        return p;
+    let mut p = oz_core::swing::swing(rest(w), blow(path, w), t, wind, rest_for);
+    let draw = wind * oz_core::swing::DRAWS;
+    if w == Weapon::Flail && t < draw {
+        // Its head goes once round on the way.
+        let a = (1.0 - t / draw) * TAU;
+        p.at += Vec3::new(a.sin() * 0.07, (1.0 - a.cos()) * 0.04, 0.0);
+        p.turn.z += a.to_degrees();
     }
-    if t < wind {
-        let k = (t - draw) / (wind - draw);
-        return back.to(mid, k * k);
-    }
-    let after = t - wind;
-    let through = (rest_for * 0.30).min(0.11);
-    if after < through {
-        let k = 1.0 - (1.0 - after / through).powi(2);
-        return mid.to(end, k);
-    }
-    end.to(home, smooth((after - through - rest_for * 0.10) / (rest_for * 0.6)))
+    p
 }
 
 pub fn set_up(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
@@ -848,7 +810,7 @@ pub fn see(
     let shiver = if game.hitstop > 0.0 { (now * 170.0).sin() * 0.010 * eye.jar } else { 0.0 };
     let thrown = (-eye.slash * 0.055 * eye.jar).extend(0.045 * eye.jar + 0.07 * eye.guard);
     if let Ok(mut t) = right.single_mut() {
-        *t = hand.place();
+        *t = put(hand);
         let two = w.facts().two_hands || game.hands() == hero::Hands::Both;
         t.translation += idle + thrown + drive(pump * if two { 0.4 } else { 1.0 }) + Vec3::new(shiver, -shiver, 0.0);
         // The point of it comes round last.
@@ -915,7 +877,7 @@ pub fn see(
         let was = eye.left.unwrap_or(p);
         let p = was.to(other.unwrap_or(p), 1.0 - (-if other.is_some() { 90.0 } else if two { 60.0 } else { 20.0 } * dt).exp());
         eye.left = Some(p);
-        *t = p.place();
+        *t = put(p);
         if b.swapped < 0.26 {
             t.translation.y -= (1.0 - b.swapped / 0.26) * 0.7;
         }

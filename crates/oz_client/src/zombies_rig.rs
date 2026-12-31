@@ -28,7 +28,7 @@ use crate::{
 use bevy::{platform::collections::HashMap, prelude::*};
 use oz_core::{
     model::{BlockModel, Paint, Shape},
-    particles::preset,
+    particles::{Emitter, preset},
 };
 use oz_sim::{
     enemy::pose as flag,
@@ -135,6 +135,8 @@ pub(super) struct HuskRig {
     /// The arm a one-handed swing leads with.
     hand: usize,
     counter: u8,
+    /// Seconds until it is all the way out of the ground it came from.
+    comes: f32,
     /// Seconds until it next growls.
     voice: f32,
     swipe: f32,
@@ -512,6 +514,13 @@ fn build(commands: &mut Commands, art: &Art, meshes: &mut Assets<Mesh>, cache: &
     Parts { body, hips, torso, head, arms, legs, arm_meshes, leg_meshes, stumps, faces }
 }
 
+/// Seconds a husk takes to climb out of the ground outside, and how deep it begins (metres).
+const COMES: f32 = 0.9;
+const COMES_FROM: f32 = 2.1;
+/// Puffs of dust a second meanwhile, and from how near they are worth making (metres).
+const COMES_CLODS: f32 = 14.0;
+const COMES_SEEN: f32 = 30.0;
+
 pub(super) fn attach_husks(
     mut commands: Commands,
     art: Res<Art>,
@@ -545,6 +554,8 @@ pub(super) fn attach_husks(
             yaw,
             turn: 0.0,
             seed,
+            // (A crawler is what is left of somebody who already was here.)
+            comes: if enemy.kind == kind::CRAWLER || health.hp < health.max { 0.0 } else { COMES },
             voice: 1.0 + seed * 7.0,
             gait,
             swing: pick(2, 4) as u8,
@@ -1192,6 +1203,21 @@ pub(super) fn animate_husks(
         // Ease every joint toward the pose: fast for a swing, softer otherwise.
         let soft = 1.0 - (-dt * 16.0).exp();
         let quick = if rig.swipe > 0.0 { 1.0 - (-dt * 32.0).exp() } else { soft };
+        // Nobody is simply there: it climbs out of the ground, and throws some of it about.
+        if rig.comes > 0.0 {
+            let deep = |left: f32| COMES_FROM * kind_scale(kind) * (1.0 - smooth(1.0 - left / COMES));
+            if rig.comes >= COMES
+                && let Ok(mut body) = joints.get_mut(rig.parts.body)
+            {
+                body.translation.y = -deep(COMES);
+            }
+            if near < COMES_SEEN && (rig.comes * COMES_CLODS).floor() != ((rig.comes - dt) * COMES_CLODS).floor() {
+                let clod = Emitter { count: (2, 3), speed: (0.4, 1.4), size: (0.10, 0.34), life: (0.3, 0.7), ..preset::DUST };
+                sparks.0.burst(&clod, transform.translation + Vec3::Y * 0.1, Vec3::Y, 0.6, None);
+            }
+            rig.comes = (rig.comes - dt).max(0.0);
+            pose.lift.y -= deep(rig.comes);
+        }
         drive(&mut joints, &rig.parts, &pose, soft, quick, kind);
 
         // Seeing stars, and hearing them.
@@ -1746,7 +1772,7 @@ pub(super) struct Gallery {
     born: f32,
 }
 
-/// Developer pose gallery: `OPNIX_HUSK_GALLERY=gaits|moves|hurt|deaths` lines up a row of
+/// Developer pose gallery: `OPNIX_HUSK_GALLERY=gaits|moves|rise|hurt|deaths` lines up a row of
 /// puppet husks in front of the local player, each showing one walk, move, wound or death
 /// on a loop, for screenshots. They are not part of the game: nothing hunts with them.
 #[allow(clippy::too_many_arguments)]
@@ -1765,6 +1791,7 @@ pub(super) fn gallery(
     let slots: &[(u16, u8)] = match mode.as_str() {
         // (kind, what it shows)
         "moves" => &[(kind::HUSK, 0), (kind::HUSK, 1), (kind::HUSK, 2), (kind::JUGGERNAUT, 3), (kind::LEAPER, 4), (kind::LEAPER, 5), (kind::SPITTER, 6), (kind::SHRIEKER, 7)],
+        "rise" => &[(kind::HUSK, 16), (kind::LEAPER, 16), (kind::BRUTE, 16), (kind::SPITTER, 16)],
         "hurt" => &[(kind::HUSK, 8), (kind::HUSK, 9), (kind::HUSK, 10), (kind::CRAWLER, 11), (kind::CRAWLER, 12), (kind::HUSK, 13), (kind::BRUTE, 14), (kind::VOLT, 15)],
         "deaths" => &[(kind::HUSK, 20), (kind::HUSK, 21), (kind::HUSK, 22), (kind::HUSK, 23), (kind::BRUTE, 24), (kind::CRAWLER, 25), (kind::HUSK, 26), (kind::HUSK, 27)],
         _ => &[(kind::HUSK, 30), (kind::HUSK, 31), (kind::HUSK, 32), (kind::HUSK, 33), (kind::HUSK, 34), (kind::BRUTE, 35), (kind::LEAPER, 36), (kind::SHRIEKER, 37)],
@@ -1815,6 +1842,14 @@ pub(super) fn gallery(
             0..=3 => swing(&mut enemy, show, rig),
             4 => enemy.pose = if cycle < 1.5 { flag::COIL } else { flag::LEAP },
             5 => enemy.pose = flag::CLIMB,
+            // Out of the ground, over and over.
+            16 => {
+                if let Some(mut rig) = rig
+                    && cycle < time.delta_secs()
+                {
+                    rig.comes = COMES;
+                }
+            }
             6 | 7 => enemy.pose = if cycle < 1.2 { flag::CAST } else { 0 },
             8 => enemy.pose = flag::DAZED,
             9 => {

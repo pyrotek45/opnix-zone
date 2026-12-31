@@ -142,6 +142,74 @@ impl AsyncUdpSocket for Line {
     }
 }
 
+/// A socket without the finer points, for systems that refuse them (old or unusual ones). One
+/// packet at a time is slower, but it gets there.
+#[derive(Debug)]
+struct Simple(tokio::net::UdpSocket);
+
+impl AsyncUdpSocket for Simple {
+    fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+        Box::pin(Writable { socket: self, waiting: None })
+    }
+
+    fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
+        match self.0.try_send_to(transmit.contents, transmit.destination) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(e),
+            // (A packet that cannot go is a packet that got lost.)
+            _ => Ok(()),
+        }
+    }
+
+    fn poll_recv(&self, cx: &mut Context, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) -> Poll<io::Result<usize>> {
+        loop {
+            let mut buffer = tokio::io::ReadBuf::new(&mut bufs[0]);
+            // (An error here is only about some earlier packet that found nobody.)
+            if let Ok(addr) = std::task::ready!(self.0.poll_recv_from(cx, &mut buffer)) {
+                let len = buffer.filled().len();
+                meta[0] = RecvMeta { addr, len, stride: len, ecn: None, dst_ip: None };
+                return Poll::Ready(Ok(1));
+            }
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
+}
+
+type Waiting = Pin<Box<dyn Future<Output = io::Result<()>> + Send + Sync>>;
+
+/// Waits until a [`Simple`] socket can be written to. Each connection has its own.
+struct Writable {
+    socket: Arc<Simple>,
+    waiting: Option<Waiting>,
+}
+
+impl std::fmt::Debug for Writable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Writable")
+    }
+}
+
+impl UdpPoller for Writable {
+    fn poll_writable(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<io::Result<()>> {
+        let socket = self.socket.clone();
+        let waiting = self.waiting.get_or_insert_with(|| Box::pin(async move { socket.0.writable().await }));
+        let done = std::task::ready!(waiting.as_mut().poll(cx));
+        self.waiting = None;
+        Poll::Ready(done)
+    }
+}
+
+/// The best this system can do with a socket.
+fn wrap(socket: UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
+    let spare = socket.try_clone()?;
+    match quinn::TokioRuntime.wrap_udp_socket(socket) {
+        Ok(socket) => Ok(socket),
+        Err(_) => Ok(Arc::new(Simple(tokio::net::UdpSocket::from_std(spare)?))),
+    }
+}
+
 /// Both sockets can be written to. (Hardly ever is one of them full and not the other.)
 #[derive(Debug)]
 struct Both {
@@ -163,7 +231,7 @@ impl UdpPoller for Both {
 pub struct Open {
     pub quic: quinn::Endpoint,
     pub v4: UdpSocket,
-    v6: Option<UdpSocket>,
+    pub v6: Option<UdpSocket>,
     pub v6_addr: Option<SocketAddr>,
     pub port: u16,
 }
@@ -184,7 +252,7 @@ impl Open {
         let runtime = quinn::TokioRuntime;
         let small = (v4.try_clone()?, six.as_ref().map(|(s, _)| s.try_clone()).transpose()?);
         let v6_addr = six.as_ref().map(|(_, a)| *a);
-        let line = Line { v4: runtime.wrap_udp_socket(v4)?, v6: six.map(|(s, _)| runtime.wrap_udp_socket(s)).transpose()?, others };
+        let line = Line { v4: wrap(v4)?, v6: six.map(|(s, _)| wrap(s)).transpose()?, others };
         let quic = quinn::Endpoint::new_with_abstract_socket(quinn::EndpointConfig::default(), Some(super::trust::server()?), Arc::new(line), Arc::new(runtime))?;
         Ok(Self { quic, v4: small.0, v6: small.1, v6_addr, port })
     }
@@ -237,6 +305,32 @@ mod tests {
         assert!(matches!(other(&probe(7, true), from), Some(Other::Probe { by: 7, answer: true, .. })));
         assert!(other(&probe(7, true)[..11], from).is_none());
         assert!(other(&[0xc0; 1200], from).is_none());
+    }
+
+    #[tokio::test]
+    async fn quic_runs_on_a_socket_without_the_finer_points() {
+        let end = || {
+            let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+            socket.set_nonblocking(true).unwrap();
+            let simple = Arc::new(Simple(tokio::net::UdpSocket::from_std(socket).unwrap()));
+            quinn::Endpoint::new_with_abstract_socket(quinn::EndpointConfig::default(), Some(super::super::trust::server().unwrap()), simple, Arc::new(quinn::TokioRuntime)).unwrap()
+        };
+        let (a, b) = (end(), end());
+        let to = b.local_addr().unwrap();
+        let sent = vec![7u8; 3_000_000];
+        let copy = sent.clone();
+        let sending = tokio::spawn(async move {
+            let line = a.connect_with(super::super::trust::client().unwrap(), to, "sluice").unwrap().await.unwrap();
+            let (mut say, _) = line.open_bi().await.unwrap();
+            say.write_all(&copy).await.unwrap();
+            say.finish().unwrap();
+            line.closed().await;
+        });
+        let line = b.accept().await.unwrap().await.unwrap();
+        let (_, mut hear) = line.accept_bi().await.unwrap();
+        assert!(hear.read_to_end(4_000_000).await.unwrap() == sent);
+        line.close(0u32.into(), b"");
+        sending.await.unwrap();
     }
 
     #[test]

@@ -9,6 +9,7 @@
 use bevy::{asset::RenderAssetUsages, light::NotShadowCaster, mesh::{MeshBuilder as _, PrimitiveTopology}, platform::collections::HashMap, prelude::*};
 use oz_core::{
     model::{Anim, BlockModel, Hull, Paint, Part, Shape, convex_hull},
+    texture::Surface,
     worldgen::srgb_to_linear,
 };
 
@@ -49,11 +50,16 @@ impl MeshBuilder {
     /// One corner as it is, for whoever shapes a mesh by hand: every three make a triangle,
     /// wound counter-clockwise from the front. `tint` darkens or lightens the paint.
     pub fn corner(&mut self, at: Vec3, normal: Vec3, paint: Paint, tint: f32) {
+        self.corner_on(at, normal, paint, tint, paint.surface());
+    }
+
+    /// The same in the colour of a paint, but made of something else than it usually is.
+    pub fn corner_on(&mut self, at: Vec3, normal: Vec3, paint: Paint, tint: f32, surface: Surface) {
         let [r, g, b, a] = linear(paint);
         self.positions.push(at.to_array());
         self.normals.push(normal.to_array());
         self.colors.push([r * tint, g * tint, b * tint, a]);
-        self.uvs.push(crate::surfaces::surface_uv(paint));
+        self.uvs.push(crate::surfaces::uv_of(surface));
     }
 
     pub fn build(self) -> Mesh {

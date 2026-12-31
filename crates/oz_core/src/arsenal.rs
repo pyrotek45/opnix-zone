@@ -1127,6 +1127,70 @@ pub fn sight_line(def: &WeaponDef, equipped: &[u8; SLOT_COUNT]) -> SightLine {
     }
 }
 
+/// Where a gun is gripped: the middle of the grip, how it is raked (degrees about X), half of how wide and
+/// how deep it is, and the trigger blade. Must match what [`assemble`] builds; a test checks it does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GripPlace {
+    pub at: Vec3,
+    pub rake: f32,
+    pub half: glam::Vec2,
+    pub trigger: Vec3,
+}
+
+/// The grip of the gun as [`assemble`] builds it.
+pub fn grip_place(def: &WeaponDef) -> GripPlace {
+    let Some(f) = def.frame else {
+        return GripPlace { at: Vec3::new(0.0, -0.09, 0.02), rake: -14.0, half: glam::Vec2::new(0.025, 0.04), trigger: Vec3::new(0.0, -0.05, -0.066) };
+    };
+    if def.shoulder_fired() {
+        let housing = f.height * 0.12 - barrel_bore(&f, &[0; SLOT_COUNT]).min(f.bore * 1.12) * 0.5 - 0.02;
+        return GripPlace { at: Vec3::new(0.0, housing - 0.09, 0.022), rake: -14.0, half: glam::Vec2::new(0.024, 0.032), trigger: Vec3::new(0.0, housing - 0.038, -0.056) };
+    }
+    let (top, wide) = (f.height * 0.5, f.width * 0.375);
+    let gy = -top - 0.085;
+    let trigger = Vec3::new(0.0, -top - 0.024, -0.066);
+    match f.grip {
+        GripShape::Pistol => GripPlace { at: Vec3::new(0.0, gy, 0.02), rake: -14.0, half: glam::Vec2::new(wide, 0.052), trigger },
+        GripShape::Raked => GripPlace { at: Vec3::new(0.0, gy + 0.005, 0.035), rake: -26.0, half: glam::Vec2::new(wide, 0.047), trigger },
+        GripShape::Thumbhole => GripPlace { at: Vec3::new(0.0, gy + 0.005, 0.02), rake: -8.0, half: glam::Vec2::new(wide, 0.047), trigger },
+        // The wrist of the stock: it runs down and back from the receiver.
+        GripShape::Wrist | GripShape::Lever => {
+            let (from, to) = (Vec3::new(0.0, -top + 0.025, BACK - 0.04), Vec3::new(0.0, -top - 0.12, 0.13));
+            let way = from - to;
+            GripPlace { at: from.lerp(to, 0.62), rake: -(-way.z).atan2(way.y).to_degrees(), half: glam::Vec2::new(f.width * 0.35, 0.034), trigger }
+        }
+    }
+}
+
+/// The post a left hand closes round, if one stands out under the barrel: its middle, and half its width and depth.
+pub fn post_grip(def: &WeaponDef, equipped: &[u8; SLOT_COUNT]) -> Option<(Vec3, glam::Vec2)> {
+    let f = def.frame?;
+    if def.shoulder_fired() {
+        let under = f.height * 0.12 - barrel_bore(&f, equipped).min(f.bore * 1.12) * 0.5;
+        return Some((Vec3::new(0.0, under - 0.085, -0.306), glam::Vec2::new(0.022, 0.026)));
+    }
+    let barrel = barrel_length(&f, def.class, equipped);
+    let guard = (f.barrel * stretch(def.class) * 0.7).min(barrel - 0.02).max(0.05);
+    let (z, y) = (front(def) - (guard * 0.55).max(0.06), f.height * 0.12 - f.height * 0.36);
+    match equipped[slot::UNDER] {
+        0 if f.fore == Foregrip::Vertical => Some((Vec3::new(0.0, y - 0.075, z), glam::Vec2::new(0.024, 0.027))),
+        1 => Some((Vec3::new(0.0, y - 0.082, z), glam::Vec2::new(0.022, 0.024))),
+        5 => Some((Vec3::new(0.0, y - 0.085, z), glam::Vec2::new(0.037, 0.029))),
+        7 => Some((Vec3::new(0.0, y - 0.075, z + 0.008), glam::Vec2::new(0.022, 0.025))),
+        _ => None,
+    }
+}
+
+/// Where the receiver ends and the stock begins, along any gun.
+pub const fn back() -> f32 {
+    BACK
+}
+
+/// Where the receiver ends and the barrel begins, along the gun.
+pub fn front(def: &WeaponDef) -> f32 {
+    def.frame.map_or(-0.3, |f| BACK - f.receiver * stretch(def.class))
+}
+
 /// Builds the gun as a block model, fitted with its parts. Magazines are
 /// tagged [`Anim::Mag`] and moving actions [`Anim::Slide`] so viewmodels can
 /// animate them separately. Energy weapons (see [`energy_dressing`]) wear coils, cells

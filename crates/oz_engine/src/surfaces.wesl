@@ -1,9 +1,13 @@
-// Textured surfaces (see `surfaces.rs`): a procedural surface texture projected in world space
-// from the axis each face looks along, and from two where it lies between them.
-// The vertex's first UV picks the texture: x = array layer (0 = none), y = tiles per metre.
+// Textured surfaces (see `surfaces.rs`): a procedural surface texture projected from the axis each
+// face looks along, and from two where it lies between them. On what stands still that is worked out
+// in the world, so that walls meet without a seam; on what moves, on the thing itself, so that the
+// texture goes and turns with it.
+// The vertex's first UV picks the texture: x = array layer (0 = none; a quarter more: it may be laid down
+// in shifted patches), y = tiles per metre.
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_functions::get_world_from_local,
     mesh_view_bindings::view,
     pbr_bindings,
 };
@@ -14,6 +18,8 @@ import oz_engine::lean::{Skin, Seen, painted};
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var normal_maps: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var normal_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var<uniform> strength: vec4<f32>;
+/// x: 1 on what moves.
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var<uniform> moves: vec4<f32>;
 
 fn hash3(p: vec3<f32>) -> f32 {
     // Without a sine, which is dear, and not the same on every card.
@@ -39,7 +45,27 @@ struct Face {
     n: vec3<f32>,
 }
 
-fn face(axis: i32, layer: i32, p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, r: f32) -> Face {
+// Which patches of a loose texture lie here: each is the same texture, but from somewhere else in it.
+struct Patches {
+    one: vec2<f32>,
+    two: vec2<f32>,
+    share: f32,
+}
+
+// How many patches there are from the lowest to the highest of the noise, and how wide the seam is.
+const PATCHES: f32 = 5.0;
+const SEAM: f32 = 0.16;
+// How often the noise turns within the length of one tile: more than once, or its neighbour looks the same.
+const PATCHES_PER_TILE: f32 = 1.15;
+
+fn patches(p: vec3<f32>) -> Patches {
+    let v = vnoise(p) * PATCHES;
+    let i = floor(v);
+    let shift = vec2<f32>(0.7548, 0.5698);
+    return Patches(fract(shift * i), fract(shift * (i + 1.0)), smoothstep(0.5 - SEAM, 0.5 + SEAM, v - i));
+}
+
+fn face(axis: i32, layer: i32, p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: vec3<f32>, r: f32, lies: Patches) -> Face {
     // Each reads its texture upright (walls: v runs down).
     let s = select(vec3<f32>(-1.0), vec3<f32>(1.0), n >= vec3<f32>(0.0));
     var uv = vec4<f32>(0.0);
@@ -55,8 +81,14 @@ fn face(axis: i32, layer: i32, p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n: ve
         g = vec4<f32>(-dx.x * s.z, -dx.y, -dy.x * s.z, -dy.y);
     }
     var out: Face;
-    out.detail = textureSampleGrad(detail_maps, detail_sampler, uv.xy, layer, g.xy, g.zw);
-    let t = textureSampleGrad(normal_maps, normal_sampler, uv.xy, layer, g.xy, g.zw).xyz * 2.0 - 1.0;
+    // Of two patches the second is asked for only along the seam between them.
+    let first = select(lies.one, lies.two, lies.share >= 0.999);
+    out.detail = textureSampleGrad(detail_maps, detail_sampler, uv.xy + first, layer, g.xy, g.zw);
+    var t = textureSampleGrad(normal_maps, normal_sampler, uv.xy + first, layer, g.xy, g.zw).xyz * 2.0 - 1.0;
+    if (lies.share > 0.001 && lies.share < 0.999) {
+        out.detail = mix(out.detail, textureSampleGrad(detail_maps, detail_sampler, uv.xy + lies.two, layer, g.xy, g.zw), lies.share);
+        t = mix(t, textureSampleGrad(normal_maps, normal_sampler, uv.xy + lies.two, layer, g.xy, g.zw).xyz * 2.0 - 1.0, lies.share);
+    }
     // Relief, "whiteout" blended onto the face.
     if (axis == 0) {
         out.n = vec3<f32>(abs(t.z) * n.x, -t.y * r + n.y, t.x * r * s.x + n.z);
@@ -80,14 +112,25 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
 
     @if(VERTEX_UVS_A) {
     let layer = i32(in.uv.x + 0.5);
-    let wp = in.world_position.xyz;
+    let seen_at = in.world_position.xyz;
+    // Where on the texture, in metres, and which way it looks there. Turned back with the thing,
+    // but not shrunk or stretched with it: a plank is as wide on a small box as on a large one.
+    var wp = seen_at;
+    var facing = n;
+    var turned = mat3x3<f32>(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
+    if (moves.x > 0.5) {
+        let place = get_world_from_local(in.instance_index);
+        turned = mat3x3<f32>(normalize(place[0].xyz), normalize(place[1].xyz), normalize(place[2].xyz));
+        wp = (seen_at - place[3].xyz) * turned;
+        facing = n * turned;
+    }
     let p = wp * in.uv.y;
     let dx = dpdx(p);
     let dy = dpdy(p);
-    let distance = length(wp - view.world_position);
+    let distance = length(seen_at - view.world_position);
     if (layer > 0) {
         // Sharp blend: one projection for each face, a short seam on slopes.
-        let a = abs(n);
+        let a = abs(facing);
         var w = a * a * a;
         w = w * w;
         var first = 0;
@@ -98,19 +141,21 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
         // Far away the detail calms down, so distant walls do not shimmer.
         let fade = clamp(1.0 - (distance - strength.z) / (strength.z * 1.5), 0.25, 1.0);
         let r = strength.y * fade;
-        var got = face(first, layer, p, dx, dy, n, r);
+        var lies = Patches(vec2<f32>(0.0), vec2<f32>(0.0), 0.0);
+        if (fract(in.uv.x) > 0.125 && fract(in.uv.x) < 0.5) { lies = patches(p * PATCHES_PER_TILE); }
+        var got = face(first, layer, p, dx, dy, facing, r, lies);
         let share = w[second] / (w[first] + w[second]);
         if (share > 0.03) {
-            let other = face(second, layer, p, dx, dy, n, r);
+            let other = face(second, layer, p, dx, dy, facing, r, lies);
             let k = (share - 0.03) * 1.0638;
             got.detail = mix(got.detail, other.detail, k);
             got.n = mix(got.n, other.n, k);
         }
-        bumped = normalize(got.n);
+        bumped = normalize(turned * got.n);
         let detail = got.detail.rgb * 2.0;
         let gloss = got.detail.a;
         let k = strength.x * fade;
-        // Large, slow variation in world space so repeats never line up: patches a little
+        // Large, slow variation so repeats never line up: patches a little
         // darker or lighter, warmer or cooler, every few metres.
         let broad = vnoise(wp * 0.11) * 0.6 + vnoise(wp * 0.37 + vec3<f32>(17.0)) * 0.4;
         let tint = mix(vec3<f32>(0.86, 0.87, 0.9), vec3<f32>(1.08, 1.05, 1.0), broad);

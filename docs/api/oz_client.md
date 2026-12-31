@@ -4552,7 +4552,6 @@ pub struct WorldTarget(pub Handle<Image>);
 ```rust
 pub struct ViewState {
     pub ads: f32,
-    pub recoil: f32,
     pub flash: f32,
     pub bob: f32,
     pub hurt: f32,
@@ -4634,23 +4633,10 @@ The weapon to show in the hands: the one the player asked for if they own it
 (instant online), otherwise whatever the host says they hold.
 
 ```rust
-pub fn eye_relief(model: &BlockModel, sight: &SightLine) -> f32
-```
-
-How far ahead of the eye a gun's rear sight (or optic) sits when aimed: as close as
-[`EYE_RELIEF`] wants unless some part of it (a stock's comb, a carry handle, a charging
-handle) would then come nearer the eye than [`NEAR_CLEAR`] inside the view; then just
-far enough out that it does not. A stock passes below and behind the eye; on screen it
-must not be cut off by the near plane.
-
-```rust
 pub fn ads_pose(sight: &SightLine, relief: f32) -> Transform
 ```
 
-Where the gun sits fully aimed, in camera space: its sight line (the rear notch and the
-front post, or the optic's axis) along the camera's forward axis, so the post's tip, the
-dot or the lens centre is on the screen centre and the barrel runs straight away from
-the eye, with the rear sight `relief` metres ahead of it (see [`eye_relief`]).
+Where the gun sits fully aimed, in camera space (see [`oz_core::handling::aimed`]).
 
 
 ## `oz_client::war`

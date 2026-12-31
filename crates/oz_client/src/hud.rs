@@ -1071,7 +1071,7 @@ fn update_shapes(
     // The ticks sit on the edge of where a shot can land, as seen from here: blind fire
     // throws its shots wide (as the simulation does), and the size is measured on screen.
     let cone = if aim.blind { (cone * oz_sim::weapons::BLIND_SPREAD).max(oz_sim::weapons::BLIND_MIN_SPREAD) } else { cone };
-    let gap = 3.0 + (cone * aim.px_per_spread).min(220.0) + view.recoil * 9.0 + if view.hit > 0.0 { if view.head_hit || view.limb_hit > 0.0 { 7.0 } else { 3.0 } } else { 0.0 };
+    let gap = 3.0 + (cone * aim.px_per_spread).min(220.0) + view.kick.recoil * 9.0 + if view.hit > 0.0 { if view.head_hit || view.limb_hit > 0.0 { 7.0 } else { 3.0 } } else { 0.0 };
     // Over a player: the crosshair takes their team colour, so you never shoot a friend by mistake.
     let show_cross = health.alive() && view.ads < 0.85 && !spectate.enabled && riding.gun() != Some(oz_sim::war::vehicle::Gun::None);
     let under = (show_cross && view.hit <= 0.0 && rules.pvp && matches!(*screen, Screen::None | Screen::Chat)).then(|| {

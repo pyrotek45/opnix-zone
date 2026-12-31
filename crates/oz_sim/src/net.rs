@@ -725,7 +725,7 @@ pub fn host_setup(rules: Rules, player_name: impl Into<String>, addr: &str, dedi
     host_setup_with(rules, player_name, addr, dedicated, board)
 }
 
-/// Message boards of one's own that join codes also go through; none unless set (see [`Boards::chosen`]).
+/// The message boards that join codes also go through (see [`Boards::chosen`]).
 pub fn default_board() -> Boards {
     Boards::chosen()
 }
@@ -870,6 +870,7 @@ pub fn poll_joining(time: Res<Time>, joining: Option<ResMut<Joining>>, mut pendi
         let router = joining.router.as_ref().and_then(|status| status.lock().ok().map(|s| s.clone()));
         let ours = oz_net::meet::candidates(client.local_port(), client.public_addr(), client.v6_addr(), router.as_ref());
         if client.public_addr().is_some() || joining.waited > 2.0 {
+            client.tell(&ours);
             rendezvous.set_ours(ours);
         }
         client.add_candidates(&rendezvous.host_addrs());
@@ -1006,6 +1007,7 @@ pub fn host_receive(
         link.rendezvous_timer = 1.0;
         let candidates = link.candidates();
         if let Some(rendezvous) = &link.rendezvous {
+            link.host.tell(&candidates);
             rendezvous.set_ours(candidates);
         }
     }

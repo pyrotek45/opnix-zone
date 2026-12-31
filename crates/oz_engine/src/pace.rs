@@ -19,12 +19,14 @@ pub struct Worth {
     coarse: u32,
     /// How often AUTO has had to come down again, so that it does not go to and fro for ever.
     sorry: f32,
+    /// It has gone up since it last came down.
+    climbed: bool,
     /// How often a second the slowest screen here can show anything at all.
     screen: f32,
 }
 impl Default for Worth {
     fn default() -> Self {
-        Self { level: 1, coarse: 0, slow: 0.0, fast: 0.0, sorry: 1.0, screen: 60.0 }
+        Self { level: 1, coarse: 0, slow: 0.0, fast: 0.0, sorry: 1.0, climbed: false, screen: 60.0 }
     }
 }
 impl Worth {
@@ -36,6 +38,10 @@ impl Worth {
     pub fn screens<'a>(&mut self, all: impl Iterator<Item = &'a Monitor>) {
         let slowest = all.filter_map(|m| m.refresh_rate_millihertz).map(|r| r as f32 / 1000.0).fold(60.0, f32::min);
         self.screen = if slowest > 20.0 { slowest } else { 60.0 };
+    }
+    /// Forgets how it went of late: something was loaded, which says nothing of what can be drawn.
+    pub fn rest(&mut self) {
+        (self.slow, self.fast) = (0.0, 0.0);
     }
     pub fn coarser(&self) -> u32 {
         self.coarse
@@ -68,10 +74,12 @@ impl Worth {
         self.fast = if dt * self.screen < 1.0 / 0.93 { self.fast + dt } else { (self.fast - dt * 4.0).max(0.0) };
         if self.slow > 1.5 && (self.level > 0 || self.coarse < 2) {
             if self.level > 0 { self.level -= 1 } else { self.coarse += 1 }
-            self.sorry *= 3.0;
+            // More than this was too much, which is not tried again soon: each time is seen.
+            self.sorry *= if std::mem::take(&mut self.climbed) { 40.0 } else { 3.0 };
             (self.slow, self.fast) = (0.0, 0.0);
         } else if self.fast > 12.0 * self.sorry && (self.level < 2 || self.coarse > 0) {
             if self.coarse > 0 { self.coarse -= 1 } else { self.level += 1 }
+            self.climbed = true;
             (self.slow, self.fast) = (0.0, 0.0);
         }
         was != (self.level, self.coarse)
@@ -227,6 +235,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn loading_is_not_slowness() {
+        let mut w = Worth::at(2);
+        for _ in 0..200 { w.watch(None, 0.09); w.rest() }
+        assert_eq!((w.level, w.coarser()), (2, 0));
+        for _ in 0..200 { w.watch(None, 0.09); }
+        assert!(w.level < 2);
+    }
+
+    #[test]
     fn a_slow_machine_is_asked_for_less_and_a_fast_one_for_more() {
         let run = |w: &mut Worth, dt: f32, secs: f32| (0..(secs / dt) as u32).for_each(|_| { w.watch(None, dt); });
         let mut w = Worth::default();
@@ -235,6 +252,14 @@ mod tests {
         let mut w = Worth::default();
         run(&mut w, 1.0 / 60.0, 30.0);
         assert_eq!((w.level, w.coarser()), (2, 0));
+        // One that can nearly do it does not try again and again.
+        let mut w = Worth::default();
+        let mut changes = 0;
+        for _ in 0..60 * 300 {
+            let dt = if w.level == 2 { 1.0 / 40.0 } else { 1.0 / 60.0 };
+            changes += usize::from(w.watch(None, dt));
+        }
+        assert_eq!((w.level, changes), (1, 2));
         w.watch(Some(0), 0.016);
         assert_eq!(w.level, 0);
         // Nor is one with a slow screen.

@@ -170,6 +170,12 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
         g.foes.clear();
         g.floor.props.push(crate::sim::map::Placed { prop: Prop::Chest { rich: true }, at, yaw: g.body.yaw + std::f32::consts::PI, used: false });
     }
+    if name == "sent" && s.frames == CONJURED_AT && let Some(g) = &mut play.game {
+        // `sent:7`: one that is sent for while somebody stands there and looks.
+        let (at, level) = (g.body.at + ahead(g.body.yaw) * 3.2, g.level());
+        g.foes.clear();
+        g.add_foe(Kind::Rattlebone, at, level);
+    }
     if !s.begun {
         s.begun = true;
         let mut save = veteran(floor);

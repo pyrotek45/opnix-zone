@@ -119,6 +119,11 @@ impl Devices {
         }
     }
 
+    /// Goes on holding what was pressed in an earlier frame.
+    pub fn hold(&mut self, bind: Bind) {
+        self.down.insert(bind);
+    }
+
     pub fn release(&mut self, bind: Bind) {
         if self.down.remove(&bind) {
             self.up.insert(bind);

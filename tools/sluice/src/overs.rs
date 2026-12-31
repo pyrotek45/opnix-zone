@@ -67,7 +67,7 @@ fn settings(desk: &Desk, o: &Options) -> El {
         .kid(line("Upload at most", "Leaves room on the line for others at home.", stepper(desk, 1, &if o.upload == 0 { "As fast as it goes".into() } else { plain::speed(o.upload as f32) })))
         .kid(head("Finding each other"))
         .kid(line("Show my room on this network", "Friends here can knock without a code. You decide who comes in.", switch(desk, 2, o.nearby)))
-        .kid(line("Find rooms over the internet", "Uses the open BitTorrent address book, which belongs to nobody. It sees part of the code and your address, never files. Without it, use invites.", switch(desk, 3, o.lookup)))
+        .kid(line("Find rooms over the internet", "Uses the open BitTorrent address book and free public servers. They see your address, never files. Without it, use invites.", switch(desk, 3, o.lookup)))
         .kid(head("Sound and picture"))
         .kid(line("Sounds", "", switch(desk, 4, o.sound)))
         .kid(line("Volume", "For all of Opnix Zone.", stepper(desk, 5, &tenth(o.shared.volume))))

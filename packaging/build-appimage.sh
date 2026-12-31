@@ -14,7 +14,8 @@
 # it they need a glibc as new as the build machine's.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-GAMES=("${@:-opnix_zone iron_town slipstone nightpatch reflex ledge starbreak ripcord hush gapworks gos-engine sluice}")
+packaging/latest.sh # stops when a game would be an old one
+GAMES=("${@:-opnix_zone iron_town slipstone nightpatch reflex ledge starbreak ripcord hush coldstart gapworks gos-engine sluice}")
 read -ra GAMES <<< "${GAMES[*]}"
 mkdir -p dist target/appimage
 BUILT=${CARGO_TARGET_DIR:-target} # where cargo puts what it builds
@@ -39,6 +40,7 @@ for game in "${GAMES[@]}"; do
     # (No server: whoever opens a game is one of its players.)
     ripcord)     title="RIPCORD";     name=Ripcord;    server="";           blurb="A town that settles everything with spinning tops, up to eight players" ;;
     hush)        title="Hush";        name=Hush;       server="";           blurb="A dark first-person roguelike under a town that does not dream" ;;
+    coldstart)   title="Cold Start";  name=ColdStart;  server="";           blurb="Loot, drive and board up in an endless world without a sun" ;;
     gapworks)    title="Gapworks";    name=Gapworks;   server="";           blurb="Build machines from bricks and drive them over the gap, alone or with friends" ;;
     gos-engine)  title="GOS-ENGINE";       name=GosEngine;      server="";           blurb="Make your own games, and play them with friends" ;;
     sluice)      title="Sluice";      name=Sluice;     server="";           blurb="Share files with friends, straight from computer to computer" ;;

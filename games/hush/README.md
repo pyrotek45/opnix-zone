@@ -58,7 +58,7 @@ Settings and saves live in the user's config folder under `opnix-zone/hush`, or 
 | `guide` | The same guide as a printed book of about 130 pages. Its README says how to print it. |
 
 For whoever works on it: `HUSH_SHOW=<scene> OPNIX_SHOT=<file.png>` plays a scene, takes its
-picture and closes (`src/client/dev.rs` lists the scenes; `ends:12:GHOUL+DROWNLING` shows how they fall; `lord:3` is a guardian getting up,
+picture and closes (`src/client/dev.rs` lists the scenes; `sent:7` is somebody climbing out of the floor, `ends:12:GHOUL+DROWNLING` shows how they fall; `lord:3` is a guardian getting up,
 `lord:3:RAIN` one of its feats, `vigil:4:WAVE` and `camp:3` the endless vigil, `front:0:GUIDE/foe:Ghoul/1` the guide open at the ghoul, one thing further down, and `OPNIX_FRAMES=60,90,120` takes several); `OPNIX_BENCH=60` times it instead.
 
 ### Edges

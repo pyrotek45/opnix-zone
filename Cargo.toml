@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "games/*", "gos-engine/*", "tools/*"]
-exclude = ["vendor"]
+exclude = ["vendor", "tools/playtest"]
 
 [workspace.package]
 version = "0.1.0"

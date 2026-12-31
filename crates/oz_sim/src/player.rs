@@ -757,10 +757,7 @@ pub struct PlayerInput {
 #[derive(Default)]
 pub struct AimRecoil {
     shots: Option<u32>,
-    burst: u32,
-    since_shot: f32,
-    pending: Vec2,
-    climbed: f32,
+    climb: oz_core::handling::Climb,
 }
 
 impl AimRecoil {
@@ -776,35 +773,16 @@ impl AimRecoil {
     ) -> Vec2 {
         let fired = self.shots.map_or(0, |seen| shots.saturating_sub(seen)).min(4);
         self.shots = Some(shots);
-        self.since_shot += dt;
-        if self.since_shot > 0.32 {
-            self.burst = 0;
-        }
         if fired > 0 && let Some((class, strength)) = strength() {
             let kick = oz_core::arsenal::shot_kick(class, strength, self::stance::recoil(stance), aiming);
-            let seed = weapon as f32 * 1.37 + 0.4;
             for _ in 0..fired {
-                self.burst += 1;
-                let n = self.burst as f32;
-                let up = 1.0 + 0.35 * (n.min(10.0) / 10.0);
-                let side = 0.6 * ((n * 0.7 + seed).sin() + 0.5 * (n * 1.9 + seed * 2.3).sin())
-                    * if self.burst < 3 { 0.3 } else { 1.0 };
-                let impulse = Vec2::new(side, up) * kick * oz_core::arsenal::RECOIL_RADIANS;
-                self.pending += impulse;
-                self.climbed += impulse.y;
+                self.climb.shot(kick, weapon as f32 * 1.37 + 0.4);
             }
-            self.since_shot = 0.0;
         }
-        let landing = self.pending * (1.0 - (-dt * 28.0).exp());
-        self.pending -= landing;
-        look += Vec2::new(landing.x, -landing.y);
-        if self.since_shot > 0.15 && self.climbed > 0.0 {
-            let settle = self.climbed * (1.0 - (-dt * 5.0).exp());
-            self.climbed -= settle;
-            look.y += settle * 0.55;
-        }
+        let by = self.climb.step(dt);
+        look += Vec2::new(by.x, -by.y);
         if look.y > 0.0 && pull_down > 0.0 {
-            self.climbed = (self.climbed - pull_down).max(0.0);
+            self.climb.pulled(pull_down);
         }
         look
     }

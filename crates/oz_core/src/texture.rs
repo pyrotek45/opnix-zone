@@ -152,6 +152,12 @@ impl Surface {
         }
     }
 
+    /// It has no courses, boards or seams: pieces of it may lie anywhere, so that no two places have
+    /// the same stain. What is laid in rows has to stay in them.
+    pub fn loose(self) -> bool {
+        matches!(self, Surface::Corroded | Surface::Grime | Surface::Ground | Surface::Plaster | Surface::Chipped | Surface::Asphalt | Surface::Snowpack | Surface::Ice)
+    }
+
     /// How deep its relief reads (scales the normal map).
     fn relief(self) -> f32 {
         match self {
@@ -168,6 +174,7 @@ impl Surface {
             Surface::Marble | Surface::Ice => 0.6,
             Surface::Foliage => 3.0,
             Surface::Enamel | Surface::Paper => 0.5,
+            Surface::Grime | Surface::Asphalt => 1.2,
             Surface::Grain => 1.0,
             _ => 2.0,
         }
@@ -335,8 +342,9 @@ fn texel(surface: Surface, u: f32, v: f32) -> (Vec3, f32) {
         }
         Surface::Grime => {
             let blot = smooth(0.4, 0.75, fbm(u, v, 3, 5, 71));
-            let scratch = cracks(u * 0.2 + v, v * 0.05, 8, 72, 0.01) * 0.3;
-            (grey(1.05 - blot * 0.3 + scratch), 0.5 + scratch - blot * 0.1)
+            // Scratches are in the grime only, not in what is under it: seen, but not felt.
+            let scratch = cracks(u, v, 5, 72, 0.006) * 0.10;
+            (grey(1.05 - blot * 0.3 + scratch), 0.5 - blot * 0.1)
         }
         Surface::Planks => {
             // Six boards across, butt joints staggered.
@@ -428,9 +436,10 @@ fn texel(surface: Surface, u: f32, v: f32) -> (Vec3, f32) {
         Surface::Asphalt => {
             let speck = hash((u * 128.0) as i32, (v * 128.0) as i32, 161);
             let n = fbm(u, v, 5, 4, 162);
-            let crack = cracks(u, v, 4, 163, 0.01);
+            // Only here and there: a road is not a net.
+            let crack = cracks(u, v, 3, 163, 0.008) * smooth(0.5, 0.65, fbm(u, v, 2, 2, 164));
             let puddle = puddles(u, v);
-            (grey((0.85 + n * 0.2 + (speck - 0.5) * 0.18 - crack * 0.35) * (1.0 - puddle * 0.3)), 0.5 + (speck - 0.5) * 0.2 * (1.0 - puddle) - crack * 0.4 - puddle * 0.1)
+            (grey((0.85 + n * 0.2 + (speck - 0.5) * 0.14 - crack * 0.35) * (1.0 - puddle * 0.3)), 0.5 + (speck - 0.5) * 0.2 * (1.0 - puddle) - crack * 0.06 - puddle * 0.1)
         }
         Surface::Sand => {
             // Ripples that wander, drifted grains, the odd shell or pebble.
@@ -617,7 +626,7 @@ fn gloss(surface: Surface, u: f32, v: f32, height: f32) -> f32 {
         Surface::Sheet => 0.55 * (1.0 - smooth(0.6, 0.75, fbm(u, v, 4, 4, 42))),
         Surface::Tread => 0.25 + 0.45 * smooth(0.5, 0.8, height),
         Surface::Panel => 0.4 * (0.6 + 0.4 * fbm(u, v, 8, 3, 62)),
-        Surface::Grime => 0.15 + cracks(u * 0.2 + v, v * 0.05, 8, 72, 0.01) * 0.5,
+        Surface::Grime => 0.22 * (1.0 - smooth(0.4, 0.75, fbm(u, v, 3, 5, 71))),
         Surface::Corroded => 0.35 * (1.0 - smooth(0.5, 0.62, fbm(u, v, 4, 5, 31))),
         Surface::Chipped => 0.35 * (1.0 - smooth(0.68, 0.72, fbm(u, v, 5, 5, 111))),
         // Varnished boards, dull in the gaps.
@@ -625,7 +634,7 @@ fn gloss(surface: Surface, u: f32, v: f32, height: f32) -> f32 {
         Surface::Lino => 0.5 * (1.0 - smooth(0.45, 0.8, fbm(u, v, 3, 3, 183)) * 0.6),
         // Wet mud in the damp hollows.
         Surface::Ground => 0.55 * smooth(0.6, 0.85, fbm(u, v, 3, 3, 93)),
-        Surface::Asphalt => 0.05 + 0.8 * puddles(u, v),
+        Surface::Asphalt => 0.12 + 0.38 * puddles(u, v),
         Surface::Foliage => 0.3,
         Surface::Grain => 0.32,
         Surface::Enamel => 0.75,
@@ -765,6 +774,16 @@ mod tests {
         // Glazed tiles and puddles shine; plaster does not.
         let shine = |s: Surface| generate(s).detail.iter().map(|p| p[3] as f32).sum::<f32>() / (SIZE * SIZE) as f32;
         assert!(shine(Surface::Tiles) > 80.0 && shine(Surface::Plaster) < 20.0 && shine(Surface::Asphalt) > shine(Surface::Concrete));
+        assert!(shine(Surface::Ice) > 120.0 && shine(Surface::Snowpack) < 60.0);
+    }
+
+    #[test]
+    fn nothing_lies_on_a_road_or_on_snow_that_is_not_there() {
+        // How far a normal leans over: ropes and ridges stood out of what should be flat.
+        for surface in [Surface::Grime, Surface::Asphalt, Surface::Snowpack, Surface::Ice] {
+            let leans = generate(surface).normal.iter().map(|n| (f32::from(n[2]) / 127.5 - 1.0).clamp(-1.0, 1.0).acos().to_degrees()).fold(0.0, f32::max);
+            assert!(leans < 35.0, "{surface:?} has walls in it: {leans}");
+        }
     }
 }
 

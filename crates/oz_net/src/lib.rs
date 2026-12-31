@@ -31,6 +31,7 @@ pub mod lan;
 pub mod meet;
 mod mqtt;
 pub mod rendezvous;
+pub mod small;
 mod stun;
 mod wire;
 
@@ -42,7 +43,7 @@ use std::{
     net::{SocketAddr, ToSocketAddrs},
     time::{Duration, Instant},
 };
-use dht::Dht;
+use dht::{Dht, Side};
 use stun::Stun;
 use wire::Wire;
 
@@ -64,9 +65,9 @@ const KEEPALIVE: Duration = Duration::from_millis(250);
 const HELLO_EVERY: Duration = Duration::from_millis(100);
 /// How long a host keeps opening its router toward one joiner. A joiner tries for 30 s, and
 /// its post can take a few seconds to arrive, so this outlasts the whole attempt.
-const PUNCH_FOR: Duration = Duration::from_secs(30);
+const PUNCH_FOR: Duration = Duration::from_secs(90);
 /// Punch targets and join candidates come from outside: never fire at more than this many.
-const MAX_TARGETS: usize = 24;
+const MAX_TARGETS: usize = 48;
 
 const MAGIC: [u8; 2] = *b"OZ";
 const VERSION: u8 = 2;
@@ -292,6 +293,8 @@ struct Session {
     // Timing.
     heard: Instant,
     last_sent: Instant,
+    /// Bytes sent so far, with what every packet has round it on its way (28 of UDP and IP).
+    carried: u64,
     srtt: Option<f32>,
     closed: bool,
     /// Test hook: fraction of outgoing datagrams to drop.
@@ -314,6 +317,7 @@ impl Session {
             latest_in: Vec::new(),
             heard: now,
             last_sent: now,
+            carried: 0,
             srtt: None,
             closed: false,
             loss: 0.0,
@@ -411,6 +415,7 @@ impl Session {
 
     fn send_raw(&mut self, socket: &Wire, packet: &[u8]) {
         self.last_sent = Instant::now();
+        self.carried += packet.len() as u64 + 28;
         if self.loss > 0.0 {
             // xorshift: deterministic pseudo-random loss for tests.
             self.loss_state ^= self.loss_state << 13;
@@ -504,10 +509,23 @@ impl<In: DeserializeOwned, Out: Serialize> Host<In, Out> {
 
     /// Meets the other side under a join code through the DHT, which nobody runs (see `dht`).
     pub fn meet_by_code(&mut self, code: &str) {
-        self.dht = Some(Dht::meet(code));
+        self.dht = Some(Dht::meet(code, Side::Host));
     }
 
-    /// Finds out what this socket looks like from the internet, without any company's server.
+    /// Where we can be reached, for the note beside our address in the DHT: what it cannot see by
+    /// itself. Call it every frame.
+    pub fn tell(&mut self, ours: &[SocketAddr]) {
+        if let Some(dht) = &mut self.dht {
+            dht.tell(ours.to_vec());
+        }
+    }
+
+    /// See [`meet::Lobby::reach`].
+    fn reach(&self, posted: bool, open: bool, waited: Duration) -> doorway::Reach {
+        doorway::Reach::of(&self.dht.iter().collect::<Vec<_>>(), posted, open, waited)
+    }
+
+    /// Finds out what this socket looks like from the internet: the DHT and a few public servers say it.
     pub fn discover_public_address(&mut self) {
         self.stun.get_or_insert_with(Stun::start);
         self.dht.get_or_insert_with(Dht::mirror);
@@ -687,6 +705,11 @@ impl<In: DeserializeOwned, Out: Serialize> Host<In, Out> {
         self.peers.iter().filter(|(_, s)| s.heard.elapsed() > limit).map(|(id, _)| *id).collect()
     }
 
+    /// Bytes sent so far to all who are here, as the line counts them.
+    pub fn carried(&self) -> u64 {
+        self.peers.iter().map(|(_, s)| s.carried).sum()
+    }
+
     /// Smoothed round trip to a peer.
     pub fn round_trip(&self, peer: PeerId) -> Option<Duration> {
         self.peers.iter().find(|(id, _)| *id == peer).and_then(|(_, s)| s.srtt).map(Duration::from_secs_f32)
@@ -764,7 +787,11 @@ impl<In: DeserializeOwned, Out: Serialize> Client<In, Out> {
         for addr in addrs {
             // Loopback stands in for "this machine" when the host advertised 0.0.0.0.
             let addr = if addr.ip().is_unspecified() { SocketAddr::from(([127, 0, 0, 1], addr.port())) } else { *addr };
-            if !self.candidates.contains(&addr) && self.candidates.len() < MAX_TARGETS {
+            if !self.candidates.contains(&addr) {
+                // (The oldest give way: under a code used before, those are from earlier evenings.)
+                if self.candidates.len() >= MAX_TARGETS {
+                    self.candidates.remove(0);
+                }
                 self.candidates.push(addr);
                 self.hello_timer = Instant::now();
             }
@@ -773,10 +800,18 @@ impl<In: DeserializeOwned, Out: Serialize> Client<In, Out> {
 
     /// Meets the other side under a join code through the DHT, which nobody runs (see `dht`).
     pub fn meet_by_code(&mut self, code: &str) {
-        self.dht = Some(Dht::meet(code));
+        self.dht = Some(Dht::meet(code, Side::Guest));
     }
 
-    /// Finds out what this socket looks like from the internet, without any company's server.
+    /// Where we can be reached, for the note beside our address in the DHT: what it cannot see by
+    /// itself. Call it every frame.
+    pub fn tell(&mut self, ours: &[SocketAddr]) {
+        if let Some(dht) = &mut self.dht {
+            dht.tell(ours.to_vec());
+        }
+    }
+
+    /// Finds out what this socket looks like from the internet: the DHT and a few public servers say it.
     pub fn discover_public_address(&mut self) {
         self.stun.get_or_insert_with(Stun::start);
         self.dht.get_or_insert_with(Dht::mirror);
@@ -836,7 +871,10 @@ impl<In: DeserializeOwned, Out: Serialize> Client<In, Out> {
             self.dht = None;
         } else if let Some(dht) = &mut self.dht {
             dht.poll(self.socket.v4());
-            let found = dht.take_peers();
+            let mut found = dht.take_peers();
+            // (Our own address is under the code too. It is not the host's.)
+            let own = self.public_addr();
+            found.retain(|a| Some(*a) != own);
             self.add_candidates(&found);
         }
         if self.established {
@@ -884,6 +922,11 @@ impl<In: DeserializeOwned, Out: Serialize> Client<In, Out> {
         if self.established {
             self.session.flush(&self.socket);
         }
+    }
+
+    /// Bytes sent so far, as the line counts them.
+    pub fn carried(&self) -> u64 {
+        self.session.carried
     }
 
     /// How long since the host last sent anything.

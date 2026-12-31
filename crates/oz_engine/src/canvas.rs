@@ -72,6 +72,22 @@ pub fn wrap(text: &str, wide: i32) -> Vec<String> {
 /// How far a line reaches from its height: 7 of ink and 4 of air.
 pub const LEAD: i32 = 11;
 
+/// Lays ink over one pixel.
+#[inline]
+fn blend(under: &mut Ink, ink: Ink) {
+    if ink[3] == 255 || under[3] == 0 {
+        *under = ink;
+        return;
+    }
+    let a = f32::from(ink[3]) / 255.0;
+    let b = f32::from(under[3]) / 255.0;
+    let out = a + b * (1.0 - a);
+    for c in 0..3 {
+        under[c] = ((f32::from(ink[c]) * a + f32::from(under[c]) * b * (1.0 - a)) / out) as u8;
+    }
+    under[3] = (out * 255.0) as u8;
+}
+
 #[derive(Default)]
 pub struct Canvas {
     pub w: i32,
@@ -94,19 +110,8 @@ impl Canvas {
         if x < 0 || y < 0 || x >= self.w || y >= self.h || ink[3] == 0 {
             return;
         }
-        let i = ((y * self.w + x) * 4) as usize;
-        let under = &mut self.data[i..i + 4];
-        if ink[3] == 255 || under[3] == 0 {
-            under.copy_from_slice(&ink);
-            return;
-        }
-        let a = f32::from(ink[3]) / 255.0;
-        let b = f32::from(under[3]) / 255.0;
-        let out = a + b * (1.0 - a);
-        for c in 0..3 {
-            under[c] = ((f32::from(ink[c]) * a + f32::from(under[c]) * b * (1.0 - a)) / out) as u8;
-        }
-        under[3] = (out * 255.0) as u8;
+        let i = (y * self.w + x) as usize;
+        blend(&mut self.data.as_chunks_mut().0[i], ink);
     }
 
     pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, ink: Ink) {
@@ -115,13 +120,10 @@ impl Canvas {
             return;
         }
         for j in y.max(0)..(y + h).min(self.h) {
-            if ink[3] < 255 {
-                (from..to).for_each(|i| self.dot(i, j, ink));
-                continue;
-            }
             // Pages are made of these: whole rows at a time.
             let row = (j * self.w) as usize;
-            self.data[(row + from as usize) * 4..(row + to as usize) * 4].as_chunks_mut().0.fill(ink);
+            let row = self.data[(row + from as usize) * 4..(row + to as usize) * 4].as_chunks_mut().0;
+            if ink[3] < 255 { row.iter_mut().for_each(|under| blend(under, ink)) } else { row.fill(ink) }
         }
     }
 
@@ -191,14 +193,13 @@ impl Canvas {
         for c in text.chars() {
             let l = letter(c);
             for (row, bits) in l.rows.iter().enumerate() {
-                for column in 0..l.wide {
-                    if bits >> column & 1 == 1 {
-                        if size == 1 {
-                            self.dot(at + column, y + row as i32, ink);
-                        } else {
-                            self.rect(at + column * size, y + row as i32 * size, size, size, ink);
-                        }
-                    }
+                // What lies side by side is laid in one go: words are most of what is written in a fight.
+                let mut left = *bits;
+                while left != 0 {
+                    let from = left.trailing_zeros();
+                    let many = (left >> from).trailing_ones();
+                    self.rect(at + from as i32 * size, y + row as i32 * size, many as i32 * size, size, ink);
+                    left &= !(((1_u16 << many) - 1) << from) as u8;
                 }
             }
             at += (l.wide + 1) * size;
@@ -266,5 +267,22 @@ mod tests {
         c.rect(-9, -9, 400, 400, fade(BLUE, 0.5));
         assert_eq!(c.data.len(), 40 * 20 * 4);
         assert!(c.data.chunks(4).all(|p| p[3] > 0));
+    }
+
+    #[test]
+    fn letters_are_what_their_dots_are() {
+        for size in [1, 2, 3] {
+            let (mut c, mut dots) = (Canvas::default(), Canvas::default());
+            c.fit(90, 30);
+            dots.fit(90, 30);
+            let ink = fade(RED, 0.5);
+            c.text(-2, 3, size, ink, "WAX 8%?");
+            let mut at = -2;
+            for l in "WAX 8%?".chars().map(letter) {
+                for y in 0..8 * size { for x in 0..l.wide * size { if l.rows[(y / size) as usize] >> (x / size) & 1 == 1 { dots.dot(at + x, 3 + y, ink) } } }
+                at += (l.wide + 1) * size;
+            }
+            assert!(c.data == dots.data, "at size {size}");
+        }
     }
 }

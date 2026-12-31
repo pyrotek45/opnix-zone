@@ -84,6 +84,13 @@ fails: bright lines thinner than a pixel (cables, strips of light) fall into das
 little thicker, or keep MSAA for the best setting and let it go first when the machine falls
 behind (`nightpatch::app::edges`). There is no two-sample MSAA everywhere: asking for it crashes.
 
+**Every threshold needs two values.** What is chosen anew each frame (which version of a model, which
+few lamps are lit, how small the picture is) flickers when it stands at the limit. `lod` keeps a version
+until the thing is a tenth past the edge, lamps fade by how near they are to being left out, and `pace`
+waits forty times as long after a step up that failed. In Cold Start that was most of the flicker.
+Four-sample MSAA there (SMOOTH EDGES, off by default) took about 13% more on the software renderer,
+measured on a busy machine and never on a real GPU.
+
 **Shadows.** Every lamp with shadows draws all it shines on again, a round one six times. `turns`
 draws them only when due. For the sun it is cascades times triangles; three were as good as four.
 Things that throw no useful shadow should carry `NotShadowCaster`.
@@ -116,6 +123,75 @@ vertices then panics. Count on `RenderAssetUsages`.
 **A page of words is drawn on the processor**, one point at a time. Full areas are most of it:
 `Canvas::rect` fills whole rows at once, which took a quarter off a page of HUSH's guide (now 2.7 ms
 at 640 x 360). A page that `covers` the world has the world behind it drawn only now and then.
+* Cold Start: a foe that finds no way searches all there is, and did so again every 0.7 s: with a few of them by one
+  shut house that was up to 16 ms in a step. Whoever found none now waits 1.8 s. Looking more closely at narrow
+  stairs is only cheap because `Places::looks_free` asks once for the whole metre before anybody walks it.
+
+## The thread that makes the pictures: Cold Start
+
+Somebody with a good graphics card called it laggy, and rightly: the card had nothing to do with it. `COLDSTART_GAUGE`
+plays without a window at the pace of a clock and says what each picture took on the main thread, part by part, and what was
+in the worst ones (`oz_core::cost`, `oz_engine::cost::timed`). It reads the processor time of the thread, so another
+program that is busy does not count. `tools/bench.sh OUT coldstart` asks for the usual ones.
+
+Milliseconds of the main thread for a picture (mean / one in a hundred / worst), and pictures over 8 ms:
+
+| | before | after |
+|---|---|---|
+| standing in the city | 7.7 / 9.5 / 13.2, 194 of 480 | 2.9 / 3.8 / 4.0, none |
+| running through it | 10.1 / 21.2 / 27.1, 818 of 900 | 3.1 / 5.1 / 5.9, none |
+| a fight with 25 | 9.4 / 21.2 / 32.4, 1296 of 1500 | 4.3 / 8.0 / 11.1, 7 to 21 |
+| driving as fast as the car goes | 3.4 / 7.5 / 17.9, 57 of 7200 | 2.8 / 4.6 / 8.1, 1 of 7200 |
+| the same, with a guest | 3.3 / 6.9 / 17.5, 9 of 2400 | 2.9 / 4.5 / 5.7, none |
+| the same, as the guest | 3.2 / 5.9 / 8.5, 1 of 2400 | 2.9 / 4.0 / 4.6, none |
+| the fight, with a guest | 9.7 / 21.6 / 32.0, 1075 of 1200 | 4.2 / 7.0 / 7.7, 0 or 1 |
+
+Measured on a machine with twice as much to do as it has processors for. Even the processor time of one thread grows
+then, by a third or more, and now and then every part of a picture takes five times as long at once. In several drives
+of three minutes 3 to 8 pictures of 10,800 were over 8 ms, and hardly ever the same ones: look at which come back.
+
+What a graphics card is asked for, on the whole (at most):
+
+| driving | before | after |
+|---|---|---|
+| given to it for a picture, without words | 227 KB (8.4 MB) | 88 KB (1.2 MB) |
+| draws in sight | 268 (797) | 258 (841) |
+| triangles in sight, and in shadows | 174k, 266k | 211k, 262k |
+
+The draws and triangles were never too many, and are what they were: more of the land is there in time. One material for
+all of the land lets the engine put hundreds of draws into one call. With 25 to fight, a host sends 50 KB a second to
+each guest, and a guest 3; before the numbers were packed (`oz_net::small`) both together were 90.
+
+What did it, the largest first:
+
+* **A shape is made once, not to ask something about it.** `touch::draw` built the whole model of everything one can touch
+  near by, each picture, to find out that most of them have nothing over them: 4 to 7 ms. Now that is asked by itself.
+* **What takes long is done a little at a time.** One search for a way looks at up to 1500 places, about 40
+  microseconds each: 10 to 26 ms at once. `path::Search` can be left and gone on with; a step looks at 45 in all
+  (`LOOKS_A_STEP`), whoever asked. A foe goes on as before until its way is there.
+* **Look up once what one asks several times.** `Places::walk` asked for what stands near by at each quarter of a metre.
+* **Land is given to the graphics card bit by bit.** A new piece of land is some hundred meshes, up to 16 MB in one picture.
+  They are made on another thread with all their coarser versions, and `oz_engine::lod::Waits` hands them over, the
+  nearest first, at most a megabyte a picture. One piece of land a picture is hung up, and the one one drives toward
+  comes first. While the screen is black nobody waits: all of it goes at once.
+* **Bevy copies a mesh that may still be asked for.** `RenderAssetUsages::RENDER_WORLD` alone moves it instead; its box
+  has to be known before then (`Aabb` and `NoAutoAabb`).
+* **Writing a save is for another thread** (`saves::Writer`); only putting it together is done at once.
+* **A material that is written is sent again**, even if nothing changed in it. The sky wrote five a picture. And a sky
+  layer nobody sees still covers every pixel: it is hidden now.
+* **The sheet of words is sent in pieces**, those rows that changed: the compass on top and the numbers at the foot
+  used to take everything between them along (`present::Picture`).
+
+**The clock is wrong, not the picture.** The time between two pictures is measured up to a millisecond off. On a 240 Hz
+screen that is a quarter of a picture, and everything that moves would shiver by that much. `Even` in Cold Start's client
+evens it out and still lets a real hitch through; `glide` draws what moves between two steps of the rules. A test goes through 60 to
+240 Hz with a clock like that and wants each picture within 5 % of an even walk.
+
+**Watching how a machine keeps up has to stop while something loads** (`Worth::rest`), or a long loading screen is taken
+for a slow machine and the best look is gone before anybody saw it.
+
+**A test for speed that a busy machine does not fail** counts work: how often memory is asked for, how many hard things
+are asked whether they are in the way, how many models are made (`cost::count`). See `games/coldstart/tests/budget.rs`.
 
 ## Ideas not tried yet
 

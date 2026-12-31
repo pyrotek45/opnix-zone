@@ -1,10 +1,11 @@
-//! Join codes, and message boards of one's own as a second way for them to work.
+//! Join codes, and the message boards that are their second way to work.
 //!
-//! **No board outside is used unless you name one.** Within one house a board of our own does
-//! ([`crate::house`]); everywhere else codes work through [`crate::dht`], which no one owns,
-//! so nothing here depends on a service that could close, cost money or run into a limit. Who
-//! runs an [ntfy](https://ntfy.sh) or MQTT server of their own can list it in `OPNIX_BOARD`:
-//! boards answer a few seconds sooner and cover networks that block the DHT.
+//! **Two ways at once, and either is enough.** [`crate::dht`] belongs to no one and cannot close.
+//! Public boards answer sooner, carry every address a player has (IPv6 and forwarded ports as
+//! well) and cover networks that block the DHT. They were left out once, and friends stopped
+//! finding each other: so they stay, several of them, each run by somebody else. If all of them
+//! closed, codes would still work. Within one house a board of our own does ([`crate::house`]).
+//! `OPNIX_BOARD` names other boards instead, or `none`.
 //!
 //! A host gets a short code like `K7Q4MZ`. Host and joiner both post where
 //! they can be reached (LAN address, the public address STUN reported, a
@@ -44,6 +45,8 @@ const ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const CODE_LEN: usize = 6;
 /// A host's post is refreshed this often, well inside the boards' message lifetime.
 const REFRESH: Duration = Duration::from_secs(3 * 3600);
+/// Boards outside that anyone may use. Any one of them working is enough.
+const PUBLIC_BOARDS: &str = "https://ntfy.sh,mqtt://broker.hivemq.com:1883,mqtt://broker.emqx.io:1883";
 /// When a joiner repeats its post, in case the host was not listening yet.
 const JOINER_REPEATS: [u64; 3] = [2, 8, 18];
 
@@ -57,6 +60,10 @@ pub trait Board: Send + Sync + 'static {
     fn follow(&self, topic: &str, stop: &dyn Fn() -> bool, line: &mut dyn FnMut(String)) -> io::Result<()>;
     /// Takes back the post in `slot`, on boards that keep posts until told otherwise.
     fn retract(&self, _topic: &str, _slot: &str) {}
+    /// Whether it reaches further than our own network.
+    fn is_outside(&self) -> bool {
+        true
+    }
 }
 
 /// An ntfy server (<https://ntfy.sh> or self-hosted).
@@ -164,12 +171,18 @@ impl From<Arc<dyn Board>> for Boards {
 }
 
 impl Boards {
-    /// The local network ([`crate::house`]), and the comma-separated `OPNIX_BOARD` list if it is
-    /// set (`https://ntfy.example.org,mqtt://broker.example.org:1883`). Nothing outside
-    /// unless you name it.
+    /// The local network ([`crate::house`]) and the public boards, or the comma-separated
+    /// `OPNIX_BOARD` list instead of those if it is set
+    /// (`https://ntfy.example.org,mqtt://broker.example.org:1883`; `none` for nothing outside).
     pub fn chosen() -> Self {
-        let own = std::env::var("OPNIX_BOARD").ok().filter(|list| list != "none").map_or_else(Vec::new, |list| Self::parse(&list).0);
-        Self([Arc::new(crate::house::House::default()) as Arc<dyn Board>].into_iter().chain(own).collect())
+        let list = std::env::var("OPNIX_BOARD").unwrap_or_else(|_| PUBLIC_BOARDS.into());
+        let outside = if list == "none" { Vec::new() } else { Self::parse(&list).0 };
+        Self(Self::home().0.into_iter().chain(outside).collect())
+    }
+
+    /// The local network alone.
+    pub fn home() -> Self {
+        Self(vec![Arc::new(crate::house::House::default())])
     }
 
     pub fn parse(list: &str) -> Self {
@@ -210,13 +223,18 @@ pub fn pretty_code(code: &str) -> String {
 /// The number both sides look a code up under in the DHT (see [`crate::dht`]). Slow on
 /// purpose, like the other secrets here.
 pub(crate) fn lookup_id(code: &str) -> [u8; 20] {
-    let mut out = [0u8; 20];
-    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, NonZeroU32::new(60_000).unwrap(), b"opnix-zone-dht-v2", code.as_bytes(), &mut out);
+    stretched(code, b"opnix-zone-dht-v2")
+}
+
+/// Bytes made from a code, slowly; others for each purpose.
+pub(crate) fn stretched<const N: usize>(code: &str, purpose: &[u8]) -> [u8; N] {
+    let mut out = [0u8; N];
+    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, NonZeroU32::new(60_000).unwrap(), purpose, code.as_bytes(), &mut out);
     out
 }
 
 /// What a code turns into: the topic to meet on and the key posts are sealed with.
-struct Secret {
+pub(crate) struct Secret {
     topic: String,
     key: aead::LessSafeKey,
 }
@@ -224,7 +242,7 @@ struct Secret {
 impl Secret {
     /// Deliberately slow (tens of milliseconds): someone reading a public board cannot try
     /// every code to find the one behind a topic.
-    fn new(code: &str) -> Self {
+    pub(crate) fn new(code: &str) -> Self {
         let mut out = [0u8; 48];
         let rounds = NonZeroU32::new(60_000).unwrap();
         pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, rounds, b"opnix-zone-meet-v2", code.as_bytes(), &mut out);
@@ -232,7 +250,7 @@ impl Secret {
         Self { topic: format!("oz2{}", hex(&out[..16])), key: aead::LessSafeKey::new(key) }
     }
 
-    fn seal(&self, text: &str) -> String {
+    pub(crate) fn seal(&self, text: &str) -> String {
         let mut nonce = [0u8; 12];
         nonce[..8].copy_from_slice(&super::random_u64().to_le_bytes());
         nonce[8..].copy_from_slice(&super::random_u64().to_le_bytes()[..4]);
@@ -243,7 +261,7 @@ impl Secret {
         hex(&nonce) + &hex(&body)
     }
 
-    fn open(&self, line: &str) -> Option<String> {
+    pub(crate) fn open(&self, line: &str) -> Option<String> {
         let bytes = unhex(line.trim())?;
         let (nonce, body) = bytes.split_at_checked(12)?;
         let mut body = body.to_vec();
@@ -261,11 +279,11 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     digits.filter(|d| d.len() % 2 == 0).map(|d| d.chunks(2).map(|p| p[0] << 4 | p[1]).collect())
 }
 
-fn list(addrs: &[SocketAddr]) -> String {
+pub(crate) fn list(addrs: &[SocketAddr]) -> String {
     addrs.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")
 }
 
-fn parse_list(text: &str) -> Vec<SocketAddr> {
+pub(crate) fn parse_list(text: &str) -> Vec<SocketAddr> {
     text.split(',').filter_map(|a| a.trim().parse().ok()).collect()
 }
 
@@ -280,6 +298,8 @@ struct Shared {
     joiners: Vec<Vec<SocketAddr>>,
     /// The last problem with each board (`None` = fine or not tried yet), for the UI.
     trouble: Vec<Option<String>>,
+    /// A board that reaches beyond this network has our addresses.
+    listed: bool,
     /// The host's post was found (joiner side).
     found: bool,
     stop: bool,
@@ -372,6 +392,11 @@ impl Rendezvous {
         self.shared.lock().map(|s| s.theirs.clone()).unwrap_or_default()
     }
 
+    /// Whether friends elsewhere can read where we are.
+    pub fn is_listed(&self) -> bool {
+        self.shared.lock().is_ok_and(|s| s.listed)
+    }
+
     pub fn found_host(&self) -> bool {
         self.shared.lock().is_ok_and(|s| s.found)
     }
@@ -453,6 +478,11 @@ fn post_loop(shared: &Mutex<Shared>, secret: &Secret, board: &dyn Board, index: 
                     posted = Some((addrs, Instant::now()));
                     wait = Backoff::default();
                     report(shared, index, None);
+                    if board.is_outside()
+                        && let Ok(mut s) = shared.lock()
+                    {
+                        s.listed = true;
+                    }
                 }
                 Err(e) => {
                     report(shared, index, Some(format!("{e}")));

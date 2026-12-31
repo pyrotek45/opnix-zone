@@ -70,7 +70,7 @@ pub enum Command {
 }
 
 /// How many [`Command::Loop`]s there are.
-pub const LOOPS: usize = 4;
+pub const LOOPS: usize = 6;
 
 struct Voice {
     sample: Arc<Sample>,

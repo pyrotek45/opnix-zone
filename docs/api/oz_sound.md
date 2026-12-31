@@ -167,7 +167,7 @@ pub enum Command {
 What the mixer can be told, from any thread.
 
 ```rust
-pub const LOOPS: usize = 4;
+pub const LOOPS: usize = 6;
 ```
 
 How many [`Command::Loop`]s there are.

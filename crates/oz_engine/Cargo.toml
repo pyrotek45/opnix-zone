@@ -31,6 +31,8 @@ arboard = { version = "3.4", default-features = false, features = ["wayland-data
 oz_input.workspace = true
 # Reads the typeface the engine makes for itself.
 ttf-parser = "0.25"
+# Reads the shaders, so that a word that must not be used in one fails a test and not the picture.
+wgsl-parse = { version = "0.6", features = ["wesl"] }
 
 [lints]
 workspace = true

@@ -8,5 +8,9 @@ license.workspace = true
 serde.workspace = true
 glam.workspace = true
 
+# The processor time of one thread.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [lints]
 workspace = true

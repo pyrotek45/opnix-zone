@@ -66,8 +66,23 @@ pub struct Picture {
     pub inset: Option<(Handle<Image>, [i32; 4])>,
     sent: Vec<u8>,
     wide: u32,
-    rows: Range<u32>,
+    /// Which rows are not as they were.
+    rows: Vec<bool>,
     turn: u32,
+}
+
+/// Rows that are as they were, between two that are not, up to which both are sent as one: each piece costs something
+/// by itself.
+const JOINS: usize = 8;
+
+/// The pieces of a sheet that have to be sent, of the rows that changed.
+fn pieces(rows: &[bool]) -> Vec<Range<u32>> {
+    let mut all: Vec<Range<u32>> = Vec::new();
+    for n in (0..rows.len()).filter(|n| rows[*n]) {
+        let n = n as u32;
+        match all.last_mut() { Some(r) if (n - r.end) as usize <= JOINS => r.end = n + 1, _ => all.push(n..n + 1) }
+    }
+    all
 }
 
 impl Picture {
@@ -77,16 +92,24 @@ impl Picture {
     pub fn lay(&mut self, wide: u32, data: &[u8]) {
         let each = wide.max(1) as usize * 4;
         if self.sent.len() != data.len() || self.wide != wide {
-            (self.rows, self.wide) = (0..(data.len() / each) as u32, wide);
+            (self.rows, self.wide) = (vec![true; data.len() / each], wide);
+            self.sent.clear();
+            self.sent.extend_from_slice(data);
         } else {
-            let rows = || self.sent.chunks_exact(each).zip(data.chunks_exact(each));
-            let Some(first) = rows().position(|(a, b)| a != b) else { return };
-            let last = rows().rposition(|(a, b)| a != b).unwrap_or(first);
-            self.rows = first as u32..last as u32 + 1;
+            // (What was laid last may not have been taken yet: only another sheet forgets what changed in it.)
+            if self.sent == data { return }
+            self.rows.fill(false);
+            for ((was, new), row) in self.sent.chunks_exact_mut(each).zip(data.chunks_exact(each)).zip(&mut self.rows) {
+                if was != new { was.copy_from_slice(new); *row = true }
+            }
         }
         self.turn = self.turn.wrapping_add(1);
-        self.sent.clear();
-        self.sent.extend_from_slice(data);
+    }
+
+    /// Bytes the last sheet sent to the graphics card, if it was laid just now.
+    #[must_use]
+    pub fn sends(&self) -> usize {
+        pieces(&self.rows).iter().map(|r| r.len()).sum::<usize>() * self.wide as usize * 4
     }
 
     fn size(&self) -> UVec2 {
@@ -171,7 +194,7 @@ fn leave_the_window_to_us(mut commands: Commands, views: Query<Entity, (With<Ove
 struct Laid {
     turn: u32,
     size: UVec2,
-    rows: Range<u32>,
+    rows: Vec<bool>,
     data: Vec<u8>,
     texture: Option<(Texture, TextureView, UVec2)>,
     how: [u32; 12],
@@ -182,19 +205,19 @@ struct Laid {
 
 fn take(mut laid: ResMut<Laid>, picture: Extract<Res<Picture>>, back: Extract<Res<ClearColor>>) {
     let laid = &mut *laid;
-    let (size, turn, rows) = (picture.size(), picture.turn, picture.rows.clone());
+    let (size, turn) = (picture.size(), picture.turn);
     if turn != laid.turn || size != laid.size {
-        // Whatever was missed, all of it is sent again.
-        let rows = if turn == laid.turn.wrapping_add(1) && size == laid.size { rows } else { 0..size.y };
-        laid.rows = if laid.rows.is_empty() { rows } else { laid.rows.start.min(rows.start)..laid.rows.end.max(rows.end) };
-        laid.rows.end = laid.rows.end.min(size.y);
-        (laid.turn, laid.size) = (turn, size);
         let each = size.x as usize * 4;
+        // Whatever was missed, all of it is sent again.
+        let all = turn != laid.turn.wrapping_add(1) || size != laid.size;
+        laid.rows.resize(size.y as usize, true);
         laid.data.resize(each * size.y as usize, 0);
-        let part = laid.rows.start as usize * each..laid.rows.end as usize * each;
-        if part.start < part.end {
-            laid.data[part.clone()].copy_from_slice(&picture.sent[part]);
+        for n in 0..size.y as usize {
+            if !all && !picture.rows[n] { continue }
+            laid.rows[n] = true;
+            laid.data[n * each..(n + 1) * each].copy_from_slice(&picture.sent[n * each..(n + 1) * each]);
         }
+        (laid.turn, laid.size) = (turn, size);
     }
     let frame = picture.inset.as_ref().map_or([0.0; 4], |(_, f)| f.map(|n| n as f32)).map(f32::to_bits);
     (laid.world, laid.inset) = (Some(picture.world.id()), picture.inset.as_ref().map(|(i, _)| i.id()));
@@ -215,16 +238,17 @@ fn send(mut laid: ResMut<Laid>, press: Res<Press>, device: Res<RenderDevice>, qu
         });
         let view = texture.create_view(&TextureViewDescriptor::default());
         laid.texture = Some((texture, view, size));
-        laid.rows = 0..size.y;
+        laid.rows = vec![true; size.y as usize];
     }
-    if let Some((texture, ..)) = &laid.texture && !laid.rows.is_empty() {
-        let (from, to) = (laid.rows.start, laid.rows.end);
+    if let Some((texture, ..)) = &laid.texture {
         let each = size.x * 4;
-        queue.write_texture(
-            TexelCopyTextureInfo { texture, mip_level: 0, origin: Origin3d { x: 0, y: from, z: 0 }, aspect: TextureAspect::All }, &laid.data[(from * each) as usize..(to * each) as usize],
-            TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(each), rows_per_image: None }, Extent3d { width: size.x, height: to - from, depth_or_array_layers: 1 },
-        );
-        laid.rows = 0..0;
+        for r in pieces(&laid.rows) {
+            queue.write_texture(
+                TexelCopyTextureInfo { texture, mip_level: 0, origin: Origin3d { x: 0, y: r.start, z: 0 }, aspect: TextureAspect::All }, &laid.data[(r.start * each) as usize..(r.end * each) as usize],
+                TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(each), rows_per_image: None }, Extent3d { width: size.x, height: r.end - r.start, depth_or_array_layers: 1 },
+            );
+        }
+        laid.rows.fill(false);
     }
     let bytes: Vec<u8> = laid.how.iter().flat_map(|n| n.to_le_bytes()).collect();
     queue.write_buffer(&press.how, 0, &bytes);
@@ -308,19 +332,21 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::single_range_in_vec_init)]
     fn only_what_changed_is_sent() {
         let mut p = Picture::default();
-        let mut data = vec![0; 8 * 4 * 6];
+        let mut data = vec![0; 8 * 4 * 40];
         p.lay(8, &data);
-        assert_eq!((p.size(), p.rows.clone(), p.turn), (UVec2::new(8, 6), 0..6, 1));
+        assert_eq!((p.size(), pieces(&p.rows), p.turn), (UVec2::new(8, 40), vec![0..40], 1));
         p.lay(8, &data);
-        assert_eq!(p.turn, 1, "the same again is nothing new");
-        data[8 * 4 * 2 + 5] = 9;
-        data[8 * 4 * 4] = 9;
+        assert_eq!((pieces(&p.rows), p.turn), (vec![0..40], 1), "the same again is nothing new, and nothing is forgotten of what is not taken yet");
+        // What is near each other goes as one, the top and the foot of the sheet do not.
+        for row in [2, 4, 30] { data[8 * 4 * row + 5] = 9 }
         p.lay(8, &data);
-        assert_eq!((p.rows.clone(), p.turn), (2..5, 2));
+        assert_eq!((pieces(&p.rows), p.turn, p.sends()), (vec![2..5, 30..31], 2, 4 * 8 * 4));
+        assert_eq!(p.sent, data);
         p.lay(4, &data);
-        assert_eq!((p.size(), p.rows.clone()), (UVec2::new(4, 12), 0..12));
+        assert_eq!((p.size(), pieces(&p.rows)), (UVec2::new(4, 80), vec![0..80]));
     }
 
     #[test]

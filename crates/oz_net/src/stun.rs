@@ -4,9 +4,9 @@
 //! public address and port the router mapped for it - the one a friend's
 //! packets must be aimed at.
 //!
-//! **Nobody is asked unless told to.** Such servers belong to companies. The DHT says the same
-//! thing (see `dht`), so this is only for those who have a server of their own, listed in
-//! `OPNIX_STUN` (`host:port`, parted by commas).
+//! The DHT says the same thing (see `dht`), but takes longer and is blocked in places. So a few
+//! public servers are asked as well. `OPNIX_STUN` names others instead (`host:port`, parted by
+//! commas), or `none`.
 
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket},
@@ -14,7 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Lists STUN servers to ask as well. None unless set.
+/// Asked unless the variable below says otherwise. The first to answer is enough.
+const PUBLIC_SERVERS: &str = "stun.l.google.com:19302,stun.cloudflare.com:3478,stun1.l.google.com:19302,stun.nextcloud.com:3478";
+/// Lists STUN servers to ask instead.
 const LIST: &str = "OPNIX_STUN";
 const COOKIE: u32 = 0x2112_A442;
 const ATTEMPTS: u32 = 8;
@@ -31,14 +33,17 @@ pub struct Stun {
 impl Stun {
     pub fn start() -> Self {
         let servers = Arc::new(Mutex::new(Vec::new()));
-        let list = std::env::var(LIST).unwrap_or_default();
+        let list = std::env::var(LIST).unwrap_or_else(|_| PUBLIC_SERVERS.into());
         let shared = servers.clone();
-        std::thread::spawn(move || {
-            let found: Vec<SocketAddr> = list.split(',').map(str::trim).filter(|s| !s.is_empty()).filter_map(|s| s.to_socket_addrs().ok()).flatten().filter(|a| a.is_ipv4()).collect();
-            if let Ok(mut slot) = shared.lock() {
-                *slot = found;
-            }
-        });
+        for name in list.split(',').map(str::trim).filter(|s| !s.is_empty() && *s != "none").map(String::from) {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                let found = name.to_socket_addrs().map(|a| a.filter(SocketAddr::is_ipv4).collect::<Vec<_>>()).unwrap_or_default();
+                if let Ok(mut slot) = shared.lock() {
+                    slot.extend(found);
+                }
+            });
+        }
         let id = super::random_u64().to_le_bytes();
         let more = super::random_u64().to_le_bytes();
         let mut transaction = [0u8; 12];

@@ -5,6 +5,7 @@ use crate::{art::ArtPlugin, capture::{CapturePlugin, window_size}, eye::EyePlugi
 use bevy::{
     log::{BoxedLayer, LogPlugin},
     prelude::*,
+    render::settings::WgpuSettings,
     window::PresentMode,
 };
 use oz_shell::{Shared, ShellPlugin, frame};
@@ -20,6 +21,8 @@ pub struct EnginePlugin {
     /// Waits for the screen, so that no picture is torn.
     pub vsync: bool,
     pub fullscreen: bool,
+    /// No window is opened and nothing is drawn: to measure or to test what else there is.
+    pub unseen: bool,
     /// Where else what is logged should go.
     pub log: fn(&mut App) -> Option<BoxedLayer>,
 }
@@ -28,7 +31,7 @@ impl EnginePlugin {
     /// With the window as the player likes it in every game.
     pub fn new(title: impl Into<String>) -> Self {
         let shared = Shared::load();
-        Self { title: title.into(), vsync: shared.vsync, fullscreen: shared.fullscreen, log: |_| None }
+        Self { title: title.into(), vsync: shared.vsync, fullscreen: shared.fullscreen, unseen: false, log: |_| None }
     }
 
     fn window(&self) -> Window {
@@ -55,10 +58,12 @@ struct GameLog(fn(&mut App) -> Option<BoxedLayer>);
 
 impl Plugin for EnginePlugin {
     fn build(&self, app: &mut App) {
+        let mut plugins = frame::plugins(self.window(), LogPlugin { custom_layer: log_layer, ..default() }).set(ImagePlugin::default_nearest()).set(frugal::meshes());
+        if self.unseen {
+            plugins = plugins.disable::<bevy::winit::WinitPlugin>().set(bevy::render::RenderPlugin { render_creation: WgpuSettings { backends: None, ..default() }.into(), ..default() });
+        }
         app.insert_resource(GameLog(self.log)).add_plugins((
-            frame::plugins(self.window(), LogPlugin { custom_layer: log_layer, ..default() })
-                .set(ImagePlugin::default_nearest())
-                .set(frugal::meshes()),
+            plugins,
             ShellPlugin,
             ArtPlugin,
             SurfacesPlugin,

@@ -3,16 +3,18 @@
 #
 #   cargo build --release -p opnix_zone --features profile
 #   tools/bench.sh OUT_DIR [game...]        shelf slipstone reflex ledge starbreak nightpatch
-#                                           gapworks hush iron_town zombies
+#                                           gapworks hush iron_town zombies coldstart
 #
 # Prints milliseconds of work a frame (all processors together: with lavapipe that is the drawing
 # too) and keeps a picture and the whole profile of each in OUT_DIR. The scripts play the same scene
 # every time, so two builds can be compared. One at a time: they fight over the processors.
 # Each stops once two readings agree within 3%. BENCH_SECONDS (24): how long it may take at most.
+# coldstart has no picture: it is what the thread that makes the pictures has to do that is measured, driving and
+# fighting (its rules, its land and its words), and what it would ask of a graphics card.
 # BENCH_BIN: another program. BENCH_SIZE: 1280x720. BENCH_LEVEL: another level.
 set -u
 out=${1:?where the results go}; shift
-games=("$@"); [ $# -gt 0 ] || games=(shelf slipstone reflex ledge starbreak nightpatch gapworks hush iron_town zombies)
+games=("$@"); [ $# -gt 0 ] || games=(shelf slipstone reflex ledge starbreak nightpatch gapworks hush iron_town zombies coldstart)
 bin=${BENCH_BIN:-$(dirname "$0")/../target/release/opnix_zone}
 seconds=${BENCH_SECONDS:-24}
 display=${BENCH_DISPLAY:-:97}
@@ -53,6 +55,11 @@ settled() {
 
 for game in "${games[@]}"; do
     log=$out/$game.log
+    if [ "$game" = coldstart ]; then
+        COLDSTART_GAUGE=${COLDSTART_GAUGE:-"stand,10;run,15;fight,25;drive,60"} "$bin" coldstart > "$log" 2>&1
+        grep -a 'GAUGE [a-z]\|the main thread\|the card' "$log" | sed "s/GAUGE/$game/"
+        continue
+    fi
     play "$game" > "$log" 2>&1 &
     shell=$!
     began=$SECONDS

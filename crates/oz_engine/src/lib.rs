@@ -24,12 +24,14 @@
 //! And:
 //! * [`speaker`] - what `oz_sound` makes, to the ears.
 //! * [`files`], [`clipboard`] - what is the user's.
+//! * [`cost`] - what each system takes, for whoever makes it quicker.
 //! * [`capture`] - pictures and timings. Where a frame goes: `oz_shell`'s feature `profile`.
 
 pub mod art;
 pub mod canvas;
 pub mod capture;
 pub mod clipboard;
+pub mod cost;
 pub mod eye;
 pub mod files;
 pub mod frugal;

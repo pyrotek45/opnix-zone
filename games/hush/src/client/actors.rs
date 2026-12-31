@@ -109,6 +109,8 @@ struct Actor {
     glow: f32,
     /// How much larger it has become, part by part.
     grown: f32,
+    /// Seconds until it is all the way out of the ground, for one that was sent for.
+    comes: f32,
     /// How it comes down, once it has ended, and how dark it has gone.
     end: Option<Fallen>,
     charred: usize,
@@ -116,11 +118,19 @@ struct Actor {
     pace: Vec2,
 }
 
+/// Seconds one that was sent for takes to climb out of the ground, and from how near that is looked at.
+const COMES: f32 = 0.75;
+const COMES_SEEN: f32 = 20.0;
+/// Seconds after coming to a place in which everybody there has always been there.
+const SETTLES: f32 = 0.6;
+
 #[derive(Resource, Default)]
 pub struct Cast {
     /// What was put down: on which floor, and which of them.
     left: HashMap<([u32; 2], usize), Entity>,
     foes: HashMap<u32, Actor>,
+    /// The place all of them are in, and for how many seconds one has been there.
+    place: ([u32; 2], f32),
     shots: HashMap<u32, Entity>,
     drops: HashMap<u32, Entity>,
     friend: Option<Entity>,
@@ -168,6 +178,10 @@ pub fn act(
     let hero = game.body.at;
     let still = game.hitstop > 0.0;
 
+    let floor = game.floor.start.to_array().map(f32::to_bits);
+    // Whoever comes to a place finds them there; who is new after that has come.
+    cast.place = if cast.place.0 == floor { (floor, cast.place.1 + dt) } else { (floor, 0.0) };
+
     // Those who are here have bodies; those who are gone do not.
     cast.foes.retain(|id, a| {
         let here = game.foes.iter().any(|f| f.id == *id);
@@ -187,7 +201,7 @@ pub fn act(
                 if ends::manner(foe.kind) == Manner::Apart { hide.cut(&rig, &mut meshes) } else { hide }
             });
             let doll = Puppet::new(&mut commands, hide, &skin.0, &art);
-            cast.foes.insert(foe.id, Actor { doll, mind: Mind::default(), white: false, glide: super::Glide::at(foe.at), at: foe.at, yaw: foe.yaw, glow: 0.0, grown: 1.0, end: None, charred: 0, pace: Vec2::ZERO });
+            cast.foes.insert(foe.id, Actor { doll, mind: Mind::default(), white: false, glide: super::Glide::at(foe.at), at: foe.at, yaw: foe.yaw, glow: 0.0, grown: 1.0, end: None, charred: 0, pace: Vec2::ZERO, comes: if cast.place.1 > SETTLES && foe.alive() && !foe.hidden && !foe.stone && foe.at.distance(hero) < COMES_SEEN { COMES } else { 0.0 } });
             continue;
         }
         let a = cast.foes.get_mut(&foe.id).expect("it was just looked for");
@@ -212,6 +226,14 @@ pub fn act(
         if jump && !under && !matches!(foe.state, State::Feat { .. }) {
             bits.puff(v3(before, 0.8), [0.1, 0.08, 0.16], 14);
             bits.puff(v3(foe.at, 0.8), [0.1, 0.08, 0.16], 14);
+        }
+        if a.comes > 0.0 {
+            a.comes = (a.comes - dt).max(0.0);
+            for _ in 0..ticks(now, dt, 26.0) {
+                let round = Vec2::from_angle(hash3((now * 1000.0) as i32, foe.id as i32, 21) * TAU) * foe.wide().max(0.4);
+                bits.puff(v3(a.at + round, 0.12), [0.17, 0.14, 0.115], 2);
+                bits.push(Bit { at: v3(a.at + round * 0.6, 0.1), pace: v3(round * 1.4, 2.6), life: 0.7, size: 0.05, color: [0.20, 0.16, 0.12], fall: 9.0, ..Bit::default() });
+            }
         }
         // Each time it changes there is more of it.
         let grown = if foe.kind.is_lord() { 1.0 + GROWS * foe.part as f32 } else { 1.0 };
@@ -266,7 +288,9 @@ pub fn act(
             }
         });
         if let Ok(mut t) = at.get_mut(a.doll.root) {
-            t.translation = v3(a.at, foe.aloft()) + Vec3::new(jolt, 0.0, -jolt);
+            // Nobody is simply there: up it comes, and the floor with it.
+            let deep = foe.tall() * foe.size() * (1.0 - smooth(1.0 - a.comes / COMES));
+            t.translation = v3(a.at, foe.aloft() - deep) + Vec3::new(jolt, 0.0, -jolt);
             t.rotation = Quat::from_rotation_y(a.yaw) * a.doll.lean();
             t.scale = Vec3::splat(a.doll.scale * foe.size() * a.grown);
         }
@@ -397,7 +421,6 @@ pub fn act(
 
     // What somebody has put down.
     let lies = |n: usize| game.floor.props.iter().find(|p| matches!(p.prop, crate::sim::map::Prop::Left(k) if usize::from(k) == n) && !p.used);
-    let floor = game.floor.start.to_array().map(f32::to_bits);
     let door = game.floor.props.iter().find(|p| p.prop == crate::sim::map::Prop::Portal);
     cast.left.retain(|(on, n), e| {
         let here = *on == floor && if *n == DOOR { door.is_some() } else { lies(*n).is_some() };

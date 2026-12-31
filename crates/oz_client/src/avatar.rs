@@ -14,7 +14,7 @@ use crate::{
     art::{Art, Baked},
 };
 use bevy::{light::NotShadowCaster, platform::collections::HashMap, prelude::*};
-use oz_core::arsenal::{SLOT_COUNT, assemble_enhanced};
+use oz_core::{arsenal::{SLOT_COUNT, assemble_enhanced}, spring::Spring};
 pub use oz_core::robot::{HIP, face, look_of, team_light, team_paint};
 use oz_core::robot::{AERIAL, GRIP, LOOKS, NECK, SHOULDER, THIGH, aerial_model, arm_model, face_model, head_model, shin_model, thigh_model, torso_model};
 use oz_sim::prelude::*;
@@ -237,29 +237,6 @@ pub struct Rig {
     support: Vec3,
     /// A little offset in time so a line of robots does not breathe as one.
     beat: f32,
-}
-
-/// A damped spring for procedural motion.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Spring {
-    pub(crate) value: f32,
-    pub(crate) velocity: f32,
-}
-
-impl Spring {
-    /// `stiffness` sets the speed, `damping` below 1 overshoots a little.
-    pub(crate) fn update(&mut self, target: f32, stiffness: f32, damping: f32, dt: f32) -> f32 {
-        let c = 2.0 * stiffness.sqrt() * damping;
-        // A few small steps keep stiff springs stable at low frame rates.
-        let steps = 4;
-        let h = dt / steps as f32;
-        for _ in 0..steps {
-            let accel = stiffness * (target - self.value) - c * self.velocity;
-            self.velocity += accel * h;
-            self.value += self.velocity * h;
-        }
-        self.value
-    }
 }
 
 /// Marks a robot that belongs to a player in the world.

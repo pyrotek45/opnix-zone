@@ -21,7 +21,7 @@ pub struct LodPlugin;
 
 impl Plugin for LodPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Works>().init_resource::<Looked>().add_plugins(crate::frugal::FrugalPlugin);
+        app.init_resource::<Works>().init_resource::<Gives>().init_resource::<Looked>().add_plugins(crate::frugal::FrugalPlugin);
     }
 }
 
@@ -37,6 +37,118 @@ pub struct Reach(pub f32);
 pub struct Fine {
     all: Arc<Vec<Handle<Mesh>>>,
     now: usize,
+}
+
+/// The versions of one thing that nobody else wears, finest first. They stay here, and are given to the graphics card
+/// one at a time, when they are first wanted: what comes into sight far off is a few triangles, and what is never gone
+/// near to costs nothing but its place in memory. Spawn it with an [`Aabb`], and without a [`Mesh3d`].
+#[derive(Component)]
+pub struct Waits {
+    all: Vec<Version>,
+    now: Option<usize>,
+}
+
+enum Version {
+    Waits(Box<Mesh>),
+    Given(Handle<Mesh>),
+    /// It would save nothing over the one before.
+    Same,
+}
+
+impl Waits {
+    /// For a mesh, with its box and up to `most` coarser versions of it. Takes a while: it is for other threads.
+    pub fn new(mesh: Mesh, most: usize) -> Option<(Self, Aabb)> {
+        use bevy::camera::primitives::MeshAabb;
+        let bounds = mesh.get_aabb()?;
+        let coarser = if mesh.count_vertices() < WORTH_COARSENING { Vec::new() } else { versions(&mesh, most) };
+        let once = |m: Mesh| { let mut m = m; m.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD; Version::Waits(Box::new(m)) };
+        let all = std::iter::once(once(mesh)).chain(coarser.into_iter().map(|m| m.map_or(Version::Same, once))).collect();
+        Some((Self { all, now: None }, bounds))
+    }
+    /// The one to show for a level: that, or the nearest finer one that is not the same again.
+    fn real(&self, level: usize) -> usize {
+        (0..=level.min(self.all.len() - 1)).rev().find(|n| !matches!(self.all[*n], Version::Same)).unwrap_or(0)
+    }
+}
+
+/// How many bytes of [`Waits`] are given to the graphics card in one picture: a little at a time, so that no picture
+/// waits for land that is still far off. The nearest goes first.
+#[derive(Resource)]
+pub struct Gives {
+    pub bytes: usize,
+    /// How many wanted a version and had to wait, when it was last asked.
+    pub waiting: usize,
+}
+/// A sixtieth of what a slow machine's bus carries in a second is a hundred times this.
+pub const GIVES: usize = 1_000_000;
+impl Default for Gives {
+    fn default() -> Self { Self { bytes: GIVES, waiting: 0 } }
+}
+
+/// What a mesh takes on the graphics card, in bytes.
+pub fn bytes(mesh: &Mesh) -> usize {
+    mesh.get_vertex_buffer_size() + mesh.get_index_buffer_bytes().map_or(0, <[u8]>::len)
+}
+
+/// Gives each of those that [`Waits`] the version it needs from here, as far as there is room for it in this picture.
+pub fn give(
+    mut commands: Commands, eye: Res<Looked>, mut gives: ResMut<Gives>, mut meshes: ResMut<Assets<Mesh>>, mut turn: Local<u32>, mut asks: Local<Vec<(f32, Entity, usize)>>,
+    mut all: Query<(Entity, &GlobalTransform, &Aabb, &mut RenderLayers, &mut Waits, Option<&Reach>, Option<&AtMost>), Without<Elsewhere>>,
+) {
+    *turn += 1;
+    asks.clear();
+    let hurries = gives.bytes > GIVES;
+    for (e, at, aabb, mut layers, w, reach, most) in &mut all {
+        // As in `choose`; but whoever cannot see anything yet waits for all of it.
+        if !hurries && w.now.is_some() && !(e.index_u32() + *turn).is_multiple_of(3) { continue }
+        let (near, gone) = seen(&eye, at, aabb, &layers, reach);
+        let want = if gone { RenderLayers::none() } else { RenderLayers::layer(0) };
+        if *layers != want { *layers = want }
+        if gone { continue }
+        let level = version(w.now.unwrap_or(0), near.max(0.22) * eye.pixel * 2.2 / largest(at), (w.all.len() - 1).min(most.map_or(usize::MAX, |m| m.0)));
+        let level = w.real(level);
+        if w.now != Some(level) { asks.push((near + if w.now.is_some() { eye.end } else { 0.0 }, e, level)) }
+    }
+    // What is not there at all goes before what could be finer.
+    asks.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut left = gives.bytes as isize;
+    gives.waiting = 0;
+    for (_, e, level) in asks.drain(..) {
+        let Ok((.., mut w, _, _)) = all.get_mut(e) else { continue };
+        let handle = match &w.all[level] {
+            Version::Given(h) => h.clone(),
+            // One is always given, however large it is.
+            Version::Waits(m) if left > 0 => {
+                left -= bytes(m) as isize;
+                let Version::Waits(m) = std::mem::replace(&mut w.all[level], Version::Same) else { continue };
+                let h = meshes.add(*m);
+                w.all[level] = Version::Given(h.clone());
+                h
+            }
+            _ => { gives.waiting += 1; continue }
+        };
+        w.now = Some(level);
+        commands.entity(e).insert(Mesh3d(handle));
+    }
+}
+
+/// How large a thing is drawn, against how it was made.
+fn largest(at: &GlobalTransform) -> f32 {
+    let m = at.affine().matrix3;
+    m.x_axis.length().max(m.y_axis.length()).max(m.z_axis.length())
+}
+
+/// How far off a thing is (m), and whether it is too far or too small to be drawn at all.
+fn seen(eye: &Looked, at: &GlobalTransform, aabb: &Aabb, layers: &RenderLayers, reach: Option<&Reach>) -> (f32, bool) {
+    let m = at.affine();
+    // Not everything is as large in one direction as in another.
+    let scales = Vec3::new(m.matrix3.x_axis.length(), m.matrix3.y_axis.length(), m.matrix3.z_axis.length());
+    let half = Vec3::from(aabb.half_extents);
+    let near = away(m.inverse().transform_point3(eye.at) - Vec3::from(aabb.center), half, scales);
+    // What is seen stays a little longer than it would come: nothing blinks at the edge.
+    let slack = if *layers == RenderLayers::none() { 1.0 } else { STAYS };
+    let small = (half * scales).length() < near * eye.pixel * 0.7 / slack;
+    (near, near > eye.end * slack || small || reach.is_some_and(|r| near > r.0 * eye.reach * slack))
 }
 
 /// No coarser than this one of its versions, however far off.
@@ -78,7 +190,7 @@ pub struct Elsewhere;
 #[derive(Resource, Default)]
 pub struct Works {
     ready: HashMap<AssetId<Mesh>, Arc<Vec<Handle<Mesh>>>>,
-    making: HashMap<AssetId<Mesh>, Task<Vec<Mesh>>>,
+    making: HashMap<AssetId<Mesh>, Task<Vec<Option<Mesh>>>>,
     /// Those whose versions were made by hand, and are not let go.
     kept: HashSet<AssetId<Mesh>>,
 }
@@ -100,11 +212,11 @@ const WORTH_COARSENING: usize = 240;
 
 /// Whatever has appeared gets its coarser versions, as soon as there are any.
 pub fn make(
-    mut commands: Commands, mut works: ResMut<Works>, mut meshes: ResMut<Assets<Mesh>>, fresh: Query<(Entity, &Mesh3d), (Without<Fine>, Without<AsItIs>)>, all: Query<&Fine>, mut since: Local<u32>,
+    mut commands: Commands, mut works: ResMut<Works>, mut meshes: ResMut<Assets<Mesh>>, fresh: Query<(Entity, &Mesh3d, Option<&AtMost>), (Without<Fine>, Without<AsItIs>, Without<Waits>)>, all: Query<&Fine>, mut since: Local<u32>,
 ) {
     let Works { ready, making, kept } = &mut *works;
     let mut wait = 0;
-    for (e, m) in &fresh {
+    for (e, m, most) in &fresh {
         let id = m.0.id();
         if let Some(all) = ready.get(&id) {
             commands.entity(e).insert((Fine { all: all.clone(), now: 0 }, RenderLayers::layer(0)));
@@ -120,14 +232,17 @@ pub fn make(
             commands.entity(e).insert((AsItIs, RenderLayers::layer(0)));
             continue;
         }
-        let mesh = mesh.clone();
-        making.insert(id, AsyncComputeTaskPool::get().spawn(async move { versions(&mesh) }));
+        let (mesh, most) = (mesh.clone(), most.map_or(CELLS.len(), |m| m.0));
+        making.insert(id, AsyncComputeTaskPool::get().spawn(async move { versions(&mesh, most) }));
     }
     let done: Vec<_> = making.iter_mut().filter_map(|(id, t)| block_on(poll_once(t)).map(|m| (*id, m))).collect();
     for (id, made) in done {
         making.remove(&id);
         if let Some(first) = meshes.get_strong_handle(id) {
-            ready.insert(id, Arc::new(std::iter::once(first).chain(made.into_iter().map(|m| meshes.add(m))).collect()));
+            let mut all = vec![first];
+            // One that saves nothing is the last again, and not another of the same.
+            for m in made { let h = m.map_or_else(|| all[all.len() - 1].clone(), |m| meshes.add(m)); all.push(h) }
+            ready.insert(id, Arc::new(all));
         }
     }
     // What nobody uses any more is let go: only this table still holds it.
@@ -139,34 +254,44 @@ pub fn make(
     }
 }
 
+/// How many metres it is from a place, told in a box's own measure from its middle, to the box.
+fn away(from: Vec3, half: Vec3, scales: Vec3) -> f32 {
+    ((from - from.clamp(-half, half)) * scales).length()
+}
+
+/// How much further off than it comes a thing goes again.
+const STAYS: f32 = 1.1;
+/// How much more or less of a difference than its own a version is kept for.
+const KEPT_FOR: f32 = 0.15;
+
+/// Which version of a thing to show where a difference of `seen` metres can be seen, of those up to
+/// `most`. The one it has is kept until another is clearly better, or it would go to and fro.
+fn version(now: usize, seen: f32, most: usize) -> usize {
+    let at = |k: f32| CELLS.iter().take(most).filter(|c| seen * k > **c).count();
+    now.clamp(at(1.0 - KEPT_FOR), at(1.0 + KEPT_FOR))
+}
+
 /// Each thing as fine as it needs to be from here.
 #[allow(clippy::type_complexity)]
 pub fn choose(
     eye: Res<Looked>, mut turn: Local<u32>,
-    mut all: Query<(Entity, &GlobalTransform, &Aabb, &mut RenderLayers, Option<(&mut Fine, &mut Mesh3d)>, Option<&Reach>, Has<SkinnedMesh>, Option<&AtMost>, Option<&Closely>), (Without<Camera>, Without<Elsewhere>)>,
+    mut all: Query<(Entity, &GlobalTransform, &Aabb, &mut RenderLayers, Option<(&mut Fine, &mut Mesh3d)>, Option<&Reach>, Has<SkinnedMesh>, Option<&AtMost>, Option<&Closely>), (Without<Camera>, Without<Elsewhere>, Without<Waits>)>,
 ) {
     *turn += 1;
-    let (end, pixel) = (eye.end, eye.pixel);
+    let pixel = eye.pixel;
     for (e, at, aabb, mut layers, fine, reach, skinned, most, closely) in &mut all {
         // A third of them each frame is often enough.
         if !(e.index_u32() + *turn).is_multiple_of(3) {
             continue;
         }
-        let m = at.affine();
-        let scale = m.matrix3.x_axis.length();
-        let half = Vec3::from(aabb.half_extents);
-        let near = {
-            let p = m.inverse().transform_point3(eye.at) - Vec3::from(aabb.center);
-            (p - p.clamp(-half, half)).length() * scale
-        };
+        let (near, gone) = seen(&eye, at, aabb, &layers, reach);
+        let scale = largest(at);
         if near > eye.other {
             if *layers != RenderLayers::layer(0) {
                 *layers = RenderLayers::layer(0);
             }
             continue;
         }
-        let small = half.length() * scale < near * pixel * 0.7;
-        let gone = near > end || small || reach.is_some_and(|r| near > r.0 * eye.reach);
         let want = if gone { RenderLayers::none() } else { RenderLayers::layer(0) };
         if *layers != want {
             *layers = want;
@@ -175,21 +300,21 @@ pub fn choose(
             // What is in the hand has the eye inside its box, and is still not nearer than this.
             let far = if skinned { (near - 0.4).max(0.0) } else { near.max(0.22) };
             let far = far / closely.map_or(1.0, |c| c.0);
-            let level = CELLS.iter().take(f.all.len() - 1).filter(|c| far * pixel * 2.2 > **c * scale).count().min(most.map_or(usize::MAX, |m| m.0));
+            let level = version(f.now, far * pixel * 2.2 / scale, (f.all.len() - 1).min(most.map_or(usize::MAX, |m| m.0)));
             if level != f.now {
                 f.now = level;
-                mesh.0 = f.all[level].clone();
+                if mesh.0 != f.all[level] { mesh.0 = f.all[level].clone() }
             }
         }
     }
 }
 
-/// The coarser versions of a mesh. One that saves nothing is the last again.
-fn versions(mesh: &Mesh) -> Vec<Mesh> {
-    let mut out: Vec<Mesh> = Vec::new();
-    for cell in CELLS {
-        let from = out.last().unwrap_or(mesh);
-        out.push(coarser(from, cell).unwrap_or_else(|| from.clone()));
+/// Up to `most` coarser versions of a mesh. One that saves nothing over the last is none.
+fn versions(mesh: &Mesh, most: usize) -> Vec<Option<Mesh>> {
+    let mut out: Vec<Option<Mesh>> = Vec::new();
+    for cell in CELLS.into_iter().take(most) {
+        let made = coarser(out.iter().flatten().last().unwrap_or(mesh), cell);
+        out.push(made);
     }
     out
 }
@@ -331,7 +456,14 @@ pub fn coarser(mesh: &Mesh, cell: f32) -> Option<Mesh> {
     let mut seen: HashSet<[u32; 3]> = HashSet::default();
     let place: Vec<Vec3> = heaps.iter().map(|h| {
         let own = h.at / h.many;
-        if flat { meet.get(&(Vec3::from(at[h.like]) / cell).floor().as_ivec3().to_array()).map_or(own, |m| m.0 / m.1) } else { own }
+        if !flat { return own }
+        let mut p = meet.get(&(Vec3::from(at[h.like]) / cell).floor().as_ivec3().to_array()).map_or(own, |m| m.0 / m.1);
+        // A face stays in its own plane, or what is laid on a wall sinks into it and fights with it.
+        let n = h.n.normalize_or_zero().abs();
+        for i in 0..3 {
+            if n[i] > 0.95 { p[i] = own[i] }
+        }
+        p
     }).collect();
     for t in index.as_chunks::<3>().0 {
         let [a, b, c] = [to[t[0] as usize], to[t[1] as usize], to[t[2] as usize]];
@@ -370,6 +502,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_flat_thing_is_as_near_as_it_is() {
+        // A cloth two millimetres thick, a third of a metre off.
+        let scales = Vec3::new(0.4, 0.2, 0.002);
+        assert!((away(Vec3::new(0.0, 0.0, 0.3) / scales, Vec3::splat(0.5), scales) - 0.299).abs() < 1e-4);
+    }
+
+    #[test]
     fn a_split_box_is_all_there() {
         let whole = Cuboid::new(8.0, 1.0, 8.0).mesh().build();
         let many = |m: &Mesh| m.indices().map_or(m.count_vertices(), |i| i.len()) / 3;
@@ -383,10 +522,41 @@ mod tests {
     }
 
     #[test]
+    fn a_thing_at_the_edge_does_not_go_to_and_fro() {
+        // A head that bobs a little about where the first version gives way.
+        let mut now = 0;
+        let mut changes = 0;
+        for i in 0..200 {
+            let next = version(now, CELLS[0] * (1.0 + 0.08 * (i as f32 * 0.9).sin()), 3);
+            changes += usize::from(next != now);
+            now = next;
+        }
+        assert!(changes <= 1, "{changes}");
+        assert_eq!((version(0, 1.0, 5), version(5, 0.0, 5), version(0, 1.0, 3)), (5, 0, 3));
+    }
+
+    #[test]
+    fn what_is_laid_on_a_wall_stays_on_it() {
+        // A sign a centimetre thick, and beside it a ball that gives a coarser version something to save.
+        let mut sign = Cuboid::new(0.4, 0.3, 0.01).mesh().build().translated_by(Vec3::new(0.01, 0.02, 0.013));
+        sign.merge(&Sphere::new(0.2).mesh().uv(96, 64).translated_by(Vec3::X * 5.0)).expect("two of a kind");
+        let mut tried = 0;
+        for cell in CELLS {
+            let Some(m) = coarser(&sign, cell) else { continue };
+            let front = m.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|p| p.as_float3()).map_or(0.0, |p| p.iter().filter(|p| p[0] < 1.0).map(|p| p[2]).fold(f32::MIN, f32::max));
+            // Coarse enough, it is gone altogether.
+            if front == f32::MIN { continue }
+            tried += 1;
+            assert!((front - 0.018).abs() < 1e-5, "{cell}: {front}");
+        }
+        assert!(tried > 0);
+    }
+
+    #[test]
     fn a_coarser_ball_is_still_a_ball() {
         let ball = Sphere::new(0.2).mesh().uv(96, 64).with_removed_attribute(Mesh::ATTRIBUTE_UV_0);
         let many = |m: &Mesh| m.indices().map_or(0, |i| i.len()) / 3;
-        let all = versions(&ball);
+        let all: Vec<Mesh> = versions(&ball, CELLS.len()).into_iter().map(|m| m.expect("each saves something")).collect();
         assert!(many(&all[2]) * 8 < many(&ball), "{} of {}", many(&all[2]), many(&ball));
         let Some(V::Float32x3(at)) = all[2].attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
         assert!(at.iter().all(|p| (Vec3::from(*p).length() - 0.2).abs() < 0.03));

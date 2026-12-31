@@ -62,7 +62,8 @@ The listening side. `In` is what clients send, `Out` is what the host sends.
 * `pub fn v6_addr(&self) -> Option<SocketAddr>` - Our IPv6 address on the internet, if this machine has one. IPv6 has no address translation, so it gets through where IPv4 hole punching cannot.
 * `pub fn peer_count(&self) -> usize`
 * `pub fn meet_by_code(&mut self, code: &str)` - Meets the other side under a join code through the DHT, which nobody runs (see `dht`).
-* `pub fn discover_public_address(&mut self)` - Finds out what this socket looks like from the internet, without any company's server.
+* `pub fn tell(&mut self, ours: &[SocketAddr])` - Where we can be reached, for the note beside our address in the DHT: what it cannot see by itself. Call it every frame.
+* `pub fn discover_public_address(&mut self)` - Finds out what this socket looks like from the internet: the DHT and a few public servers say it.
 * `pub fn public_addr(&self) -> Option<SocketAddr>` - This host's address as the internet sees it, once somebody has said so.
 * `pub fn punch(&mut self, addr: SocketAddr)` - Fires packets at `addr` for a few seconds so this side's router lets it in.
 * `pub fn punch_for(&mut self, addr: SocketAddr, time: Duration)`
@@ -76,6 +77,7 @@ The listening side. `In` is what clients send, `Out` is what the host sends.
 * `pub fn flush(&mut self)` - Sends anything queued since the last poll right away.
 * `pub fn silent_for(&self, peer: PeerId) -> Option<Duration>` - How long since this peer last sent anything.
 * `pub fn silent(&self, limit: Duration) -> Vec<PeerId>` - Everyone not heard from for this long: crashed, asleep, or off the network. (Nobody is dropped for it by itself; that is for the game to say, with `kick`.)
+* `pub fn carried(&self) -> u64` - Bytes sent so far to all who are here, as the line counts them.
 * `pub fn round_trip(&self, peer: PeerId) -> Option<Duration>` - Smoothed round trip to a peer.
 * `pub fn kick(&mut self, peer: PeerId)`
 
@@ -100,7 +102,8 @@ of them until one answers.
 * `pub fn open() -> io::Result<Self>` - A client with no host yet.
 * `pub fn add_candidates(&mut self, addrs: &[SocketAddr])` - More places the host might be reachable (LAN, public, forwarded).
 * `pub fn meet_by_code(&mut self, code: &str)` - Meets the other side under a join code through the DHT, which nobody runs (see `dht`).
-* `pub fn discover_public_address(&mut self)` - Finds out what this socket looks like from the internet, without any company's server.
+* `pub fn tell(&mut self, ours: &[SocketAddr])` - Where we can be reached, for the note beside our address in the DHT: what it cannot see by itself. Call it every frame.
+* `pub fn discover_public_address(&mut self)` - Finds out what this socket looks like from the internet: the DHT and a few public servers say it.
 * `pub fn public_addr(&self) -> Option<SocketAddr>`
 * `pub fn v6_addr(&self) -> Option<SocketAddr>` - See [`Host::v6_addr`].
 * `pub fn local_port(&self) -> u16`
@@ -110,6 +113,7 @@ of them until one answers.
 * `pub fn send_bulk(&mut self, message: &Out)` - Sends a bounded large message independently of normal gameplay messages.
 * `pub fn send_latest(&mut self, message: &Out)`
 * `pub fn flush(&mut self)`
+* `pub fn carried(&self) -> u64` - Bytes sent so far, as the line counts them.
 * `pub fn silent_for(&self) -> Duration` - How long since the host last sent anything.
 * `pub fn is_connected(&self) -> bool`
 * `pub fn has_candidates(&self) -> bool` - The host answered and the connection is up. Some address to try is known.
@@ -133,6 +137,23 @@ addresses to try, and what to tell the world about its own. A [`Doorway`] does t
 socket it does not own: feed it the packets that are not yours, poll it now and then.
 
 ```rust
+pub enum Reach {
+    /// Only within this network, or with our address: codes are not looked up.
+    Near,
+    /// Still telling the world.
+    Asking,
+    /// Nobody out there answers. This network keeps such questions in, or is offline.
+    Unanswered,
+    /// We are found, but our router lets in only those whose own router is easy to get through.
+    Strict,
+    /// From anywhere.
+    Anywhere,
+}
+```
+
+How far others can find us under our code.
+
+```rust
 pub struct Doorway { /* private fields */ }
 ```
 
@@ -145,7 +166,9 @@ pub struct Doorway { /* private fields */ }
 * `pub fn is_ours(packet: &[u8]) -> bool` - Whether a packet could be for [`Self::handle`] at all. Cheap: it sees every packet.
 * `pub fn ours(&self) -> Vec<SocketAddr>` - Everywhere this socket might be reached.
 * `pub fn is_public(&self) -> bool` - Whether our address on the internet is known.
-* `pub fn poll(&mut self, socket: &UdpSocket) -> Vec<SocketAddr>` - Keeps looking, and returns addresses to try. They can come more than once: a friend who asks again wants to be tried again. `socket` is the IPv4 one.
+* `pub fn reach(&self) -> Reach` - Whether friends elsewhere who look for the code would find us now.
+* `pub fn has_lead(&self) -> bool` - Whether somebody else is, or was a moment ago, listed under the code. If none of their addresses answers, it is the routers' doing.
+* `pub fn poll(&mut self, socket: &UdpSocket, six: Option<&UdpSocket>) -> Vec<SocketAddr>` - Keeps looking, and returns addresses to try. They can come more than once: a friend who asks again wants to be tried again. `six` is the IPv6 twin of `socket`.
 
 
 ## `oz_net::fetch`
@@ -233,6 +256,19 @@ pub enum PortStatus {
 Progress of an automatic router port-forward.
 
 ```rust
+pub const LEASE: Duration = Duration::from_secs(4 * 3600);
+```
+
+How long a router is asked to forward a port.
+
+```rust
+pub fn is_internet(ip: IpAddr) -> bool
+```
+
+Whether an address can be reached from the internet. A router behind another router (or behind
+the provider's) has one that cannot, whatever it forwards.
+
+```rust
 pub fn open_port(port: u16) -> Arc<Mutex<PortStatus>>
 ```
 
@@ -280,6 +316,7 @@ The hosting side.
 * `pub fn open(port: u16, boards: Option<Boards>) -> io::Result<Self>` - Opens a lobby on `port`, or on any free one if that is taken. `boards` = `None` skips the internet entirely (local play, tests).
 * `pub fn open_as(port: u16, boards: Option<Boards>, code: Option<&str>) -> io::Result<Self>` - The same under a code of before, so friends who have it find the way back.
 * `pub fn code(&self) -> Option<&str>` - The code friends type.
+* `pub fn reach(&self) -> Reach` - Whether friends elsewhere who type the code would find us now. Say it on the screen: a code nobody can find looks like any other.
 * `pub fn port(&self) -> u16`
 * `pub fn invite(&self) -> Option<String>` - This lobby's addresses as text to paste to a friend: joining with it looks nothing up anywhere. `None` until the internet address is known.
 * `pub fn accept_reply(&mut self, text: &str) -> bool` - Lets in the friend whose game showed this reply. False if it is not one.
@@ -314,13 +351,14 @@ The joining side.
 
 ## `oz_net::rendezvous`
 
-Join codes, and message boards of one's own as a second way for them to work.
+Join codes, and the message boards that are their second way to work.
 
-**No board outside is used unless you name one.** Within one house a board of our own does
-([`crate::house`]); everywhere else codes work through [`crate::dht`], which no one owns,
-so nothing here depends on a service that could close, cost money or run into a limit. Who
-runs an [ntfy](https://ntfy.sh) or MQTT server of their own can list it in `OPNIX_BOARD`:
-boards answer a few seconds sooner and cover networks that block the DHT.
+**Two ways at once, and either is enough.** [`crate::dht`] belongs to no one and cannot close.
+Public boards answer sooner, carry every address a player has (IPv6 and forwarded ports as
+well) and cover networks that block the DHT. They were left out once, and friends stopped
+finding each other: so they stay, several of them, each run by somebody else. If all of them
+closed, codes would still work. Within one house a board of our own does ([`crate::house`]).
+`OPNIX_BOARD` names other boards instead, or `none`.
 
 A host gets a short code like `K7Q4MZ`. Host and joiner both post where
 they can be reached (LAN address, the public address STUN reported, a
@@ -359,6 +397,8 @@ pub trait Board: Send + Sync + 'static {
     ) -> io::Result<()>;
     /// Takes back the post in `slot`, on boards that keep posts until told otherwise.
     fn retract(&self, _topic: &str, _slot: &str);
+    /// Whether it reaches further than our own network.
+    fn is_outside(&self) -> bool;
 }
 ```
 
@@ -392,7 +432,8 @@ pub struct Boards(pub Vec<Arc<dyn Board>>);
 
 The boards to meet on. Any one of them working is enough.
 
-* `pub fn chosen() -> Self` - The local network ([`crate::house`]), and the comma-separated `OPNIX_BOARD` list if it is set (`https://ntfy.example.org,mqtt://broker.example.org:1883`). Nothing outside unless you name it.
+* `pub fn chosen() -> Self` - The local network ([`crate::house`]) and the public boards, or the comma-separated `OPNIX_BOARD` list instead of those if it is set (`https://ntfy.example.org,mqtt://broker.example.org:1883`; `none` for nothing outside).
+* `pub fn home() -> Self` - The local network alone.
 * `pub fn parse(list: &str) -> Self`
 
 ```rust
@@ -426,7 +467,32 @@ One side of a rendezvous; dropping it stops the board thread.
 * `pub fn join(boards: impl Into<Boards>, code: String) -> Self` - Joiner side: posts our addresses and watches for the host's.
 * `pub fn set_ours(&self, addrs: Vec<SocketAddr>)` - Tells the board thread where we can be reached.
 * `pub fn host_addrs(&self) -> Vec<SocketAddr>` - Joiner: the host's addresses, once its post is found.
+* `pub fn is_listed(&self) -> bool` - Whether friends elsewhere can read where we are.
 * `pub fn found_host(&self) -> bool`
 * `pub fn take_joiners(&self) -> Vec<Vec<SocketAddr>>` - Host: joiners who announced themselves since the last call.
 * `pub fn trouble(&self) -> Option<String>` - What is wrong, if every board has a problem. One that works is all it takes.
+
+
+## `oz_net::small`
+
+Messages that say much in few bytes, for what is sent many times a second.
+
+Most of what is told of a thing is nothing: no name, no wound, no shield, a number that could be large and is three.
+Written plainly each nothing takes as much room as something. Here numbers take as many bytes as they need, and of
+eight bytes only those are sent that are not nought, with one before them that says which.
+
+A message with half the bytes also comes through more often: what is sent as the newest only is lost if any of the
+packets it was cut into is.
+
+```rust
+pub fn pack<T: Serialize>(what: &T) -> Option<Vec<u8>>
+```
+
+Writes something down in as few bytes as that goes without looking at it for long. Nothing, if it cannot be written.
+
+```rust
+pub fn unpack<T: DeserializeOwned>(from: &[u8]) -> Option<T>
+```
+
+Reads what [`pack`] wrote. Nothing, if that is not what it is.
 

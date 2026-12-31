@@ -22,6 +22,7 @@ games/
   nightpatch   a shared music studio on oz_rack (its synthesizer), oz_core, oz_net, oz_input and oz_shell
   reflex, ledge, starbreak, ripcord   each: rules without a screen, a round that ties them to a room, a scene, a board, sounds
   hush         a first-person co-op roguelike on oz_core, oz_sound, oz_input, oz_net, oz_shell and oz_engine
+  coldstart    an endless co-op survival RPG on oz_core, oz_sound, oz_input, oz_net, oz_shell and oz_engine
   gapworks     build a machine and drive it over the gap, on oz_brick, oz_net, oz_input and oz_shell
   opnix_zone   every game in one program, and the shelf to pick them from
 tools/
@@ -135,12 +136,17 @@ Listen-server model: the host owns the simulation and also plays.
 (segments, cumulative + selective acks, RTT-based resends) and a latest-only
 lane (fragmented, never resent, stale messages dropped). Players find
 each other under a join code through `oz_net::dht`, the BitTorrent DHT, which
-nobody runs; it also reports the socket's internet address.
+nobody runs; it also reports the socket's internet address. Nothing there is done only once: nodes
+leave and packets get lost, so an address is left again until a node confirms it, and a friend who
+stays listed is handed out again (they may be on their second try).
+Beside the address lies a sealed, signed note (BEP 44) with every other address of that side: at home, IPv6, a port
+that was opened. `tools/nat_test.sh` tries it with routers in between.
 In one house `oz_net::house` finds the other side without any of that, and `oz_net::doorway`
-watches the ways in for whoever holds the socket (Sluice does, QUIC and all). No company's
-service is used by default: `oz_net::rendezvous` (encrypted posts on message boards) and
-`oz_net::stun` do nothing until someone names a board or server of their own in `OPNIX_BOARD`
-or `OPNIX_STUN`. `Host::punch` then opens
+watches the ways in for whoever holds the socket (Sluice does, QUIC and all). It asks the DHT's IPv6 half too, and its `reach` says
+whether friends elsewhere would really find us. Beside the DHT, `oz_net::rendezvous`
+(encrypted posts on public message boards) and `oz_net::stun` (which address do we have?) are a
+second way that is quicker and covers networks that block it; either way alone is enough.
+`OPNIX_BOARD` and `OPNIX_STUN` name others, or `none`. `Host::punch` then opens
 the host's router toward the joiner. New games should use `oz_net::meet`:
 `Lobby::open` and `Attempt::join` do all of this behind one `poll` each, and
 `Lobby::invite` gives an address to paste that looks nothing up anywhere.
@@ -308,6 +314,11 @@ and look pitch in its `pitch` byte, so everyone sees what everyone is doing.
 * **Models** are `BlockModel`s: lists of painted primitives with optional
   animation tags. `oz_client::art` bakes each into at most four meshes.
   Guns are assembled from their frame and fitted parts by `arsenal::assemble`.
+  How they are held, aimed, loaded, worked and thrown about is in `oz_core::handling`, for every
+  shooter: where the grip, the fore end, the magazine and the bolt of any gun are (`Holds`), where
+  each hand is at any moment of a reload or a shot (`works`, `left_hand`, `right_hand`), and what a
+  shot does to the gun (`Kick`) and to the aim (`Climb`). The sounds of a reload come at `MAG_OUT`,
+  `MAG_IN` and `RACKED` of it, so what is heard is what is seen.
 * **Maps** come from `oz_core::worldgen` (`Layout::Archipelago`, `Layout::Town`).
   A new generator only has to fill in the `World` struct.
 * **Sounds** come from `oz_core::synth`, rendered to WAV in memory on

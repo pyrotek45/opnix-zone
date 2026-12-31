@@ -2,7 +2,8 @@
 
 For every agent and contributor, whether you fix one thing or make a new game. Read this
 first, then [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); for a new game also
-[docs/MAKING_A_GAME.md](docs/MAKING_A_GAME.md).
+[docs/MAKING_A_GAME.md](docs/MAKING_A_GAME.md), and before you call anything finished
+[docs/CHECKING_A_GAME.md](docs/CHECKING_A_GAME.md).
 
 ## What the owner wants in every game
 
@@ -29,6 +30,22 @@ These hold without being asked for. A game, mode or screen that lacks one is not
 - The shooters' lights are in `oz_core::lighting` and `oz_client::lighting`; for physically
   based materials and a sky that lights the scene see `slipstone::look` and
   `slipstone::stage`.
+- A texture stays on what it is on. With `oz_engine::surfaces`, what moves is drawn with
+  `Surfaces::moving`, what stands still with `Surfaces::material`.
+
+**Never two faces in the same place.** Two surfaces that lie on each other fight over every pixel:
+they flicker and cut through one another as soon as somebody moves.
+- What lies on something else (a sign on a wall, a stripe on a car, a road, a rug, a puddle, blood)
+  stands off from it. `oz_core::flush` has the least that works (`MODEL_GAP`, `WORLD_GAP`); give more to
+  what is large or seen from far away.
+- `oz_core::flush` also finds such pairs and moves them apart: `fights` for a test, `settled` and `separate`
+  for a model or a map before it is baked. Whatever is built from parts goes through it.
+- Parts that touch either share an edge or go clearly into each other. Never end two boxes in the same
+  plane where both can be seen, and never put a thing in the world twice at the same place.
+- A face that is hidden by another is left out, not left underneath.
+- Do not cure it with a depth bias alone: that only moves it to another distance.
+- Look at it **moving**, near and far, with `tools/playtest/flicker.py`; one still picture never shows it. Have a test
+  that runs `fights` over every model and place of the game and wants none.
 
 **Sound for everything, and music.**
 - Every action, hit, pickup, menu step and success is heard; sounds vary, come from where they
@@ -67,6 +84,13 @@ main menu and the pause menu.
 **It is on the shelf.** Every game is an entry in `games/opnix_zone/src/games.rs`, with a
 scene of its own made from its real models, and so runs from the one `opnix_zone` program.
 
+**The program with all games is always built from the latest of every game.** Whoever builds Opnix Zone
+(an AppImage, an EXE, a release, or only to send it to somebody) first does `git fetch origin` and
+`git merge origin/main`, and builds with the scripts in `packaging/`. These run `packaging/latest.sh`,
+which stops when something on main is missing and names the branches whose games are not merged yet:
+pass that on to whoever asked for the build. Never send an old file out of `dist/`. Do not go round it with
+`OPNIX_ALLOW_OLD=1` unless an old version is what was asked for.
+
 ## Reuse before you write
 
 | You need | It is in |
@@ -76,6 +100,7 @@ scene of its own made from its real models, and so runs from the one `opnix_zone
 | Random numbers, noise, block models, textures, particles, synth, fonts, maps, undo with branches (`history`) | `crates/oz_core` |
 | Join codes, hole punching, LAN, transport | `crates/oz_net` |
 | The picture, creatures, words on the screen, frame pacing, levels of detail, testing by picture | `crates/oz_engine` |
+| How any gun is held, aimed, loaded, worked and thrown about, for one's own hands and for others | `oz_core::handling` |
 | The right size in any window; whether writing can be read; names for what would be bare numbers | `oz_shell::fit`, `oz_core::legible`, `oz_core::named` |
 | Quicker light, a smaller world under sharp words, lamp shadows that take turns | `oz_engine::{swift, small, turns}` |
 | Instruments, songs, sound effects, the mixer | `crates/oz_sound` |
@@ -104,7 +129,9 @@ dropped), and keeps its files in a folder of its own under
 ## Before you say it is done
 
 1. `cargo test -p <crate>` for what you touched, and
-   `cargo clippy -p <crate> --all-targets`. Add a test for what you fixed or made.
+   `cargo clippy -p <crate> --all-targets`. Add a test for what you fixed or made; where it is
+   something that must never be, make it a law and let hands at random play against it
+   ([docs/CHECKING_A_GAME.md](docs/CHECKING_A_GAME.md), part 5).
 2. **Run it and look.** Compiling proves little: shaders are only compiled when they are on
    screen. Without a display:
 
@@ -113,12 +140,16 @@ dropped), and keeps its files in a folder of its own under
    DISPLAY=:7 WAYLAND_DISPLAY= cargo run -p opnix_zone -- slipstone
    ```
 
-   Take pictures of what changed and look at them: is it lit, readable, inside its box? Read
+   Begin at the title and play from there, as a player does, not only in a scene set up by a
+   script: what is wrong between two screens shows nowhere else. Take pictures of what changed
+   and look at them: is it lit, readable, inside its box? Read
    the log for `ERROR`. Slipstone plays scripts (`SLIPSTONE_SCRIPT`, see `shots.rs`), the
    shooters take pictures with the variables in `oz_client::devshots`.
 3. Go through it once with only a controller in mind and once with only a mouse.
-4. Update the README and `docs/` for what changed for players or for the next contributor.
-5. Say plainly what you could not try: how it sounds, a real controller, a real GPU, Windows.
+4. Go through [docs/CHECKING_A_GAME.md](docs/CHECKING_A_GAME.md) for what you made: does it make sense,
+   how does it handle every edge case, does it flicker, can it be won? It says how to find out.
+5. Update the README and `docs/` for what changed for players or for the next contributor.
+6. Say plainly what you could not try: how it sounds, a real controller, a real GPU, Windows.
 
 ## Style
 

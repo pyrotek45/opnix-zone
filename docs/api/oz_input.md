@@ -217,6 +217,7 @@ Everything every device is doing this frame.
 * `pub fn anything_down(&self) -> bool`
 * `pub fn label(&self, bind: Bind) -> String` - What to call a binding on screen: pad buttons by the name on the pad in hand.
 * `pub fn press(&mut self, bind: Bind)` - Fakes a press, for tests and demo runs.
+* `pub fn hold(&mut self, bind: Bind)` - Goes on holding what was pressed in an earlier frame.
 * `pub fn release(&mut self, bind: Bind)`
 * `pub fn let_go(&mut self)` - Lets go of everything at once.
 

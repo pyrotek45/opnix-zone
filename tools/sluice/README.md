@@ -50,11 +50,20 @@ sluice get CODE [FOLDER]   download everything in a room without a window
 What you should know:
 
 * **To find a room by its code** over the internet, both sides ask the BitTorrent DHT, an address
-  book millions of computers keep together. It belongs to nobody and costs nobody anything, but the
-  first step into it goes through a few well-known addresses. It sees the first part of the code (which is
-  not enough to come in) and your internet address, never names or files. It can be turned off in
-  the settings; invites (Ctrl I) and the same network work without it.
+  book millions of computers keep together, and leave their addresses, encrypted, on public message
+  boards (ntfy.sh and two public MQTT brokers). Public STUN servers (Google, Cloudflare, Nextcloud)
+  tell each side its own address. They see your internet address and a scrambled form of the first
+  part of the code (which is not enough to come in), never names or files. All of it can be turned off
+  in the settings; invites (Ctrl I) and the same network work without it.
 * **Friends in a room see each other's internet address.** That is what connecting directly means.
+* **The line under the code says who can come in**, and it is checked, not guessed: "Friends anywhere
+  can join" appears once the address book has confirmed that it lists you. Wait for it before you
+  send the code. "Strict router" means that your router shows everyone a different door: friends
+  with an easy router get in, others may not. "Not findable" means that this network keeps such
+  questions in; use an invite there.
+* **Someone still cannot get in?** Both should have the same version. Windows and Linux go together.
+  An invite (Ctrl I) skips the looking up. If the message says that the routers do not let you
+  through, one of you on another network, such as a phone's hotspot, is the thing to try.
 * **A few networks let nobody in**, often at companies and with mobile phones. If a third friend in
   the room can reach both sides, what they share is passed on through that friend, who could read it
   if they changed their program. The screen says "through" and their name when that happens.
