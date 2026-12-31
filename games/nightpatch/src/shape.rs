@@ -369,6 +369,11 @@ impl Shape {
 
     /// One mesh for each finish there is.
     pub fn meshes(self, meshes: &mut Assets<Mesh>) -> Baked {
+        Baked::of(self.loose(), meshes)
+    }
+
+    /// The same before the engine has them: this can be done on another thread.
+    pub fn loose(self) -> Vec<(Finish, Mesh)> {
         let all = [Matte, Satin, Gloss, Metal, Cloth, Wood, Glow, Glass];
         // What is solid and has no weave is drawn in one go: every corner knows what it is made of.
         let (mut solid, mut rest) = (Part::default(), Vec::new());
@@ -384,7 +389,7 @@ impl Shape {
         if !solid.index.is_empty() {
             rest.push((Wood, solid));
         }
-        Baked(rest.into_iter().map(|(f, p)| (f, meshes.add(p.mesh()))).collect())
+        rest.into_iter().map(|(f, p)| (f, p.mesh())).collect()
     }
 
     /// Everything in one mesh, whatever its finish.
@@ -407,6 +412,9 @@ pub struct Baked(pub Vec<(Finish, Handle<Mesh>)>);
 pub struct Shine;
 
 impl Baked {
+    pub fn of(loose: Vec<(Finish, Mesh)>, meshes: &mut Assets<Mesh>) -> Self {
+        Self(loose.into_iter().map(|(f, m)| (f, meshes.add(m))).collect())
+    }
     pub fn spawn(&self, commands: &mut Commands, looks: &Looks, parent: Entity) {
         for (finish, mesh) in &self.0 {
             let mut e = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(looks.finish[*finish as usize].clone()), ChildOf(parent)));

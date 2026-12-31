@@ -102,6 +102,10 @@ pub struct Me {
     /// The pointer is loose: better for a long stay at the rack.
     pub free: bool,
     pub grip: Grip,
+    /// Close at a panel, with a controller.
+    pub close: Option<crate::close::Close>,
+    /// The knob the stick turned last, and how far it is.
+    pub twist: Option<(Id, usize, f32)>,
     pub look: Option<(f32, Hit)>,
     pub from: Vec3,
     pub dir: Vec3,
@@ -146,7 +150,7 @@ pub struct Me {
 impl Default for Me {
     fn default() -> Self {
         Self {
-            at: Vec3::new(1.6, 0.0, 1.6), fall: 0.0, yaw: -0.5, pitch: -0.05, crouch: false, high: EYES, seat: None, zoom: 0.0, free: false, grip: Grip::None, look: None, from: Vec3::Y, dir: Vec3::NEG_Z, play: None, arcade: None, desk: None, ping: None, timer: 0.0, typing: false, octave: 0, keys: vec![],
+            at: Vec3::new(1.6, 0.0, 1.6), fall: 0.0, yaw: -0.5, pitch: -0.05, crouch: false, high: EYES, seat: None, zoom: 0.0, free: false, grip: Grip::None, close: None, twist: None, look: None, from: Vec3::Y, dir: Vec3::NEG_Z, play: None, arcade: None, desk: None, ping: None, timer: 0.0, typing: false, octave: 0, keys: vec![],
             learn: None, instrument: None, midi: vec![], phones: None, emote: None, mug: false, third: false, cable_color: 0, found: None, thin: 0, playing_until: 0.0, play_hands: None, touch: Vec3::ZERO, cable_ends: None, wheel: None, clock: 0.0, stride: 0.0,
         }
     }
@@ -160,6 +164,16 @@ impl Me {
     /// Takes something small in the hand.
     pub fn take_up(&mut self, id: Id, session: &mut Session, sound: &mut Sound) {
         pick_up(self, id, session, sound);
+    }
+    /// Sets something bit by bit: a run of it is one step to undo.
+    pub fn dial(&mut self, op: Op, session: &mut Session, sound: &mut Sound) {
+        let Op::Param { id, index, .. } = op else { return };
+        if !self.wheel.is_some_and(|w| w.0 == id && w.1 == index as usize && self.clock - w.2 < 1.2) {
+            let back = session.studio.undo(&op);
+            session.keep(back);
+        }
+        self.wheel = Some((id, index as usize, self.clock));
+        session.act(op, sound);
     }
     pub fn eyes(&self) -> Vec3 {
         self.at + Vec3::Y * self.high
@@ -344,8 +358,13 @@ pub fn aim(studio: &Studio, item: &Item, from: Vec3, dir: Vec3, turn: f32, but: 
                     }
                 }
             }
+            // (Looking straight ahead means over there, on the floor: nobody has to look at their feet.)
+            let level = dir.with_y(0.0);
+            if !up && best.is_none_or(|b| b.0 > FAR) && dir.y < 0.8 && level != Vec3::ZERO {
+                best = Some((FAR * 0.99, 0.0));
+            }
             let (t, y) = best?;
-            let p = from + dir * t.min(FAR);
+            let p = if t == FAR * 0.99 { from + level.normalize() * t } else { from + dir * t.min(FAR) };
             let (s, c) = turn.sin_cos();
             let (ex, ez) = ((c.abs() * w + s.abs() * d) * 0.5, (s.abs() * w + c.abs() * d) * 0.5);
             let inside = |v: f32, room: f32, half: f32| snap(v).clamp(-(room * 0.5 - half).max(0.0), (room * 0.5 - half).max(0.0));
@@ -532,12 +551,12 @@ impl Me {
     }
 }
 
-fn setting(studio: &Studio, id: Id, param: usize) -> Option<(&'static Param, f32)> {
+pub fn setting(studio: &Studio, id: Id, param: usize) -> Option<(&'static Param, f32)> {
     let t = studio.things.get(&id)?;
     Some((reach::counts()[find(&t.key)?.module()?].params.get(param)?, *t.params.get(param)?))
 }
 
-fn control(studio: &Studio, id: Id, spot: Spot) -> Option<Ctl> {
+pub fn control(studio: &Studio, id: Id, spot: Spot) -> Option<Ctl> {
     let t = studio.things.get(&id)?;
     reach::faces()[find(&t.key)?.module()?].places.iter().find(|p| p.spot == spot).map(|p| p.ctl)
 }
@@ -678,12 +697,13 @@ pub fn remove_ops(studio: &Studio, id: Id) -> Vec<Op> {
     ops
 }
 
-type Input<'w> = (Res<'w, ButtonInput<KeyCode>>, Res<'w, ButtonInput<MouseButton>>, Res<'w, AccumulatedMouseMotion>, Res<'w, AccumulatedMouseScroll>);
+type Input<'w> = (Res<'w, Pad>, Res<'w, Time>, Res<'w, ButtonInput<KeyCode>>, Res<'w, ButtonInput<MouseButton>>, Res<'w, AccumulatedMouseMotion>, Res<'w, AccumulatedMouseScroll>);
 
 /// Everything done with the hands.
 #[allow(clippy::too_many_arguments)]
 pub fn hold(input: Input, mut menu: ResMut<Menu>, mut session: ResMut<Session>, mut sound: ResMut<Sound>, reach: Res<Reach>, midi: Res<Midi>, mut air: ResMut<Air>, mut me: ResMut<Me>, windows: Query<&Window, With<PrimaryWindow>>, eyes: Query<(&Camera, &GlobalTransform), With<crate::app::Eye>>, script: Option<Res<Script>>) {
-    let (keys, mouse, moved, wheel) = input;
+    let (pad, time, keys, mouse, moved, wheel) = input;
+    let dt = time.delta_secs().min(0.05);
     let (me, session, sound) = (&mut *me, &mut *session, &mut *sound);
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight) || keys.pressed(KeyCode::SuperLeft);
@@ -702,6 +722,10 @@ pub fn hold(input: Input, mut menu: ResMut<Menu>, mut session: ResMut<Session>, 
     let pulling = matches!(me.grip, Grip::Cable(_));
     if !matches!(me.grip, Grip::Knob { .. } | Grip::Press { .. } | Grip::Air { .. }) {
         me.look = reach.look(me.from, me.dir, if pulling { ARM + 1.0 } else { ARM }, pulling);
+    }
+
+    if !menu.busy() {
+        crate::close::follow(me, &reach, &pad, dt, sound);
     }
 
     plugged_in(me, session, sound, &reach, &midi);
@@ -763,6 +787,36 @@ pub fn hold(input: Input, mut menu: ResMut<Menu>, mut session: ResMut<Session>, 
 
     let notch = match wheel.unit { MouseScrollUnit::Line => wheel.delta.y, MouseScrollUnit::Pixel => wheel.delta.y / 40.0 };
     let (down, up) = (mouse.just_pressed(MouseButton::Left), mouse.just_released(MouseButton::Left));
+    let (mut down, mut up) = (down, up);
+    if let Some(c) = &mut me.close {
+        // The press that stepped up here ends without doing anything more.
+        if c.fresh {
+            c.fresh = !up && mouse.pressed(MouseButton::Left);
+            (down, up) = (false, false);
+        }
+        let (id, spot) = (c.id, c.spot);
+        crate::close::turn(me, session, sound, &pad, dt);
+        if down && matches!(me.grip, Grip::None) {
+            match control(&session.studio, id, spot) {
+                // (The stick turns it; holding the button as well does no harm.)
+                Some(Ctl::Knob { .. } | Ctl::Slider { .. }) => down = false,
+                _ if matches!(spot, Spot::Keys | Spot::Pads) => {
+                    (me.play, me.instrument, down) = (Some(id), Some(id), false);
+                }
+                _ => {}
+            }
+        }
+    } else if down && pad.device.is_pad() && me.play.is_none() && matches!(me.grip, Grip::None | Grip::Cable(_)) {
+        let theremin = me.look.is_some_and(|l| session.studio.things.get(&l.1.id()).is_some_and(|t| t.key == "theremin"));
+        if !theremin && crate::close::step_up(me, &reach, if pulling { ARM + 1.0 } else { ARM }) {
+            sound.fx(Fx::Lift, None, 0.15);
+            return;
+        }
+        if let Some(Hit::Key { id, .. }) = me.look.map(|l| l.1) {
+            (me.play, me.instrument) = (Some(id), Some(id));
+            return;
+        }
+    }
     let looked = me.look.map(|l| l.1);
     match std::mem::take(&mut me.grip) {
         Grip::None => {
@@ -1579,7 +1633,7 @@ pub fn eyes(time: Res<Time>, me: Res<Me>, settings: Res<Settings>, session: Res<
                 // Down to a screen or a board, and up again.
                 let fov = settings.fov.to_radians();
                 let aspect = if let Projection::Perspective(p) = &*lens { p.aspect_ratio } else { 1.6 };
-                let seat = me.desk.or(me.arcade).and_then(|id| crate::together::view(&session.studio, id, session.me, fov, aspect));
+                let seat = me.desk.or(me.arcade).and_then(|id| crate::together::view(&session.studio, id, session.me, fov, aspect)).or(me.close.map(|c| c.eye));
                 lean.0 = (lean.0 + time.delta_secs() * if seat.is_some() { 2.8 } else { -3.6 }).clamp(0.0, 1.0);
                 if let Some(s) = seat { (lean.1, lean.2) = s }
                 let k = lean.0 * lean.0 * (3.0 - 2.0 * lean.0);

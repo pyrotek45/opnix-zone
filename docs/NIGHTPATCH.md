@@ -39,6 +39,7 @@ Zone framework; players are Iron Town's television-headed robots.
 | `games/nightpatch/src/{cabinet,arcade}.rs` | Rules of the arcade games and pinball; playing them, alone or by twos |
 | `games/nightpatch/src/tumble.rs` | What is solid: furniture that moves over, and things that fall, bounce and come to rest |
 | `games/nightpatch/src/shots.rs` | Drives the game from a script, for pictures |
+| `games/nightpatch/src/close.rs` | Close at a panel with a controller: from control to control, turning, plugging |
 | `games/nightpatch/src/pad.rs` | Controllers: buttons become the keys and clicks the rest listens to; focus in menus; keys given other jobs |
 | `games/nightpatch/src/midi.rs` | MIDI keyboards and controllers, and what they are linked to (saved beside the studio as `.midi`) |
 | `games/nightpatch/src/showcase.rs` | The corner of a studio on the shelf with all games |

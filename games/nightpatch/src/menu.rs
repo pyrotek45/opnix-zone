@@ -217,6 +217,10 @@ impl Menu {
     pub fn busy(&self) -> bool {
         self.screen != Screen::None
     }
+    /// The catalogue is open.
+    pub fn shopping(&self) -> bool {
+        self.screen == Screen::Shop
+    }
     pub fn chatting(&self) -> Option<&str> {
         (self.screen == Screen::Chat).then_some(&self.text)
     }
@@ -344,7 +348,7 @@ const HELP: [(&str, &str); 15] = [
     ("CASSETTES", "TAPE MACHINES RECORD ON THE CASSETTE THAT IS IN THEM. CLICK IT TO TAKE IT OUT, CARRY IT, CLICK ON ANOTHER MACHINE TO PUT IT IN THERE. E WRITES ON ITS LABEL. IN THE MENU, RECORDINGS CAN BE PUT ON A CASSETTE AND A CASSETTE SAVED AS A FILE."),
     ("RECORDING", "R RECORDS WHAT GOES THROUGH THE MASTER MACHINE TO A FILE, FOR EVERYBODY IN THE STUDIO. CASSETTES AND LOOPERS ARE KEPT WITH THE STUDIO."),
     ("LISTENING", "EVERY SPEAKER STANDS SOMEWHERE AND SOUNDS LIKE IT. H PUTS ON HEADPHONES: THEN YOU HEAR ONLY WHAT IS PLUGGED INTO THEIR BOX."),
-    ("WITH A CONTROLLER", "STICKS WALK AND LOOK. THE LOWER BUTTON GRABS, PLUGS AND PRESSES: HOLD IT ON A KNOB AND PUSH THE RIGHT STICK. HOLD THE LEFT BUMPER FOR MORE: MOVE, ONE MORE, COLOUR, AWAY. THE TRIGGERS ZOOM AND GRAB. AT AN INSTRUMENT THE D-PAD AND THE FOUR BUTTONS ARE A SCALE, AND THE LEFT TRIGGER MAKES THEM SHARP. ALL OF IT IS UNDER CONTROLS."),
+    ("WITH A CONTROLLER", "STICKS WALK AND LOOK. THE LOWER BUTTON STEPS UP TO THE GEAR IN FRONT OF YOU: THERE THE LEFT STICK GOES FROM KNOB TO KNOB AND THE RIGHT STICK TURNS THE ONE YOU ARE ON, WITH NOTHING TO HOLD. ON A JACK THE LOWER BUTTON TAKES A CABLE, THE LEFT STICK GOES FROM JACK TO JACK, AND THE LOWER BUTTON PLUGS IT IN. THE BUMPERS GO TO THE GEAR BESIDE IT, THE RIGHT BUTTON STEPS BACK. AT AN INSTRUMENT THE D-PAD AND THE FOUR BUTTONS ARE A SCALE, THE LEFT TRIGGER MAKES THEM SHARP, AND THE STICKS STILL TURN ITS KNOBS. AWAY FROM GEAR, HOLD THE LEFT BUMPER FOR MORE. THE BOTTOM OF THE SCREEN ALWAYS SAYS WHAT DOES WHAT."),
     ("TOGETHER", "T TALKS, 1 TO 8 WAVE, DANCE AND CLAP, E SITS DOWN OR USES A THING, F5 SHOWS YOURSELF, F2 TAKES A PHOTO, F3 SAYS HOW FAST THE GAME RUNS AND WHAT HOLDS IT UP. EVERYBODY CAN PLAY AND PATCH THE SAME RACK AT ONCE."),
 ];
 
@@ -866,7 +870,7 @@ pub fn run(
         let first = menu.drawn.as_ref().is_none_or(|p| p.title != "CATALOGUE");
         let page = menu.with_letters(menu.shop());
         if first || menu.page.as_ref() != Some(&page) {
-            let cards: Vec<&'static str> = page.blocks.iter().filter_map(|b| if let Block::Cards(c) = b { Some(c.iter().map(|c| c.key)) } else { None }).flatten().take(48).collect();
+            let cards: Vec<&'static str> = page.blocks.iter().filter_map(|b| if let Block::Cards(c) = b { Some(c.iter().map(|c| c.key)) } else { None }).flatten().collect();
             booth.want(cards.into_iter());
         }
         menu.page = Some(page);

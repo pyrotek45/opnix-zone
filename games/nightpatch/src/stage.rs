@@ -125,6 +125,16 @@ impl Stage {
             })
             .clone()
     }
+    /// What has been got ready elsewhere.
+    pub fn keep(&mut self, ready: Ready, plates: &mut Plates, stores: panel::Stores) {
+        let (meshes, materials, images) = stores;
+        if let Some(body) = ready.body {
+            self.made.entry((ready.item.key, ready.color)).or_insert_with(|| Baked::of(body, meshes));
+        }
+        for (m, color, cell, drawn) in ready.plates {
+            plates.keep(m, color, cell, drawn, (&mut *meshes, &mut *materials, &mut *images));
+        }
+    }
 
     pub fn cord(&mut self, color: u8, glow: u8, materials: &mut Assets<StandardMaterial>) -> Handle<StandardMaterial> {
         self.cords
@@ -135,6 +145,26 @@ impl Stage {
             })
             .clone()
     }
+}
+
+/// The slow part of putting a thing in the room for the first time: its shapes and its print.
+pub struct Ready {
+    item: &'static Item,
+    color: u8,
+    body: Option<Vec<(crate::shape::Finish, Mesh)>>,
+    plates: Vec<(usize, u8, f32, panel::Drawn)>,
+}
+
+/// Works that out: on whatever thread this is called.
+pub fn ready(item: &'static Item, color: u8) -> Ready {
+    let plates = match item.what {
+        What::Module(m) => vec![(m, color, crate::things::CELL)],
+        What::Unit(m) => std::iter::once((m, color, DECK_CELL)).chain(reach::backs()[m].is_some().then_some((m | panel::BEHIND, color, DECK_CELL))).collect(),
+        What::Gear(m) => vec![(m, 0, DECK_CELL)],
+        _ => vec![],
+    };
+    let body = (!matches!(item.what, What::Module(_) | What::Unit(_))).then(|| { let (c, g) = tones(item, color); build::build(item, c, g).loose() });
+    Ready { item, color, body, plates: plates.into_iter().map(|(m, c, cell)| (m, c, cell, panel::draw(m, c, cell))).collect() }
 }
 
 /// The colour a thing is made in and the colour it shines in.

@@ -946,8 +946,11 @@ at once.
 | F2, F3, F5, Ctrl+Z | photo, how fast it runs and what holds it up, see yourself, take back |
 | M, Ctrl+S | link a MIDI knob or keyboard, save now |
 
-With a controller: sticks walk and look, the lower face button grabs, plugs and presses (hold it on
-a knob and push the right stick), the upper one opens the catalogue, the left bumper held down gives
+With a controller: sticks walk and look, the lower face button steps up to the gear in front of you.
+There the left stick (or D-pad) goes from control to control and the right stick turns the one you
+are on; the lower button presses, takes a cable and plugs it in, the bumpers go to the gear beside
+it, the right button steps back. While you play notes the sticks still turn knobs. Elsewhere the
+upper button opens the catalogue and the left bumper held down gives
 the rest. Hints on the screen name the buttons of the controller in your hands. Keys and buttons can
 be changed under Escape, CONTROLS.
 

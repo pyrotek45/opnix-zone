@@ -9,6 +9,7 @@ pub mod booth;
 pub mod build;
 pub mod cabinet;
 pub mod clipboard;
+pub mod close;
 pub mod computer;
 pub mod hands;
 pub mod hud;

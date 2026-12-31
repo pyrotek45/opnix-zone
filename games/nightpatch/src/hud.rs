@@ -2,6 +2,7 @@
 //! is running, who is here, what they say. As little as possible, and none of it in a photo.
 
 use crate::{
+    close,
     app::Eye,
     hands::{self, Grip, Me},
     ink::hex,
@@ -37,6 +38,7 @@ pub enum Part {
     Notes,
     Hint(usize),
     HintKey(usize),
+    HintWhat(usize),
     /// What to press while sitting at something.
     Seat,
 }
@@ -51,6 +53,15 @@ fn px(v: f32) -> Val {
 
 /// The keys worth a button at the bottom of the screen.
 const HINTS: [(&str, &str); 9] = [("B", "ADD"), ("TAB", "POINTER"), ("P", "PLAY"), ("R", "RECORD"), ("H", "HEADPHONES"), ("L", "CABLES"), ("T", "TALK"), ("Q", "POINT"), ("ESC", "MENU")];
+
+/// The same for a controller, and what its buttons do while the left bumper is held.
+const PAD_HINTS: [[(GamepadButton, &str); 9]; 2] = {
+    use GamepadButton as G;
+    [
+        [(G::South, "STEP UP"), (G::West, "USE, SIT"), (G::North, "ADD GEAR"), (G::DPadUp, "PLAY"), (G::DPadRight, "RECORD"), (G::DPadDown, "HEADPHONES"), (G::DPadLeft, "TAKE BACK"), (G::Start, "MENU"), (G::LeftTrigger, "MORE")],
+        [(G::South, "MOVE IT"), (G::West, "TAKE AWAY"), (G::North, "ONE MORE"), (G::East, "COLOUR"), (G::RightThumb, "TURN ROUND"), (G::DPadRight, "CABLES"), (G::DPadUp, "FASTER"), (G::DPadDown, "SLOWER"), (G::Select, "TALK")],
+    ]
+};
 
 pub fn raise(mut commands: Commands, letters: Res<Letters>) {
     let text = |part: Part, size: f32, c: u32, loud: bool| (words(&letters, "", size, color(c, 1.0), loud), part);
@@ -85,7 +96,7 @@ pub fn raise(mut commands: Commands, letters: Res<Letters>) {
             for (n, (key, what)) in HINTS.iter().enumerate() {
                 p.spawn((Part::Hint(n), Node { border_radius: BorderRadius::all(px(8.0)), align_items: AlignItems::Center, column_gap: px(7.0), padding: UiRect::axes(px(9.0), px(6.0)), ..default() }, BackgroundColor(glass(0.55)))).with_children(|p| {
                     p.spawn((Node { border_radius: BorderRadius::all(px(5.0)), padding: UiRect::axes(px(6.0), px(3.0)), ..default() }, BackgroundColor(color(INK, 0.14)))).with_child((words(&letters, *key, 11.5, color(ACCENT, 1.0), true), Part::HintKey(n)));
-                    p.spawn(words(&letters, *what, 11.5, color(INK, 0.85), false));
+                    p.spawn((words(&letters, *what, 11.5, color(INK, 0.85), false), Part::HintWhat(n)));
                 });
             }
         });
@@ -138,9 +149,13 @@ pub fn tell(
     for (part, mut text) in &mut texts {
         let want = match part {
             Part::Name => look.as_ref().map_or(String::new(), |l| l.0.clone()),
+            Part::Can if me.close.is_some() && !matches!(me.grip, Grip::Cable(_)) => close::can(&me, s, &pad).unwrap_or_default(),
             Part::Can => look.as_ref().filter(|_| quiet).map_or(String::new(), |l| pad.say(&l.1, !matches!(me.grip, Grip::None))),
+            Part::Seat if me.close.is_some() => close::help(&me, s, &pad).unwrap_or_default(),
             Part::Seat => me.desk.or(me.arcade).and_then(|id| s.things.get(&id)).map_or(String::new(), |t| seat_help(&t.key, pad.device.is_pad(), |b| pad.label(b))),
+            Part::HintKey(n) if pad.device.is_pad() => pad.label(PAD_HINTS[pad.more as usize][*n].0).into(),
             Part::HintKey(n) => pad.key(HINTS[*n].0),
+            Part::HintWhat(n) => if pad.device.is_pad() { PAD_HINTS[pad.more as usize][*n].1 } else { HINTS[*n].1 }.into(),
             Part::Studio => s.name.clone(),
             Part::Beat => {
                 let bar = if s.playing { format!("{}.{}", beat as u64 / 4 + 1, beat as u64 % 4 + 1) } else { "STOPPED".into() };
@@ -181,8 +196,8 @@ pub fn tell(
                 back.set_if_neq(BackgroundColor(color(if db > -1.5 { RED } else if db > -8.0 { ACCENT } else { COOL }, 0.9)));
             }
             Part::Hint(n) => {
-                let lit = match n { 1 => me.free, 2 => s.playing, 3 => sound.recording.is_some(), 4 => me.phones.is_some(), 5 => me.thin > 0, _ => false };
-                back.set_if_neq(BackgroundColor(if lit { color(if *n == 3 { RED } else { ACCENT }, 0.34) } else { glass(0.55) }));
+                let lit = match n { _ if pad.device.is_pad() => match PAD_HINTS[pad.more as usize][*n].1 { "PLAY" => s.playing, "RECORD" => sound.recording.is_some(), "HEADPHONES" => me.phones.is_some(), "MORE" => pad.more, _ => false }, 1 => me.free, 2 => s.playing, 3 => sound.recording.is_some(), 4 => me.phones.is_some(), 5 => me.thin > 0, _ => false };
+                back.set_if_neq(BackgroundColor(if lit { color(if *n == 3 && !pad.device.is_pad() || *n == 4 && pad.device.is_pad() { RED } else { ACCENT }, 0.34) } else { glass(0.55) }));
             }
             _ => {}
         }
@@ -190,11 +205,11 @@ pub fn tell(
     let open = menu.busy() && menu.chatting().is_none();
     for (part, mut v) in &mut seen {
         let on = match part {
-            Part::Cross => !open && !me.free && me.desk.or(me.arcade).is_none() && !me.third,
+            Part::Cross => !open && !me.free && me.close.is_none() && me.desk.or(me.arcade).is_none() && !me.third,
             Part::Tip => look.is_some(),
             Part::TypeBox => menu.chatting().is_some(),
             Part::Corner | Part::People => !open && me.desk.or(me.arcade).is_none(),
-            Part::Hint(n) => settings.hints && !open && me.desk.or(me.arcade).is_none() && !(*n == 1 && pad.device.is_pad()),
+            Part::Hint(_) => settings.hints && !open && me.close.is_none() && me.desk.or(me.arcade).is_none() && !(pad.device.is_pad() && (me.play.is_some() || !matches!(me.grip, Grip::None))),
             _ => continue,
         };
         v.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });

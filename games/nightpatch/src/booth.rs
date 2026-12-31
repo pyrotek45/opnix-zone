@@ -1,12 +1,14 @@
 //! A little photo studio far below the floor: takes a picture of everything in the catalogue,
-//! one at a time, when somebody first opens it.
+//! one at a time, while somebody is looking at them there. The slow part, its shapes and its print,
+//! is made on another thread, and nothing goes on here once the catalogue is closed.
 
 use crate::{
     ink::hex,
     panel::Plates,
     shape::Looks,
-    stage::{self, Stage},
-    things::{Item, On, What, find, items},
+    menu::Menu,
+    stage::{self, Ready, Stage},
+    things::{Item, On, What, find},
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -14,6 +16,7 @@ use bevy::{
     core_pipeline::tonemapping::Tonemapping,
     platform::collections::HashMap,
     prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
     render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
 };
 
@@ -27,7 +30,11 @@ pub struct Booth {
     pub queue: Vec<&'static str>,
     camera: Option<Entity>,
     /// The lamps are up.
-    lit: bool,
+    lamps: Vec<Entity>,
+    /// The next one is being made.
+    making: Option<(&'static Item, Task<Ready>)>,
+    /// What its shapes are ready for.
+    made: Option<&'static str>,
     model: Option<(&'static str, Entity, Handle<Image>, u8)>,
 }
 
@@ -37,9 +44,7 @@ impl Booth {
     }
     /// Takes these before any others.
     pub fn want(&mut self, keys: impl DoubleEndedIterator<Item = &'static str>) {
-        if self.queue.is_empty() && self.done.is_empty() {
-            self.queue = items().iter().rev().map(|i| i.key).collect();
-        }
+        self.queue.clear();
         for key in keys.rev() {
             if !self.done.contains_key(key) {
                 self.queue.push(key);
@@ -61,7 +66,7 @@ fn frame(item: &Item) -> (Vec3, Vec3) {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn shoot(mut commands: Commands, mut booth: ResMut<Booth>, looks: Option<Res<Looks>>, mut stage: ResMut<Stage>, mut plates: ResMut<Plates>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+pub fn shoot(mut commands: Commands, menu: Res<Menu>, mut booth: ResMut<Booth>, looks: Option<Res<Looks>>, mut stage: ResMut<Stage>, mut plates: ResMut<Plates>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
     let Some(looks) = looks else { return };
     let booth = &mut *booth;
     if let Some((key, e, image, left)) = &mut booth.model {
@@ -78,7 +83,27 @@ pub fn shoot(mut commands: Commands, mut booth: ResMut<Booth>, looks: Option<Res
         // (A frame in between, so nobody is in somebody else's picture.)
         return;
     }
+    if !menu.shopping() {
+        booth.queue.clear();
+        booth.lamps.drain(..).for_each(|e| commands.entity(e).despawn());
+    }
+    if let Some((item, task)) = &mut booth.making {
+        let Some(ready) = block_on(poll_once(task)) else { return };
+        stage.keep(ready, &mut plates, (&mut meshes, &mut materials, &mut images));
+        let key = item.key;
+        booth.making = None;
+        // (The menu was closed meanwhile: made is made, the picture can wait.)
+        if !menu.shopping() {
+            return;
+        }
+        booth.queue.push(key);
+        booth.made = Some(key);
+    }
     let Some(item) = std::iter::from_fn(|| booth.queue.pop()).find(|k| !booth.done.contains_key(k)).and_then(find) else { return };
+    if booth.made != Some(item.key) {
+        booth.making = Some((item, AsyncComputeTaskPool::get().spawn(async move { stage::ready(item, item.color) })));
+        return;
+    }
     let mut image = Image::new_fill(Extent3d { width: SIZE.0, height: SIZE.1, depth_or_array_layers: 1 }, TextureDimension::D2, &[0; 4], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
     image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT;
     let image = images.add(image);
@@ -101,11 +126,11 @@ pub fn shoot(mut commands: Commands, mut booth: ResMut<Booth>, looks: Option<Res
     // (A camera of its own for every picture: one that is switched off and on again forgets what it should draw.)
     let lens = Projection::Perspective(PerspectiveProjection { fov: 28f32.to_radians(), near: 0.02, far: 60.0, ..default() });
     booth.camera = Some(commands.spawn((Camera3d::default(), target, Camera { order: -1, clear_color: ClearColorConfig::Custom(Color::srgb(0.075, 0.07, 0.095)), ..default() }, lens, Tonemapping::AcesFitted, Msaa::Sample4, place)).id());
-    if !booth.lit {
-        booth.lit = true;
+    if booth.lamps.is_empty() {
         for (at, c, k) in [(Vec3::new(2.4, 3.2, 3.2), 0xffdcb0, 1_000_000.0), (Vec3::new(-3.2, 1.4, 1.8), 0x86a8ff, 520_000.0), (Vec3::new(-0.6, 2.6, -2.6), 0xffffff, 520_000.0)] {
             let c = hex(c);
-            commands.spawn((PointLight { color: LinearRgba::rgb(c.x, c.y, c.z).into(), intensity: k, range: 12.0, ..default() }, Transform::from_translation(WHERE + at)));
+            let lamp = commands.spawn((PointLight { color: LinearRgba::rgb(c.x, c.y, c.z).into(), intensity: k, range: 12.0, ..default() }, Transform::from_translation(WHERE + at))).id();
+            booth.lamps.push(lamp);
         }
     }
     let e = stage::spawn(&mut commands, &mut stage, &mut plates, &looks, (&mut meshes, &mut materials, &mut images), u32::MAX, item, item.color, Transform::from_translation(WHERE));
