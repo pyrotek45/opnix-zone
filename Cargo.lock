@@ -271,7 +271,6 @@ name = "api_docs"
 version = "0.1.0"
 dependencies = [
  "prettyplease",
- "proc-macro2",
  "syn 2.0.119",
 ]
 
@@ -3837,7 +3836,6 @@ name = "ledge"
 version = "0.1.0"
 dependencies = [
  "bevy",
- "bincode",
  "oz_arcade",
  "oz_core",
  "oz_input",
@@ -5639,7 +5637,6 @@ name = "reflex"
 version = "0.1.0"
 dependencies = [
  "bevy",
- "bincode",
  "oz_arcade",
  "oz_core",
  "oz_input",
@@ -6057,7 +6054,6 @@ name = "slipstone"
 version = "0.1.0"
 dependencies = [
  "bevy",
- "bincode",
  "glam 0.33.12",
  "oz_arcade",
  "oz_core",
@@ -6220,7 +6216,6 @@ name = "starbreak"
 version = "0.1.0"
 dependencies = [
  "bevy",
- "bincode",
  "oz_arcade",
  "oz_core",
  "oz_input",

@@ -39,7 +39,7 @@ scripts and co-op, without a screen. The design is in `docs/GOS_ENGINE.md`.
 `oz_arcade` - everything a small game needs around its rules.
 
 * [`oz_arcade::app`](oz_arcade.md#oz_arcadeapp): Puts a game together and runs it.
-* [`oz_arcade::bricks`](oz_arcade.md#oz_arcadebricks): Walls of blocks: big shapes whose faces each show one of many small pictures, and that carry their own light. What lamps give is worked out beforehand, corner by corner, and so is how much of the sky gets there: a cave is dark although the sun shines above it. The sun and the lamps of the [`Easel`](crate::easel::Easel) come on top, as everywhere.
+* [`oz_arcade::bricks`](oz_arcade.md#oz_arcadebricks): Walls of blocks: big shapes whose faces each show one of many small pictures, and that carry their own light. What lamps give is worked out beforehand, corner by corner, and so is how much of the sky gets there: a cave is dark although the sun shines above it. The sun and the lamps of the `Easel` come on top, as everywhere.
 * [`oz_arcade::clipboard`](oz_arcade.md#oz_arcadeclipboard): Copy and paste, for share codes and invites.
 * [`oz_arcade::controls`](oz_arcade.md#oz_arcadecontrols): This frame's hands. Every game walks, looks, pauses and talks the same way; the rest are the game's own [`crate::game::Deed`]s, numbered on from [`Do::first`].
 * [`oz_arcade::easel`](oz_arcade.md#oz_arcadeeasel): Drawing by asking. Games build shapes once ([`Sculpt`]), then say each frame what stands where ([`Easel::put`]) and what shines ([`Easel::lamp`]); entities are reused behind it. What does not move is built into the scene once ([`Easel::build`]). The one camera is [`Eye`], and [`Easel::air`] says what sky, sun and haze it looks through.
@@ -196,7 +196,7 @@ scripts and co-op, without a screen. The design is in `docs/GOS_ENGINE.md`.
 * [`oz_core::lighting`](oz_core.md#oz_corelighting): Lighting: how every light in the game looks and behaves, apart from any renderer.
 * [`oz_core::material`](oz_core.md#oz_corematerial): Surface properties shared by map collision and combat.
 * [`oz_core::model`](oz_core.md#oz_coremodel): Block models: every visual asset in the game is a list of painted primitives.
-* [`oz_core::named`](oz_core.md#oz_corenamed): Names in place of numbers: [`named_bytes!`](crate::named_bytes) makes an enum that is still a single byte in saves and on the wire, so a bare `u8` can be given names without a new version.
+* [`oz_core::named`](oz_core.md#oz_corenamed): Names in place of numbers: `named_bytes!` makes an enum that is still a single byte in saves and on the wire, so a bare `u8` can be given names without a new version.
 * [`oz_core::noise`](oz_core.md#oz_corenoise): Smooth chance: value noise over a plane ([`value`], [`fbm`]) and through space ([`value3`]), and [`smooth`], the curve under it.
 * [`oz_core::quick`](oz_core.md#oz_corequick): Mathematics for what is asked a million times a second: sound above all.
 * [`oz_core::rng`](oz_core.md#oz_corerng): Small, fast, deterministic RNG (splitmix64). Same seed, same world - on every machine.

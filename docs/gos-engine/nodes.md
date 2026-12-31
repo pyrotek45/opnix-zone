@@ -168,7 +168,7 @@ The land: hills from a number, with a flat place in the middle to build on if yo
 | `low` | color | `#4f8a3c` | Its color low down. |
 | `top` | color | `#b8b0a0` | Its color on top. |
 | `water` | number, -200 to 120 | -200 | How high water stands. Below the lowest ground there is none. |
-| `surface` | "plain" \| "brick" \| "concrete" \| "corroded" \| "sheet" \| "tread" \| "panel" \| "grime" \| "planks" \| "ground" \| "plaster" \| "chipped" \| "tiles" \| "fabric" \| "foliage" \| "stone" \| "sandstone" \| "glyphs" \| "asphalt" \| "sand" \| "lino" \| "grain" \| "enamel" \| "paper" \| "snowpack" \| "ice" \| "basalt" \| "thatch" \| "logs" \| "cobble" \| "marble" \| "turf" \| "adobe" \| "redrock" \| "bamboo" \| "crag" \| "strand" \| "litter" \| "scree" | "ground" | What it is made of, as far as one can see. |
+| `surface` | "plain" \| "brick" \| "concrete" \| "corroded" \| "sheet" \| "tread" \| "panel" \| "grime" \| "planks" \| "ground" \| "plaster" \| "chipped" \| "tiles" \| "fabric" \| "foliage" \| "stone" \| "sandstone" \| "glyphs" \| "asphalt" \| "sand" \| "lino" \| "grain" \| "enamel" \| "soil" \| "paper" \| "snowpack" \| "ice" \| "basalt" \| "thatch" \| "logs" \| "cobble" \| "marble" \| "turf" \| "adobe" \| "redrock" \| "bamboo" \| "crag" \| "strand" \| "litter" \| "scree" | "ground" | What it is made of, as far as one can see. |
 
 ## Sound
 
@@ -197,7 +197,7 @@ A wall, a floor, a crate that does not move. A script may move it, and then it c
 | `size` | vector | 1, 1, 1 | Its measures in metres, before the node's own size is counted. |
 | `model` | name of a model | none | A model to show instead of the plain form. |
 | `color` | color | `#ffffff` | Its color, or what its model's colors are multiplied by. |
-| `surface` | "plain" \| "brick" \| "concrete" \| "corroded" \| "sheet" \| "tread" \| "panel" \| "grime" \| "planks" \| "ground" \| "plaster" \| "chipped" \| "tiles" \| "fabric" \| "foliage" \| "stone" \| "sandstone" \| "glyphs" \| "asphalt" \| "sand" \| "lino" \| "grain" \| "enamel" \| "paper" \| "snowpack" \| "ice" \| "basalt" \| "thatch" \| "logs" \| "cobble" \| "marble" \| "turf" \| "adobe" \| "redrock" \| "bamboo" \| "crag" \| "strand" \| "litter" \| "scree" | "plain" | What it is made of, as far as one can see. |
+| `surface` | "plain" \| "brick" \| "concrete" \| "corroded" \| "sheet" \| "tread" \| "panel" \| "grime" \| "planks" \| "ground" \| "plaster" \| "chipped" \| "tiles" \| "fabric" \| "foliage" \| "stone" \| "sandstone" \| "glyphs" \| "asphalt" \| "sand" \| "lino" \| "grain" \| "enamel" \| "soil" \| "paper" \| "snowpack" \| "ice" \| "basalt" \| "thatch" \| "logs" \| "cobble" \| "marble" \| "turf" \| "adobe" \| "redrock" \| "bamboo" \| "crag" \| "strand" \| "litter" \| "scree" | "plain" | What it is made of, as far as one can see. |
 | `glow` | number, 0 to 12 | 0 | How brightly it shines by itself. 0 is not at all; above 1 it burns. |
 | `airy` | boolean | false | It is only light in the air: one sees through it, and it throws no shadow. For beams, ghosts  and force fields. |
 | `shadow` | boolean | true | It throws a shadow. |
@@ -221,7 +221,7 @@ A solid that moves along its path by itself: a lift, a platform, a saw.
 | `size` | vector | 1, 1, 1 | Its measures in metres, before the node's own size is counted. |
 | `model` | name of a model | none | A model to show instead of the plain form. |
 | `color` | color | `#ffffff` | Its color, or what its model's colors are multiplied by. |
-| `surface` | "plain" \| "brick" \| "concrete" \| "corroded" \| "sheet" \| "tread" \| "panel" \| "grime" \| "planks" \| "ground" \| "plaster" \| "chipped" \| "tiles" \| "fabric" \| "foliage" \| "stone" \| "sandstone" \| "glyphs" \| "asphalt" \| "sand" \| "lino" \| "grain" \| "enamel" \| "paper" \| "snowpack" \| "ice" \| "basalt" \| "thatch" \| "logs" \| "cobble" \| "marble" \| "turf" \| "adobe" \| "redrock" \| "bamboo" \| "crag" \| "strand" \| "litter" \| "scree" | "plain" | What it is made of, as far as one can see. |
+| `surface` | "plain" \| "brick" \| "concrete" \| "corroded" \| "sheet" \| "tread" \| "panel" \| "grime" \| "planks" \| "ground" \| "plaster" \| "chipped" \| "tiles" \| "fabric" \| "foliage" \| "stone" \| "sandstone" \| "glyphs" \| "asphalt" \| "sand" \| "lino" \| "grain" \| "enamel" \| "soil" \| "paper" \| "snowpack" \| "ice" \| "basalt" \| "thatch" \| "logs" \| "cobble" \| "marble" \| "turf" \| "adobe" \| "redrock" \| "bamboo" \| "crag" \| "strand" \| "litter" \| "scree" | "plain" | What it is made of, as far as one can see. |
 | `glow` | number, 0 to 12 | 0 | How brightly it shines by itself. 0 is not at all; above 1 it burns. |
 | `airy` | boolean | false | It is only light in the air: one sees through it, and it throws no shadow. For beams, ghosts  and force fields. |
 | `shadow` | boolean | true | It throws a shadow. |
@@ -253,7 +253,7 @@ Falls, rolls, tips over and is pushed about.
 | `size` | vector | 1, 1, 1 | Its measures in metres, before the node's own size is counted. |
 | `model` | name of a model | none | A model to show instead of the plain form. |
 | `color` | color | `#ffffff` | Its color, or what its model's colors are multiplied by. |
-| `surface` | "plain" \| "brick" \| "concrete" \| "corroded" \| "sheet" \| "tread" \| "panel" \| "grime" \| "planks" \| "ground" \| "plaster" \| "chipped" \| "tiles" \| "fabric" \| "foliage" \| "stone" \| "sandstone" \| "glyphs" \| "asphalt" \| "sand" \| "lino" \| "grain" \| "enamel" \| "paper" \| "snowpack" \| "ice" \| "basalt" \| "thatch" \| "logs" \| "cobble" \| "marble" \| "turf" \| "adobe" \| "redrock" \| "bamboo" \| "crag" \| "strand" \| "litter" \| "scree" | "plain" | What it is made of, as far as one can see. |
+| `surface` | "plain" \| "brick" \| "concrete" \| "corroded" \| "sheet" \| "tread" \| "panel" \| "grime" \| "planks" \| "ground" \| "plaster" \| "chipped" \| "tiles" \| "fabric" \| "foliage" \| "stone" \| "sandstone" \| "glyphs" \| "asphalt" \| "sand" \| "lino" \| "grain" \| "enamel" \| "soil" \| "paper" \| "snowpack" \| "ice" \| "basalt" \| "thatch" \| "logs" \| "cobble" \| "marble" \| "turf" \| "adobe" \| "redrock" \| "bamboo" \| "crag" \| "strand" \| "litter" \| "scree" | "plain" | What it is made of, as far as one can see. |
 | `glow` | number, 0 to 12 | 0 | How brightly it shines by itself. 0 is not at all; above 1 it burns. |
 | `airy` | boolean | false | It is only light in the air: one sees through it, and it throws no shadow. For beams, ghosts  and force fields. |
 | `shadow` | boolean | true | It throws a shadow. |

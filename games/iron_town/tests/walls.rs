@@ -53,7 +53,7 @@ fn run_at_walls(recipe: WorldRecipe) {
     // Faster than any perk makes anybody.
     let mut fast = content.clone();
     fast.perks.iter_mut().for_each(|p| p.effect = oz_core::content::PerkEffect::Speed(3.0));
-    app.insert_resource(Time::<()>::default()).insert_resource(Map(map.clone())).insert_resource(Statics(statics)).insert_resource(Content(Arc::new(fast))).insert_resource(MatchState::default()).insert_resource(rules.clone()).add_systems(Update, move_players);
+    app.init_resource::<oz_sim::around::SolidGrid>().insert_resource(Time::<()>::default()).insert_resource(Map(map.clone())).insert_resource(Statics(statics)).insert_resource(Content(Arc::new(fast))).insert_resource(MatchState::default()).insert_resource(rules.clone()).add_systems(Update, move_players);
     for _ in 0..14 {
         app.world_mut().resource_mut::<Time>().advance_by(Duration::from_millis(80));
         app.update();

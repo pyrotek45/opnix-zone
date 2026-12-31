@@ -288,7 +288,20 @@ fn documentation(attributes: &[Attribute]) -> String {
     for text in attributes.iter().filter(|attribute| attribute.path().is_ident("doc")).filter_map(text_of) {
         lines.push(text.strip_prefix(' ').unwrap_or(&text).to_string());
     }
-    lines.join("\n").trim().to_string()
+    without_paths(lines.join("\n").trim())
+}
+
+/// Links to a path in the source (`[word](crate::there)`) lead nowhere from a page: only their word stays.
+fn without_paths(text: &str) -> String {
+    let mut parts = text.split("](crate::");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        if let Some(start) = out.rfind('[') {
+            out.remove(start);
+        }
+        out.push_str(part.split_once(')').map_or(part, |(_, rest)| rest));
+    }
+    out
 }
 
 fn first_paragraph(text: &str) -> String {
@@ -319,4 +332,13 @@ fn print(item: Item) -> String {
 fn print_type(of: &syn::Type) -> String {
     let alias = print(Item::Type(syn::parse_quote!(type It = #of;)));
     alias.trim_start_matches("type It = ").trim_end_matches(';').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_link_into_the_source_becomes_its_word() {
+        assert_eq!(super::without_paths("see [`a`](crate::b::a) and [`c`](crate::c), [d](e.md)"), "see `a` and `c`, [d](e.md)");
+        assert_eq!(super::without_paths("nothing [here]"), "nothing [here]");
+    }
 }

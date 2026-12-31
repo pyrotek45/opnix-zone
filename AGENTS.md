@@ -4,7 +4,8 @@ For every agent and contributor, whether you fix one thing or make a new game. R
 first, then [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); for a new game also
 [docs/MAKING_A_GAME.md](docs/MAKING_A_GAME.md), and before you call anything finished
 [docs/CHECKING_A_GAME.md](docs/CHECKING_A_GAME.md). [docs/LESSONS.md](docs/LESSONS.md) holds what was learned about
-designing, testing, balancing and speeding up games here: read it before you do any of that.
+designing, testing, balancing and speeding up games here: read it before you do any of that. [docs/TWEAKS.md](docs/TWEAKS.md) holds
+what was tried with the numbers.
 
 ## What the owner wants in every game
 
@@ -127,12 +128,65 @@ the only game in the program or that the process ends with it (threads and socke
 dropped), and keeps its files in a folder of its own under
 `opnix-zone/` in the user's config folder.
 
+## Look at what you made
+
+Code that compiles and tests that pass do not show a crooked menu. For **everything** you make or change, take a
+picture, open it, and go through this. How to find out, and a test to copy for each, is in
+[docs/CHECKING_A_GAME.md](docs/CHECKING_A_GAME.md), part 2.
+
+- [ ] **It fits**: nothing cut off, over its box or out of the window, with the longest text, at 1280 x 720, 1280 x 800 and very wide.
+- [ ] **Fonts**: every letter is there, none under 13 pixels, sharp, readable over the brightest and darkest place.
+- [ ] **Alignment**: edges on one line, equal gaps, centered is centered, nothing lies over something else.
+- [ ] **Light**: it has a source and a color; nothing burnt out up close or lost in black.
+- [ ] **Clipping**: no hand, foot, gun, hat or camera inside something else, at every moment of every motion.
+- [ ] **Nothing floats or sinks**, and everything has the size of the real thing beside a person.
+- [ ] **Nothing is see-through** that should not be: from behind, from inside, from very near, at the corners.
+- [ ] **Hitboxes**: hit where it is drawn, missed a hand's width beside it, in every pose; no walls of air.
+- [ ] **Flicker**: filmed while moving, near and far.
+- [ ] **Sanity**: would somebody who sees it for the first time ask "why is that?"
+- [ ] **Played**: ten minutes from the title, with everything odd written down before the first repair.
+
+What you find and do not repair goes on a list where the next one finds it: "Known limitations" in
+[docs/ROADMAP.md](docs/ROADMAP.md), or "Known to be wrong" in [docs/UI_UX.md](docs/UI_UX.md).
+
+## Write down what you learned
+
+Your memory ends with your session; this repository is the only one the next agent has. In the same commit as the work:
+
+| What | Where |
+|---|---|
+| A number, color or curve you turned: from, to, why, seen how, what came of it, **also when it did not help** | [docs/TWEAKS.md](docs/TWEAKS.md) |
+| A rule that would have saved you an hour | [docs/LESSONS.md](docs/LESSONS.md) |
+| A trick for building models, places, screens, light | [docs/MAKING_A_GAME.md](docs/MAKING_A_GAME.md), part 8 |
+| What a frame costs, before and after | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) |
+| A fault somebody had to tell you of, or you found by luck | the table in [docs/CHECKING_A_GAME.md](docs/CHECKING_A_GAME.md), and a test |
+
+**Before you turn a number, read what has been tried with it** in TWEAKS.md. **Before you make something**, read the
+tips in MAKING_A_GAME.md, part 8.
+
+## Every fix somebody asks for makes the checklist better
+
+When a player or the owner has to say that something is wrong, the checklist did not catch it. So a fix has two halves, and
+both go into the same commit, without being asked for:
+
+1. **Mend it, and everything like it.** Look for the same fault in every other thing, screen and game, not only in the one that was named.
+2. **Ask which line should have caught it.**
+   - There is none: add one to the list above, or to the table in part 2 of [docs/CHECKING_A_GAME.md](docs/CHECKING_A_GAME.md),
+     in words that find the *kind* of fault ("a hat goes through a low roof"), not this one case.
+   - There is one, and it was passed over: make it sharper. Say where to stand, which size, which moment, what to compare.
+   - It can be tested: write the test, see it fail with the fault still in, and name it in the table.
+3. **Is it asked for a second time?** Then the line is not enough: it becomes a test or a law, or moves to the top.
+4. What somebody *likes* or wants different everywhere is a rule for all games: it goes under "What the owner wants in every game".
+
+Keep the list short enough to be used: put lines together that find the same thing, and take out what a test now always catches.
+Tell whoever asked which line you added or changed. Nothing about persons goes in, only the fault.
+
 ## Before you say it is done
 
 1. `cargo test -p <crate>` for what you touched, and
    `cargo clippy -p <crate> --all-targets`. Add a test for what you fixed or made; where it is
    something that must never be, make it a law and let hands at random play against it
-   ([docs/CHECKING_A_GAME.md](docs/CHECKING_A_GAME.md), part 5).
+   ([docs/CHECKING_A_GAME.md](docs/CHECKING_A_GAME.md), part 6).
 2. **Run it and look.** Compiling proves little: shaders are only compiled when they are on
    screen. Without a display:
 
@@ -151,8 +205,8 @@ dropped), and keeps its files in a folder of its own under
 4. Go through [docs/CHECKING_A_GAME.md](docs/CHECKING_A_GAME.md) and **What to check** in [docs/LESSONS.md](docs/LESSONS.md)
    for what you made: does it make sense, how does it handle every edge case, does it flicker, can it be won? They say how to find out.
 5. Update the README and `docs/` for what changed for players or for the next contributor.
-6. **Leave the guide better than you found it.** Put what you learned about making or testing games into
-   `docs/LESSONS.md` (it says how), and correct what turned out wrong. This is part of the work, not an extra:
+6. **Leave the guide better than you found it** (the table above says where what goes), and correct what turned
+   out wrong. This is part of the work, not an extra:
    every agent does it, so that the next one starts further along.
 7. Say plainly what you could not try: how it sounds, a real controller, a real GPU, Windows.
 

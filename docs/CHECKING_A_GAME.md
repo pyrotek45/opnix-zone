@@ -32,7 +32,40 @@ down because it once found something real. Use it on what you made, and on what 
 - **Shaders** are only made when they are first drawn: one that is wrong shows as things that are missing,
   and as `ERROR` in the log. `cargo test -p oz_engine every_shader` reads them all.
 
-## 2. Film it and look for flicker
+## 2. Look it over, thing by thing
+
+Do this for everything that is new or was changed, one picture each, before you say that it is done. A picture
+taken is not a picture looked at: open it, enlarge it, and answer each line. Then write the test, so that nobody has to
+look again: the last column names one here to copy.
+
+| | What to look for | How to find out | A test to copy |
+|---|---|---|---|
+| **It fits** | Nothing is cut off, runs over its box or out of the window; no line breaks in the middle of a word | The longest word, name and key there is, the largest size of writing, 1280 x 720, 1280 x 800 and very wide; with the first and the last of a list chosen, and with as many entries as there will ever be | `every_scene_is_in_view_whichever_is_chosen` (`opnix_zone/src/shelf.rs`), `every_lesson_fits_and_names_real_buttons` (Cold Start `hud.rs`), `every_panel_fits_and_nothing_overlaps` (`oz_rack/tests/all.rs`) |
+| **Fonts** | One family, three sizes, none under 13 pixels, every letter there (no empty boxes), sharp and not stretched | Write every sign the game uses, numbers and `%:'!?-` too; enlarge the picture four times | `every_letter_is_there_and_has_an_inside` (`oz_core::letters`) |
+| **It can be read** | Contrast 4.5, 3 for large letters, over the brightest and the darkest place | `oz_core::legible`, and the picture in gray | `everything_written_can_be_read_over_the_brightest_sky` (`oz_arcade::ui`) |
+| **Alignment** | Edges on one line, the same gap everywhere, icon and word on one height, middle is the middle, columns do not move when numbers change | Lay a line over the picture (`convert a.png -stroke red -draw "line 200,0 200,720" b.png`); compute places from one constant, not each by hand | `every_panel_fits_and_nothing_overlaps` |
+| **Nothing over something else** | Two texts, a HUD over what it talks of, a hint under a menu | Everything on at once: hint, message, timer, boss bar, map | the same one: every pair of boxes |
+| **Light** | Is there a source, a color, a dark side? Neither black nor burnt out? A thing at night and at noon, near and far? | One step from the lamp, from the wall, in the darkest corner; turn each lamp off once and see whether it did anything | see *What goes wrong with light and looks* above |
+| **Clipping** | A hand in a wall, a foot in the floor, a hat through a roof, a gun through a chest, a branch through a window, the camera inside something | In every pose, at **every moment** of a motion, not only at its ends; the thickest armor, the tallest player; back up to a wall | `arms_do_not_go_through_chest_or_head`, `nothing_goes_into_the_ground_and_who_lies_there_lies_on_it` (Cold Start `sheet.rs`), `nobody_goes_through_anything_getting_in_or_out` (`rides_tests.rs`), `nobody_clips_into_it` (`oz_client/src/war/board.rs`) |
+| **Floating** | A gap under a foot, a lamp, a chair; a shadow that begins beside its thing | Look along the ground, from the side, low | `what_is_laid_on_a_wall_stays_on_it` (`oz_engine::lod`), `walkable_structures_meet_the_ground` (`oz_core::worldgen`) |
+| **See-through** | A wall that is not there from the other side, a hole at a corner, the inside of a body when one stands close, sky through a floor, glass that hides what is behind it | Walk round it, go inside it, look up and down and from very near; put it before something bright red | `box_faces_wind_outward` (`oz_client::art`), `the_ground_has_no_cracks_and_the_roads_are_level` (Cold Start `world.rs`) |
+| **Flicker** | Two faces in one plane, things that jump between two states | Moving, near and far (part 3) | `no_map_flickers`, `no_gun_flickers` (`oz_core::flush`) |
+| **Hitboxes** | Shots hit what is **drawn**, and a hand's width beside it they miss; in every pose, for every kind, also seen from above and behind | Lines at random from all sides at the drawn triangles **and** at the hitbox: both have to say the same. Draw the boxes over the picture once | `everybody_is_hit_where_they_are_drawn_and_nowhere_else` (Cold Start `shapes.rs`), `a_head_is_where_the_rules_say` (`shown.rs`), `head_spheres_are_fair` (`oz_sim::weapons`) |
+| **What is hard is seen** | No wall of air, nothing one walks through, nothing one is stuck in | Every solid needs something drawn, and what looks like a wall a solid; put somebody inside everything and see that they get out | `what_looks_like_a_wall_is_one` (`oz_core/tests/walls.rs`), `what_is_hard_is_seen_and_what_is_seen_is_hard`, `whoever_is_inside_something_gets_out_again` (Cold Start `tests/loose.rs`) |
+| **Size** | A door is taller than a head, a step can be climbed, a chair fits its table, a gun its hand | Put a person beside it in the picture. One unit is one metre, everywhere | `every_body_stands_on_the_ground_and_is_as_tall_as_it_should_be` (Cold Start `bodies.rs`), `every_house_can_be_walked_through_to_the_roof` (`places.rs`) |
+| **Direction** | Left is left, forward is forward, writing is not mirrored, wheels turn the right way, the thing faces who it looks at | From the front and from behind, and once turned by 90 degrees | `drum_magazine_faces_point_along_the_weapon_on_factory_and_fitted_drums` (`oz_core::arsenal`) |
+| **It is heard** | Each action once, not twice, from where it is, and it ends | The log of what was played (`film` in `oz_arcade::script` keeps what was heard) | |
+| **Sanity** | Would somebody who has never seen this ask "why is that?" | Say aloud what is in the picture. What needs an excuse is a fault | |
+
+**Then play it**, ten minutes from the title without a script, or let a bot do it with the player's own keys, and
+write down *everything* that is odd, small things too. Only then begin to repair: whoever repairs at once forgets the rest.
+
+**This table grows with every fault that got past it.** When somebody has to ask for a fix, find the line that should have caught
+it and add it or make it sharper, in the same commit (see "Every fix somebody asks for" in [AGENTS.md](../AGENTS.md)).
+
+If you cannot see (no display, no picture came out), say so. "It should look right" is not a check.
+
+## 3. Film it and look for flicker
 
 ```bash
 COLDSTART_BOT=7 COLDSTART_SEED=44 COLDSTART_SHOW=title COLDSTART_HOME=/tmp/home DISPLAY=:7 \
@@ -62,7 +95,7 @@ COLD START has). It takes seconds. Then the real program twice, from the title. 
 - **A router that gives every line another port**, on both sides and with nothing opened, cannot be got through.
 - **Change what is sent, raise the version.** And always build with the newest `oz_net` there is.
 
-## 3. Does it make sense?
+## 4. Does it make sense?
 
 Go through what is there with the eyes of somebody who sees it for the first time.
 
@@ -77,7 +110,7 @@ Go through what is there with the eyes of somebody who sees it for the first tim
   the picture has it.
 - **The story remembers**: nobody says what is over, waits for who has come, or thanks you from a box.
 
-## 4. The edge cases
+## 5. The edge cases
 
 Ask these of every item, event, page and mode, and answer with a test over all of them, not from memory.
 
@@ -94,7 +127,7 @@ What has to hold every time: nothing is lost or won twice, it ends in a known ti
 sounds, lights and lines on the screen go with it, nothing panics, and **somebody who cannot do
 something is told why** in one short line.
 
-## 5. Tests that can be trusted
+## 6. Tests that can be trusted
 
 - **See it fail first.** Put the old fault back, or break the rule, and watch the test find it. One test
   here "helped a friend up", and passed; they had bled to death and come back.
@@ -125,7 +158,7 @@ who hangs in the air, a robot inside a car, a friend who sits in another seat on
 
 The first run of this took 14 seconds and found two things a player had complained of the day before.
 
-## 6. Several at work at once
+## 7. Several at work at once
 
 - Each has a worktree **and a build folder of its own**. With one shared `CARGO_TARGET_DIR` the copies
   overwrite each other's crates, and one tests the code of another without a sign of it.

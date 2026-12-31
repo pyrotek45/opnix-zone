@@ -18,7 +18,7 @@ use bevy::{camera::visibility::{CascadesVisibleEntities, VisibleMeshEntities}, e
 use oz_engine::cost::timed;
 use oz_core::cost::{self, Ledger};
 use oz_net::rendezvous::Boards;
-use std::{collections::HashSet, sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}}, time::{Duration, Instant}};
+use std::{collections::{HashMap, HashSet}, sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}}, time::{Duration, Instant}};
 
 /// Pictures a second.
 const PICTURES: f64 = 60.0;
@@ -186,7 +186,14 @@ fn rides_along(g: &mut Game) {
 struct Load { draws: usize, meshes: usize, triangles: usize, shadow_draws: usize, shadow_triangles: usize, sent: usize, new: usize, sheet: usize }
 
 #[derive(Resource, Default)]
-struct Loads { all: Vec<Load>, sent: usize, new: usize }
+struct Loads {
+    all: Vec<Load>,
+    sent: usize,
+    new: usize,
+    /// How many triangles each has, taken when it was given: afterwards it may be on the graphics card and nowhere
+    /// else, and asking it then is a panic.
+    triangles: HashMap<AssetId<Mesh>, usize>,
+}
 
 /// Counts what is given to the graphics card, as it is given.
 fn sends(mut said: MessageReader<AssetEvent<Mesh>>, meshes: Res<Assets<Mesh>>, mut loads: ResMut<Loads>) {
@@ -195,13 +202,17 @@ fn sends(mut said: MessageReader<AssetEvent<Mesh>>, meshes: Res<Assets<Mesh>>, m
         let Some(m) = meshes.get(*id) else { continue };
         loads.sent += m.get_vertex_buffer_size() + m.try_indices().map_or(0, |i| i.len() * if i.len() < 65_536 { 2 } else { 4 });
         loads.new += 1;
+        // (Whoever comes too late to read it keeps what was known.)
+        if m.try_attribute(Mesh::ATTRIBUTE_POSITION).is_err() { continue }
+        let many = if m.primitive_topology() == PrimitiveTopology::TriangleList { m.indices().map_or_else(|| m.count_vertices(), |i| i.len()) / 3 } else { 0 };
+        loads.triangles.insert(*id, many);
     }
 }
 
 #[allow(clippy::type_complexity)]
-fn counts(mut loads: ResMut<Loads>, sheet: Res<oz_engine::present::Picture>, meshes: Res<Assets<Mesh>>, seen: Query<(&Mesh3d, &ViewVisibility, Has<MeshMaterial3d<StandardMaterial>>)>, casts: Query<&Mesh3d>, moons: Query<(&DirectionalLight, &CascadesVisibleEntities)>, lamps: Query<(&SpotLight, &VisibleMeshEntities)>) {
+fn counts(mut loads: ResMut<Loads>, sheet: Res<oz_engine::present::Picture>, seen: Query<(&Mesh3d, &ViewVisibility, Has<MeshMaterial3d<StandardMaterial>>)>, casts: Query<&Mesh3d>, moons: Query<(&DirectionalLight, &CascadesVisibleEntities)>, lamps: Query<(&SpotLight, &VisibleMeshEntities)>) {
     let mut l = Load { sent: std::mem::take(&mut loads.sent), new: std::mem::take(&mut loads.new), sheet: sheet.sends(), ..default() };
-    let size = |m: &Mesh3d| meshes.get(&m.0).map_or(0, |m| if m.primitive_topology() == PrimitiveTopology::TriangleList { m.try_indices().map_or(m.count_vertices(), |i| i.len()) / 3 } else { 0 });
+    let size = |m: &Mesh3d| loads.triangles.get(&m.0.id()).copied().unwrap_or(0);
     // The same shape in the same material is drawn in one go.
     let mut sorts = HashSet::new();
     for (m, _, own) in seen.iter().filter(|s| s.1.get()) {

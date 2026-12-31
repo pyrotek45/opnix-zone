@@ -1,7 +1,7 @@
 //! What looks like a wall is one: nobody walks through anything drawn, on any map.
 
 use glam::{Vec2, Vec3};
-use oz_core::{collide::Aabb, model::Shape, worldgen::{Biome, Layout, Theme, Weather, World, WorldRecipe}};
+use oz_core::{collide::{Aabb, turned}, model::Shape, worldgen::{Biome, Layout, Theme, Weather, World, WorldRecipe}};
 use std::collections::HashMap;
 
 fn maps() -> Vec<(String, World)> {
@@ -27,16 +27,19 @@ fn what_looks_like_a_wall_is_one() {
         let parts = w.dressing.iter().filter(|p| matches!(p.shape, Shape::Cube) && p.rot.is_near_identity()).map(|p| (format!("part {:?}", p.paint), Aabb::new(p.pos, p.size * 0.5)));
         for (kind, b) in drawn.chain(parts) {
             let (lo, hi) = (b.min(), b.max());
-            let wide = (hi - lo).x.max((hi - lo).z);
+            // (By its own sides, not by the square round it: a thin board that is turned is thin.)
+            let (long, deep) = (b.half.x * 2.0, b.half.z * 2.0);
+            let wide = long.max(deep);
             // (Signs, banners and glass are thin and may hang where they like; so may a small thing.)
-            let thin = (hi - lo).x.min((hi - lo).z);
+            let thin = long.min(deep);
             if thin < 0.25 || wide < 0.6 || hi.y - lo.y < 0.5 {
                 continue;
             }
-            let steps = ((hi - lo) / 0.5).ceil().as_uvec3().max(glam::UVec3::ONE);
+            let steps = (Vec2::new(long, deep) / 0.5).ceil().as_uvec2().max(glam::UVec2::ONE);
             for i in 0..steps.x {
-                for k in 0..steps.z {
-                    let p = Vec2::new(lo.x + (hi.x - lo.x) * (i as f32 + 0.5) / steps.x as f32, lo.z + (hi.z - lo.z) * (k as f32 + 0.5) / steps.z as f32);
+                for k in 0..steps.y {
+                    let across = Vec2::new((i as f32 + 0.5) / steps.x as f32 - 0.5, (k as f32 + 0.5) / steps.y as f32 - 0.5) * Vec2::new(long, deep);
+                    let p = Vec2::new(b.center.x, b.center.z) + turned(across, b.yaw);
                     // Everywhere somebody could stand on, from which this is in the way.
                     let floor = w.height(p.x, p.y).max(statics.support(p.x, p.y, hi.y - 0.6));
                     // (Past the fences of a horde map nobody ever is.)

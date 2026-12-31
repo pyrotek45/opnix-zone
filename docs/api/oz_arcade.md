@@ -56,7 +56,7 @@ pub fn run(game: &'static Game, plugin: impl FnOnce(&mut App))
 Walls of blocks: big shapes whose faces each show one of many small pictures, and that carry
 their own light. What lamps give is worked out beforehand, corner by corner, and so is how much
 of the sky gets there: a cave is dark although the sun shines above it. The sun and the lamps of
-the [`Easel`](crate::easel::Easel) come on top, as everywhere.
+the `Easel` come on top, as everywhere.
 
 ```rust
 pub struct Sheets {

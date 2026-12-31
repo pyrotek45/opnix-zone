@@ -994,6 +994,9 @@ SOAK_SECONDS=900 cargo test --release -p iron_town --test horde_soak -- --nocapt
 * [AGENTS.md](AGENTS.md) - what every game here has to have, and how to work on them.
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - crates, data flow, netcode.
 * [docs/MAKING_A_GAME.md](docs/MAKING_A_GAME.md) - build a new mode or game from the parts.
+* [docs/CHECKING_A_GAME.md](docs/CHECKING_A_GAME.md) - how to find out whether it is right: looks, hitboxes, edge cases, tests.
+* [docs/LESSONS.md](docs/LESSONS.md) - what was learned; [docs/TWEAKS.md](docs/TWEAKS.md) - what was tried with the numbers.
+* [docs/UI_UX.md](docs/UI_UX.md) - menus and HUDs; [docs/PERFORMANCE.md](docs/PERFORMANCE.md) - what a frame costs.
 * [docs/ROADMAP.md](docs/ROADMAP.md) - planned modes, open work and known limitations.
 
 ## Nightpatch

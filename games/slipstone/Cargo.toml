@@ -16,7 +16,6 @@ oz_input.workspace = true
 oz_shell.workspace = true
 oz_engine = { workspace = true, features = ["ui"] }
 serde.workspace = true
-bincode.workspace = true
 # (Sines from code of its own rather than the system's: a marble then rolls the same on every
 # computer, and the same here as in the program with every game. The platinum times rest on it.)
 glam = { workspace = true, features = ["libm"] }

@@ -23,6 +23,9 @@ use std::sync::{Arc, Mutex};
 /// Metres from one scene to the next.
 const APART: f32 = 7.0;
 
+/// How far the lit edge round a scene is from its middle.
+const EDGE: f32 = 3.12;
+
 /// How many games the shelf has room for: with few of them there are free places at its ends
 /// rather than scenes so close that they reach into the title.
 fn room() -> f32 {
@@ -40,6 +43,15 @@ const LETTER: f32 = 0.61;
 fn title_size() -> f32 {
     let longest = GAMES.iter().map(|g| g.title.len()).max().unwrap_or(1) as f32;
     TITLE.min(DRAWN_FOR.x / room() * 0.88 / (longest * LETTER))
+}
+
+/// How far the view leans to the outermost game, in metres. Less than there is room beside it, however many
+/// games there are, or the last of them is cut off and the scenes stand beside their names.
+const LEAN: f32 = 0.4;
+
+/// How far it leans to this one.
+fn lean_to(game: usize) -> f32 {
+    LEAN * place(game) / place(GAMES.len() - 1).max(1.0)
 }
 
 /// How bright a scene is that is not the chosen one.
@@ -119,7 +131,7 @@ fn build(mut props: Props, cursor: Res<Cursor>) {
         let foot = props.meshes.add(Cylinder::new(3.1, 0.3).mesh().resolution(72));
         let steel = props.materials.add(StandardMaterial { base_color: Color::linear_rgb(0.03, 0.035, 0.05), metallic: 0.85, perceptual_roughness: 0.32, ..default() });
         props.commands.spawn((Mesh3d(foot), MeshMaterial3d(steel), Transform::from_xyz(0.0, -0.15, 0.0), ChildOf(root)));
-        let edge = props.meshes.add(Torus { minor_radius: 0.035, major_radius: 3.12 }.mesh().minor_resolution(8).major_resolution(96));
+        let edge = props.meshes.add(Torus { minor_radius: 0.035, major_radius: EDGE }.mesh().minor_resolution(8).major_resolution(96));
         let glow = props.materials.add(StandardMaterial { base_color: Color::BLACK, ..default() });
         props.commands.spawn((Rim(glow.clone()), Mesh3d(edge), MeshMaterial3d(glow), Transform::from_xyz(0.0, -0.02, 0.0), ChildOf(root)));
         // A warm key from the front, and the game's own color from behind.
@@ -219,11 +231,16 @@ fn frame(time: Res<Time>, cursor: Res<Cursor>, windows: Query<&Window, With<Prim
     if let Projection::Perspective(lens) = &mut *projection {
         lens.fov = 2.0 * ((WIDE * 0.5).tan() * size.y / size.x).atan();
     }
-    *lean += (place(cursor.game) * 0.04 - *lean) * (1.0 - (-time.delta_secs() * 4.0).exp());
-    let far = (APART * room() + 1.6) * 0.5 / (WIDE * 0.5).tan();
+    *lean += (lean_to(cursor.game) - *lean) * (1.0 - (-time.delta_secs() * 4.0).exp());
+    let far = in_view() / (WIDE * 0.5).tan();
     let now = time.elapsed_secs();
     let eye = Vec3::new(*lean * 2.0 + (now * 0.21).sin() * 0.25, far * 0.24 + (now * 0.17).sin() * 0.12, far * 0.97);
     *at = Transform::from_translation(eye).looking_at(Vec3::new(*lean, -0.55, 0.0), Vec3::Y);
+}
+
+/// Metres that are seen to each side of what the camera looks at, where the scenes stand.
+fn in_view() -> f32 {
+    (APART * room() + 1.6) * 0.5
 }
 
 /// Fullscreen as set, and no mouse pointer while a controller is in hand.
@@ -347,5 +364,18 @@ fn leave(leaving: Res<Leaving>, mut leave: MessageWriter<Leave>) {
             leave.write(Leave::Quit);
         }
         None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_scene_is_in_view_whichever_is_chosen() {
+        for (chosen, game) in (0..GAMES.len()).flat_map(|c| (0..GAMES.len()).map(move |g| (c, g))) {
+            let far_side = (place(game) - lean_to(chosen)).abs() + EDGE;
+            assert!(far_side < in_view(), "{} is cut off while {} is chosen", GAMES[game].title, GAMES[chosen].title);
+        }
     }
 }

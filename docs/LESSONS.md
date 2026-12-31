@@ -27,6 +27,8 @@ Pick what applies; each line has caught something real.
 - [ ] A click a little beside something small and moving still hits it. A box around half of someone takes them.
 
 **Picture**
+- [ ] Each new thing went through the table in [CHECKING_A_GAME.md](CHECKING_A_GAME.md), part 2: fits, fonts, aligned, lit,
+      clips into nothing, does not float, is not see-through, is hit where it is drawn.
 - [ ] 1280 x 720, 1280 x 800, 1920 x 1080 and an ultrawide (2560 x 1080): nothing cut off, nothing popping in at the edges.
 - [ ] The darkest corner, the brightest flash, the biggest crowd. Everything on LOW as well.
 - [ ] The log has no `ERROR` (a broken shader compiles fine and shows up only there).
@@ -213,10 +215,28 @@ all addresses of the other until something comes through (hole punching). When "
   `cos`, random numbers only from the world's own. A change to it raises the version.
 - Commit small and often; long builds and long games run in the background while you do something else.
 - Write down the *why*: the next one sees the what in the code.
+- **Build and test with `--workspace`, and choose with `--test name`** (`cargo test --workspace --test walls`). With `-p` one game asks for other
+  features of Bevy, and cargo builds nearly everything again: more than nine minutes for what took two seconds.
+- **Test on a machine with a graphics driver and on one without.** A model that has gone to the card cannot be read any more
+  (`count_vertices` panics), but without a driver it never goes there, and all is green. Note what you need when you make or give it
+  (`mesa-vulkan-drivers` makes one in software).
+- **What grows with the number of things breaks when there are more of them.** The shelf's view leaned by a share of the way to the chosen game:
+  nice with five, and with thirteen the last one was cut off. Give such a thing an end, and a test over all of them.
+- **Tests with a clock in them fail on a busy machine.** Run them alone before you look for the fault; joining friends always.
+- **A box that is turned is not the square round it.** `Aabb::min` and `max` are of the square. For how thick something is take `half`: a test
+  took a thin turned board for a thick wall that one walks through.
+
+- **Branches that stay apart make the same thing twice.** Four of them, each right alone, had the same things under other
+  names (a picture on the HUD, a frame round it, a pad press in a script), and one had taken out three games the others
+  went on working on. Merge `origin/main` into yours daily, put what is generic into its crate early, and take nothing
+  out that is not yours without asking.
+- **After a merge without conflicts nothing is proven.** New fields of `oz_arcade`'s `Game` broke `gos-engine`, which no line of the merge had touched:
+  `cargo check --workspace --all-targets`, then all tests, then look.
 
 ## Adding to this
 
-After each piece of work ask: *what would have saved me an hour if I had known it this morning?* Put that where it belongs, in one or two
+After each piece of work, and after each fix somebody had to ask for, ask: *what would have saved me an hour if I had known it this morning?* Put that where it belongs, in one or two
 sentences: the rule first, then what happened that proves it. If it is something to look for, put it into
 [What to check](#what-to-check). If a crate can now do it for everybody, name the function. Take out what is no
 longer true. Nothing about persons, and no notes on what was done when: git has those.
+Numbers that were turned, with what each value did, go into [TWEAKS.md](TWEAKS.md).

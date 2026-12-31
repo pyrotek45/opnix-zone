@@ -1,6 +1,6 @@
 //! Weighs the engine: how long one step of 1/60 second takes with a lot in play.
 //!
-//! `cargo run --release -p gos_core --example weigh`. There are 16.7 ms for a whole picture.
+//! `cargo run --release -p gos_core --example weigh_step`. There are 16.7 ms for a whole picture.
 
 use gos_core::{kinds::Kind, project::Project, scene::{Node, Scene}, script::Engine, stage::{Hands, Person}};
 use std::{sync::Arc, time::Instant};

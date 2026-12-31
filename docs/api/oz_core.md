@@ -3004,7 +3004,7 @@ Outward-facing triangles of the convex hull of `points` (empty if they are flat)
 
 ## `oz_core::named`
 
-Names in place of numbers: [`named_bytes!`](crate::named_bytes) makes an enum that is still a
+Names in place of numbers: `named_bytes!` makes an enum that is still a
 single byte in saves and on the wire, so a bare `u8` can be given names without a new version.
 
 ```rust
@@ -3290,7 +3290,7 @@ pub const COUNT: usize = 6;
 
 Checks a gun's sight picture as it is actually built, block by block.
 
-[`sight_line`](crate::arsenal::sight_line) says where the sights are; the viewmodel
+`sight_line` says where the sights are; the viewmodel
 turns that line onto the view axis when aiming. [`sight_faults`] reads the sights back out
 of the assembled [`BlockModel`] (the rear notch, the front post and its glowing tip, a
 red dot or a scope's lens) and checks the picture a player gets through them: the sights

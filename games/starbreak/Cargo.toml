@@ -16,7 +16,6 @@ serde.workspace = true
 bevy = { workspace = true, features = ["bevy_pbr", "bevy_render", "bevy_core_pipeline"] }
 
 [dev-dependencies]
-bincode.workspace = true
 
 [lints]
 workspace = true

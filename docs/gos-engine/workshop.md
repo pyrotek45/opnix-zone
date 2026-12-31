@@ -6,7 +6,7 @@ What is made besides nodes. Each is one readable file in the project's folder: `
 
 ## Models
 
-Pieces: block, ball, rod, cone, gem, ring, wedge, tower, spun, outline, tube, sheet. Made of: `plain`, `brick`, `concrete`, `corroded`, `sheet`, `tread`, `panel`, `grime`, `planks`, `ground`, `plaster`, `chipped`, `tiles`, `fabric`, `foliage`, `stone`, `sandstone`, `glyphs`, `asphalt`, `sand`, `lino`, `grain`, `enamel`, `paper`, `snowpack`, `ice`, `basalt`, `thatch`, `logs`, `cobble`, `marble`, `turf`, `adobe`, `redrock`, `bamboo`, `crag`, `strand`, `litter`, `scree`.
+Pieces: block, ball, rod, cone, gem, ring, wedge, tower, spun, outline, tube, sheet. Made of: `plain`, `brick`, `concrete`, `corroded`, `sheet`, `tread`, `panel`, `grime`, `planks`, `ground`, `plaster`, `chipped`, `tiles`, `fabric`, `foliage`, `stone`, `sandstone`, `glyphs`, `asphalt`, `sand`, `lino`, `grain`, `enamel`, `soil`, `paper`, `snowpack`, `ice`, `basalt`, `thatch`, `logs`, `cobble`, `marble`, `turf`, `adobe`, `redrock`, `bamboo`, `crag`, `strand`, `litter`, `scree`.
 
 A model can be flat (PAPER): its pieces lie in layers and are seen from the side. A `sheet` is a piece with a sprite on it, cut out along its pixels, and a key of a movement can change which picture of the sprite is seen. PUPPET, where sprites are drawn, makes a flat model of what is drawn apart.
 

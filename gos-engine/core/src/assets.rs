@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 /// What things can be made of, in the order of `oz_core::texture::Surface::ALL`.
 pub const SURFACES: &[&str] = &[
     "plain", "brick", "concrete", "corroded", "sheet", "tread", "panel", "grime", "planks", "ground", "plaster", "chipped", "tiles", "fabric", "foliage", "stone", "sandstone",
-    "glyphs", "asphalt", "sand", "lino", "grain", "enamel", "paper", "snowpack", "ice", "basalt", "thatch", "logs",
+    "glyphs", "asphalt", "sand", "lino", "grain", "enamel", "soil", "paper", "snowpack", "ice", "basalt", "thatch", "logs",
     "cobble", "marble", "turf", "adobe", "redrock", "bamboo", "crag", "strand", "litter", "scree",
 ];
 
