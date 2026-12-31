@@ -39,7 +39,7 @@ use crate::{
     state::{CommandEvent, FxEvent, MatchState, Phase, PlayerCommand, Rules},
 };
 use bevy::prelude::*;
-use oz_core::{content::ShotLook, synth::Sfx};
+use oz_core::{content::ShotLook, synth::{Sfx, Voice}};
 
 /// Reward ids (0 = none).
 pub mod reward {
@@ -928,7 +928,7 @@ pub fn run_streaks(
             continue;
         }
         sentry.cooldown = SENTRY_RATE;
-        fx.write(FxEvent::Shot { by: DRONE_SHOOTER, sound: 1, from: at, to: chest, beam: false, tracer: oz_core::model::Paint::Gold, quiet: false, muzzle_flash: 100, local: false });
+        fx.write(FxEvent::Shot { by: DRONE_SHOOTER, sound: Voice::Smg, from: at, to: chest, beam: false, tracer: oz_core::model::Paint::Gold, quiet: false, muzzle_flash: 100, local: false });
         let name = name_of(&state, sentry.owner);
         if let Some((_, mut health, mut player, _)) = players.iter_mut().find(|(_, _, p, _)| p.id == victim) {
             crate::player::damage_player(&mut health, &mut player, SENTRY_DAMAGE, Some((&name, sentry.team, sentry.owner)), &mut state, &mut fx);
@@ -965,7 +965,7 @@ pub fn run_streaks(
                 };
                 let missile = spawn_projectile(&mut commands, &mut ids, transform.translation - Vec3::Y * 0.6, shot);
                 commands.entity(missile).insert(GuidedMissile);
-                fx.write(FxEvent::Sound { sfx: Sfx::Shot(5), at: Some(transform.translation) });
+                fx.write(FxEvent::Sound { sfx: Sfx::Shot(Voice::Launcher), at: Some(transform.translation) });
             }
             continue;
         }
@@ -1017,7 +1017,7 @@ pub fn run_streaks(
         }
         let (rate, damage, below) = if drone.guard.is_some() { (HELI_RATE, HELI_DAMAGE, 1.5) } else { (DRONE_RATE, DRONE_DAMAGE, 0.3) };
         drone.cooldown = rate;
-        fx.write(FxEvent::Shot { by: DRONE_SHOOTER, sound: 1, from: at - Vec3::Y * below, to: chest, beam: false, tracer: oz_core::model::Paint::Red, quiet: false, muzzle_flash: 100, local: false });
+        fx.write(FxEvent::Shot { by: DRONE_SHOOTER, sound: Voice::Smg, from: at - Vec3::Y * below, to: chest, beam: false, tracer: oz_core::model::Paint::Red, quiet: false, muzzle_flash: 100, local: false });
         let name = name_of(&state, drone.owner);
         if let Some((_, mut health, mut player, _)) = players.iter_mut().find(|(_, _, p, _)| p.id == victim) {
             damage_with_reward_credit(&mut health, &mut player, damage, Some((&name, drone.team, drone.owner)), false, &mut state, &mut fx);

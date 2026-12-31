@@ -1256,8 +1256,10 @@ pub const INK: Vec3 = Vec3::ONE;
 ```
 
 ```rust
-pub const DIM: Vec3 = Vec3::new(0.42, 0.47, 0.55);
+pub const DIM: Vec3 = Vec3::new(0.67, 0.72, 0.79);
 ```
+
+What matters less, and what is locked. Still to be read (see the test).
 
 ```rust
 pub enum Shape {
@@ -1411,7 +1413,7 @@ pub fn overlay(mut commands: Commands)
 pub fn scale(windows: Query<&Window>, mut scale: ResMut<UiScale>)
 ```
 
-Everything is laid out for 1280 by 720 and grows with the window.
+Everything is laid out for [`DRAWN_FOR`] and grows with the window.
 
 ```rust
 pub fn paint(v: Vec3, a: f32) -> Color

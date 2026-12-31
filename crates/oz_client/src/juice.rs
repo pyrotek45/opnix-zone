@@ -222,7 +222,7 @@ fn call_in(
 }
 
 fn spawn_target_overlay(mut commands: Commands) {
-    commands.spawn((MatchEntity, TargetPlacement, Visibility::Hidden, GlobalZIndex(37),
+    commands.spawn((MatchEntity, TargetPlacement, Visibility::Hidden, GlobalZIndex(crate::layers::STRIKE),
         BorderColor::all(ui::ACCENT), BackgroundColor(Color::srgba(0.18, 0.8, 0.85, 0.22)),
         Node {
             border_radius: BorderRadius::all(Val::Percent(50.0)),
@@ -231,7 +231,7 @@ fn spawn_target_overlay(mut commands: Commands) {
             border: UiRect::all(Val::Px(2.0)), ..default()
         }));
     commands.spawn((
-        MatchEntity, TargetOverlay, Visibility::Hidden, GlobalZIndex(38),
+        MatchEntity, TargetOverlay, Visibility::Hidden, GlobalZIndex(crate::layers::STRIKE_WORDS),
         Node {
             position_type: PositionType::Absolute,
             width: Val::Percent(100.0),
@@ -439,7 +439,7 @@ fn spawn_banner(mut commands: Commands) {
             BannerRoot,
             Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), top: Val::Percent(31.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() },
             Visibility::Hidden,
-            GlobalZIndex(30),
+            GlobalZIndex(crate::layers::BANNER),
         ))
         .with_children(|root| {
             root.spawn((BannerTitle, Text::new(""), TextFont { font_size: FontSize::Px(40.0), ..default() }, TextColor(ui::TEXT), TextShadow::default()));

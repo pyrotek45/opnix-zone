@@ -86,7 +86,7 @@ fn text(size: f32, color: Color) -> impl Bundle {
 fn spawn(mut commands: Commands) {
     let across = |top: Val| Node { position_type: PositionType::Absolute, top, width: Val::Percent(100.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() };
     // Domination: A B C under the scores.
-    commands.spawn((MatchEntity, Part::Flags, across(Val::Px(48.0)), GlobalZIndex(-39), Visibility::Hidden)).with_children(|top| {
+    commands.spawn((MatchEntity, Part::Flags, across(Val::Px(48.0)), GlobalZIndex(crate::layers::MODE), Visibility::Hidden)).with_children(|top| {
         top.spawn(Node { column_gap: Val::Px(10.0), ..default() }).with_children(|row| {
             for i in 0..FLAGS {
                 row.spawn((
@@ -103,7 +103,7 @@ fn spawn(mut commands: Commands) {
         });
     });
     // Search and destroy: who is up, the clock, the bomb.
-    commands.spawn((MatchEntity, Part::Round, across(Val::Px(48.0)), GlobalZIndex(-39), Visibility::Hidden)).with_children(|top| {
+    commands.spawn((MatchEntity, Part::Round, across(Val::Px(48.0)), GlobalZIndex(crate::layers::MODE), Visibility::Hidden)).with_children(|top| {
         top.spawn(Node { column_gap: Val::Px(14.0), align_items: AlignItems::Center, ..default() }).with_children(|row| {
             for team in 0..2u8 {
                 if team == 1 {
@@ -119,13 +119,13 @@ fn spawn(mut commands: Commands) {
         top.spawn((Part::Status, text(14.0, ui::TEXT)));
     });
     // The gauge under the crosshair, and what to hold.
-    commands.spawn((MatchEntity, Part::Meter, across(Val::Percent(60.0)), GlobalZIndex(-38), Visibility::Hidden)).with_children(|meter| {
+    commands.spawn((MatchEntity, Part::Meter, across(Val::Percent(60.0)), GlobalZIndex(crate::layers::PROMPTS), Visibility::Hidden)).with_children(|meter| {
         meter.spawn((Part::MeterText, text(14.0, ui::TEXT)));
         meter.spawn((Node { width: Val::Px(220.0), height: Val::Px(8.0), border: UiRect::all(Val::Px(1.0)), ..default() }, BackgroundColor(OFF), BorderColor::all(Color::srgba(0.8, 0.85, 0.85, 0.6)))).with_children(|track| {
             track.spawn((Part::MeterFill, Node { height: Val::Percent(100.0), width: Val::Percent(0.0), ..default() }, BackgroundColor(ui::TEXT)));
         });
     });
-    commands.spawn((MatchEntity, Part::Prompt, text(17.0, ui::ACCENT), Node { position_type: PositionType::Absolute, top: Val::Percent(66.0), width: Val::Percent(100.0), justify_content: JustifyContent::Center, ..default() }, GlobalZIndex(-38)));
+    commands.spawn((MatchEntity, Part::Prompt, text(17.0, ui::ACCENT), Node { position_type: PositionType::Absolute, top: Val::Percent(66.0), width: Val::Percent(100.0), justify_content: JustifyContent::Center, ..default() }, GlobalZIndex(crate::layers::PROMPTS)));
     // Markers over the points, seen through walls.
     for i in 0..MARKERS {
         commands
@@ -134,7 +134,7 @@ fn spawn(mut commands: Commands) {
                 Part::Marker(i),
                 Node { position_type: PositionType::Absolute, width: Val::Px(160.0), margin: UiRect::new(Val::Px(-80.0), Val::ZERO, Val::Px(-14.0), Val::ZERO), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() },
                 Visibility::Hidden,
-                GlobalZIndex(-43),
+                GlobalZIndex(crate::layers::PLACES),
             ))
             .with_children(|marker| {
                 marker

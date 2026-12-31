@@ -228,7 +228,7 @@ impl Piece {
             }
             Kind::Bumps => {
                 let n = self.dial.max(1.0) as usize;
-                let across = (sy * 2.6).clamp(1.0, (sx / n as f32).max(sy * 2.0));
+                let across = (sy * 2.6).clamp(1.0, (sx / n as f32).max(sy * 2.0).max(1.0));
                 for i in 0..n { l.blocks.push(round(at + vec3((i as f32 + 0.5) / n as f32 * sx - sx * 0.5, sy - across * 0.5, 0.0), across, sz, Form::Drum, side)) }
             }
             Kind::Rubble => for i in 0..self.dial.max(1.0) as usize {

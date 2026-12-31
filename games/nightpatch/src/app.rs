@@ -134,7 +134,7 @@ fn keep_smooth(settings: Res<Settings>, mut share: ResMut<oz_engine::small::Shar
 /// cannot keep up goes without, until somebody chooses the quality anew.
 fn edges(mut commands: Commands, quality: Res<Quality>, share: Res<oz_engine::small::Share>, pace: Res<oz_engine::pace::Pace>, eyes: Query<Entity, With<Eye>>, mut given_up: Local<bool>, mut now: Local<Option<bool>>) {
     *given_up = !quality.is_changed() && (*given_up || share.auto && pace.share < 1.0);
-    let finest = quality.0 > 1 && !*given_up;
+    let finest = quality.0 == save::Picture::Everything && !*given_up;
     if now.replace(finest) != Some(finest) {
         for e in &eyes {
             commands.entity(e).insert((if finest { Msaa::Sample4 } else { Msaa::Off }, Fxaa { enabled: !finest, ..default() }));

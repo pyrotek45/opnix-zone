@@ -28,6 +28,7 @@ use crate::{
     bots::Bot,
     loot::{Loot, Pickup},
     net::NetIds,
+    versus::{Hours, Skies},
     player::{Arsenal, Health, Mover, Player, PlayerInput},
     session::{Content, Map, MatchEntity, Relaunch, Statics},
     sim_dt,
@@ -1225,8 +1226,8 @@ fn shop_phase(dt: f32, _content: &Catalog, rules: &Rules, state: &mut MatchState
     run.contract = offer.mods;
     run.district = offer.district;
     // The city's time of day and weather ride the lobby's settings into the next round.
-    state.time_mode = if offer.mods & contract::NIGHT != 0 { 2 } else { (seed % 2) as u8 };
-    state.weather_mode = 0;
+    state.time_mode = if offer.mods & contract::NIGHT != 0 { Hours::Night } else { [Hours::Day, Hours::Dusk][(seed % 2) as usize] };
+    state.weather_mode = Skies::Own;
     fx.write(FxEvent::notice(format!("ROUND {} - INSERTING", run.round)));
     relaunch.0 = Some(next_rules(rules, run, seed));
 }

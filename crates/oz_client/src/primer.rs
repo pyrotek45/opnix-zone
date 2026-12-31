@@ -90,7 +90,7 @@ fn show(
                 Node { position_type: PositionType::Absolute, left: Val::Px(20.0), top: Val::Percent(11.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), padding: UiRect::all(Val::Px(8.0)), border: UiRect::left(Val::Px(3.0)), ..default() },
                 BackgroundColor(Color::srgba(0.02, 0.04, 0.06, 0.45)),
                 BorderColor::all(ui::ACCENT),
-                GlobalZIndex(-35),
+                GlobalZIndex(crate::layers::LESSONS),
             ))
             .with_children(|card| {
                 for (key, what) in &wanted.1 {

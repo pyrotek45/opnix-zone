@@ -44,6 +44,17 @@ fn write(path: &Path, bytes: &[u8]) -> bool {
 /// How long a name can be here.
 const LONG_NAME: usize = 14;
 
+oz_core::named_bytes! {
+    /// How much the picture shows.
+    pub enum Picture {
+        /// No shadows from the lamps.
+        Light,
+        Good,
+        /// The edges of thin things drawn finer, too.
+        Everything,
+    }
+}
+
 #[derive(Resource, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -57,7 +68,8 @@ pub struct Settings {
     pub mouse: f32,
     pub upside_down: bool,
     pub fov: f32,
-    pub quality: u8,
+    #[serde(deserialize_with = "oz_core::named::forgiving")]
+    pub quality: Picture,
     pub buffer: u8,
     pub fullscreen: bool,
     pub ui: f32,
@@ -81,7 +93,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { name: "PLAYER".into(), style: Style { body: 6, light: 9, hat: 0 }, code: String::new(), last_code: String::new(), last_studio: String::new(), volume: 0.8, mouse: 1.0, upside_down: false, fov: 68.0, quality: 1, buffer: 1, fullscreen: false, ui: 1.0, keep_takes: true, hints: true, cables: 1, vsync: true, keep_smooth: true, pad_look: 1.0, pad_flip: false, pad_dead: 0.12, rumble: 0.7, pad_map: String::new(), key_map: vec![] }
+        Self { name: "PLAYER".into(), style: Style { body: 6, light: 9, hat: 0 }, code: String::new(), last_code: String::new(), last_studio: String::new(), volume: 0.8, mouse: 1.0, upside_down: false, fov: 68.0, quality: Picture::Good, buffer: 1, fullscreen: false, ui: 1.0, keep_takes: true, hints: true, cables: 1, vsync: true, keep_smooth: true, pad_look: 1.0, pad_flip: false, pad_dead: 0.12, rumble: 0.7, pad_map: String::new(), key_map: vec![] }
     }
 }
 
@@ -104,7 +116,6 @@ impl Settings {
         fix(&mut s.pad_look, 0.2, 3.0, 1.0);
         fix(&mut s.pad_dead, 0.02, 0.5, 0.12);
         fix(&mut s.rumble, 0.0, 1.0, 0.7);
-        s.quality = s.quality.min(2);
         s.buffer = s.buffer.min(3);
         s
     }

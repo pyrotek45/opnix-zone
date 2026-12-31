@@ -4,6 +4,7 @@
 //! [`crate::arsenal::standard_attachments`] fits it automatically. Games are
 //! free to tweak prices and reserves, or to add their own frames.
 
+use crate::synth::Voice;
 use crate::{
     arsenal::{
         Action, BarrelShape, Caliber, FireMode, Foregrip, GripShape, GunClass, GunFrame, GunLayout, MagShape, ReceiverShape, ReloadStyle, SLOT_COUNT, StockShape, WeaponDef, slot,
@@ -38,7 +39,7 @@ pub fn blank_weapon() -> WeaponDef {
         mode: FireMode::Hitscan,
         ads_fov: 55.0,
         mining: 0.0,
-        sound: 0,
+        sound: Voice::Pistol,
         frame: None,
         defaults: [0; SLOT_COUNT],
         model: BlockModel::new(),
@@ -106,7 +107,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 25.0,
             recoil: 0.6,
             ads_fov: 58.0,
-            sound: 0,
+            sound: Voice::Pistol,
             weight: 0.9,
             frame: Some(GunFrame {
                 body: Paint::Gunmetal,
@@ -142,7 +143,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 12.0,
             recoil: 0.3,
             ads_fov: 58.0,
-            sound: 1,
+            sound: Voice::Smg,
             weight: 2.6,
             frame: Some(GunFrame {
                 body: Paint::Polymer,
@@ -181,7 +182,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 8.0,
             recoil: 1.6,
             ads_fov: 60.0,
-            sound: 2,
+            sound: Voice::PumpShotgun,
             weight: 3.4,
             frame: Some(GunFrame {
                 body: Paint::Gunmetal,
@@ -218,7 +219,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 45.0,
             recoil: 0.5,
             ads_fov: 50.0,
-            sound: 3,
+            sound: Voice::Carbine,
             weight: 3.4,
             frame: Some(GunFrame {
                 body: Paint::Gunmetal,
@@ -244,7 +245,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 80.0,
             recoil: 1.2,
             ads_fov: 40.0,
-            sound: 4,
+            sound: Voice::ArcLance,
             weight: 5.4,
             frame: Some(GunFrame {
                 accent: Paint::Glow,
@@ -283,7 +284,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             recoil: 1.9,
             mode: FireMode::Projectile { speed: 44.0, gravity: 8.5 },
             ads_fov: 55.0,
-            sound: 5,
+            sound: Voice::Launcher,
             weight: 8.2,
             frame: Some(GunFrame {
                 body: Paint::Olive,
@@ -321,7 +322,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 55.0,
             recoil: 0.6,
             ads_fov: 55.0,
-            sound: 12,
+            sound: Voice::LightMachineGun,
             weight: 8.6,
             frame: Some(GunFrame {
                 body: Paint::Gunmetal,
@@ -361,7 +362,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 150.0,
             recoil: 1.8,
             ads_fov: 40.0,
-            sound: 8,
+            sound: Voice::BoltAction,
             weight: 5.9,
             defaults: scoped,
             frame: Some(GunFrame {
@@ -399,7 +400,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 55.0,
             recoil: 0.5,
             ads_fov: 48.0,
-            sound: 3,
+            sound: Voice::Carbine,
             weight: 3.5,
             frame: Some(GunFrame {
                 body: Paint::Tan,
@@ -432,7 +433,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 40.0,
             recoil: 1.3,
             ads_fov: 56.0,
-            sound: 15,
+            sound: Voice::Magnum,
             weight: 1.4,
             frame: Some(GunFrame {
                 body: Paint::Metal,
@@ -470,7 +471,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 80.0,
             recoil: 0.95,
             ads_fov: 42.0,
-            sound: 14,
+            sound: Voice::BattleRifle,
             weight: 4.6,
             frame: Some(GunFrame {
                 body: Paint::Tan,
@@ -506,7 +507,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 6.0,
             recoil: 1.25,
             ads_fov: 62.0,
-            sound: 17,
+            sound: Voice::AutoShotgun,
             weight: 5.2,
             frame: Some(GunFrame {
                 body: Paint::Polymer,
@@ -544,7 +545,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 10.0,
             recoil: 0.24,
             ads_fov: 60.0,
-            sound: 13,
+            sound: Voice::DefenceWeapon,
             weight: 2.2,
             frame: Some(GunFrame {
                 body: Paint::Gunmetal,
@@ -583,7 +584,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 60.0,
             recoil: 1.0,
             ads_fov: 48.0,
-            sound: 14,
+            sound: Voice::BattleRifle,
             weight: 4.8,
             frame: Some(GunFrame {
                 body: Paint::Gunmetal,
@@ -618,7 +619,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 40.0,
             recoil: 0.44,
             ads_fov: 52.0,
-            sound: 3,
+            sound: Voice::Carbine,
             weight: 3.7,
             frame: Some(GunFrame {
                 body: Paint::Olive,
@@ -654,7 +655,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 12.0,
             recoil: 0.38,
             ads_fov: 60.0,
-            sound: 0,
+            sound: Voice::Pistol,
             weight: 1.3,
             frame: Some(GunFrame {
                 body: Paint::Polymer,
@@ -693,7 +694,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 13.0,
             recoil: 0.36,
             ads_fov: 58.0,
-            sound: 1,
+            sound: Voice::Smg,
             weight: 4.6,
             frame: Some(GunFrame {
                 body: Paint::Gunmetal,
@@ -733,7 +734,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 28.0,
             recoil: 0.4,
             ads_fov: 54.0,
-            sound: 3,
+            sound: Voice::Carbine,
             weight: 3.0,
             frame: Some(GunFrame {
                 body: Paint::Polymer,
@@ -769,7 +770,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 60.0,
             recoil: 1.1,
             ads_fov: 46.0,
-            sound: 16,
+            sound: Voice::LeverAction,
             weight: 3.6,
             frame: Some(GunFrame {
                 body: Paint::Copper,
@@ -806,7 +807,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 200.0,
             recoil: 2.8,
             ads_fov: 40.0,
-            sound: 19,
+            sound: Voice::AntiMateriel,
             weight: 13.0,
             defaults: scoped,
             frame: Some(GunFrame {
@@ -847,7 +848,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 30.0,
             recoil: 0.42,
             ads_fov: 58.0,
-            sound: 18,
+            sound: Voice::RotaryGun,
             weight: 14.5,
             frame: Some(GunFrame {
                 body: Paint::Gunmetal,
@@ -889,7 +890,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 130.0,
             recoil: 1.3,
             ads_fov: 40.0,
-            sound: 16,
+            sound: Voice::LeverAction,
             weight: 3.6,
             defaults: six,
             frame: Some(GunFrame {
@@ -927,7 +928,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 110.0,
             recoil: 1.15,
             ads_fov: 40.0,
-            sound: 14,
+            sound: Voice::BattleRifle,
             weight: 5.3,
             defaults: scoped,
             frame: Some(GunFrame {
@@ -968,7 +969,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 8.0,
             recoil: 1.9,
             ads_fov: 62.0,
-            sound: 17,
+            sound: Voice::AutoShotgun,
             weight: 3.2,
             frame: Some(GunFrame {
                 body: Paint::Iron,
@@ -1007,7 +1008,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 9.0,
             recoil: 1.3,
             ads_fov: 60.0,
-            sound: 17,
+            sound: Voice::AutoShotgun,
             weight: 4.4,
             frame: Some(GunFrame {
                 body: Paint::Polymer,
@@ -1045,7 +1046,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 25.0,
             recoil: 1.7,
             ads_fov: 55.0,
-            sound: 15,
+            sound: Voice::Magnum,
             weight: 2.0,
             frame: Some(GunFrame {
                 body: Paint::Metal,
@@ -1081,7 +1082,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 50.0,
             recoil: 0.5,
             ads_fov: 52.0,
-            sound: 12,
+            sound: Voice::LightMachineGun,
             weight: 6.2,
             frame: Some(GunFrame {
                 body: Paint::Olive,
@@ -1121,7 +1122,7 @@ pub fn standard_guns() -> Vec<WeaponDef> {
             range: 11.0,
             recoil: 0.26,
             ads_fov: 58.0,
-            sound: 13,
+            sound: Voice::DefenceWeapon,
             weight: 1.9,
             frame: Some(GunFrame {
                 body: Paint::Polymer,
@@ -1165,7 +1166,7 @@ mod tests {
             assert!(kitted.parts.len() <= 84, "{} has {} parts", gun.name, kitted.parts.len());
             assert!(kitted.parts.iter().all(|p| p.pos.is_finite() && p.rot.is_finite() && p.size.min_element() > 0.0), "{}", gun.name);
         }
-        assert_eq!(resolve(&guns[gun::SNIPER], &WeaponState::fresh(&guns[gun::SNIPER]), &table).scope, 2, "snipers ship with a scope");
+        assert_eq!(resolve(&guns[gun::SNIPER], &WeaponState::fresh(&guns[gun::SNIPER]), &table).scope, crate::arsenal::Glass::Crosshair, "snipers ship with a scope");
     }
 
     #[test]
@@ -1205,7 +1206,7 @@ mod tests {
             assert!(classes & GunClass::Sniper.bit() != 0 && classes & GunClass::Rifle.bit() != 0);
             assert!(classes & (GunClass::Pistol.bit() | GunClass::Smg.bit() | GunClass::Shotgun.bit() | GunClass::Launcher.bit()) == 0, "{long}");
         }
-        assert_eq!(optic("COMPACT 4X").mods.scope, 2);
+        assert_eq!(optic("COMPACT 4X").mods.scope, crate::arsenal::Glass::Crosshair);
         // Every slot fits a u16 purchase mask.
         assert!(table.iter().all(|slot| slot.len() <= 16));
     }

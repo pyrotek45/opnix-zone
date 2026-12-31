@@ -1,6 +1,7 @@
 //! Runs without an end. The course comes in stretches, made up as you go and each finished by
 //! the pilot before you see it; the gate at the end of one leads into the next, a little harder.
 
+use crate::race::Handling;
 use crate::{
     campaign::{Entry, Track},
     level::{Kind, Laws, Level, Skin},
@@ -47,8 +48,8 @@ impl Plan {
     }
 
     /// What a distance is compared with: only the same kind of run.
-    pub fn key(&self, handling: u8) -> String {
-        format!("{}-{}-{}-{}-{}-{handling}", self.style, self.grade, self.falls, self.chase, self.rules)
+    pub fn key(&self, handling: Handling) -> String {
+        format!("{}-{}-{}-{}-{}-{}", self.style, self.grade, self.falls, self.chase, self.rules, handling as u8)
     }
 
     /// As it may come over the wire.

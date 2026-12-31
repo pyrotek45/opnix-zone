@@ -56,6 +56,7 @@ pub mod underfoot;
 pub mod use_action;
 pub mod juice;
 pub mod killcam;
+pub mod layers;
 pub mod launch;
 pub mod lighting;
 pub mod loadout;

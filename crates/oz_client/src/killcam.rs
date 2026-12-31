@@ -32,7 +32,7 @@ use crate::{
     view::ViewState,
 };
 use bevy::{light::NotShadowCaster, prelude::*};
-use oz_core::{arsenal::SLOT_COUNT, content::ShotLook};
+use oz_core::{arsenal::{Glass, SLOT_COUNT}, content::ShotLook};
 use oz_sim::{
     combat::Projectile,
     killstreak::Aircraft,
@@ -58,8 +58,6 @@ const SLOW_SPAN: f32 = 0.45;
 /// Fade in from black at the start, and out to black at the end (seconds).
 const FADE_IN: f32 = 0.25;
 const FADE_OUT: f32 = 0.3;
-/// The fades go over everything in the game view, the damage tint included.
-const CURTAIN_Z: i32 = 41;
 
 #[derive(Clone, Copy, Debug)]
 struct Sample {
@@ -84,7 +82,7 @@ struct Frame {
 struct ShotRecord {
     t: f32,
     by: u8,
-    sound: u8,
+    sound: Voice,
     quiet: bool,
     from: Vec3,
     to: Vec3,
@@ -237,8 +235,8 @@ pub struct KillCam {
     best_score: f32,
     capture: Option<(f32, u8, u8, String)>,
     best: Option<Clip>,
-    /// The replay is looking down a scope of this kind (0 = none): the HUD draws its glass.
-    pub scope: u8,
+    /// The replay is looking down a scope, if one is there: the HUD draws its glass.
+    pub scope: Glass,
     /// While a replay runs: the killer's first-person state, which the view draws instead
     /// of the local player's.
     pub pov: Option<Pov>,
@@ -677,7 +675,7 @@ fn finish(cam: &mut KillCam, view: &mut ViewState, commands: &mut Commands, robo
         commands.entity(arrow).despawn();
     }
     commands.entity(replay.overlay).despawn();
-    cam.scope = 0;
+    cam.scope = Glass::None;
     cam.pov = None;
     if let Some(saved) = cam.saved_view.take() {
         *view = ViewState::after_replay(saved);
@@ -851,7 +849,7 @@ fn run(
                 FadeOut(FADE_OUT),
                 Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
                 BackgroundColor(Color::BLACK),
-                GlobalZIndex(CURTAIN_Z),
+                GlobalZIndex(crate::layers::CURTAIN),
             ));
         }
         return;
@@ -1033,7 +1031,7 @@ fn run(
             speed: (killer.pos - earlier.pos).xz().length() / 0.1,
         }
     });
-    cam.scope = 0;
+    cam.scope = Glass::None;
     cam.pov = pov;
 
     // (A crosshair where a gun is aimed by eye; the ring of a heavy gun is the vehicle's own.)
@@ -1276,7 +1274,7 @@ fn overlay(commands: &mut Commands, tag: &str, headline: &str, weapon: &str, ski
                 justify_content: JustifyContent::SpaceBetween,
                 ..default()
             },
-            GlobalZIndex(35),
+            GlobalZIndex(crate::layers::REPLAY),
         ))
         .with_children(|root| {
             root.spawn((
@@ -1335,7 +1333,7 @@ fn overlay(commands: &mut Commands, tag: &str, headline: &str, weapon: &str, ski
                 ReplayUi::Curtain,
                 Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
                 BackgroundColor(Color::BLACK),
-                GlobalZIndex(CURTAIN_Z),
+                GlobalZIndex(crate::layers::CURTAIN),
             ));
         })
         .id()

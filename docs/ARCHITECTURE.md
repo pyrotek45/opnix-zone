@@ -314,6 +314,13 @@ are part of `steel::weapon` before equipment effects are applied.
 coat panels. Adjacent cells share vertices. The row tangent crossed with the
 column tangent gives the outward normal, so reverse one axis for a lining.
 
+## Menus and HUDs
+
+How screens are to look, answer and be checked is in [`UI_UX.md`](UI_UX.md). What all of them share:
+`oz_input` (moving, prompts), `oz_shell::fit` (the size, in any window), `oz_core::legible` (whether
+writing can be read; every kit has a test that uses it). In the shooters, what lies over what has a
+name in `oz_client::layers`.
+
 ## Drawing smoothly, at any size of screen
 
 These parts of `oz_engine` keep a game quick on a weak machine and on a very wide screen. How to

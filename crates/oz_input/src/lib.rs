@@ -15,6 +15,7 @@
 
 pub mod actions;
 pub mod bind;
+pub mod chord;
 pub mod device;
 pub mod hands;
 pub mod nav;

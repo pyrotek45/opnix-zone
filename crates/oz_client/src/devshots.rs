@@ -81,7 +81,7 @@ impl Plugin for DevShotsPlugin {
         if std::env::var("OPNIX_CREW").is_ok() {
             app.add_systems(PostUpdate, crew_view.before(bevy::transform::TransformSystems::Propagate).run_if(in_state(MatchPhase::Active)));
         }
-        if let Some(hour) = std::env::var("OPNIX_HOUR").ok().and_then(|n| n.parse::<u8>().ok()) {
+        if let Some::<oz_sim::versus::Hours>(hour) = std::env::var("OPNIX_HOUR").ok().and_then(|n| n.parse::<u8>().ok()?.try_into().ok()) {
             app.add_systems(Update, (move |mut state: ResMut<MatchState>| state.time_mode = hour).run_if(in_state(MatchPhase::Active)));
         }
         if std::env::var("OPNIX_EYE").is_ok() {

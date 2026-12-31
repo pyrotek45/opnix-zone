@@ -14,7 +14,7 @@ mod places;
 mod signals;
 mod voices;
 
-pub use guns::{powder, size as shot_size};
+pub use guns::Voice;
 pub use kit::loudness;
 
 use foley::Floor;
@@ -24,10 +24,10 @@ pub const SAMPLE_RATE: u32 = 44_100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Sfx {
-    /// Weapon report; the index comes from `WeaponDef::sound`.
-    Shot(u8),
+    /// Weapon report, as `WeaponDef::sound` has it.
+    Shot(Voice),
     /// The same with a suppressor on.
-    ShotQuiet(u8),
+    ShotQuiet(Voice),
     /// What the surroundings give back of a shot or a blast: a small gun's, a rifle's, a big
     /// gun's, an explosion's (0..=3).
     Tail(u8),
@@ -215,9 +215,6 @@ pub enum Sfx {
     StartHeavy,
 }
 
-/// How many kinds of gunfire there are (see [`guns`]).
-pub const GUNS: u8 = 20;
-
 /// Where a sound is heard, which changes how it sounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Space {
@@ -282,7 +279,7 @@ impl Sfx {
     /// Every sound effect, what is needed first at the front.
     pub fn all() -> Vec<Sfx> {
         let mut all = vec![Sfx::UiMove, Sfx::UiAccept, Sfx::UiDeny, Sfx::Theme];
-        all.extend((0..GUNS).map(Sfx::Shot));
+        all.extend(Voice::ALL.iter().copied().map(Sfx::Shot));
         all.extend((0..4).map(Sfx::Tail));
         all.extend([
             Sfx::Reload,
@@ -390,7 +387,7 @@ impl Sfx {
             Sfx::StartLight,
             Sfx::StartHeavy,
         ]);
-        all.extend((0..GUNS).filter(|k| guns::powder(*k)).map(Sfx::ShotQuiet));
+        all.extend(Voice::ALL.iter().copied().filter(|voice| voice.powder()).map(Sfx::ShotQuiet));
         all
     }
 
@@ -441,7 +438,7 @@ impl Sfx {
     /// across the valley.
     pub fn carry(self) -> f32 {
         match self {
-            Sfx::Shot(kind) => [26.0, 34.0, 44.0][usize::from(guns::size(kind))],
+            Sfx::Shot(voice) => [26.0, 34.0, 44.0][usize::from(voice.answer())],
             Sfx::Tail(_) => 30.0,
             Sfx::CannonShot | Sfx::Explosion | Sfx::Rumble => 75.0,
             Sfx::Thunder | Sfx::Jet => 120.0,
@@ -455,8 +452,8 @@ impl Sfx {
     /// down.
     pub fn level(self) -> f32 {
         match self {
-            Sfx::Shot(kind) => [-12.0, -12.5, -8.5, -10.0, -12.0, -9.5, -24.0, -14.0, -8.0, -9.5, -8.5, -10.5, -10.0, -12.5, -9.2, -9.0, -9.2, -9.0, -11.5, -7.0][usize::from(kind.min(GUNS - 1))],
-            Sfx::ShotQuiet(kind) => [-23.0, -22.0, -20.0][usize::from(guns::size(kind))],
+            Sfx::Shot(voice) => voice.level(),
+            Sfx::ShotQuiet(voice) => [-23.0, -22.0, -20.0][usize::from(voice.answer())],
             Sfx::Tail(size) => [-22.0, -19.0, -16.0, -14.0][usize::from(size.min(3))],
             Sfx::CannonShot | Sfx::Explosion => -7.0,
             Sfx::Rumble => -12.0,
@@ -629,8 +626,8 @@ fn engine(sfx: Sfx, take: u32) -> Option<Vec<f32>> {
 /// Makes the plain sound.
 fn record(t: &mut Tape, sfx: Sfx, take: u32) {
     match sfx {
-        Sfx::Shot(kind) => guns::shot(t, kind, false),
-        Sfx::ShotQuiet(kind) => guns::shot(t, kind, true),
+        Sfx::Shot(voice) => guns::shot(t, voice, false),
+        Sfx::ShotQuiet(voice) => guns::shot(t, voice, true),
         Sfx::Tail(size) => guns::report(t, size),
         Sfx::CannonShot => guns::cannon(t),
         Sfx::Explosion => guns::explosion(t),
@@ -867,7 +864,7 @@ mod tests {
     #[test]
     fn takes_differ_and_guns_differ() {
         assert_ne!(render_in(Sfx::Step, 0, Space::Open).samples, render_in(Sfx::Step, 1, Space::Open).samples);
-        assert_ne!(render_in(Sfx::Shot(3), 0, Space::Open).samples, render_in(Sfx::ShotQuiet(3), 0, Space::Open).samples);
+        assert_ne!(render_in(Sfx::Shot(Voice::Carbine), 0, Space::Open).samples, render_in(Sfx::ShotQuiet(Voice::Carbine), 0, Space::Open).samples);
     }
 
     #[test]

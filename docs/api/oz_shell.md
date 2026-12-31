@@ -46,6 +46,33 @@ pub struct ShellPlugin;
 ```
 
 
+## `oz_shell::fit`
+
+An interface laid out for one size of window, and right in every other.
+
+Sizes in `Val::Px` are in the pixels a screen was drawn for; `UiScale` turns them into the
+window's. What was measured in the window (the pointer, a place in the world seen through the
+camera) has to be divided by `UiScale` before it becomes a `Val::Px`, or be given in percent.
+
+```rust
+pub const DRAWN_FOR: Vec2 = Vec2::new(1280.0, 720.0);
+```
+
+What most screens here are drawn for. (A handheld has 1280 x 800.)
+
+```rust
+pub fn fit(window: &Window, drawn_for: Vec2) -> f32
+```
+
+How much larger everything has to be than drawn, so that all of it fits and fills the window.
+
+```rust
+pub fn set_scale(scale: &mut ResMut<UiScale>, wanted: f32)
+```
+
+Sets it, if that would be seen. (Everything is laid out anew when it changes.)
+
+
 ## `oz_shell::frame`
 
 The one window, and what is in it now.

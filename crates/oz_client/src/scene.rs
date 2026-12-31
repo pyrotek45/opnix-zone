@@ -108,9 +108,10 @@ fn prop_model(prop: &Prop) -> BlockModel {
         PropKind::Tree => {
             // Three kinds, picked by the tree's own turn: a round broadleaf, a pale birch, a tall poplar.
             let kind = ((prop.yaw * 1000.0) as i32).rem_euclid(3);
-            let bark = if kind == 1 { Paint::Cream } else { Paint::Wood };
+            let (birch, poplar) = (kind == 1, kind == 2);
+            let bark = if birch { Paint::Cream } else { Paint::Wood };
             let mut model = BlockModel::new().cylinder(bark, [0.0, s * 0.35, 0.0], [0.34, s * 0.7, 0.34]).segment(bark, [0.0, s * 0.5, 0.0], [0.6, s * 0.75, 0.2], 0.14);
-            if kind == 1 {
+            if birch {
                 for k in 0..4 {
                     model = model.cube(Paint::Dark, [0.0, s * (0.15 + 0.13 * k as f32), 0.0], [0.36, 0.05, 0.2 + 0.05 * (k % 2) as f32]);
                 }
@@ -120,8 +121,8 @@ fn prop_model(prop: &Prop) -> BlockModel {
                 let a = k as f32 * TAU / 3.0 + prop.yaw;
                 model = model.segment(Paint::Wood, [0.0, 0.35, 0.0], [a.cos() * 0.45, 0.0, a.sin() * 0.45], 0.12);
             }
-            let (light, dark) = if kind == 1 { (Paint::LeafLight, Paint::Lino) } else { (Paint::LeafLight, Paint::Leaf) };
-            if kind == 2 {
+            let (light, dark) = if birch { (Paint::LeafLight, Paint::Lino) } else { (Paint::LeafLight, Paint::Leaf) };
+            if poplar {
                 // A poplar: a tall narrow column of foliage.
                 for n in 0..5 {
                     let y = s * (0.55 + 0.11 * n as f32);
@@ -161,6 +162,8 @@ fn prop_model(prop: &Prop) -> BlockModel {
         }
         PropKind::Mushroom => {
             // Three kinds: broad and flat, a bell, and one with a second growing out of its foot.
+            const BELL: i32 = 1;
+            const TWINS: i32 = 2;
             let kind = ((prop.yaw * 1000.0) as i32).rem_euclid(3);
             let (skin, gills) = [(Paint::Purple, Paint::Violet), (Paint::Teal, Paint::Aether), (Paint::Coral, Paint::Violet)][((prop.yaw * 77.0) as i32).rem_euclid(3) as usize];
             let mut model = BlockModel::new();
@@ -187,8 +190,8 @@ fn prop_model(prop: &Prop) -> BlockModel {
                     model.parts.push(Part { shape: Shape::Cylinder, paint: Paint::Bone, pos: (a + b) * 0.5, size: Vec3::new(thick * s, a.distance(b) + 0.02 * s, thick * s), rot: Quat::from_rotation_arc(Vec3::Y, (b - a).normalize()), anim: Anim::None });
                 }
             };
-            grow(Vec3::ZERO, s, kind != 1);
-            if kind == 2 {
+            grow(Vec3::ZERO, s, kind != BELL);
+            if kind == TWINS {
                 let a = prop.yaw * 9.0;
                 grow(Vec3::new(a.cos(), 0.0, a.sin()) * 0.2 * s, 0.42 * s, false);
             }

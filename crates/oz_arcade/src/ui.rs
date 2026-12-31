@@ -6,6 +6,7 @@ use bevy::{
     prelude::*,
     ui::{FocusPolicy, RelativeCursorPosition},
 };
+use oz_shell::fit::{DRAWN_FOR, fit, set_scale};
 
 /// Something to press.
 #[derive(Component)]
@@ -13,7 +14,14 @@ use bevy::{
 pub struct Button;
 
 pub const INK: Vec3 = Vec3::ONE;
-pub const DIM: Vec3 = Vec3::new(0.42, 0.47, 0.55);
+/// What matters less, and what is locked. Still to be read (see the test).
+pub const DIM: Vec3 = Vec3::new(0.67, 0.72, 0.79);
+/// The dark glass under a list, a panel of words and what can be chosen: how much of the world
+/// behind it is kept out. Less, and nothing can be read over a bright sky.
+const GLASS: Vec3 = Vec3::new(0.0, 0.004, 0.012);
+const PANEL: f32 = 0.72;
+/// Letters under a list and in its rows.
+const NOTE_PIXELS: f32 = 13.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shape {
@@ -196,13 +204,10 @@ pub fn overlay(mut commands: Commands) {
     commands.spawn((Overlay, oz_engine::small::words(20)));
 }
 
-/// Everything is laid out for 1280 by 720 and grows with the window.
+/// Everything is laid out for [`DRAWN_FOR`] and grows with the window.
 pub fn scale(windows: Query<&Window>, mut scale: ResMut<UiScale>) {
     let Ok(w) = windows.single() else { return };
-    let s = (w.width() / 1280.0).min(w.height() / 720.0).max(0.4);
-    if (scale.0 - s).abs() > 0.001 {
-        scale.0 = s;
-    }
+    set_scale(&mut scale, fit(w, DRAWN_FOR));
 }
 
 pub fn paint(v: Vec3, a: f32) -> Color {
@@ -256,7 +261,7 @@ pub fn draw<A>(commands: &mut Commands, faces: &Faces, view: &View<A>, cursor: u
             Slide(new),
             UiTargetCamera(camera),
             Node { width: Val::Percent(100.0), height: Val::Percent(100.0), left: Val::Px(-70.0 * new * new), position_type: PositionType::Absolute, flex_direction: FlexDirection::Column, padding: UiRect::axes(Val::Px(56.0), Val::Px(34.0)), ..default() },
-            BackgroundColor(paint(Vec3::new(0.0, 0.004, 0.012), if view.clear { 0.0 } else { 0.62 })),
+            BackgroundColor(paint(GLASS, if view.clear { 0.0 } else { 0.62 })),
         ))
         .with_children(|page| {
             // Heading.
@@ -276,7 +281,7 @@ pub fn draw<A>(commands: &mut Commands, faces: &Faces, view: &View<A>, cursor: u
                     let (before, after) = view.turners.clone();
                     row.spawn((Press::Turn(-1), Button, Node::default())).with_children(|c| cap(c, faces, &before, ""));
                     for (n, (name, on)) in view.tabs.iter().enumerate() {
-                        row.spawn((Press::Tab(n), Button, Node { border_radius: BorderRadius::all(Val::Px(6.0)), padding: UiRect::axes(Val::Px(16.0), Val::Px(7.0)), ..default() }, BackgroundColor(if *on { paint(a, 1.0) } else { paint(Vec3::ZERO, 0.55) }))).with_child(text(faces, name.clone(), 15.0, if *on { Vec3::ZERO } else { INK }, false));
+                        row.spawn((Press::Tab(n), Button, Node { border_radius: BorderRadius::all(Val::Px(6.0)), padding: UiRect::axes(Val::Px(16.0), Val::Px(7.0)), ..default() }, BackgroundColor(if *on { paint(a, 1.0) } else { paint(GLASS, PANEL) }))).with_child(text(faces, name.clone(), 15.0, if *on { Vec3::ZERO } else { INK }, false));
                     }
                     row.spawn((Press::Turn(1), Button, Node::default())).with_children(|c| cap(c, faces, &after, ""));
                 });
@@ -291,14 +296,14 @@ pub fn draw<A>(commands: &mut Commands, faces: &Faces, view: &View<A>, cursor: u
                     Shape::List => {
                         body.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(5.0), width: Val::Px(if view.items.iter().any(|i| i.along.is_some()) { 640.0 } else { 520.0 }), flex_shrink: 0.0, ..default() }).with_children(|list| {
                             if first > 0 {
-                                list.spawn((Press::More(-1), Button, Node::default())).with_child(text(faces, format!("{first} MORE ABOVE"), 12.0, DIM.lerp(INK, 0.3), false));
+                                list.spawn((Press::More(-1), Button, Node::default())).with_child(text(faces, format!("{first} MORE ABOVE"), NOTE_PIXELS, DIM.lerp(INK, 0.3), false));
                             }
                             for (i, item) in view.items.iter().enumerate().skip(first).take(SHOWN) {
                                 row(list, faces, item, i, i == cursor, a);
                             }
                             let after = view.items.len().saturating_sub(first + SHOWN);
                             if after > 0 {
-                                list.spawn((Press::More(1), Button, Node::default())).with_child(text(faces, format!("{after} MORE BELOW"), 12.0, DIM.lerp(INK, 0.3), false));
+                                list.spawn((Press::More(1), Button, Node::default())).with_child(text(faces, format!("{after} MORE BELOW"), NOTE_PIXELS, DIM.lerp(INK, 0.3), false));
                             }
                         });
                     }
@@ -316,7 +321,7 @@ pub fn draw<A>(commands: &mut Commands, faces: &Faces, view: &View<A>, cursor: u
                     }
                 }
                 if !view.side.is_empty() {
-                    body.spawn((Node { border_radius: BorderRadius::right(Val::Px(10.0)), flex_direction: FlexDirection::Column, row_gap: Val::Px(5.0), flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(280.0), align_self: if view.low { AlignSelf::FlexEnd } else { AlignSelf::FlexStart }, padding: UiRect::all(Val::Px(20.0)), border: UiRect::left(Val::Px(4.0)), ..default() }, BackgroundColor(paint(Vec3::ZERO, 0.62)), BorderColor::all(paint(a, 1.0)))).with_children(|side| {
+                    body.spawn((Node { border_radius: BorderRadius::right(Val::Px(10.0)), flex_direction: FlexDirection::Column, row_gap: Val::Px(5.0), flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(280.0), align_self: if view.low { AlignSelf::FlexEnd } else { AlignSelf::FlexStart }, padding: UiRect::all(Val::Px(20.0)), border: UiRect::left(Val::Px(4.0)), ..default() }, BackgroundColor(paint(GLASS, PANEL)), BorderColor::all(paint(a, 1.0)))).with_children(|side| {
                         for l in &view.side {
                             words(side, faces, l);
                         }
@@ -329,7 +334,7 @@ pub fn draw<A>(commands: &mut Commands, faces: &Faces, view: &View<A>, cursor: u
                     if button.is_empty() {
                         foot.spawn(text(faces, what.clone(), 17.0, Vec3::new(1.0, 0.72, 0.25), false));
                     } else {
-                        foot.spawn((Press::Foot(n), Button, Node { border_radius: BorderRadius::all(Val::Px(8.0)), padding: UiRect { left: Val::Px(5.0), right: Val::Px(12.0), top: Val::Px(4.0), bottom: Val::Px(4.0) }, ..default() }, BackgroundColor(paint(Vec3::new(0.0, 0.004, 0.012), 0.72)))).with_children(|c| cap(c, faces, button, what));
+                        foot.spawn((Press::Foot(n), Button, Node { border_radius: BorderRadius::all(Val::Px(8.0)), padding: UiRect { left: Val::Px(5.0), right: Val::Px(12.0), top: Val::Px(4.0), bottom: Val::Px(4.0) }, ..default() }, BackgroundColor(paint(GLASS, PANEL)))).with_children(|c| cap(c, faces, button, what));
                     }
                 }
             });
@@ -340,7 +345,7 @@ pub fn draw<A>(commands: &mut Commands, faces: &Faces, view: &View<A>, cursor: u
 fn lessons<A>(body: &mut ChildSpawnerCommands, faces: &Faces, view: &View<A>) {
     body.spawn((Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), width: Val::Percent(100.0), ..default() },)).with_children(|list| {
         for (button, what, more) in &view.caps {
-            list.spawn((Node { border_radius: BorderRadius::all(Val::Px(9.0)), height: Val::Px(if view.caps.len() > 8 { 43.0 } else { 52.0 }), align_items: AlignItems::Center, column_gap: Val::Px(20.0), padding: UiRect::horizontal(Val::Px(14.0)), ..default() }, BackgroundColor(paint(Vec3::ZERO, 0.6)))).with_children(|r| {
+            list.spawn((Node { border_radius: BorderRadius::all(Val::Px(9.0)), height: Val::Px(if view.caps.len() > 8 { 43.0 } else { 52.0 }), align_items: AlignItems::Center, column_gap: Val::Px(20.0), padding: UiRect::horizontal(Val::Px(14.0)), ..default() }, BackgroundColor(paint(GLASS, PANEL)))).with_children(|r| {
                 r.spawn(Node { width: Val::Px(210.0), flex_shrink: 0.0, justify_content: JustifyContent::Center, ..default() }).with_children(|c| {
                     c.spawn((Node { border_radius: BorderRadius::all(Val::Px(8.0)), height: Val::Px(34.0), min_width: Val::Px(40.0), align_items: AlignItems::Center, justify_content: JustifyContent::Center, padding: UiRect::horizontal(Val::Px(12.0)), border: UiRect::bottom(Val::Px(4.0)), ..default() }, BackgroundColor(paint(INK, 0.95)), BorderColor::all(paint(INK * 0.45, 1.0)))).with_child(text(faces, button.clone(), 17.0, Vec3::splat(0.01), false));
                 });
@@ -372,7 +377,7 @@ fn row<A>(list: &mut ChildSpawnerCommands, faces: &Faces, item: &Item<A>, i: usi
         Choice(i),
         Button,
         Node { border_radius: BorderRadius::all(Val::Px(7.0)), height: Val::Px(39.0), align_items: AlignItems::Center, padding: UiRect { left: Val::Px(if on { 22.0 } else { 14.0 }), right: Val::Px(14.0), ..default() }, column_gap: Val::Px(12.0), ..default() },
-        BackgroundColor(if on { paint(a, 1.0) } else { paint(Vec3::new(0.0, 0.004, 0.012), 0.72) }),
+        BackgroundColor(if on { paint(a, 1.0) } else { paint(GLASS, PANEL) }),
     ))
     .with_children(|r| {
         if let Some(c) = item.color {
@@ -412,7 +417,7 @@ fn cell<A>(grid: &mut ChildSpawnerCommands, faces: &Faces, item: &Item<A>, i: us
                 Choice(i),
                 Button,
                 Node { border_radius: BorderRadius::all(Val::Px(8.0)), flex_direction: FlexDirection::Column, align_items: AlignItems::FlexStart, padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)), row_gap: Val::Px(4.0), ..node },
-                BackgroundColor(if on { paint(a, 1.0) } else { paint(Vec3::ZERO, 0.6) }),
+                BackgroundColor(if on { paint(a, 1.0) } else { paint(GLASS, PANEL) }),
                 BorderColor::all(if item.marked { paint(a, 1.0) } else { Color::NONE }),
             ))
             .with_children(|c| {
@@ -426,7 +431,7 @@ fn cell<A>(grid: &mut ChildSpawnerCommands, faces: &Faces, item: &Item<A>, i: us
             });
         }
         Shape::Swatches(_) => {
-            grid.spawn((Choice(i), Button, Node { border_radius: BorderRadius::all(Val::Px(12.0)), ..node }, BackgroundColor(paint(Vec3::ZERO, if on { 0.9 } else { 0.55 })), BorderColor::all(if on { paint(INK, 1.0) } else if item.marked { paint(a, 1.0) } else { Color::NONE }))).with_children(|c| {
+            grid.spawn((Choice(i), Button, Node { border_radius: BorderRadius::all(Val::Px(12.0)), ..node }, BackgroundColor(paint(GLASS, if on { 0.9 } else { PANEL })), BorderColor::all(if on { paint(INK, 1.0) } else if item.marked { paint(a, 1.0) } else { Color::NONE }))).with_children(|c| {
                 if item.locked {
                     c.spawn(text(faces, "?", 26.0, DIM, true));
                 } else {
@@ -435,7 +440,7 @@ fn cell<A>(grid: &mut ChildSpawnerCommands, faces: &Faces, item: &Item<A>, i: us
             });
         }
         _ => {
-            grid.spawn((Choice(i), Button, Node { border_radius: BorderRadius::all(Val::Px(7.0)), ..node }, BackgroundColor(if on { paint(a, 1.0) } else { paint(Vec3::ZERO, 0.6) }), BorderColor::all(Color::NONE))).with_child(text(faces, item.label.clone(), if item.label.len() > 1 { 13.0 } else { 20.0 }, if on { Vec3::ZERO } else { INK }, false));
+            grid.spawn((Choice(i), Button, Node { border_radius: BorderRadius::all(Val::Px(7.0)), ..node }, BackgroundColor(if on { paint(a, 1.0) } else { paint(GLASS, PANEL) }), BorderColor::all(Color::NONE))).with_child(text(faces, item.label.clone(), if item.label.len() > 1 { 13.0 } else { 20.0 }, if on { Vec3::ZERO } else { INK }, false));
         }
     }
 }
@@ -471,6 +476,16 @@ mod tests {
         assert_eq!(first(5, 5, 20, false), 4);
         assert_eq!(first(5, 15, 20, true), 5);
         assert_eq!(first(9, 3, 4, true), 0);
+    }
+
+    #[test]
+    fn everything_written_can_be_read_over_the_brightest_sky() {
+        use oz_core::legible::{LEAST_PIXELS, WRITING, contrast_on_glass};
+        for ink in [INK, DIM] {
+            let found = contrast_on_glass(ink, GLASS, PANEL);
+            assert!(found >= WRITING, "{ink}: {found:.1}");
+        }
+        const { assert!(NOTE_PIXELS >= LEAST_PIXELS) };
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The campaign: five worlds of ten levels, laid out with a [`Track`] - a cursor that moves
 //! along and leaves pieces behind it, and the route a good player takes with them.
 
+use crate::race::Handling;
 use crate::{
     geometry,
     level::{Kind, Laws, Level, Piece, Skin},
@@ -1551,11 +1552,11 @@ impl Medal {
     }
 
     /// What a time is worth with this handling: all of them only for the standard marble.
-    pub fn with(ms: u32, par: u32, handling: u8) -> Option<Medal> {
+    pub fn with(ms: u32, par: u32, handling: Handling) -> Option<Medal> {
         match handling {
-            0 => Self::earned(ms, par),
-            1 => Self::earned(ms, par).map(|m| m.min(Medal::Gold)),
-            _ => None,
+            Handling::Standard => Self::earned(ms, par),
+            Handling::Powers => Self::earned(ms, par).map(|m| m.min(Medal::Gold)),
+            Handling::Own => None,
         }
     }
 

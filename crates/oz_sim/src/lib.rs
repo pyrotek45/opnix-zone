@@ -82,7 +82,7 @@ pub mod prelude {
         economy::*,
         model::*,
         rng::Rng,
-        synth::Sfx,
+        synth::{Sfx, Voice},
         worldgen::{Biome, World as GameMap, WorldRecipe},
     };
 }

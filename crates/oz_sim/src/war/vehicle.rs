@@ -6,6 +6,7 @@
 //! at the wheel runs the same driving code on its own copy and is eased towards the host's, so
 //! steering answers at once.
 
+use oz_core::synth::Voice;
 use crate::{
     breakables::Trace,
     combat::{Burst, Impact, Projectile, Solid, blast_players, ray_sphere, spawn_projectile},
@@ -1192,10 +1193,10 @@ pub const BOMB_DROP: f32 = 14.0;
 const MACHINE_GUN: (f32, f32, f32) = (17.0, 0.095, 0.012);
 const MINIGUN: (f32, f32, f32) = (12.0, 0.055, 0.017);
 const AUTOCANNON: (f32, f32) = (34.0, 0.22);
-/// The sound of a mounted machine gun (an index of `WeaponDef::sound`).
-const MG_SOUND: u8 = 9;
-const AUTOCANNON_SOUND: u8 = 10;
-const ROCKET_SOUND: u8 = 11;
+/// The sound of a mounted machine gun.
+const MG_SOUND: Voice = Voice::HeavyMachineGun;
+const AUTOCANNON_SOUND: Voice = Voice::Autocannon;
+const ROCKET_SOUND: Voice = Voice::Missile;
 
 /// How far to raise a shell to land `far` metres away.
 pub fn loft(far: f32) -> f32 {

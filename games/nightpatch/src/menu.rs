@@ -200,6 +200,8 @@ pub struct Menu {
     /// A controller is in the player's hands; the way it steps, and the tabs it turns, this frame.
     pub pad: bool,
     pub step: Option<oz_input::nav::Direction>,
+    /// The arrow keys are choosing: Enter takes what they are on.
+    pub keyed: bool,
     pub turn: i8,
     /// A key or button is being chosen for a job.
     pub binding: Option<(bool, usize)>,
@@ -593,7 +595,7 @@ impl Menu {
             }
             Tab::Settings => vec![
                 head("SOUND"), slider("VOLUME", Dial::Volume), choice("ANSWERS IN", &["3 MS", "6 MS", "12 MS", "24 MS"], settings.buffer, Pick::Buffer), say(format!("{} AT {} HZ. LONGER IS SAFER IF IT CRACKLES. CHANGES WHEN THE GAME NEXT STARTS.", sound.card, sound.sr)),
-                head("PICTURE"), choice("QUALITY", &["LIGHT", "GOOD", "EVERYTHING"], settings.quality, Pick::Quality), slider("HOW WIDE YOU SEE", Dial::Fov), slider("SIZE OF LETTERS", Dial::Size),
+                head("PICTURE"), choice("QUALITY", &["LIGHT", "GOOD", "EVERYTHING"], settings.quality as u8, Pick::Quality), slider("HOW WIDE YOU SEE", Dial::Fov), slider("SIZE OF LETTERS", Dial::Size),
                 Block::Row(vec![("FULL SCREEN".into(), Act::Flip(0), settings.fullscreen), ("STEADY PICTURE (VSYNC)".into(), Act::Flip(5), settings.vsync), ("KEEP IT SMOOTH".into(), Act::Flip(6), settings.keep_smooth), ("HINTS".into(), Act::Flip(3), settings.hints)]),
                 head("MIDI KEYBOARDS AND CONTROLLERS"),
                 say(if self.plugged.is_empty() { "NONE PLUGGED IN. THEY CAN BE PLUGGED IN AT ANY TIME.".to_string() } else { self.plugged.join(", ") }),
@@ -679,7 +681,7 @@ pub fn run(
                 Key::Backspace => drop(if ctrl { menu.text.clear(); None } else { menu.text.pop() }),
                 Key::Enter => {
                     match field {
-                        Field::Search => acts.extend(menu.found().first().filter(|_| !menu.text.trim().is_empty()).map(|k| Act::Take(k))),
+                        Field::Search => acts.extend(menu.found().first().filter(|_| !menu.keyed && !menu.text.trim().is_empty()).map(|k| Act::Take(k))),
                         Field::Chat => {
                             session.say(&menu.text.clone());
                             menu.close();
@@ -1148,7 +1150,7 @@ impl Menu {
             Pick::Body => style.body = n,
             Pick::Light => style.light = n,
             Pick::Hat => style.hat = n,
-            Pick::Quality => settings.quality = n,
+            Pick::Quality => settings.quality = n.try_into().unwrap_or_default(),
             Pick::Buffer => settings.buffer = n,
             Pick::Rights => session.allow(n),
         }

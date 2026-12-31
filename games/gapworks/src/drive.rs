@@ -1,12 +1,15 @@
 //! The app around the game: which 3D set is up, where the camera is, and what mouse, keyboard
 //! and controller mean on each screen. Decisions are all `Game::act`.
 
+use oz_shell::fit::{fit, set_scale};
 use crate::{
     game::{Act, Dev, Field, Game, Mode, Screen},
     bench::Tool,
+    controls::{self, Hands, Job},
     hud, lobby, maker::OWN, maker_view, panels, save::{self, Settings}, scene::{self, Bench, Kit, Moves, Quality, Stage}, scenery, shots, table, tags, ui,
 };
 use bevy::{
+    ecs::system::SystemParam,
     post_process::dof::DepthOfField,
     input::{gamepad::{GamepadRumbleIntensity, GamepadRumbleRequest}, keyboard::{Key, KeyboardInput}, mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit}},
     pbr::ScreenSpaceAmbientOcclusion,
@@ -15,7 +18,7 @@ use bevy::{
     window::{PresentMode, PrimaryWindow},
 };
 use oz_brick::{control::{Ctl, Pad}, level::Place};
-use oz_input::bind::Bind;
+use oz_input::{bind::Bind, chord::Chord, pad::{self as buttons, Family}};
 
 #[derive(Clone, Copy)]
 pub struct Orbit {
@@ -30,6 +33,8 @@ pub struct Orbit {
 pub struct View {
     /// A controller was touched last, rather than mouse or keys.
     pub pad: bool,
+    /// Whose names are on its buttons.
+    pub family: Family,
     pub help: bool,
     pretty: bool,
     bench: Orbit,
@@ -82,13 +87,61 @@ pub fn plugin(app: &mut App) {
     let mut game = Game::new(save::load_settings());
     game.dev = std::env::var_os("GAPWORKS_DEV").is_some();
     app.insert_resource(game).init_resource::<table::Tints>().init_resource::<panels::Icons>()
-        .insert_resource(View { pad: false, help: false, pretty: true, bench: Orbit { yaw: -0.5, pitch: 0.62, far: 38.0, focus: vec3(1.0, 1.0, 0.0) }, drive: Orbit { yaw: -0.75, pitch: 0.38, far: 62.0, focus: Vec3::ZERO }, make: Orbit { yaw: -0.45, pitch: 0.55, far: 95.0, focus: vec3(8.0, 0.0, 0.0) }, set: None, room: 1.0, lift: 0.0, pointer: Vec2::ZERO, cover: 1.0, waited: 0.0, scene: "Gapworks".into(), way: 0, nose: Vec3::X, turned: 0, lens: String::new() })
+        .insert_resource(View { pad: false, family: Family::Xbox, help: false, pretty: true, bench: Orbit { yaw: -0.5, pitch: 0.62, far: 38.0, focus: vec3(1.0, 1.0, 0.0) }, drive: Orbit { yaw: -0.75, pitch: 0.38, far: 62.0, focus: Vec3::ZERO }, make: Orbit { yaw: -0.45, pitch: 0.55, far: 95.0, focus: vec3(8.0, 0.0, 0.0) }, set: None, room: 1.0, lift: 0.0, pointer: Vec2::ZERO, cover: 1.0, waited: 0.0, scene: "Gapworks".into(), way: 0, nose: Vec3::X, turned: 0, lens: String::new() })
         .add_systems(Startup, (crate::font::install, tags::setup, words))
         .add_systems(Update, (keep_smooth, oz_engine::small::keep_pace.run_if(|v: Res<View>| v.cover <= 0.0)).chain())
         .add_systems(PreUpdate, (stick_pointer, hop).chain().after(oz_shell::Deaf).before(UiSystems::Focus))
         .add_systems(PostUpdate, fresh.before(TransformSystems::Propagate))
         .add_systems(Update, (tags::curtain, tags::counter, lobby::tick, picture, outlines))
-        .add_systems(Update, (press, keys, point, maker_view::point, drive, dress_set, table::draw, maker_view::draw, look, tags::draw, tags::shouts, hud::draw, hud::tick, panels::draw, ui::glow, panels::roll, window).chain());
+        .add_systems(Update, (press, keys, point, maker_view::point, drive, dress_set, table::draw, maker_view::draw, look, tags::draw, tags::shouts, hud::draw, hud::tick, panels::draw, ui::glow, panels::roll, window).chain())
+        .init_resource::<Room>()
+        .add_systems(PostUpdate, make_room.after(bevy::ui::UiSystems::Layout));
+}
+
+impl View {
+    /// The pad in hand, for the names on its buttons. None with mouse and keyboard.
+    pub fn hand(&self) -> Option<Family> { self.pad.then_some(self.family) }
+}
+
+/// Keys, mouse and controllers, asked by what they are for.
+#[derive(SystemParam)]
+pub struct Ask<'w, 's> {
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    mouse: Res<'w, ButtonInput<MouseButton>>,
+    pads: Query<'w, 's, &'static Gamepad>,
+}
+
+impl Ask<'_, '_> {
+    fn hands(&self) -> Hands<'_> { Hands { keys: &self.keys, mouse: &self.mouse } }
+    fn key(&self, g: &Game, job: Job) -> bool { g.controls.hit(job, self.hands()) }
+    fn pad(&self, g: &Game, job: Job) -> bool { g.controls.pad(job).is_some_and(|b| self.pads.iter().any(|p| p.just_pressed(b))) }
+    pub fn hit(&self, g: &Game, job: Job) -> bool { self.key(g, job) || self.pad(g, job) }
+    /// Held down, with nothing else held that would mean another job.
+    fn held(&self, g: &Game, job: Job) -> bool { g.controls.held(job, self.hands()) || g.controls.pad(job).is_some_and(|b| self.pads.iter().any(|p| p.pressed(b))) }
+    /// Held down since it was hit, whatever has been pressed since.
+    pub fn down(&self, g: &Game, job: Job) -> bool { g.controls.down(job, self.hands()) || g.controls.pad(job).is_some_and(|b| self.pads.iter().any(|p| p.pressed(b))) }
+    /// While driving the machine comes first: a key it listens to does nothing else.
+    fn spare(&self, g: &Game, job: Job) -> bool {
+        self.key(g, job) && !(0..2).any(|k| on_key(g, controls::bound(&g.settings, job, k)))
+            || self.pad(g, job) && !PADS.iter().any(|(b, c)| Some(*b) == g.controls.pad(job) && taken(g, *c))
+    }
+    pub fn shift(&self) -> bool { self.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) }
+
+    /// Remove by mouse is a click: the same button held and pulled turns the view.
+    pub fn clicked_away(&self, g: &Game, job: Job, at: Option<Vec2>, blocked: bool, began: &mut Option<(Vec2, f32)>, dt: f32) -> bool {
+        const STILL: f32 = 6.0;
+        const QUICK: f32 = 0.4;
+        if !blocked && self.hit(g, job) {
+            if !g.controls.by_mouse(job, self.hands()) { return true }
+            *began = at.map(|a| (a, 0.0));
+        }
+        let Some((from, held)) = began else { return false };
+        *held += dt;
+        if *held > QUICK || at.is_none_or(|a| a.distance(*from) > STILL) { *began = None; return false }
+        if !g.controls.let_go(job, self.hands()) { return false }
+        *began = None;
+        true
+    }
 }
 
 fn ctrl(k: &ButtonInput<KeyCode>) -> bool {
@@ -102,11 +155,13 @@ fn round(v: Vec2, dead: f32) -> Vec2 {
 
 /// On the bench and in menus the left stick moves the pointer and A is its button, so there is
 /// nothing a controller cannot reach.
-fn stick_pointer(time: Res<Time>, game: Res<Game>, mut v: ResMut<View>, pads: Query<&Gamepad>, mut mouse: ResMut<ButtonInput<MouseButton>>, mut window: Single<&mut Window, With<PrimaryWindow>>, motion: Res<AccumulatedMouseMotion>, keys: Res<ButtonInput<KeyCode>>) {
-    let touched = pads.iter().any(|g| g.get_just_pressed().next().is_some() || g.left_stick().length() > 0.5 || g.right_stick().length() > 0.5);
-    if touched { v.pad = true } else if motion.delta.length() > 2.0 || keys.get_just_pressed().next().is_some() { v.pad = false }
+fn stick_pointer(time: Res<Time>, game: Res<Game>, mut v: ResMut<View>, pads: Query<(&Gamepad, Option<&Name>)>, mut mouse: ResMut<ButtonInput<MouseButton>>, mut window: Single<&mut Window, With<PrimaryWindow>>, motion: Res<AccumulatedMouseMotion>, keys: Res<ButtonInput<KeyCode>>, panels: Query<&Interaction>) {
+    let touched = pads.iter().find(|(g, _)| g.get_just_pressed().next().is_some() || g.left_stick().length() > 0.5 || g.right_stick().length() > 0.5);
+    if let Some((g, name)) = touched { (v.pad, v.family) = (true, Family::of(g, name.map(|n| n.as_str()))) } else if motion.delta.length() > 2.0 || keys.get_just_pressed().next().is_some() { v.pad = false }
     if game.driving() { return }
-    for g in &pads {
+    // Over the mat or the course the button does its own job there; everywhere else it clicks.
+    let bare = (game.building() || game.making()) && panels.iter().all(|i| *i == Interaction::None);
+    for (g, _) in &pads {
         let s = round(g.left_stick(), game.settings.deadzone);
         if s != Vec2::ZERO {
             let size = window.size();
@@ -115,7 +170,7 @@ fn stick_pointer(time: Res<Time>, game: Res<Game>, mut v: ResMut<View>, pads: Qu
             v.pointer = (from + vec2(s.x, -s.y) * s.length() * 900.0 * game.settings.pointer * time.delta_secs()).clamp(Vec2::ZERO, size - 1.0);
             window.set_cursor_position(Some(v.pointer));
         }
-        if g.just_pressed(GamepadButton::South) { mouse.press(MouseButton::Left) }
+        if g.just_pressed(GamepadButton::South) && !bare { mouse.press(MouseButton::Left) }
         if g.just_released(GamepadButton::South) { mouse.release(MouseButton::Left) }
     }
 }
@@ -131,110 +186,120 @@ fn press(mut game: ResMut<Game>, all: Query<(&Interaction, &ui::Does), Changed<I
     }
 }
 
-fn keys(mut game: ResMut<Game>, mut v: ResMut<View>, keys: Res<ButtonInput<KeyCode>>, mouse: Res<ButtonInput<MouseButton>>, pads: Query<&Gamepad>, mut typed: MessageReader<KeyboardInput>, mut window: Single<&mut Window, With<PrimaryWindow>>, mut leave: MessageWriter<oz_shell::Leave>) {
-    let hit = |k: KeyCode| keys.just_pressed(k);
-    let pad = |b: GamepadButton| pads.iter().any(|g| g.just_pressed(b));
+#[allow(clippy::too_many_arguments)]
+fn keys(mut game: ResMut<Game>, mut v: ResMut<View>, ask: Ask, over: Query<&Interaction, With<ui::Does>>, mut typed: MessageReader<KeyboardInput>, mut window: Single<&mut Window, With<PrimaryWindow>>, mut leave: MessageWriter<oz_shell::Leave>) {
+    let hit = |k: KeyCode| ask.keys.just_pressed(k);
+    let pad = |b: GamepadButton| ask.pads.iter().any(|g| g.just_pressed(b));
     if game.quit { game.quit = false; leave.write(oz_shell::Leave::Home); return }
-    if hit(KeyCode::F11) { game.settings.fullscreen = !game.settings.fullscreen }
-    if hit(KeyCode::F12) { return game.act(Act::Dev(Dev::Panel)) }
-    if hit(KeyCode::F2) { v.pretty = !v.pretty; v.set = None }
-    let want = oz_shell::frame::mode(game.settings.fullscreen);
-    if window.mode != want { window.mode = want }
     // Waiting for a key: whatever comes next is the answer.
-    if game.listen.is_some() || game.bind.is_some() {
-        if hit(KeyCode::Escape) { return game.act(Act::Back) }
-        if let Some(c) = game.bind {
-            if let Some(k) = keys.get_just_pressed().next() {
-                let name = Bind::Key(*k).name();
-                if name != "?" { game.settings.set_key(c, &name); game.bind = None; game.version += 1; save::save_settings(&game.settings); }
+    if game.listen.is_some() || game.bind.is_some() || game.hear.is_some() {
+        if hit(KeyCode::Escape) || pad(GamepadButton::Start) { return game.act(Act::Back) }
+        if game.bind.is_some() || game.hear.is_some() {
+            // Not the click that asked for it.
+            if !game.armed {
+                let still = ask.mouse.get_pressed().next().is_none() && ask.mouse.get_just_released().next().is_none() && ask.pads.iter().all(|g| g.get_pressed().next().is_none());
+                if still { game.armed = true }
+                return;
             }
+            if let Some((_, controls::PAD_SLOT)) = game.hear {
+                if let Some((_, name)) = buttons::BUTTONS.iter().find(|(b, _)| pad(*b)) { game.heard(name) }
+                return;
+            }
+            if pad(GamepadButton::East) { return game.act(Act::Back) }
+            // A click on another button is meant for that.
+            if ask.mouse.just_pressed(MouseButton::Left) && over.iter().any(|i| *i != Interaction::None) { return }
+            let Some(chord) = Chord::listen(&ask.keys, &ask.mouse) else { return };
+            if let Some(c) = game.bind.take() {
+                // A machine's key is held down, with other keys held or not.
+                game.settings.set_key(c, &chord.bind.name());
+                game.version += 1;
+                save::save_settings(&game.settings);
+            } else { game.heard(&chord.name()) }
             return;
         }
-        let key = Ctl::ALL.into_iter().find(|c| Bind::parse(game.settings.key(*c)).is_some_and(|b| b.just_pressed(&keys, &mouse)));
-        let button = pads.iter().find_map(|g| PADS.iter().find(|(b, _)| g.just_pressed(*b)).map(|x| x.1).or_else(|| {
+        let key = Ctl::ALL.into_iter().find(|c| Bind::parse(game.settings.key(*c)).is_some_and(|b| b.just_pressed(&ask.keys, &ask.mouse)));
+        let button = ask.pads.iter().find_map(|g| PADS.iter().find(|(b, _)| g.just_pressed(*b)).map(|x| x.1).or_else(|| {
             [(g.left_stick(), [Ctl::LRight, Ctl::LLeft, Ctl::LUp, Ctl::LDown]), (g.right_stick(), [Ctl::RRight, Ctl::RLeft, Ctl::RUp, Ctl::RDown])].into_iter().find_map(|(s, c)| if s.x > 0.8 { Some(c[0]) } else if s.x < -0.8 { Some(c[1]) } else if s.y > 0.8 { Some(c[2]) } else if s.y < -0.8 { Some(c[3]) } else { None })
         }));
         if let Some(c) = key.or(button) { game.act(Act::Assign(c)) }
         return;
     }
-    if game.screen() == Screen::Typing {
+    let typing = game.screen() == Screen::Typing;
+    if !typing && ask.hit(&game, Job::FullScreen) { game.settings.fullscreen = !game.settings.fullscreen }
+    if hit(KeyCode::F12) { return game.act(Act::Dev(Dev::Panel)) }
+    if !typing && ask.hit(&game, Job::Pretty) { v.pretty = !v.pretty; v.set = None }
+    let want = oz_shell::frame::mode(game.settings.fullscreen);
+    if window.mode != want { window.mode = want }
+    if typing {
         for e in typed.read().filter(|e| e.state.is_pressed()) {
             match &e.logical_key {
                 Key::Enter => return game.act(Act::Enter),
                 Key::Backspace => game.act(Act::Rub),
                 Key::Escape => return game.act(Act::Back),
                 Key::Space if game.text.chars().count() < 60 => { game.text.push(' '); game.version += 1 }
-                Key::Character(s) if !ctrl(&keys) && game.text.chars().count() < 60 => { game.text.push_str(s); game.version += 1 }
-                Key::Character(s) if s.as_str() == "v" => game.act(Act::PasteText),
+                Key::Character(s) if !ctrl(&ask.keys) && game.text.chars().count() < 60 => { game.text.push_str(s); game.version += 1 }
+                Key::Character(s) if s.eq_ignore_ascii_case("v") => game.act(Act::PasteText),
                 _ => {}
             }
         }
+        if pad(GamepadButton::East) || pad(GamepadButton::Start) { game.act(Act::Back) }
         return;
     }
     typed.clear();
     if hit(KeyCode::Escape) || pad(GamepadButton::East) && !game.driving() || pad(GamepadButton::Start) { return game.act(Act::Back) }
-    if hit(KeyCode::F1) { return game.act(Act::Help) }
+    if ask.hit(&game, Job::Help) { return game.act(Act::Help) }
     if game.mode == Mode::Online && game.online.is_some() {
         // Words and cheers, unless the bench wants the key.
-        if hit(KeyCode::Enter) { return game.act(Act::Type(Field::Chat)) }
+        if ask.hit(&game, Job::Chat) { return game.act(Act::Type(Field::Chat)) }
         const CHEER: [KeyCode; 6] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6];
         if !game.building() && let Some(i) = CHEER.iter().position(|k| hit(*k)) { return game.act(Act::Cheer(i as u8)) }
     }
     if game.driving() {
-        if hit(KeyCode::KeyC) && !on_key(&game, "C") || pad(GamepadButton::RightThumb) { return game.act(Act::Camera) }
+        if ask.spare(&game, Job::Camera) { return game.act(Act::Camera) }
+        if ask.spare(&game, Job::Keys) { v.help = !v.help }
         if game.play.as_ref().is_some_and(|p| p.is_remote()) {
-            if hit(KeyCode::Tab) || pad(GamepadButton::DPadRight) && !taken(&game, Ctl::DRight) { game.act(Act::Spectate) }
-            if hit(KeyCode::KeyR) && !on_key(&game, "R") || pad(GamepadButton::Select) { game.act(Act::Retry) }
-            if hit(KeyCode::KeyH) { v.help = !v.help }
+            if ask.spare(&game, Job::Watch) { game.act(Act::Spectate) }
+            if ask.spare(&game, Job::Retry) { game.act(Act::Retry) }
             return;
         }
-        if hit(KeyCode::KeyR) || pad(GamepadButton::Select) { game.act(Act::Retry) }
-        if hit(KeyCode::Tab) || pad(GamepadButton::DPadDown) && !taken(&game, Ctl::DDown) { game.act(Act::ToBench) }
-        if hit(KeyCode::KeyH) { v.help = !v.help }
+        if ask.spare(&game, Job::Retry) { game.act(Act::Retry) }
+        else if ask.spare(&game, Job::ToBench) { game.act(Act::ToBench) }
         return;
     }
     if game.screen() == Screen::Results && (hit(KeyCode::Enter) || hit(KeyCode::Space)) {
         let watched = game.result.as_ref().is_some_and(|r| r.watched);
         return game.act(if watched { Act::ToBench } else { Act::Next });
     }
+    // What a Mac calls delete.
+    let erase = hit(KeyCode::Backspace) && !Job::all().any(|j| (0..2).any(|k| controls::bound(&game.settings, j, k) == "BACKSPACE"));
     if game.making() {
-        if let Some(act) = maker_view::shortcut(&game, &keys, pad) { game.act(act) }
+        if let Some(act) = maker_view::shortcut(&game, &ask, erase) { game.act(act) }
         return;
     }
     if !game.building() { return }
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let back = if shift { -1 } else { 1 };
-    if ctrl(&keys) {
-        for (k, act) in [(KeyCode::KeyZ, if shift { Act::Redo } else { Act::Undo }), (KeyCode::KeyY, Act::Redo), (KeyCode::KeyC, Act::Copy), (KeyCode::KeyV, Act::Paste), (KeyCode::KeyD, Act::Duplicate), (KeyCode::KeyA, Act::SelectAll), (KeyCode::KeyS, Act::Save), (KeyCode::KeyF, Act::Type(Field::FindPart))] {
-            if hit(k) { return game.act(act) }
-        }
-        return;
-    }
-    // The part under the pointer, colour and all, into the hand.
-    if hit(KeyCode::KeyQ) { return game.click(false, true) }
-    const DIGITS: [KeyCode; 10] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9, KeyCode::Digit0];
-    if let Some(i) = DIGITS.iter().position(|k| hit(*k)) { return game.act(Act::Tool(Tool::ALL[i])) }
-    for (k, act) in [
-        (KeyCode::KeyR, Act::Turn(1, back)), (KeyCode::KeyT, Act::Turn(2, back)), (KeyCode::KeyY, Act::Turn(0, back)), (KeyCode::KeyM, if shift { Act::MirrorEnds } else { Act::Mirror }), (KeyCode::KeyH, Act::MiddleHere), (KeyCode::KeyN, Act::Fill), (KeyCode::KeyK, Act::Go(Screen::Pieces)), (KeyCode::KeyJ, Act::Flipped(if shift { 2 } else { 0 })), (KeyCode::BracketLeft, Act::Resize(-1)), (KeyCode::BracketRight, Act::Resize(1)), (KeyCode::KeyE, Act::Again), (KeyCode::Numpad1, Act::See(0)), (KeyCode::Numpad3, Act::See(1)), (KeyCode::Numpad7, Act::See(2)), (KeyCode::Numpad0, Act::See(3)), (KeyCode::KeyG, Act::Lift),
-        (KeyCode::Delete, Act::Delete), (KeyCode::KeyX, Act::Delete), (KeyCode::Backspace, Act::Delete), (KeyCode::KeyF, Act::Focus), (KeyCode::Space, Act::Test), (KeyCode::F5, Act::Test),
+    if erase { return game.act(Act::Delete) }
+    // The part under the pointer, colour and all, into the hand. (By mouse, `point` does it.)
+    if ask.hit(&game, Job::Sample) && !game.controls.by_mouse(Job::Sample, ask.hands()) { return game.click(false, true) }
+    for (job, act) in [
+        (Job::Undo, Act::Undo), (Job::Redo, Act::Redo), (Job::History, Act::History), (Job::Copy, Act::Copy), (Job::Paste, Act::Paste), (Job::Duplicate, Act::Duplicate), (Job::SelectAll, Act::SelectAll), (Job::Save, Act::Save), (Job::Find, Act::Type(Field::FindPart)),
+        (Job::Turn, Act::Turn(1, 1)), (Job::TurnBack, Act::Turn(1, -1)), (Job::Tip, Act::Turn(2, 1)), (Job::TipBack, Act::Turn(2, -1)), (Job::Roll, Act::Turn(0, 1)), (Job::RollBack, Act::Turn(0, -1)),
+        (Job::Mirror, Act::Mirror), (Job::MirrorEnds, Act::MirrorEnds), (Job::MiddleHere, Act::MiddleHere), (Job::Fill, Act::Fill), (Job::Pieces, Act::Go(Screen::Pieces)), (Job::Flip, Act::Flipped(0)), (Job::FlipSides, Act::Flipped(2)),
+        (Job::Smaller, Act::Resize(-1)), (Job::Bigger, Act::Resize(1)), (Job::Again, Act::Again), (Job::Lift, Act::Lift), (Job::Delete, Act::Delete), (Job::Focus, Act::Focus), (Job::Test, Act::Test),
+        (Job::SeeFront, Act::See(0)), (Job::SeeSide, Act::See(1)), (Job::SeeTop, Act::See(2)), (Job::SeeAll, Act::See(3)),
     ] {
-        if hit(k) { return game.act(act) }
+        if ask.hit(&game, job) { return game.act(act) }
     }
+    if let Some(i) = controls::TOOLS.iter().position(|j| ask.hit(&game, *j)) { return game.act(Act::Tool(Tool::ALL[i])) }
     if !game.bench.selected.is_empty() && game.bench.tool == Tool::Select && game.bench.hand.is_none() {
         // The way it is seen: right on the keyboard is right on the screen.
-        for (k, way) in [(KeyCode::ArrowRight, Vec3::X), (KeyCode::ArrowLeft, Vec3::NEG_X), (KeyCode::ArrowUp, Vec3::NEG_Z), (KeyCode::ArrowDown, Vec3::Z), (KeyCode::PageUp, Vec3::Y), (KeyCode::PageDown, Vec3::NEG_Y)] {
-            if hit(k) { return game.act(Act::Shove(along(v.bench.yaw, way))) }
+        for (job, way) in [(Job::ShoveRight, Vec3::X), (Job::ShoveLeft, Vec3::NEG_X), (Job::ShoveAway, Vec3::NEG_Z), (Job::ShoveNear, Vec3::Z), (Job::ShoveUp, Vec3::Y), (Job::ShoveDown, Vec3::NEG_Y)] {
+            if ask.hit(&game, job) { return game.act(Act::Shove(along(v.bench.yaw, way))) }
         }
     }
-    for (b, act) in [
-        (GamepadButton::RightTrigger, Act::Turn(1, 1)), (GamepadButton::LeftTrigger, Act::Turn(2, 1)), (GamepadButton::West, Act::Delete), (GamepadButton::North, Act::Test),
-        (GamepadButton::DPadLeft, Act::Undo), (GamepadButton::DPadRight, Act::Redo), (GamepadButton::Select, Act::Mirror), (GamepadButton::RightThumb, Act::Focus),
-    ] {
-        if pad(b) { return game.act(act) }
-    }
-    if pad(GamepadButton::DPadDown) || pad(GamepadButton::DPadUp) {
+    for (job, by) in [(Job::NextTool, 1), (Job::LastTool, Tool::ALL.len() - 1)] {
+        if !ask.hit(&game, job) { continue }
         let i = Tool::ALL.iter().position(|t| *t == game.bench.tool).unwrap_or(0);
-        game.act(Act::Tool(Tool::ALL[(i + if pad(GamepadButton::DPadDown) { 1 } else { 9 }) % 10]));
+        return game.act(Act::Tool(Tool::ALL[(i + by) % Tool::ALL.len()]));
     }
 }
 
@@ -274,7 +339,7 @@ struct Frame;
 
 /// The pointer on the workbench: hover, the main button, dragging and drawing a box.
 #[allow(clippy::too_many_arguments)]
-fn point(mut commands: Commands, mut game: ResMut<Game>, mut grip: Local<Grip>, window: Single<&Window, With<PrimaryWindow>>, eye: Query<(&Camera, &GlobalTransform), With<Camera3d>>, panels: Query<&Interaction>, mouse: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>, frames: Query<Entity, With<Frame>>, scale: Res<UiScale>) {
+fn point(mut commands: Commands, mut game: ResMut<Game>, mut grip: Local<Grip>, window: Single<&Window, With<PrimaryWindow>>, eye: Query<(&Camera, &GlobalTransform), With<Camera3d>>, panels: Query<&Interaction>, ask: Ask, time: Res<Time<Real>>, mut away: Local<Option<(Vec2, f32)>>, frames: Query<Entity, With<Frame>>, scale: Res<UiScale>) {
     for e in &frames { commands.entity(e).despawn() }
     if !game.building() { *grip = Grip::default(); return }
     let blocked = panels.iter().any(|i| *i != Interaction::None);
@@ -284,9 +349,15 @@ fn point(mut commands: Commands, mut game: ResMut<Game>, mut grip: Local<Grip>, 
     let hit = ray.and_then(|r| game.bench.cast(r.origin, *r.direction));
     let stale = hit != grip.last || hit.is_some() && game.bench.ghost.is_empty() && (game.bench.tool == Tool::Build || game.bench.hand.is_some());
     if stale { game.bench.point(hit); grip.last = hit }
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
-    if !blocked && mouse.just_pressed(MouseButton::Left) {
+    let shift = ask.shift();
+    if ask.clicked_away(&game, Job::RemoveHere, cursor, blocked, &mut away, time.delta_secs()) {
+        game.bench.point(hit);
+        game.act(Act::RemoveHere);
+        *grip = Grip::default();
+        return;
+    }
+    let alt = ask.hit(&game, Job::Sample) && game.controls.by_mouse(Job::Sample, ask.hands());
+    if !blocked && (alt || ask.hit(&game, Job::Place)) {
         if game.bench.tool == Tool::Select && game.bench.hand.is_none() && !alt {
             let on = hit.and_then(|h| h.part);
             *grip = Grip { from: cursor, on: on.is_some(), later: on.is_some_and(|id| game.bench.selected.contains(&id)), line: None, last: grip.last, carrying: false };
@@ -300,7 +371,7 @@ fn point(mut commands: Commands, mut game: ResMut<Game>, mut grip: Local<Grip>, 
     }
     if let (Some(from), Some(now)) = (grip.from, cursor) {
         let far = from.distance(now) > 9.0;
-        if mouse.pressed(MouseButton::Left) {
+        if ask.down(&game, Job::Place) {
             if grip.on && far && !grip.carrying && !shift {
                 // Pulled away: it comes along.
                 grip.carrying = true;
@@ -326,7 +397,7 @@ fn point(mut commands: Commands, mut game: ResMut<Game>, mut grip: Local<Grip>, 
         grip.from = None;
         return;
     }
-    if !mouse.pressed(MouseButton::Left) { grip.line = None; grip.from = None }
+    if !ask.down(&game, Job::Place) { grip.line = None; grip.from = None }
     else if game.settings.drag_place && stale && game.bench.tool == Tool::Build && game.bench.hand.is_none() && !game.bench.ghost.is_empty() {
         // Drawing a line of parts, all as high as the first.
         if game.bench.ghost.iter().all(|g| g.1) && game.bench.ghost.first().map(|g| g.0.at.y) == grip.line { game.click(false, false); game.bench.point(hit) }
@@ -461,12 +532,12 @@ fn lens_up(commands: &mut Commands, b: &mut Bench, s: &Settings, pretty: bool, p
     let eye = scene::eye(b, &scenery::mood(place), Quality { bloom: if s.bloom { 1.0 } else { 0.0 }, miniature: soft }, 40.0);
     let camera = commands.spawn((Stage, oz_engine::small::Small, Camera3d::default(), Projection::Perspective(PerspectiveProjection { fov: s.fov.to_radians(), near: 0.5, far: 5000.0, ..default() }), Transform::default(), eye)).id();
     let mut camera = commands.entity(camera);
-    let (plain, finest) = (!pretty || s.quality == 0, s.smoothing == 2);
+    let (plain, finest) = (!pretty || s.quality == save::QUALITY_LOW, s.smoothing == save::edges::BEST);
     if plain { camera.remove::<DepthOfField>(); }
     if plain || finest || !s.contact_shadows { camera.remove::<ScreenSpaceAmbientOcclusion>(); }
     match s.smoothing {
-        0 => {}
-        1 => { camera.insert(bevy::anti_alias::fxaa::Fxaa::default()); }
+        save::edges::OFF => {}
+        save::edges::FAST => { camera.insert(bevy::anti_alias::fxaa::Fxaa::default()); }
         _ => { camera.insert(Msaa::Sample4); }
     }
 }
@@ -488,29 +559,66 @@ fn outlines(mut commands: Commands, game: Res<Game>, fresh: Query<Entity, Added<
     for e in &fresh { commands.entity(e).insert(Outline::new(px(2.0), px(-2.0), if game.settings.contrast { ui::INK } else { Color::NONE })); }
 }
 
-/// In menus the D-pad and arrow keys jump from button to button; Enter presses.
-fn hop(game: Res<Game>, time: Res<Time<Real>>, mut held: Local<f32>, mut v: ResMut<View>, keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut mouse: ResMut<ButtonInput<MouseButton>>, mut window: Single<&mut Window, With<PrimaryWindow>>, all: Query<(&ComputedNode, &UiGlobalTransform, Option<&CalculatedClip>, &InheritedVisibility), With<ui::Does>>) {
-    if game.building() || game.driving() || game.making() || game.listen.is_some() || game.bind.is_some() { return }
+/// Where one was among the buttons.
+#[derive(Default)]
+struct Hops {
+    /// Until a held direction goes on.
+    held: f32,
+    /// Buttons are being chosen with a D-pad or keys, not pointed at.
+    by_hand: bool,
+    /// Enter holds the button down.
+    entered: bool,
+    screen: Option<Screen>,
+    /// Frames that a new screen's buttons still have to stay where they are, to be in place.
+    settling: u8,
+    spots: Vec<Vec2>,
+    arriving: bool,
+    /// What was chosen on each screen, to be there again on the way back.
+    left_at: std::collections::HashMap<Screen, Vec2>,
+}
+
+/// In menus the D-pad and arrow keys jump from button to button; Enter presses. A new screen has
+/// one chosen already.
+fn hop(game: Res<Game>, time: Res<Time<Real>>, mut hops: Local<Hops>, motion: Res<AccumulatedMouseMotion>, mut v: ResMut<View>, keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut mouse: ResMut<ButtonInput<MouseButton>>, mut window: Single<&mut Window, With<PrimaryWindow>>, all: Query<(&ComputedNode, &UiGlobalTransform, Option<&CalculatedClip>, &InheritedVisibility, &ui::Does)>) {
+    const SETTLING: u8 = 3;
+    let hops = &mut *hops;
+    if motion.delta != Vec2::ZERO { hops.by_hand = false }
+    if keys.get_just_pressed().next().is_some() || pads.iter().any(|g| g.get_just_pressed().next().is_some()) { hops.by_hand = true }
+    // (Wherever the press has led: what is never let go cannot be pressed again.)
+    if hops.entered && !keys.pressed(KeyCode::Enter) { hops.entered = false; mouse.release(MouseButton::Left) }
+    if game.building() || game.driving() || game.making() || game.listen.is_some() || game.bind.is_some() || game.hear.is_some() { return }
     let typing = game.screen() == Screen::Typing;
     let pad = |b: GamepadButton| pads.iter().any(|g| g.just_pressed(b));
     let key = |k: KeyCode| !typing && keys.just_pressed(k);
     if !typing && !matches!(game.screen(), Screen::Results | Screen::Room) {
-        if key(KeyCode::Enter) { mouse.press(MouseButton::Left) }
-        if keys.just_released(KeyCode::Enter) { mouse.release(MouseButton::Left) }
+        if key(KeyCode::Enter) { mouse.press(MouseButton::Left); hops.entered = true }
     }
     let down = |b: GamepadButton, k: KeyCode| (pads.iter().any(|g| g.pressed(b)) || !typing && keys.pressed(k)) as i32 as f32;
     let fresh = [GamepadButton::DPadRight, GamepadButton::DPadLeft, GamepadButton::DPadDown, GamepadButton::DPadUp].into_iter().any(pad) || [KeyCode::ArrowRight, KeyCode::ArrowLeft, KeyCode::ArrowDown, KeyCode::ArrowUp].into_iter().any(key);
     let way = vec2(down(GamepadButton::DPadRight, KeyCode::ArrowRight) - down(GamepadButton::DPadLeft, KeyCode::ArrowLeft), down(GamepadButton::DPadDown, KeyCode::ArrowDown) - down(GamepadButton::DPadUp, KeyCode::ArrowUp));
-    if way == Vec2::ZERO { *held = 0.0; return }
+    let screen = game.screen();
+    if hops.screen != Some(screen) { (hops.screen, hops.settling) = (Some(screen), SETTLING) }
+    if hops.settling > 0 {
+        let spots: Vec<Vec2> = all.iter().map(|b| b.1.translation).collect();
+        if spots == hops.spots { hops.settling -= 1 } else { (hops.settling, hops.spots) = (SETTLING, spots) }
+    }
+    let arrived = hops.by_hand && std::mem::replace(&mut hops.arriving, hops.settling > 0) && hops.settling == 0;
+    let held = &mut hops.held;
+    if way == Vec2::ZERO { *held = 0.0; if !arrived { return } }
     // Held down it goes on by itself, after a moment.
     *held = if fresh { 0.42 } else { *held - time.delta_secs() };
-    if !fresh && *held > 0.0 { return }
-    if !fresh { *held = 0.11 }
+    if !fresh && !arrived && *held > 0.0 { return }
+    if !fresh && !arrived { *held = 0.11 }
     let from = window.physical_cursor_position().unwrap_or(window.physical_size().as_vec2() * vec2(0.5, 0.1));
-    let seen = || all.iter().filter(|(_, at, clip, see)| see.get() && clip.is_none_or(|c| c.contains_point(at.translation)));
+    let seen = || all.iter().filter(|(_, at, clip, see, _)| see.get() && clip.is_none_or(|c| c.contains_point(at.translation)));
     let spots: Vec<Vec2> = seen().map(|(_, at, ..)| at.translation).collect();
     let over = seen().any(|(node, at, ..)| ((from - at.translation).abs() * 2.0).cmple(node.size()).all());
-    if let Some(p) = if over { next_spot(from, way, &spots) } else { first_spot(&spots) } {
+    // (BACK in the heading is never what one came for. CARRY ON further down goes back too, and is.)
+    let heading = first_spot(&seen().filter(|b| b.4.0 == Act::Back).map(|b| b.1.translation).collect::<Vec<_>>());
+    let first = || first_spot(&spots.iter().copied().filter(|p| Some(*p) != heading).collect::<Vec<_>>()).or(heading);
+    let next = if arrived { hops.left_at.get(&screen).copied().filter(|p| spots.contains(p)).or_else(first) } else if over { next_spot(from, way, &spots) } else { first() };
+    if let Some(p) = next {
+        hops.left_at.insert(screen, p);
         let p = p / window.scale_factor();
         v.pointer = p;
         window.set_cursor_position(Some(p));
@@ -528,7 +636,7 @@ fn next_spot(from: Vec2, way: Vec2, spots: &[Vec2]) -> Option<Vec2> {
     spots.iter().filter_map(|p| cost(p).map(|c| (c, *p))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
 }
 
-fn look(mut game: ResMut<Game>, mut v: ResMut<View>, time: Res<Time>, mouse: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>, motion: Res<AccumulatedMouseMotion>, wheel: Res<AccumulatedMouseScroll>, pads: Query<&Gamepad>, panels: Query<&Interaction>, ready: Res<scene::Ready>, shell: Res<oz_shell::curtain::Curtain>, mut eye: Query<(&mut Transform, Option<&mut DepthOfField>), With<Camera3d>>) {
+fn look(mut game: ResMut<Game>, mut v: ResMut<View>, time: Res<Time>, ask: Ask, motion: Res<AccumulatedMouseMotion>, wheel: Res<AccumulatedMouseScroll>, panels: Query<&Interaction>, ready: Res<scene::Ready>, shell: Res<oz_shell::curtain::Curtain>, mut eye: Query<(&mut Transform, Option<&mut DepthOfField>), With<Camera3d>>) {
     let dt = time.delta_secs();
     if v.cover > 0.0 {
         // Long enough for the new set to ask for its shaders, and never for ever.
@@ -546,22 +654,27 @@ fn look(mut game: ResMut<Game>, mut v: ResMut<View>, time: Res<Time>, mouse: Res
     let playing = game.building() || game.driving() || game.making();
     let mut turn = Vec2::ZERO;
     if playing {
-        let middle = mouse.pressed(MouseButton::Middle) || mouse.pressed(MouseButton::Right) && keys.pressed(KeyCode::ShiftLeft);
+        let middle = (table || make) && ask.held(&game, Job::Slide);
         if make {
             // Over the ground, the way it is seen.
             let (right, on) = (Quat::from_rotation_y(o.yaw) * Vec3::X, Quat::from_rotation_y(o.yaw) * Vec3::NEG_Z);
             if middle { o.focus += (-right * motion.delta.x + on * motion.delta.y) * o.far * 0.0011 * s.pan }
-            let held = |k: KeyCode| keys.pressed(k) as u8 as f32;
-            if !ctrl(&keys) { o.focus += (right * (held(KeyCode::KeyD) - held(KeyCode::KeyA)) + on * (held(KeyCode::KeyW) - held(KeyCode::KeyS))) * o.far * 0.9 * dt }
+            let held = |j: Job| ask.held(&game, j) as u8 as f32;
+            o.focus += (right * (held(Job::GoRight) - held(Job::GoLeft)) + on * (held(Job::GoOn) - held(Job::GoBack))) * o.far * 0.9 * dt;
         }
         if middle && table {
             let right = Quat::from_rotation_y(o.yaw) * Vec3::X;
             o.focus += (-right * motion.delta.x + Vec3::Y * motion.delta.y) * o.far * 0.0011 * s.pan;
-        } else if mouse.pressed(MouseButton::Right) && !(make && middle) || !table && !make && mouse.pressed(MouseButton::Left) { turn += motion.delta * 0.005 }
-        for g in &pads {
+        } else if (table || make) && !middle && ask.held(&game, Job::Look) || !table && !make && ask.held(&game, Job::DriveLook) { turn += motion.delta * 0.005 }
+        let zoom = [Job::ZoomOut, Job::ZoomIn].map(|j| game.controls.held(j, ask.hands()) as u8 as f32);
+        o.far *= 1.0 + (zoom[0] - zoom[1]) * 1.4 * dt;
+        for g in &ask.pads {
             let r = round(g.right_stick(), s.deadzone);
             if table || make || !steady { turn += vec2(r.x, -r.y) * 2.2 * dt }
-            if table || make { o.far *= 1.0 + (g.get(GamepadButton::LeftTrigger2).unwrap_or(0.0) - g.get(GamepadButton::RightTrigger2).unwrap_or(0.0)) * 1.4 * dt }
+            if table || make {
+                let pull = |j: Job| game.controls.pad(j).map_or(0.0, |b| g.get(b).unwrap_or(0.0).max(g.pressed(b) as u8 as f32));
+                o.far *= 1.0 + (pull(Job::ZoomOut) - pull(Job::ZoomIn)) * 1.4 * dt;
+            }
         }
         if !blocked { o.far *= 0.9_f32.powf(wheel.delta.y * s.zoom / if wheel.unit == MouseScrollUnit::Pixel { 60.0 } else { 1.0 }) }
     }
@@ -666,18 +779,75 @@ fn look(mut game: ResMut<Game>, mut v: ResMut<View>, time: Res<Time>, mouse: Res
     }
 }
 
+/// What menus are drawn for, and the benches, where three panels stand side by side.
+const DRAWN_FOR: Vec2 = Vec2::new(1360.0, 800.0);
+const BENCH_DRAWN_FOR: Vec2 = Vec2::new(1600.0, 900.0);
+
+/// How much smaller than asked for a screen is drawn, so that all of its buttons can be reached.
+#[derive(Resource, Default)]
+struct Room {
+    screens: std::collections::HashMap<Screen, f32>,
+    /// The size of the window and of the text that this holds for.
+    of: (UVec2, f32),
+}
+
+/// Looks at what was laid out. A button outside the window, or under one of another panel, is
+/// a dead end for whoever likes large text or a small window: that screen is drawn smaller then.
+fn make_room(game: Res<Game>, window: Single<&Window, With<PrimaryWindow>>, mut room: ResMut<Room>, buttons: Query<(Entity, &ComputedNode, &UiGlobalTransform), With<ui::Does>>, up: Query<&ChildOf>, rolls: Query<(), With<panels::Roll>>, roots: Query<&GlobalZIndex, With<panels::Panel>>) {
+    const LEAST: f32 = 0.25;
+    const STEP: f32 = 0.96;
+    /// Left free around everything.
+    const EDGE: f32 = 14.0;
+    let of = (window.physical_size(), game.settings.ui_scale);
+    if room.of != of { *room = Room { of, ..default() } }
+    let whole = of.0.as_vec2();
+    let mut fit = 1.0_f32;
+    let mut seen: Vec<(Entity, i32, Rect)> = Vec::new();
+    for (e, node, at) in &buttons {
+        // What rolls can be rolled into view.
+        if node.size().min_element() < 1.0 || up.iter_ancestors(e).any(|a| rolls.contains(a)) { continue }
+        let Some((root, z)) = up.iter_ancestors(e).find_map(|a| roots.get(a).ok().map(|z| (a, z.0))) else { continue };
+        let r = Rect::from_center_size(at.translation, node.size());
+        fit = fit.min(within(r.inflate(EDGE / node.inverse_scale_factor()), whole));
+        if seen.iter().any(|(o, oz, q)| *o != root && *oz == z && { let i = q.intersect(r); i.width().min(i.height()) > 4.0 }) { fit = fit.min(STEP) }
+        seen.push((root, z, r));
+    }
+    if fit < 0.999 {
+        let now = room.screens.entry(game.screen()).or_insert(1.0);
+        *now = (*now * fit).max(LEAST);
+    }
+}
+
+/// By how much everything has to shrink for this to lie in the window.
+fn within(r: Rect, whole: Vec2) -> f32 {
+    let mid = whole / 2.0;
+    // What sticks out on the left or on top hangs in the middle; the rest from the left and the top.
+    let near = (mid / (mid - r.min).max(Vec2::ONE)).min_element();
+    let far = (whole / r.max.max(Vec2::ONE)).min_element();
+    near.min(far).clamp(0.5, 1.0)
+}
+
 /// Settings that belong to the window.
-fn window(game: Res<Game>, mut window: Single<&mut Window, With<PrimaryWindow>>, mut scale: ResMut<UiScale>) {
-    let fit = (window.height() / 900.0).min(window.width() / 1600.0).max(0.5) * game.settings.ui_scale;
-    if (scale.0 - fit).abs() > 0.01 { scale.0 = fit }
+fn window(game: Res<Game>, mut window: Single<&mut Window, With<PrimaryWindow>>, mut scale: ResMut<UiScale>, room: Res<Room>) {
+    let drawn_for = if game.building() || game.making() { BENCH_DRAWN_FOR } else { DRAWN_FOR };
+    set_scale(&mut scale, fit(&window, drawn_for) * game.settings.ui_scale * room.screens.get(&game.screen()).copied().unwrap_or(1.0));
     let sync = if game.settings.vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
     if window.present_mode != sync { window.present_mode = sync }
-    let _ = Mode::Story;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whatever_sticks_out_is_drawn_in() {
+        let w = vec2(1280.0, 800.0);
+        assert_eq!(within(Rect::new(10.0, 10.0, 1200.0, 790.0), w), 1.0);
+        assert_eq!(within(Rect::new(0.0, 0.0, 1600.0, 100.0), w), 0.8);
+        // A window in the middle that is too tall sticks out at both ends.
+        assert!((within(Rect::new(400.0, -100.0, 500.0, 900.0), w) - 0.8).abs() < 1e-6);
+        assert_eq!(within(Rect::new(400.0, 9000.0, 500.0, 9100.0), w), 0.5, "step by step");
+    }
 
     #[test]
     fn arrows_find_the_next_button() {

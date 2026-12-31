@@ -1,7 +1,7 @@
 //! What is on the glass while driving: light plates with dark writing, and keycaps for only
 //! those controls the machine is wired to.
 
-use crate::{drive::View, game::{Game, Screen}, ui::*};
+use crate::{controls::Job, drive::View, game::{Game, Screen}, ui::*};
 use crate::{lobby, net::Phase, play::{Board, Play}};
 use bevy::prelude::*;
 use oz_brick::{build::Source, control::Ctl, level::{Level, Sport}, sim::{Out, PATIENCE}};
@@ -227,7 +227,7 @@ pub fn draw(mut commands: Commands, g: Res<Game>, v: Res<View>, old: Query<Entit
         if mine != Some(play.me) {
             let who = o.room.players.iter().find(|p| p.machine.map(|m| m as usize) == Some(play.me)).map_or("", |p| p.name.as_str());
             put(Node { width: Val::Percent(100.0), bottom: px(90.0), justify_content: JustifyContent::Center, ..default() }, &mut |p| {
-                p.plate(padded(row(10.0), 18.0, 8.0), PLATE, |q| { q.text(format!("Watching {who}"), 19.0, INK); q.cap(if v.pad { "D-pad →" } else { "Tab" }); q.text("next", 17.0, SOFT); });
+                p.plate(padded(row(10.0), 18.0, 8.0), PLATE, |q| { q.text(format!("Watching {who}"), 19.0, INK); q.cap(&g.controls.cap(Job::Watch, v.hand())); q.text("next", 17.0, SOFT); });
             });
         }
     }
@@ -267,12 +267,17 @@ pub fn draw(mut commands: Commands, g: Res<Game>, v: Res<View>, old: Query<Entit
         });
     });
     let again = if sport == Sport::Sumo { "" } else if contest.is_some() { "Put me back" } else if race.is_some() || passed > 0 && !auto { "Back to checkpoint" } else { "Restart" };
-    let brief: &[(&[&str], &str)] = if race.is_some() && !battle { &[(&[if v.pad { "Back" } else { "R" }], again), (&["1-6"], "Cheer"), (&["Enter"], "Talk"), (&["Esc"], "Menu")] } else if race.is_some() { &[(&["1-6"], "Cheer"), (&["Enter"], "Talk"), (&["Esc"], "Menu")] } else if v.pad { &[(&["Back"], again), (&["D-pad ↓"], "Workbench"), (&["Start"], "Menu")] } else { &[(&["R"], again), (&["Tab"], "Workbench"), (&["H"], "More")] };
-    let more: &[(&[&str], &str)] = &[(&["C"], "Camera"), (&["Drag"], "Look around"), (&["Wheel"], "Zoom"), (&["Esc"], "Menu"), (&["F2"], "Faster picture"), (&["F11"], "Full screen")];
+    let cap = |j: Job| g.controls.cap(j, v.hand());
+    let menu = (v.hand().map_or("Esc".to_string(), |f| f.label(GamepadButton::Start).into()), "Menu");
+    let mut brief: Vec<(String, &str)> = Vec::new();
+    if race.is_none() || !battle { brief.push((cap(Job::Retry), again)) }
+    if race.is_some() { if !v.pad { brief.extend([("1-6".to_string(), "Cheer"), (cap(Job::Chat), "Talk")]) } } else { brief.push((cap(Job::ToBench), "Workbench")) }
+    if race.is_some() || v.pad { brief.push(menu.clone()) } else { brief.push((cap(Job::Keys), "More")) }
+    let more = [(cap(Job::Camera), "Camera"), (format!("{} + drag", cap(Job::DriveLook)), "Look around"), ("Wheel".to_string(), "Zoom"), menu, (cap(Job::Pretty), "Faster picture"), (cap(Job::FullScreen), "Full screen")];
     put(Node { right: px(22.0), bottom: px(22.0), ..default() }, &mut |p| {
         p.plate(padded(column(8.0), 14.0, 10.0), PLATE, |q| {
-            if v.help { for (caps, what) in more { q.hint(caps, what) } }
-            q.row(4.0, |q| for (caps, what) in brief.iter().filter(|x| !x.1.is_empty()) { q.hint(caps, what) });
+            if v.help { for (cap, what) in more.iter().filter(|x| !x.0.is_empty()) { q.hint(&[cap.as_str()], what) } }
+            q.row(4.0, |q| for (cap, what) in brief.iter().filter(|x| !x.1.is_empty() && !x.0.is_empty()) { q.hint(&[cap.as_str()], what) });
         });
     });
     if let Some(s) = still {
@@ -315,7 +320,8 @@ pub fn tick(g: Res<Game>, view: Res<View>, time: Res<Time>, mut live: Query<(&Li
             Live::Warn => {
                 let lag = play.now.board.as_ref().and_then(|b| b.rows.get(play.me)).map_or(0.0, |r| r.lag);
                 let over = play.now.board.as_ref().is_some_and(|b| b.over.is_some()) || done.is_some();
-                let say = if over { "" } else if g.wrong > 0.8 { "Wrong way!" } else if lag > 3.5 { if view.pad { "Stuck? Back puts you on the road" } else { "Stuck? R puts you back" } } else { "" };
+                let stuck = format!("Stuck? {} puts you back", g.controls.cap(Job::Retry, view.hand()));
+                let say = if over { "" } else if g.wrong > 0.8 { "Wrong way!" } else if lag > 3.5 { stuck.as_str() } else { "" };
                 if let Some(mut t) = text && t.0 != say { t.0 = say.into() }
             }
             Live::Spot(m) => {

@@ -698,7 +698,8 @@ fn battlefield_a_guest_drives_builds_and_gets_out() {
     wait(&mut game, "building", &|g| war(g, false).works.iter().any(|w| w.ready()));
     game.run(0.2);
     assert_eq!(game.guest.world().resource::<Statics>().boxes().len(), boxes + WorkKind::Sandbags.def().parts.len(), "the guest walks through the sandbags");
-    assert_eq!(war(&game, true).funds(id), war(&game, false).funds(id));
+    // (More is earned all the time: the guest hears of it a moment later.)
+    wait(&mut game, "the same funds on both machines", &|g| war(g, true).funds(id) == war(g, false).funds(id));
 }
 
 /// A guest whose program says it is somewhere else, runs at four times the speed or asks for

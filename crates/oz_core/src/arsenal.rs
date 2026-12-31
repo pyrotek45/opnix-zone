@@ -7,6 +7,7 @@
 //! Any frame accepts any part its [`GunClass`] allows, so a new gun is one
 //! struct and every attachment already fits it.
 
+use crate::synth::Voice;
 use crate::{
     economy::Cost,
     model::{Anim, BlockModel, Paint},
@@ -403,8 +404,8 @@ pub struct WeaponDef {
     pub ads_fov: f32,
     /// Ore units per second when aimed at a deposit. 0 = cannot mine.
     pub mining: f32,
-    /// Index into the shot sound bank.
-    pub sound: u8,
+    /// What it sounds like.
+    pub sound: Voice,
     /// Shape for modular guns. `None` uses `model` as-is (tools, oddities).
     pub frame: Option<GunFrame>,
     /// Parts fitted when the weapon is first acquired (e.g. a sniper's scope).
@@ -470,6 +471,25 @@ pub enum BraceSupport {
     Firm,
 }
 
+crate::named_bytes! {
+    /// What is seen when a sight is looked through. (The larger wins when two parts have one.)
+    pub enum Glass {
+        /// Nothing in the way: iron sights or a dot.
+        None,
+        /// A magnified sight: a slim chevron with a line below it.
+        Chevron,
+        /// A long scope: heavy posts and a fine cross.
+        Crosshair,
+    }
+}
+
+impl Glass {
+    /// The view is through a tube, black all round.
+    pub fn magnifies(self) -> bool {
+        self != Glass::None
+    }
+}
+
 /// What one attachment does. Multipliers default to 1; `fov` overrides when non-zero.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StatMods {
@@ -491,8 +511,7 @@ pub struct StatMods {
     pub quiet: bool,
     /// Visible muzzle flash size as a percentage of the bare muzzle.
     pub muzzle_flash: u8,
-    /// 1 = magnified sight overlay, 2 = full crosshair scope.
-    pub scope: u8,
+    pub scope: Glass,
     /// First entry is the optic's default power.
     pub zoom_steps: &'static [ZoomStep],
     pub bracing: Bracing,
@@ -501,7 +520,7 @@ pub struct StatMods {
 impl StatMods {
     pub const NONE: StatMods = StatMods {
         damage: 1.0, capacity: 1.0, reload: 1.0, recoil: 1.0, spread: 1.0, hipfire: 1.0, range: 1.0, fov: 0.0, handling: 1.0, weight: 0.0,
-        quiet: false, muzzle_flash: 100, scope: 0, zoom_steps: &[], bracing: Bracing::None,
+        quiet: false, muzzle_flash: 100, scope: Glass::None, zoom_steps: &[], bracing: Bracing::None,
     };
 }
 
@@ -742,7 +761,7 @@ pub struct Resolved {
     pub weight: f32,
     pub quiet: bool,
     pub muzzle_flash: u8,
-    pub scope: u8,
+    pub scope: Glass,
     pub zoom_steps: &'static [ZoomStep],
     pub pierce: bool,
     pub burn: f32,
@@ -896,16 +915,16 @@ pub fn standard_attachments() -> AttachmentTable {
             part("IRON SIGHTS", "Clean and quick", 0, B, GUNS),
             part("REFLEX", "Red dot. Faster on target", 85, StatMods { fov: 60.0, handling: 1.06, spread: 0.94, weight: 0.15, ..B }, except(&[Launcher])),
             part("HOLOGRAPHIC", "Wide window, slight zoom", 110, StatMods { fov: 54.0, spread: 0.9, weight: 0.3, ..B }, GUNS),
-            part("ACOG 3X", "Magnified mid-range sight", 160, StatMods { fov: 34.0, spread: 0.82, handling: 0.9, scope: 1, weight: 0.45, ..B }, except(&[Pistol, Launcher])),
-            part("SNIPER SCOPE 8X", "Long glass for long shots", 230, StatMods { fov: 13.0, spread: 0.6, handling: 0.78, scope: 2, weight: 0.8, ..B }, long),
-            part("MARKSMAN 6X", "Mid-long glass, quicker to settle than the 8x", 190, StatMods { fov: 19.0, spread: 0.68, handling: 0.84, scope: 2, weight: 0.6, ..B }, only(&[Rifle, Sniper, Lmg])),
+            part("ACOG 3X", "Magnified mid-range sight", 160, StatMods { fov: 34.0, spread: 0.82, handling: 0.9, scope: Glass::Chevron, weight: 0.45, ..B }, except(&[Pistol, Launcher])),
+            part("SNIPER SCOPE 8X", "Long glass for long shots", 230, StatMods { fov: 13.0, spread: 0.6, handling: 0.78, scope: Glass::Crosshair, weight: 0.8, ..B }, long),
+            part("MARKSMAN 6X", "Mid-long glass, quicker to settle than the 8x", 190, StatMods { fov: 19.0, spread: 0.68, handling: 0.84, scope: Glass::Crosshair, weight: 0.6, ..B }, only(&[Rifle, Sniper, Lmg])),
             part("VARIABLE 12X", "Switch between 6x, 8x and 12x while aiming", 280, StatMods {
-                fov: 8.0, spread: 0.52, handling: 0.7, scope: 2, weight: 1.15,
+                fov: 8.0, spread: 0.52, handling: 0.7, scope: Glass::Crosshair, weight: 1.15,
                 zoom_steps: &[ZoomStep { power: 12, fov: 8.0 }, ZoomStep { power: 6, fov: 19.0 }, ZoomStep { power: 8, fov: 13.0 }],
                 ..B
             }, long),
-            part("COMPACT 4X", "Compact mid-range glass with a fine crosshair", 260, StatMods { fov: 28.0, spread: 0.84, handling: 0.84, scope: 2, weight: 0.95, ..B }, only(&[Rifle, Sniper, Lmg])),
-            part("HYBRID 4X", "Magnified glass with a canted red dot for close work", 210, StatMods { fov: 30.0, spread: 0.84, hipfire: 0.9, handling: 0.88, scope: 1, weight: 0.65, ..B }, except(&[Pistol, Launcher])),
+            part("COMPACT 4X", "Compact mid-range glass with a fine crosshair", 260, StatMods { fov: 28.0, spread: 0.84, handling: 0.84, scope: Glass::Crosshair, weight: 0.95, ..B }, only(&[Rifle, Sniper, Lmg])),
+            part("HYBRID 4X", "Magnified glass with a canted red dot for close work", 210, StatMods { fov: 30.0, spread: 0.84, hipfire: 0.9, handling: 0.88, scope: Glass::Chevron, weight: 0.65, ..B }, except(&[Pistol, Launcher])),
             part("MICRO DOT", "Tiny open red dot. Quickest of all to the eye", 95, StatMods { fov: 62.0, handling: 1.1, spread: 0.97, weight: 0.06, ..B }, except(&[Launcher])),
         ],
         vec![
@@ -2552,7 +2571,7 @@ mod tests {
             name: "TEST", blurb: "", price: Cost::FREE, class: GunClass::Rifle, caliber: Caliber::Rifle, action: Action::Auto,
             warhead: Warhead::Plain, reload_style: ReloadStyle::Magazine, mag: 20, reserve: 60, infinite_reserve: false, ammo_price: 10, damage: 10.0, interval: 0.1,
             reload: 1.0, pellets: 1, spread: 0.01, ads_spread: 0.35, range: 50.0, splash: 0.0, recoil: 1.0, mode: FireMode::Hitscan,
-            ads_fov: 55.0, mining: 0.0, sound: 0,
+            ads_fov: 55.0, mining: 0.0, sound: Voice::Pistol,
             frame: Some(GunFrame { mag: MagShape::Curved, ..GunFrame::RIFLE }),
             defaults: [0; SLOT_COUNT], model: BlockModel::new(), length: 0.6, weight: 3.5,
         }
@@ -2617,12 +2636,12 @@ mod tests {
         let def = rifle();
         let mut state = WeaponState::fresh(&def);
         let base = resolve(&def, &state, &table);
-        assert_eq!((base.mag, base.damage, base.ads_fov, base.scope), (20, 10.0, 55.0, 0));
+        assert_eq!((base.mag, base.damage, base.ads_fov, base.scope), (20, 10.0, 55.0, Glass::None));
         // Sniper scope, long barrel, drum, armor-piercing.
         state.equipped = [4, 0, 1, 0, 2, 0, 2];
         assert!(state.add_mod(ModKind::Heavy) && state.add_mod(ModKind::Heavy));
         let tuned = resolve(&def, &state, &table);
-        assert_eq!((tuned.mag, tuned.ads_fov, tuned.scope), (40, 13.0, 2));
+        assert_eq!((tuned.mag, tuned.ads_fov, tuned.scope), (40, 13.0, Glass::Crosshair));
         assert!((tuned.damage - 10.0 * 1.1 * 0.95 * 1.4).abs() < 1e-4);
         assert!(tuned.pierce && tuned.range > base.range && tuned.length > base.length && tuned.sight > base.sight);
     }

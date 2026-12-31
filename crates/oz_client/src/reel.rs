@@ -782,7 +782,7 @@ mod tests {
 
     #[test]
     fn a_shot_is_heard_where_and_when_it_was_fired() {
-        let heard = Heard { sfx: Sfx::Shot(3), space: Space::Open, at: 0.5, gain: 0.5, pan: 0.7, speed: 1.0 };
+        let heard = Heard { sfx: Sfx::Shot(oz_core::synth::Voice::Carbine), space: Space::Open, at: 0.5, gain: 0.5, pan: 0.7, speed: 1.0 };
         let track = mix(&[heard], &HashMap::default(), 1.0);
         let loud = |from: f32, to: f32, side: usize| track[(from * RATE as f32) as usize * 2..(to * RATE as f32) as usize * 2].iter().skip(side).step_by(2).map(|s| s * s).sum::<f32>();
         assert_eq!(loud(0.0, 0.49, 1), 0.0);

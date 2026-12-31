@@ -6172,8 +6172,8 @@ pub struct Carry {
     /// Remote humans, spawned by the authority straight into their old ids.
     pub seats: Vec<Seat>,
     pub observing: bool,
-    pub time_mode: u8,
-    pub weather_mode: u8,
+    pub time_mode: crate::versus::Hours,
+    pub weather_mode: crate::versus::Skies,
     /// Back from a co-op match: the host's co-op pick (mode, map) the lobby still shows.
     pub pick: Option<(u8, u8)>,
     pub countdown: f32,
@@ -6574,10 +6574,9 @@ pub struct MatchState {
     pub missile_guidance: Vec<u8>,
     /// The weather right now (it can change mid-match).
     pub weather: oz_core::worldgen::Weather,
-    /// Versus lobby settings. Time: 0 day, 1 dusk, 2 night, 3 day/night cycle.
-    pub time_mode: u8,
-    /// Weather: 0 the map's own, 1-4 a fixed `Weather`, 5 random fronts rolling through.
-    pub weather_mode: u8,
+    /// Versus lobby settings.
+    pub time_mode: crate::versus::Hours,
+    pub weather_mode: crate::versus::Skies,
     /// Seconds into the day/night cycle.
     pub clock: f32,
     /// Breakables (see `breakables`): each door's state, each window (0 intact, 1 shattered),
@@ -6795,7 +6794,7 @@ pub enum FxEvent {
     /// `local` marks a shot the client predicted itself; the host never sets it.
     Shot {
         by: u8,
-        sound: u8,
+        sound: Voice,
         from: Vec3,
         to: Vec3,
         beam: bool,
@@ -6917,14 +6916,6 @@ up to date for every mode, which is where names and scoreboards come from.
 
 ```rust
 pub const MAX_TEAM: u8 = 6;
-```
-
-```rust
-pub const TIME_MODES: [&str; 4] = ["DAY", "DUSK", "NIGHT", "DAY / NIGHT CYCLE"];
-```
-
-```rust
-pub const WEATHER_MODES: [&str; 6];
 ```
 
 ```rust

@@ -134,7 +134,7 @@ fn spawn_screen_stars(mut commands: Commands) {
                 Node { position_type: PositionType::Absolute, width: Val::Px(22.0), height: Val::Px(22.0), ..default() },
                 Visibility::Hidden,
                 // Over the flash's whiteout (the hurt overlay), so they circle as it clears.
-                GlobalZIndex(41),
+                GlobalZIndex(crate::layers::CURTAIN),
             ))
             .with_children(|star| {
                 for (w, h, l, t) in [(22.0, 5.0, 0.0, 8.5), (5.0, 22.0, 8.5, 0.0)] {

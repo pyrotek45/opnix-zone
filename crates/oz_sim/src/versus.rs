@@ -22,8 +22,64 @@ const POST_MATCH: f32 = 14.0;
 pub const MAX_TEAM: u8 = 6;
 /// A full day and night, in seconds.
 const DAY_CYCLE: f32 = 480.0;
-pub const TIME_MODES: [&str; 4] = ["DAY", "DUSK", "NIGHT", "DAY / NIGHT CYCLE"];
-pub const WEATHER_MODES: [&str; 6] = ["MAP'S OWN", "CLEAR", "OVERCAST", "RAIN", "FOG", "RANDOM FRONTS"];
+/// How light it is at dusk, of 1 by day.
+const DUSK_LIGHT: f32 = 0.45;
+
+oz_core::named_bytes! {
+    /// The time of day a lobby has chosen.
+    pub enum Hours { Day, Dusk, Night, /** It passes during the match. */ Cycle }
+}
+
+impl Hours {
+    pub fn name(self) -> &'static str {
+        match self {
+            Hours::Day => "DAY",
+            Hours::Dusk => "DUSK",
+            Hours::Night => "NIGHT",
+            Hours::Cycle => "DAY / NIGHT CYCLE",
+        }
+    }
+
+    /// How light it is, 0..1, `clock` seconds into the match.
+    fn light(self, clock: f32) -> f32 {
+        match self {
+            Hours::Day => 1.0,
+            Hours::Dusk => DUSK_LIGHT,
+            Hours::Night => 0.0,
+            Hours::Cycle => (0.5 + 0.6 * (clock / DAY_CYCLE * std::f32::consts::TAU).cos()).clamp(0.0, 1.0),
+        }
+    }
+}
+
+oz_core::named_bytes! {
+    /// The weather a lobby has chosen.
+    pub enum Skies { /** As the map is made. */ Own, Clear, Overcast, Rain, Fog, /** It turns every minute or two. */ Fronts }
+}
+
+impl Skies {
+    pub fn name(self) -> &'static str {
+        match self {
+            Skies::Own => "MAP'S OWN",
+            Skies::Clear => "CLEAR",
+            Skies::Overcast => "OVERCAST",
+            Skies::Rain => "RAIN",
+            Skies::Fog => "FOG",
+            Skies::Fronts => "RANDOM FRONTS",
+        }
+    }
+
+    /// The one weather it stays at, if it is one.
+    pub fn fixed(self) -> Option<Weather> {
+        match self {
+            Skies::Own | Skies::Fronts => None,
+            Skies::Clear => Some(Weather::Clear),
+            Skies::Overcast => Some(Weather::Overcast),
+            Skies::Rain => Some(Weather::Rain),
+            Skies::Fog => Some(Weather::Fog),
+        }
+    }
+}
+
 /// Lobby setting steps. A score limit of 0 means none (a time limit or nothing ends the match).
 pub const SCORE_LIMITS: [u32; 16] = [0, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150, 200, 300, 450, 600, 900];
 /// Time limits in seconds; 0 = none.
@@ -669,12 +725,7 @@ pub fn run_versus(
     // Time of day: fixed, or a cycle that runs through the match.
     if !rules.horde {
         state.clock += dt;
-        state.daylight = match state.time_mode {
-            0 => 1.0,
-            1 => 0.45,
-            2 => 0.0,
-            _ => (0.5 + 0.6 * (state.clock / DAY_CYCLE * std::f32::consts::TAU).cos()).clamp(0.0, 1.0),
-        };
+        state.daylight = state.time_mode.light(state.clock);
         // (Some places are never in full light.)
         state.daylight *= rules.recipe.layout.brightest();
     }
@@ -768,15 +819,12 @@ pub fn run_versus(
                 }
             }
             LobbyAction::TimeOfDay(step) if host && (state.phase == Phase::Lobby || rules.forging) => {
-                state.time_mode = (state.time_mode as i32 + step as i32).rem_euclid(TIME_MODES.len() as i32) as u8;
+                state.time_mode = state.time_mode.step(step as i32);
                 state.clock = 0.0;
             }
             LobbyAction::Weather(step) if host && (state.phase == Phase::Lobby || rules.forging) => {
-                state.weather_mode = (state.weather_mode as i32 + step as i32).rem_euclid(WEATHER_MODES.len() as i32) as u8;
-                state.weather = match state.weather_mode {
-                    0 | 5 => selected.recipe.weather,
-                    n => oz_core::worldgen::Weather::ALL[(n - 1) as usize],
-                };
+                state.weather_mode = state.weather_mode.step(step as i32);
+                state.weather = state.weather_mode.fixed().unwrap_or(selected.recipe.weather);
             }
             LobbyAction::TeamSize(step) if host && state.phase == Phase::Lobby => {
                 // A co-op pick sizes its squad; versus teams fit the map (but every human keeps a seat).
@@ -1049,7 +1097,7 @@ pub fn run_versus(
         }
         Phase::Live => {
             // Random fronts: every couple of minutes the weather may turn.
-            if state.weather_mode == 5 {
+            if state.weather_mode == Skies::Fronts {
                 state.timer -= dt;
                 if state.timer <= 0.0 {
                     let seed = (state.clock * 1000.0) as u64 ^ (state.scores[0] as u64 * 31) ^ (state.scores[1] as u64 * 97);

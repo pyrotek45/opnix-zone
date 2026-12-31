@@ -145,7 +145,10 @@ fn fragment(
         let broad = vnoise(wp * 0.11) * 0.6 + vnoise(wp * 0.37 + vec3<f32>(17.0)) * 0.4;
         let tint = mix(vec3<f32>(0.86, 0.87, 0.9), vec3<f32>(1.08, 1.05, 1.0), broad);
         // Rain (strength.w): floors and ledges turn dark and glassy, walls a little.
-        let wet = strength.w * mix(0.25, 1.0, smoothstep(0.4, 0.9, n.y)) * smoothstep(0.25, 0.6, vnoise(wp * 0.23 + vec3<f32>(5.0)) + gloss * 0.6);
+        var wet = 0.0;
+        if (strength.w > 0.0) {
+            wet = strength.w * mix(0.25, 1.0, smoothstep(0.4, 0.9, n.y)) * smoothstep(0.25, 0.6, vnoise(wp * 0.23 + vec3<f32>(5.0)) + gloss * 0.6);
+        }
         let colour = pbr_input.material.base_color.rgb * mix(vec3<f32>(1.0), detail * tint, k) * (1.0 - wet * 0.3);
         pbr_input.material.base_color = vec4<f32>(colour, pbr_input.material.base_color.a);
 

@@ -12,13 +12,13 @@ use oz_sim::prelude::*;
 use oz_sim::state::LobbyAction;
 
 pub const TEXT: Color = Color::srgb(1.0, 0.92, 0.72);
-pub const DIM: Color = Color::srgb(0.56, 0.63, 0.62);
+pub const DIM: Color = Color::srgb(0.62, 0.69, 0.68);
 pub const ACCENT: Color = Color::srgb(0.45, 0.88, 0.95);
-pub const WARN: Color = Color::srgb(1.0, 0.45, 0.36);
+pub const WARN: Color = Color::srgb(1.0, 0.50, 0.41);
 pub const GOOD: Color = Color::srgb(0.55, 1.0, 0.65);
 const PANEL: Color = Color::srgba(0.025, 0.05, 0.075, 0.95);
 const BUTTON: Color = Color::srgba(0.08, 0.13, 0.17, 0.95);
-const BUTTON_FOCUS: Color = Color::srgb(0.24, 0.30, 0.26);
+const BUTTON_FOCUS: Color = Color::srgb(0.18, 0.24, 0.20);
 const BORDER: Color = Color::srgb(0.30, 0.40, 0.42);
 const BUTTON_EDIT: Color = Color::srgb(0.16, 0.34, 0.22);
 const BORDER_FOCUS: Color = Color::srgb(1.0, 0.80, 0.40);
@@ -475,7 +475,7 @@ pub fn root<'a>(commands: &'a mut Commands, dim: f32) -> EntityCommands<'a> {
             ..default()
         },
         BackgroundColor(Color::srgba(0.0, 0.01, 0.02, dim)),
-        GlobalZIndex(10),
+        GlobalZIndex(crate::layers::MENU),
     ))
 }
 
@@ -495,7 +495,7 @@ pub fn root_left<'a>(commands: &'a mut Commands, dim: f32) -> EntityCommands<'a>
             ..default()
         },
         BackgroundColor(Color::srgba(0.0, 0.01, 0.02, dim)),
-        GlobalZIndex(10),
+        GlobalZIndex(crate::layers::MENU),
     ))
 }
 
@@ -564,8 +564,8 @@ pub fn footer(root: &mut ChildSpawnerCommands, gamepad: bool, extra: &[(&'static
 }
 
 /// [`footer`], in the right corner where the left is taken.
-pub fn footer_at(root: &mut ChildSpawnerCommands, gamepad: bool, extra: &[(&'static str, &'static str, &'static str)], right: bool) {
-    let (left, right) = if right { (Val::Auto, Val::Px(24.0)) } else { (Val::Percent(5.0), Val::Auto) };
+pub fn footer_at(root: &mut ChildSpawnerCommands, gamepad: bool, extra: &[(&'static str, &'static str, &'static str)], cornered: bool) {
+    let (left, right) = if cornered { (Val::Auto, Val::Px(24.0)) } else { (Val::Percent(5.0), Val::Auto) };
     let common = [("ARROWS", "D-PAD", "MOVE"), ("ENTER", "A", "SELECT"), ("ESC", "B", "BACK")];
     root.spawn((
         Node { position_type: PositionType::Absolute, left, right, bottom: Val::Px(14.0), padding: UiRect::axes(Val::Px(12.0), Val::Px(6.0)), column_gap: Val::Px(8.0), align_items: AlignItems::Center, ..default() },
@@ -579,7 +579,8 @@ pub fn footer_at(root: &mut ChildSpawnerCommands, gamepad: bool, extra: &[(&'sta
             keycap(bar, if gamepad { pad_key(button) } else { key }, 13.0);
             bar.spawn(Node { margin: UiRect::right(Val::Px(12.0)), ..default() }).with_children(|cell| label(cell, *what, 13.0, TEXT));
         }
-        if !gamepad {
+        // (There is less room in a corner.)
+        if !gamepad && !cornered {
             label(bar, "OR USE THE MOUSE", 13.0, DIM);
         }
     });
@@ -1135,6 +1136,20 @@ fn interact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn everything_written_can_be_read() {
+        use oz_core::legible::{LARGE, WRITING, contrast, contrast_on_glass};
+        let of = |c: Color| c.to_srgba().to_vec3();
+        for (name, ink) in [("TEXT", TEXT), ("DIM", DIM), ("ACCENT", ACCENT), ("WARN", WARN), ("GOOD", GOOD)] {
+            for (ground, glass) in [("PANEL", PANEL), ("BUTTON", BUTTON), ("BUTTON_FOCUS", BUTTON_FOCUS)] {
+                let found = contrast_on_glass(of(ink), of(glass), glass.alpha());
+                assert!(found >= WRITING, "{name} on {ground}: {found:.1}");
+            }
+        }
+        // What is chosen has an edge that shows, whoever can or cannot tell the fills apart.
+        assert!(contrast(of(BORDER_FOCUS), of(PANEL)) >= LARGE);
+    }
     use crate::input::UiNav;
 
     fn app() -> App {

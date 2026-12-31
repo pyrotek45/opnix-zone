@@ -1,5 +1,6 @@
 //! The shelf: every game as a small lit scene of its own, side by side on a dark, glossy floor.
 
+use oz_shell::fit::{DRAWN_FOR, fit, set_scale};
 use crate::{
     games::GAMES,
     keeping::Settings,
@@ -31,8 +32,6 @@ fn room() -> f32 {
 /// How wide the camera sees, in radians. The height follows from the window, so every game is in
 /// view on any screen.
 const WIDE: f32 = 0.60;
-/// Text sizes are for a window this big, and grow and shrink with it.
-const DRAWN_FOR: Vec2 = Vec2::new(1280.0, 720.0);
 /// How large a game's name is, and how much of its letters' height one is wide.
 const TITLE: f32 = 30.0;
 const LETTER: f32 = 0.61;
@@ -216,10 +215,7 @@ fn light_up(
 fn frame(time: Res<Time>, cursor: Res<Cursor>, windows: Query<&Window, With<PrimaryWindow>>, mut scale: ResMut<UiScale>, mut cameras: Query<(&mut Transform, &mut Projection), With<Camera3d>>, mut lean: Local<f32>) {
     let (Ok(window), Ok((mut at, mut projection))) = (windows.single(), cameras.single_mut()) else { return };
     let size = window.size().max(Vec2::ONE);
-    let fit = (size / DRAWN_FOR).min_element().max(0.4);
-    if (scale.0 - fit).abs() > 0.001 {
-        scale.0 = fit;
-    }
+    set_scale(&mut scale, fit(window, DRAWN_FOR));
     if let Projection::Perspective(lens) = &mut *projection {
         lens.fov = 2.0 * ((WIDE * 0.5).tan() * size.y / size.x).atan();
     }

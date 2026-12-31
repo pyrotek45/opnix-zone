@@ -328,21 +328,22 @@ impl Sim {
         }
         let body_of: Vec<Vec<usize>> = new.body.iter().map(|nodes| nodes.iter().map(|b| at_of[*b]).collect()).collect();
         // Joints whose ends are somewhere else now are made again.
+        let geared = geared(&m.couplings);
         for (i, j) in &new.joints {
             if m.released.contains(&(*i, *j)) { continue }
-            let d = &m.build.parts[*i].def().joints[*j];
+            let d = m.build.joint(*i, *j);
             let (a, b) = (d.a as usize, d.b as usize);
             let same = m.body_of[*i][a] == body_of[*i][a] && m.body_of[*i][b] == body_of[*i][b];
             if same && m.joints.contains_key(&(*i, *j)) { continue }
             if let Some(h) = m.joints.remove(&(*i, *j)) { self.world.impulse_joints.remove(h, true); }
-            let h = self.world.insert_impulse_joint(m.handles[body_of[*i][a]], m.handles[body_of[*i][b]], joint_of(&m.build, *i, *j).build());
+            let h = self.world.insert_impulse_joint(m.handles[body_of[*i][a]], m.handles[body_of[*i][b]], joint_of(&m.build, *i, *j, ease(&geared, m.body_of[*i][b])).build());
             m.joints.insert((*i, *j), h);
         }
         // Who still hangs together, over every joint.
         let mut island: Vec<usize> = (0..m.handles.len()).collect();
         fn root(of: &[usize], mut i: usize) -> usize { while of[i] != i { i = of[i] } i }
         for (i, j) in m.joints.keys() {
-            let d = &m.build.parts[*i].def().joints[*j];
+            let d = m.build.joint(*i, *j);
             let (a, b) = (root(&island, body_of[*i][d.a as usize]), root(&island, body_of[*i][d.b as usize]));
             island[a.max(b)] = a.min(b);
         }
@@ -358,6 +359,7 @@ impl Sim {
             let first = all.next();
             all.all(|b| Some(b) == first)
         });
+        m.coupled = coupled(&m.couplings);
         m.ropes.retain(|r| !r.tied.iter().flatten().any(|i| m.wounds.broken[*i]));
         for r in &mut m.ropes {
             for (end, tied) in [(&mut r.a, r.tied[0]), (&mut r.b, r.tied[1])] {

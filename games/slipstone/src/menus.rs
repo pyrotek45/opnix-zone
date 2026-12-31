@@ -1,6 +1,7 @@
 //! Every screen. A [`Page`] is turned into a [`View`] from what is true right now, and drawn
 //! again when that changes; what its items do is an [`Act`].
 
+use crate::race::Handling;
 use crate::{
     campaign::{self, LEVELS_PER_WORLD, Medal, WORLDS},
     clipboard,
@@ -407,7 +408,7 @@ fn view(page: &Page, cursor: usize, desk: &Desk, racers: &[(String, Vec3, Option
     v.foot = vec![choose, back];
     match page {
         Page::Title => {
-            v.logo = true;
+            (v.title, v.logo) = ("SLIPSTONE".into(), true);
             v.sub = "ROLL FAST. FALL LESS. BEAT YOURSELF".into();
             let next = next_level(profile);
             v.items = vec![
@@ -609,7 +610,7 @@ fn view(page: &Page, cursor: usize, desk: &Desk, racers: &[(String, Vec3, Option
                     for two in nature.traits().chunks(2) {
                         v.side.push(pair(two[0].clone(), two.get(1).cloned().unwrap_or_default()).size(14.0).color(DESIGNS[cursor.min(DESIGNS.len() - 1)].color.lerp(INK, 0.5)));
                     }
-                    if settings.handling != 1 {
+                    if settings.handling() != Handling::Powers {
                         v.side.push(line("COUNTS WHEN HANDLING IS SET TO MARBLE POWERS").size(13.0).color(GOLD));
                     }
                 }
@@ -1059,8 +1060,8 @@ fn results(v: &mut View<Act>, desk: &Desk, racers: &[(String, Vec3, Option<u32>,
         } else if o.before > 0 {
             v.side.push(line(format!("{} BEHIND YOUR BEST", clock(o.ms.saturating_sub(o.before)))).color(DIM.lerp(INK, 0.5)));
         }
-        if run.handling > 0 {
-            v.side.push(line(if run.handling == 1 { "WITH MARBLE POWERS. PLATINUM NEEDS STANDARD HANDLING" } else { "WITH YOUR OWN HANDLING. MEDALS NEED THE STANDARD" }).size(13.0).color(DIM.lerp(INK, 0.4)));
+        if run.handling != Handling::Standard {
+            v.side.push(line(if run.handling == Handling::Powers { "WITH MARBLE POWERS. PLATINUM NEEDS STANDARD HANDLING" } else { "WITH YOUR OWN HANDLING. MEDALS NEED THE STANDARD" }).size(13.0).color(DIM.lerp(INK, 0.4)));
         }
         if let Some(next) = Medal::ALL.into_iter().find(|m| m.time(run.level.par) < o.ms && Medal::with(m.time(run.level.par), run.level.par, run.handling) == Some(*m)) {
             v.side.push(pair(format!("{} AT {}", next.title(), clock(next.time(run.level.par))), format!("-{}", clock(o.ms - next.time(run.level.par)))).color(medal_color(next)));

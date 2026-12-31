@@ -291,7 +291,7 @@ pub struct AudioFxPlugin;
 pub fn file_name(sfx: Sfx) -> String
 ```
 
-The file name a sound pack uses for a sound: `Shot(3)` -> `shot_3`, `StepWood` -> `step_wood`.
+The file name a sound pack uses for a sound: the carbine -> `shot_3`, `StepWood` -> `step_wood`.
 
 
 ## `oz_client::avatar`
@@ -1073,7 +1073,7 @@ pub struct PlaySfx {
 Request to play a sound. Consumed by the audio module when it is enabled.
 
 * `pub fn new(sfx: Sfx, at: Option<Vec3>) -> Self`
-* `pub fn shot(kind: u8, quiet: bool, at: Option<Vec3>) -> Self` - A gun going off. (What has no powder in it has nothing for a suppressor to do, and is only fainter.)
+* `pub fn shot(voice: Voice, quiet: bool, at: Option<Vec3>) -> Self` - A gun going off. (What has no powder in it has nothing for a suppressor to do, and is only fainter.)
 * `pub fn ui(sfx: Sfx) -> Self` - A non-positional interface sound.
 * `pub fn later(self, delay: f32) -> Self`
 * `pub fn quiet(self, volume: f32) -> Self`
@@ -1500,8 +1500,8 @@ pub struct KillCam {
     /// Everyone's match so far.
     pub tallies: Vec<Tally>,
     pub first_blood: Option<u8>,
-    /// The replay is looking down a scope of this kind (0 = none): the HUD draws its glass.
-    pub scope: u8,
+    /// The replay is looking down a scope, if one is there: the HUD draws its glass.
+    pub scope: Glass,
     /// While a replay runs: the killer's first-person state, which the view draws instead
     /// of the local player's.
     pub pov: Option<Pov>,
@@ -1553,6 +1553,148 @@ pub struct Rewind;
 ```
 
 The vehicles are where the replay has them after this.
+
+
+## `oz_client::layers`
+
+What lies over what on the screen: every `GlobalZIndex` of the shooters, from the back to the
+front. Something new goes by the name of what it belongs with, not by a number of its own.
+
+Below zero is what is seen while playing; menus and all that covers the play are above.
+
+```rust
+pub const WORLD: i32 = -100;
+```
+
+The world itself, when it is drawn smaller than the window.
+
+```rust
+pub const SHOWROOM: i32 = -90;
+```
+
+The robots and guns behind the menus.
+
+```rust
+pub const SCOPE: i32 = -45;
+```
+
+The black round a scope: part of the view, so under all writing.
+
+```rust
+pub const PLACES: i32 = -43;
+```
+
+Marks on places in the world: flags, hills, the bomb.
+
+```rust
+pub const NAMES: i32 = -42;
+```
+
+Names over heads.
+
+```rust
+pub const GUN_MARK: i32 = -41;
+```
+
+Where a vehicle's gun really points.
+
+```rust
+pub const HUD: i32 = -40;
+```
+
+The crosshair, health, ammunition.
+
+```rust
+pub const MODE: i32 = -39;
+```
+
+What a mode adds to it.
+
+```rust
+pub const PROMPTS: i32 = -38;
+```
+
+What asks for attention now: prompts, progress, warnings.
+
+```rust
+pub const LESSONS: i32 = -35;
+```
+
+The first lessons.
+
+```rust
+pub const NEWS: i32 = -30;
+```
+
+Who hit whom, talk, damage numbers.
+
+```rust
+pub const FOCUS_FRAME: i32 = -21;
+```
+
+The frame round what the crosshair is on, and its name.
+
+```rust
+pub const FOCUS_NAME: i32 = -20;
+```
+
+```rust
+pub const MENU: i32 = 10;
+```
+
+Menus.
+
+```rust
+pub const TABLE: i32 = 20;
+```
+
+Tables of scores and the like, over menus.
+
+```rust
+pub const HIT_MARK: i32 = 25;
+```
+
+The crosshair's answer to a hit.
+
+```rust
+pub const BANNER: i32 = 30;
+```
+
+Big words: rounds, medals.
+
+```rust
+pub const REPLAY: i32 = 35;
+```
+
+The words round a replayed kill.
+
+```rust
+pub const STRIKE: i32 = 37;
+```
+
+Where a strike that is being called in will land, and what to press for it.
+
+```rust
+pub const STRIKE_WORDS: i32 = 38;
+```
+
+```rust
+pub const HURT: i32 = 40;
+```
+
+Red at the edges, and white after a flash.
+
+```rust
+pub const CURTAIN: i32 = 41;
+```
+
+Black between two pictures, and the stars of who was stunned.
+
+```rust
+pub const DEBUG: i32 = 90;
+```
+
+Numbers for whoever is mending the game.
 
 
 ## `oz_client::launch`
@@ -3001,7 +3143,7 @@ pub const TEXT: Color = Color::srgb(1.0, 0.92, 0.72);
 ```
 
 ```rust
-pub const DIM: Color = Color::srgb(0.56, 0.63, 0.62);
+pub const DIM: Color = Color::srgb(0.62, 0.69, 0.68);
 ```
 
 ```rust
@@ -3009,7 +3151,7 @@ pub const ACCENT: Color = Color::srgb(0.45, 0.88, 0.95);
 ```
 
 ```rust
-pub const WARN: Color = Color::srgb(1.0, 0.45, 0.36);
+pub const WARN: Color = Color::srgb(1.0, 0.50, 0.41);
 ```
 
 ```rust
@@ -3398,7 +3540,7 @@ pub fn footer_at(
     root: &mut ChildSpawnerCommands,
     gamepad: bool,
     extra: &[(&'static str, &'static str, &'static str)],
-    right: bool,
+    cornered: bool,
 )
 ```
 
@@ -4383,7 +4525,7 @@ pub struct ViewState {
     pub climb: f32,
     /// Scope overlay strength, 0..1 (0 = none, the HUD draws it).
     pub scoped: f32,
-    pub scope_kind: u8,
+    pub scope_kind: oz_core::arsenal::Glass,
     pub scope_power: Option<u8>,
     // and private fields
 }

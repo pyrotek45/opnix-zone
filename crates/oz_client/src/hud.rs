@@ -6,6 +6,7 @@
 //! appear where a count genuinely matters. Every element is a plain coloured
 //! rectangle, updated only when its value changes.
 
+use oz_core::arsenal::Glass;
 use crate::{
     ClientSet,
     input::Controls,
@@ -173,19 +174,19 @@ struct StanceLimb(u8);
 pub(crate) struct ScopeImages([Handle<Image>; 2]);
 
 impl ScopeImages {
-    pub(crate) fn image(&self, kind: u8) -> Handle<Image> {
-        self.0[(kind.clamp(1, 2) - 1) as usize].clone()
+    pub(crate) fn image(&self, glass: Glass) -> &Handle<Image> {
+        &self.0[usize::from(glass == Glass::Crosshair)]
     }
 }
 
 fn bake_scope_images(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    commands.insert_resource(ScopeImages([images.add(scope_image(1)), images.add(scope_image(2))]));
+    commands.insert_resource(ScopeImages([images.add(scope_image(Glass::Chevron)), images.add(scope_image(Glass::Crosshair))]));
 }
 
 pub(crate) fn spawn_scope_mask(commands: &mut Commands, image: Handle<Image>) -> (Entity, Entity) {
     let mut glass = Entity::PLACEHOLDER;
     let root = commands
-        .spawn((MatchEntity, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(-45), Visibility::Hidden))
+        .spawn((MatchEntity, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(crate::layers::SCOPE), Visibility::Hidden))
         .with_children(|overlay| {
             overlay.spawn((Node { flex_grow: 1.0, height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK)));
             glass = overlay.spawn((ImageNode::new(image), Node { height: Val::Percent(100.0), aspect_ratio: Some(1.0), ..default() })).id();
@@ -196,7 +197,7 @@ pub(crate) fn spawn_scope_mask(commands: &mut Commands, image: Handle<Image>) ->
 
 /// A round scope mask: black outside the glass, a reticle inside. `kind` 1 = ACOG chevron,
 /// 2 = fine crosshair.
-fn scope_image(kind: u8) -> Image {
+fn scope_image(glass: Glass) -> Image {
     // Fine enough that hairlines stay hairlines on a big screen.
     let size = 640usize;
     let c = size as f32 / 2.0;
@@ -215,7 +216,7 @@ fn scope_image(kind: u8) -> Image {
                 rgba = [0, 0, 0, ((d - 0.86) / 0.07 * 170.0) as u8];
             }
             let line = |v: f32, w: f32| v.abs() < w;
-            if kind == 2 {
+            if glass == Glass::Crosshair {
                 // Heavy posts from the edge, fine cross in the middle, mil dots.
                 let post = (line(dx, 2.6) && dy.abs() > c * 0.45) || (line(dy, 2.6) && dx.abs() > c * 0.45);
                 let fine = (line(dx, 0.55) || line(dy, 0.55)) && d < 0.93;
@@ -223,7 +224,7 @@ fn scope_image(kind: u8) -> Image {
                 if (post && d < 0.93) || fine || dot {
                     rgba = [8, 8, 10, 255];
                 }
-            } else if kind == 1 {
+            } else {
                 // An amber chevron with a fine stadia line below it.
                 // A slim chevron whose tip is the aim point, and hairline stadia.
                 let up = dy;
@@ -337,7 +338,7 @@ fn framed(node: Node) -> impl Bundle {
 fn spawn_hud(mut commands: Commands, mut notices: ResMut<Notices>, scopes: Res<ScopeImages>, mut images: ResMut<Assets<Image>>) {
     let arrow = images.add(arrow_image());
     notices.0.clear();
-    let (mask, glass) = spawn_scope_mask(&mut commands, scopes.image(2));
+    let (mask, glass) = spawn_scope_mask(&mut commands, scopes.image(Glass::Crosshair).clone());
     commands.entity(mask).insert(ScopeOverlay).with_children(|overlay| {
         overlay.spawn(at(Node {
             width: Val::Percent(100.0), bottom: Val::Percent(20.0), justify_content: JustifyContent::Center, ..default()
@@ -357,11 +358,11 @@ fn spawn_hud(mut commands: Commands, mut notices: ResMut<Notices>, scopes: Res<S
         TextFont { font_size: FontSize::Px(12.0), ..default() },
         TextColor(ui::DIM),
         Node { position_type: PositionType::Absolute, right: Val::Px(RADAR + 32.0), top: Val::Px(20.0), ..default() },
-        GlobalZIndex(-30),
+        GlobalZIndex(crate::layers::NEWS),
     ));
     let full = || at(Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() });
-    commands.spawn((MatchEntity, HurtOverlay, full(), BackgroundColor(Color::NONE), GlobalZIndex(40)));
-    commands.spawn((MatchEntity, HudRoot, full(), GlobalZIndex(-40))).with_children(|hud| {
+    commands.spawn((MatchEntity, HurtOverlay, full(), BackgroundColor(Color::NONE), GlobalZIndex(crate::layers::HURT)));
+    commands.spawn((MatchEntity, HudRoot, full(), GlobalZIndex(crate::layers::HUD))).with_children(|hud| {
         // Bottom left: health as a segmented bar behind a medical cross, plus gear pips.
         hud.spawn(framed(at(Node { left: Val::Px(20.0), bottom: Val::Px(20.0), ..column(6.0, AlignItems::Start) }))).with_children(|panel| {
             panel.spawn(row(3.0)).with_children(|bar| {
@@ -536,12 +537,12 @@ struct CrossAim {
 
 /// The reticle follows the viewing direction through cover transitions.
 fn aim_crosshair(view: Res<ViewState>, cover: Res<crate::cover::Cover>, windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    camera: Query<&Projection, With<crate::view::WorldCamera>>, me: Query<&PlayerInput, With<LocalPlayer>>, mut aim: ResMut<CrossAim>,
+    camera: Query<&Projection, With<crate::view::WorldCamera>>, me: Query<&PlayerInput, With<LocalPlayer>>, mut aim: ResMut<CrossAim>, scale: Res<UiScale>,
 ) {
     let (Ok(window), Ok(projection), Ok(input)) = (windows.single(), camera.single(), me.single()) else { return };
     let fov = if let Projection::Perspective(p) = projection { p.fov } else { 1.2 };
     aim.blind = input.held(buttons::BLIND) || (view.third > 0.4 && cover.wall.is_some_and(|w| w.low));
-    aim.px_per_spread = window.height() * 0.5 / (fov * 0.5).tan();
+    aim.px_per_spread = window.height() / scale.0 * 0.5 / (fov * 0.5).tan();
 }
 
 /// What you can do right now, as key chips stacked bottom left above your health: out of
@@ -1200,8 +1201,7 @@ fn scope_and_stance(
         set(&mut *visibility, wanted);
     }
     if let (Ok(mut glass), Some(images)) = (glass.single_mut(), images) {
-        let kind = view.scope_kind;
-        let handle = &images.0[(kind.clamp(1, 2) - 1) as usize];
+        let handle = images.image(view.scope_kind);
         if glass.image != *handle {
             glass.image = handle.clone();
         }

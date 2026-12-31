@@ -107,6 +107,21 @@ fn geared(first: &str, second: &str, apart: i32) -> (Build, u32, u32) {
     (b, m, bearing)
 }
 
+/// How fast a shaft on a standing machine turned on average, from where a spot on it went. (Its
+/// speed at any one moment also holds the little pull that keeps teeth together.)
+fn turning(sim: &mut Sim, part: u32, seconds: f32) -> f32 {
+    let angle = |sim: &Sim| { let d = sim.point_on(0, part, 1, Vec3::Y) - sim.point_on(0, part, 1, Vec3::ZERO); let axis = (sim.point_on(0, part, 0, Vec3::X) - sim.point_on(0, part, 0, Vec3::ZERO)).normalize(); (d, axis) };
+    let mut sum = 0.0;
+    let (mut was, _) = angle(sim);
+    for _ in 0..(seconds * 60.0) as usize {
+        sim.step();
+        let (now, axis) = angle(sim);
+        sum += was.cross(now).dot(axis).atan2(was.dot(now));
+        was = now;
+    }
+    sum / seconds
+}
+
 #[test]
 fn gears_trade_speed_for_turns_and_reverse() {
     let (b, m, out) = geared("gear8", "gear24", 2);
@@ -115,10 +130,10 @@ fn gears_trade_speed_for_turns_and_reverse() {
     sim.add_machine(b, 0.0);
     sim.machines[0].pad = Pad::default().with(Ctl::LUp, 1.0);
     sim.run(3.0);
-    let (a, z) = (sim.joint_speed(0, m, 0), sim.joint_speed(0, out, 0));
+    let (a, z) = (sim.joint_speed(0, m, 0), turning(&mut sim, out, 2.0));
     println!("motor {a} out {z}");
-    assert!((a - 12.0).abs() < 1.0);
-    assert!((z + a / 3.0).abs() < 0.15, "3:1 the other way");
+    assert!((turning(&mut sim, m, 2.0) - 12.0).abs() < 1.0);
+    assert!((z + 4.0).abs() < 0.15, "3:1 the other way");
 }
 
 #[test]

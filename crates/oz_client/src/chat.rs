@@ -41,7 +41,7 @@ fn spawn_chat(mut commands: Commands, mut log: ResMut<ChatLog>) {
         TextFont { font_size: FontSize::Px(15.0), ..default() },
         TextColor(Color::srgb(0.85, 0.95, 0.9)),
         Node { position_type: PositionType::Absolute, left: Val::Px(22.0), bottom: Val::Px(140.0), max_width: Val::Px(520.0), ..default() },
-        GlobalZIndex(-30),
+        GlobalZIndex(crate::layers::NEWS),
     ));
 }
 

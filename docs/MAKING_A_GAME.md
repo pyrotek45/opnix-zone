@@ -61,6 +61,7 @@ App::new()
 ```
 
 Menus, hosting, joining, HUD, stations, loadouts, bots and audio all work without further code.
+For screens of your own read [`UI_UX.md`](UI_UX.md) first.
 
 Put this in a `pub fn run()` in the library (`client.rs`), with a `main.rs` that only calls it.
 

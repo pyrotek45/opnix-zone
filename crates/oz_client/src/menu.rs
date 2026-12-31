@@ -6,6 +6,7 @@
 //! are chosen. A game with no versus mode has no lobby, so its main menu keeps a
 //! small GAME section (mode, map, weather, threat) instead.
 
+use oz_shell::fit::{fit, set_scale};
 use crate::{
     ClientSet, GameTitle,
     input::Controls,
@@ -92,7 +93,7 @@ impl Plugin for MenuPlugin {
                     *screen = Screen::Main;
                 }
             })
-            .add_systems(Update, (type_text, toggle_pause, menu_actions, watch_match, apply_settings, search_lan).chain().in_set(MenuActions).in_set(ClientSet::Input).after(crate::input::ReadDevices))
+            .add_systems(Update, (type_text, toggle_pause, menu_actions, watch_match, apply_settings, size_interface, search_lan).chain().in_set(MenuActions).in_set(ClientSet::Input).after(crate::input::ReadDevices))
             .add_systems(
                 Update,
                 (
@@ -516,11 +517,19 @@ fn menu_actions(
     }
 }
 
+/// Up to this size everything is as large as it was drawn; on larger screens it grows along.
+const DRAWN_FOR: Vec2 = Vec2::new(1920.0, 1080.0);
+
+/// The size of menus and HUD, by the window and the player's own setting.
+fn size_interface(settings: Res<Settings>, windows: Query<&Window, With<PrimaryWindow>>, mut scale: ResMut<UiScale>) {
+    let Ok(window) = windows.single() else { return };
+    set_scale(&mut scale, fit(window, DRAWN_FOR).max(1.0) * settings.ui_scale);
+}
+
 #[allow(clippy::type_complexity)]
 fn apply_settings(
     mut commands: Commands,
     settings: Res<Settings>,
-    mut scale: ResMut<UiScale>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut cameras: Query<(&mut crate::retro::Retro, Has<bevy::post_process::bloom::Bloom>, Has<bevy::pbr::ScreenSpaceAmbientOcclusion>, Entity)>,
 ) {
@@ -528,9 +537,6 @@ fn apply_settings(
     let fresh = cameras.iter_mut().any(|(retro, ..)| bevy::ecs::change_detection::DetectChanges::is_added(&retro));
     if !settings.is_changed() && !fresh {
         return;
-    }
-    if scale.0 != settings.ui_scale {
-        scale.0 = settings.ui_scale;
     }
     if let Ok(mut window) = windows.single_mut() {
         let mode = oz_shell::frame::mode(settings.fullscreen);

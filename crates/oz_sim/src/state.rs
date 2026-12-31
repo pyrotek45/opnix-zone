@@ -1,7 +1,7 @@
 //! Shared match state, rules, commands and presentation events.
 
 use bevy::prelude::*;
-use oz_core::{arsenal::ModKind, economy::Stock, model::Paint, rng::Rng, synth::Sfx, worldgen::WorldRecipe};
+use oz_core::{arsenal::ModKind, economy::Stock, model::Paint, rng::Rng, synth::{Sfx, Voice}, worldgen::WorldRecipe};
 use serde::{Deserialize, Serialize};
 
 /// Who owns the simulation on this machine.
@@ -212,10 +212,9 @@ pub struct MatchState {
     pub missile_guidance: Vec<u8>,
     /// The weather right now (it can change mid-match).
     pub weather: oz_core::worldgen::Weather,
-    /// Versus lobby settings. Time: 0 day, 1 dusk, 2 night, 3 day/night cycle.
-    pub time_mode: u8,
-    /// Weather: 0 the map's own, 1-4 a fixed `Weather`, 5 random fronts rolling through.
-    pub weather_mode: u8,
+    /// Versus lobby settings.
+    pub time_mode: crate::versus::Hours,
+    pub weather_mode: crate::versus::Skies,
     /// Seconds into the day/night cycle.
     pub clock: f32,
     /// Breakables (see `breakables`): each door's state, each window (0 intact, 1 shattered),
@@ -461,7 +460,7 @@ pub enum FxEvent {
     /// `local` marks a shot the client predicted itself; the host never sets it.
     Shot {
         by: u8,
-        sound: u8,
+        sound: Voice,
         from: Vec3,
         to: Vec3,
         beam: bool,

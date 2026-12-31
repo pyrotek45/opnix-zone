@@ -3,9 +3,22 @@
 
 use oz_brick::{build::Build, control::Ctl, levels::custom::Plan};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}};
 
 pub const SLOTS: usize = 3;
+/// The most robots in a quick race, and the most rounds of the track.
+pub const MOST_RIVALS: u8 = 7;
+pub const MOST_LAPS: u8 = 9;
+
+/// The places of [`Settings::quality`] and [`Settings::smoothing`] in their lists.
+pub const QUALITY_LOW: u8 = 0;
+pub mod edges {
+    pub const OFF: u8 = 0;
+    /// Afterwards, over the finished picture.
+    pub const FAST: u8 = 1;
+    /// Each edge drawn finer.
+    pub const BEST: u8 = 2;
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,6 +29,7 @@ pub struct Settings {
     pub bloom: bool,
     pub contact_shadows: bool,
     pub miniature: f32,
+    /// See [`edges`].
     pub smoothing: u8,
     pub brightness: f32,
     pub fov: f32,
@@ -41,6 +55,8 @@ pub struct Settings {
     pub swap_sticks: bool,
     pub vibration: f32,
     pub keys: BTreeMap<String, String>,
+    /// Keys, mouse and controller buttons of the workbench and so on that were changed.
+    pub jobs: BTreeMap<String, Vec<String>>,
     // Workbench
     pub grid: bool,
     pub balance: bool,
@@ -86,6 +102,7 @@ impl Default for Settings {
             master: 0.8, effects: 0.9, motors: 0.6, music: 0.5, clicks: 0.6,
             orbit: 1.0, pan: 1.0, zoom: 1.0, invert_x: false, invert_y: false, pointer: 1.0, deadzone: 0.15, swap_sticks: false, vibration: 0.7,
             keys: DEFAULT_KEYS.iter().map(|(c, k)| (format!("{c:?}"), (*k).to_string())).collect(),
+            jobs: BTreeMap::new(),
             grid: true, balance: true, auto_turn: true, drag_place: false, keep_part: true, wires_always: false, problems: true,
             camera: 0, cam_distance: 1.0, cam_ease: 0.5, shake: 0.5, game_speed: 1.0, auto_reset: true, tips: true, show_pad: true, ghost: true,
             ui_scale: 1.0, contrast: false, calm: false, wire_marks: true,
@@ -168,7 +185,7 @@ pub fn rows() -> Vec<Row> {
         r(5, "Show tips", "A hint after a few tries.", Toggle(|s| &mut s.tips)),
         r(5, "Show the controller", "What each button does to your machine.", Toggle(|s| &mut s.show_pad)),
         r(5, "Best run ghost", "Race against your own best run.", Toggle(|s| &mut s.ghost)),
-        r(6, "Text and menu size", "", Slide(|s| &mut s.ui_scale, 0.7, 1.6, 0.05, "%")),
+        r(6, "Text and menu size", "As large as each screen has room for.", Slide(|s| &mut s.ui_scale, 0.7, 1.6, 0.05, "%")),
         r(6, "Solid menus", "No see-through panels, brighter outlines.", Toggle(|s| &mut s.contrast)),
         r(6, "Calm mode", "No shake, no flashes, fewer moving bits.", Toggle(|s| &mut s.calm)),
         r(6, "Numbers on wires", "Tell channels apart without colour.", Toggle(|s| &mut s.wire_marks)),
@@ -189,6 +206,11 @@ impl Settings {
                 Kind::Toggle(_) => {}
             }
         }
+        self.paint %= 8;
+        self.rivals = self.rivals.min(MOST_RIVALS);
+        self.skill = self.skill.min(2);
+        self.laps = self.laps.clamp(1, MOST_LAPS);
+        self.last_story = self.last_story.min(SLOTS as u8 - 1);
         for (c, k) in DEFAULT_KEYS {
             self.keys.entry(format!("{c:?}")).or_insert_with(|| k.into());
         }
@@ -227,6 +249,7 @@ pub struct Story {
     /// By level, first is level 1.
     pub levels: Vec<Record>,
     /// The machine last on the bench.
+    #[serde(deserialize_with = "forgiving")]
     pub bench: Option<Build>,
     pub lessons: Vec<String>,
     /// Places whose arrival card was seen, parts seen.
@@ -238,6 +261,17 @@ pub struct Story {
 }
 
 impl Story {
+    /// Brings loaded values back into range.
+    pub fn tidy(&mut self) {
+        self.levels.truncate(u8::MAX as usize);
+        for r in &mut self.levels {
+            r.stars = r.stars.min(3);
+            if !(r.time.is_finite() && r.time >= 0.0) { r.time = 0.0 }
+        }
+        self.bench = self.bench.take().and_then(mended);
+        for v in [&mut self.seconds, &mut self.driven] { if !v.is_finite() { *v = 0.0 } }
+    }
+
     pub fn record(&self, level: usize) -> Record {
         level.checked_sub(1).and_then(|i| self.levels.get(i)).copied().unwrap_or_default()
     }
@@ -282,8 +316,18 @@ fn dir() -> Option<PathBuf> {
     std::env::var_os("GAPWORKS_DIR").map(PathBuf::from).or_else(|| oz_shell::shared::config_dir().map(|d| d.join("gapworks")))
 }
 
+/// A machine this version cannot read (from a newer one, say) must not take the stars with it.
+fn forgiving<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Build>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+/// None if there is no such file or it is damaged. A damaged one is kept beside the new one that
+/// will soon be written in its place, for somebody may be able to save it.
 fn read<T: DeserializeOwned>(path: PathBuf) -> Option<T> {
-    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+    let text = String::from_utf8_lossy(&fs::read(&path).ok()?).into_owned();
+    let read = serde_json::from_str(&text).ok();
+    if read.is_none() { let _ = fs::copy(&path, path.with_extension("damaged")); }
+    read
 }
 
 fn write<T: Serialize>(path: PathBuf, value: &T) -> bool {
@@ -321,7 +365,9 @@ pub fn save_settings(s: &Settings) {
 }
 
 pub fn load_story(slot: usize) -> Option<Story> {
-    read(dir()?.join(format!("story{}.json", slot + 1)))
+    let mut s: Story = read(dir()?.join(format!("story{}.json", slot + 1)))?;
+    s.tidy();
+    Some(s)
 }
 
 pub fn save_story(slot: usize, s: &Story) {
@@ -339,20 +385,33 @@ pub fn erase_story(slot: usize) {
 /// The garage: every saved build, by name.
 pub fn load_garage() -> Vec<Build> {
     let Some(d) = dir() else { return Vec::new() };
-    let mut all: Vec<Build> = fs::read_dir(d.join("builds")).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "json")).filter_map(|f| read(f.path())).collect();
+    let mut all: Vec<Build> = files(&d.join("builds")).into_iter().filter_map(read).filter_map(mended).collect();
     all.sort_by_key(|b| b.name.to_lowercase());
     all
 }
 
-/// Would these two names overwrite each other on disk?
-pub fn same_file(a: &str, b: &str) -> bool {
-    let safe = |n: &str| n.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect::<String>();
-    safe(a) == safe(b)
+/// All saved things in a folder.
+fn files(folder: &Path) -> Vec<PathBuf> {
+    fs::read_dir(folder).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect()
+}
+
+/// The file with the thing of this name in it: the one it is in already, or else one that is
+/// free. "Car 1" and "car-1" have the same file name at heart, but must not overwrite each other.
+fn file_of(folder: &Path, name: &str) -> PathBuf {
+    #[derive(Deserialize)]
+    struct Named { name: String }
+    let named = |p: &PathBuf| fs::read(p).ok().and_then(|t| serde_json::from_slice::<Named>(&t).ok()).is_some_and(|n| n.name.trim() == name);
+    let mut plain: String = name.chars().take(40).map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    // Windows keeps some names to itself, and nameless files are hidden.
+    if plain.is_empty() || ["con", "prn", "aux", "nul"].contains(&plain.as_str()) || (plain.len() == 4 && (plain.starts_with("com") || plain.starts_with("lpt"))) { plain.push('-') }
+    let first = folder.join(format!("{plain}.json"));
+    if named(&first) { return first }
+    if let Some(p) = files(folder).into_iter().find(named) { return p }
+    std::iter::once(first).chain((2..).map(|i| folder.join(format!("{plain}-{i}.json")))).find(|p| !p.exists()).unwrap_or_default()
 }
 
 fn build_path(name: &str) -> Option<PathBuf> {
-    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
-    Some(dir()?.join("builds").join(format!("{safe}.json")))
+    Some(file_of(&dir()?.join("builds"), name))
 }
 
 pub fn save_build(b: &Build) {
@@ -375,6 +434,7 @@ pub struct Puzzle {
     pub stars: u8,
     pub time: f32,
     pub parts: u32,
+    #[serde(deserialize_with = "forgiving")]
     pub build: Option<Build>,
 }
 
@@ -383,7 +443,7 @@ pub fn load_puzzles() -> BTreeMap<String, Puzzle> {
     let mut all: BTreeMap<String, Puzzle> = dir().and_then(|d| read(d.join("puzzles.json"))).unwrap_or_default();
     for p in all.values_mut() {
         p.stars = p.stars.min(3);
-        if p.build.as_ref().is_some_and(|b| !sound(b)) { p.build = None }
+        p.build = p.build.take().and_then(mended);
     }
     all
 }
@@ -395,7 +455,7 @@ pub fn save_puzzles(all: &BTreeMap<String, Puzzle>) {
 /// Pieces of machines, kept to be used again.
 pub fn load_pieces() -> Vec<Build> {
     let all: Vec<Build> = dir().and_then(|d| read(d.join("pieces.json"))).unwrap_or_default();
-    all.into_iter().filter(|b| !b.parts.is_empty() && sound(b)).collect()
+    all.into_iter().filter(|b| !b.parts.is_empty()).filter_map(mended).collect()
 }
 
 pub fn save_pieces(all: &Vec<Build>) {
@@ -404,7 +464,7 @@ pub fn save_pieces(all: &Vec<Build>) {
 
 /// The machine last on the bench outside the story.
 pub fn load_creative() -> Option<Build> {
-    read::<Build>(dir()?.join("creative.json")).filter(sound)
+    read::<Build>(dir()?.join("creative.json")).and_then(mended)
 }
 
 pub fn save_creative(b: &Build) {
@@ -414,15 +474,14 @@ pub fn save_creative(b: &Build) {
 /// Levels the player made or was given, by name.
 pub fn load_plans() -> Vec<Plan> {
     let Some(d) = dir() else { return Vec::new() };
-    let mut all: Vec<Plan> = fs::read_dir(d.join("levels")).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "json")).filter_map(|f| read(f.path())).collect();
+    let mut all: Vec<Plan> = files(&d.join("levels")).into_iter().filter_map(read).collect();
     all.iter_mut().for_each(Plan::tidy);
     all.sort_by_key(|p| p.name.to_lowercase());
     all
 }
 
 fn plan_path(name: &str) -> Option<PathBuf> {
-    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
-    Some(dir()?.join("levels").join(format!("{safe}.json")))
+    Some(file_of(&dir()?.join("levels"), name))
 }
 
 pub fn save_plan(p: &Plan) {
@@ -489,7 +548,7 @@ pub fn unshare(text: &str) -> Option<Build> {
         Some(at) => serde_json::from_str(text[at + 10..].trim()).ok()?,
         None => unpack::<Slim>(text, "GAPWORKS2:")?.build()?,
     };
-    sound(&b).then_some(b)
+    mended(b)
 }
 
 /// A machine with everything left out that is as usual, so that its code stays short.
@@ -547,20 +606,16 @@ impl Slim {
     }
 }
 
-/// Is this a build the game could have made? (Builds arrive from friends and the network.)
+/// Would this machine still be the same after being saved and loaded? Whatever the workbench makes must be.
+#[cfg(test)]
 pub fn sound(b: &Build) -> bool {
-    use oz_brick::build::Source;
-    let cells: usize = b.parts.iter().map(|p| p.def().cells.len()).sum();
-    b.parts.len() <= 600
-        && b.name.len() <= 64
-        && b.channels.len() == oz_brick::control::CHANNELS
-        && b.parts.iter().all(|p| p.rot < 24 && p.at.min_element() > -200 && p.at.max_element() < 200 && p.tune.is_finite() && p.stickers.len() <= 64)
-        && b.occupied().len() == cells
-        && { let mut ids: Vec<_> = b.parts.iter().map(|p| p.id).collect(); ids.sort_unstable(); ids.dedup(); ids.len() == b.parts.len() && ids.last().is_none_or(|i| *i < b.next) }
-        && b.wires.len() + b.ropes.len() + b.belts.len() <= 600
-        && b.wires.iter().all(|w| w.gain.is_finite() && b.get(w.to).is_some() && match w.from { Source::Channel(c) => (c as usize) < b.channels.len(), Source::Part(p) => b.get(p).is_some() })
-        && b.ropes.iter().all(|r| r.slack.is_finite() && b.get(r.a).is_some() && b.get(r.b).is_some())
-        && b.belts.iter().all(|r| b.get(r.a).is_some() && b.get(r.b).is_some())
+    let mut again = b.clone();
+    again.tidy() && again == *b
+}
+
+/// A machine from a file, put right; None if there is no saving it.
+fn mended(mut b: Build) -> Option<Build> {
+    b.tidy().then_some(b)
 }
 
 #[cfg(test)]
@@ -578,6 +633,31 @@ mod tests {
         // Files from older versions simply lack fields.
         assert_eq!(serde_json::from_str::<Settings>("{\"fov\": 50}").unwrap().fov, 50.0);
         assert!(rows().iter().all(|r| r.tab < TABS.len()));
+    }
+
+    /// A machine a player sent in, because it did not work: its axles now turn and it drives.
+    #[test]
+    fn a_players_machine_drives() {
+        let code = concat!(
+            "GAPWORKS2:eNqlkr1ugzAUhV8lurNT4QsqiLHt0KEdO0Wo4scKKNiOnKaoQrx7rw0mJFRdIqb7+fPxAdODghTefzYyL+tGCWBwhHS3g0LkMgG25RHj9AQZu2HByIwoRfMtDOGEoadkmkbtRxfJRrS4",
+            "PheEYjsznlyTrZe6Woj2U3qMf+Jw2l+YpjwgjgeF=nipv7QZmavv1D11SnwjXECMvHrdioeu+lrE+fg583GE8aVp63E0uTd4fjH7VV1wfPl+RlfoRe8R4=NmVytjUNrLiqahs0MPz3WulGghDQbGA8",
+            "YfArt4sIsB60HlUtCdT9aG2ytvzydahrePI5AqGzXNL7pTjujK7nnVbUX6SeX0k1DuQL34OhLvjMR1ZLiIfFoG=peUDb8DE8VD",
+        );
+        let b = unshare(code).expect("the code opens");
+        assert_eq!(unshare(&share(&b)).unwrap(), b);
+        let mut sim = oz_brick::sim::Sim::new(oz_brick::levels::yard().clone());
+        sim.add_machine(b.clone(), 0.0);
+        sim.run(0.5);
+        let from = sim.receiver_at(0).unwrap();
+        let pads = b.channels.iter().filter_map(|c| c.plus.first().copied());
+        for c in pads { sim.machines[0].pad.set(c, 1.0) }
+        let mut worst = 0.0_f32;
+        for _ in 0..240 { sim.step(); worst = worst.max(sim.worst_gap(0).0) }
+        let went = sim.receiver_at(0).unwrap() - from;
+        // Geared up nine times it is slow to get going, but it goes, and straight.
+        assert!(went.x.abs() > 6.0 && went.z.abs() < 2.0, "went {went}");
+        assert!(worst < 0.1, "a joint came {worst} apart");
+        assert!(sim.is_finite());
     }
 
     #[test]
@@ -618,7 +698,7 @@ mod tests {
         }
         let mut wild = b.clone();
         wild.wires[0].from = oz_brick::build::Source::Channel(200);
-        assert_eq!(unshare(&share(&wild)), None);
+        assert!(unshare(&share(&wild)).is_some_and(|w| w.wires.len() + 1 == b.wires.len()), "a wire from nowhere is left out");
         let mut twice = b.clone();
         twice.parts.push(twice.parts[0].clone());
         assert_eq!(unshare(&share(&twice)), None);
@@ -634,5 +714,106 @@ mod tests {
         let r = s.record(1);
         assert_eq!((r.stars, r.time, r.parts), (2, 5.0, 20));
         assert!(s.open(2) && s.cleared() == 1);
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gapworks-test-{name}-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn names_never_overwrite_each_other_on_disk() {
+        let d = folder("names");
+        let names = ["Car 1", "car-1", "CAR 1", "con", "COM1", "...", "???", "", "a/b\\c", "../x"];
+        for (i, n) in names.iter().enumerate() {
+            let mut b = Build { name: n.to_string(), ..Build::default() };
+            assert!(write(file_of(&d, n), &b));
+            b.next = i as u32 + 50;
+            let again = file_of(&d, n);
+            assert!(again.starts_with(&d) && again.parent() == Some(d.as_path()), "{again:?}");
+            assert!(write(again, &b), "saved once more, in the same place");
+        }
+        let all: Vec<Build> = files(&d).into_iter().filter_map(read).collect();
+        assert_eq!(all.len(), names.len());
+        for (i, n) in names.iter().enumerate() { assert!(all.iter().any(|b| b.name == *n && b.next == i as u32 + 50), "{n}") }
+        let taken = ["con.json", "com1.json", ".json"];
+        assert!(files(&d).iter().all(|f| !taken.contains(&f.file_name().unwrap().to_str().unwrap())));
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn damaged_files_cost_as_little_as_can_be() {
+        let d = folder("damaged");
+        let at = d.join("story1.json");
+        let mut s = Story { bench: Some(Build::default()), ..Story::default() };
+        s.finish(1, 3, 5.0, 10);
+        let text = serde_json::to_string(&s).unwrap();
+        // Cut short anywhere, by a full disk or a dead battery: no crash, and the rest is kept aside.
+        for n in 0..text.len() {
+            fs::write(&at, &text[..n]).unwrap();
+            assert!(read::<Story>(at.clone()).is_none());
+        }
+        assert_eq!(fs::read_to_string(d.join("story1.damaged")).unwrap(), text[..text.len() - 1]);
+        fs::write(&at, [0xff, 0xfe, 0x00, 0x80]).unwrap();
+        assert!(read::<Story>(at.clone()).is_none());
+        // A machine that cannot be read does not take the stars along.
+        fs::write(&at, text.replace("\"parts\":[]", "\"parts\":[7]")).unwrap();
+        let s = read::<Story>(at).expect("the stars");
+        assert!(s.bench.is_none() && s.record(1).stars == 3);
+        // Numbers out of range.
+        let mut s: Story = serde_json::from_str("{\"levels\":[{\"stars\":250,\"time\":-4}],\"driven\":1e300}").unwrap();
+        s.tidy();
+        assert_eq!((s.record(1).stars, s.record(1).time, s.driven), (3, 0.0, 0.0));
+        let mut s: Settings = serde_json::from_str("{\"paint\":250,\"laps\":0,\"rivals\":200,\"skill\":99,\"last_story\":200,\"camera\":77,\"ui_scale\":1e300,\"name\":\"\\n\",\"keys\":{\"LUp\":\"nonsense\",\"Zap\":\"W\"},\"jobs\":{\"Turn\":[],\"What\":[\"R\",\"R\",\"R\",\"R\"]}}").unwrap();
+        s.tidy();
+        assert!(s.paint < 8 && (1..=9).contains(&s.laps) && s.rivals <= 7 && s.skill <= 2 && (s.last_story as usize) < SLOTS && (s.camera as usize) < CAMERAS.len() && s.ui_scale <= 1.6 && s.name == "Builder");
+        crate::controls::Controls::of(&s);
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_biggest_machine_there_can_be_is_shared_whole() {
+        use oz_brick::{build::{MOST_PARTS, Part, Source, Sticker}, grid::Orient};
+        let mut b = Build::default();
+        let motor = oz_brick::catalog::kind("motor");
+        for i in 0..MOST_PARTS as i32 {
+            // Not touching each other, all of them dressed up.
+            let mut p = Part::new(motor, bevy::math::IVec3::new(i % 20 * 5 - 50, i / 20 * 5, 0), Orient(0));
+            p.colour = [i as u8, (i / 3) as u8, (i * 7) as u8];
+            let cell = p.def().cells[0].at;
+            for (k, dir) in [bevy::math::IVec3::Y, bevy::math::IVec3::Z, bevy::math::IVec3::NEG_Z].into_iter().enumerate() { p.stickers.push(Sticker { cell, dir, picture: (i as u8).wrapping_mul(k as u8) % 60, turn: 1 }) }
+            p.id = b.next;
+            b.next += 1;
+            b.parts.push(p);
+        }
+        for i in 1..=MOST_PARTS as u32 { for c in 0..2 { b.toggle_wire(Source::Channel(c), i); } }
+        assert!(sound(&b));
+        let code = share(&b);
+        assert!(code.len() < 60_000, "{}", code.len());
+        assert_eq!(unshare(&code), Some(b.clone()));
+        let at = b.parts[0].at + bevy::math::IVec3::Z * 9;
+        b.parts.push(Part { id: b.next, ..Part::new(motor, at, Orient(0)) });
+        assert_eq!(unshare(&share(&b)), None, "one too many");
+    }
+
+    #[test]
+    fn whatever_is_on_the_clipboard_does_no_harm() {
+        let mut l = crate::monkey::Luck(99);
+        let code = share(&oz_brick::proven::all()[0].1.build(1));
+        let plan = share_plan(&Plan::default());
+        for i in 0..3000 {
+            let mut t: Vec<u8> = if i % 2 == 0 { code.clone() } else { plan.clone() }.into_bytes();
+            for _ in 0..=l.roll(3) {
+                let at = l.roll(t.len());
+                match l.roll(4) { 0 => { t.truncate(at) } 1 => { t.insert(at, l.roll(128) as u8) } 2 => { t.remove(at); } _ => t[at] = l.roll(128) as u8 }
+                if t.is_empty() { break }
+            }
+            let t = String::from_utf8_lossy(&t);
+            if let Some(b) = unshare(&t) { assert!(sound(&b)) }
+            unshare_plan(&t);
+        }
+        for t in ["", "GAPWORKS2:", "GAPWORKS1:", "GAPWORKS1:null", "GAPLEVEL2:A", "GAPWORKS2:é", "GAPWORKS2:GAPWORKS2:"] { assert!(unshare(t).is_none() && unshare_plan(t).is_none(), "{t}") }
+        assert!(unshare(&format!("GAPWORKS1:{}", "[".repeat(100_000))).is_none());
     }
 }

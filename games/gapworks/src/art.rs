@@ -12,7 +12,7 @@ pub fn picture(size: usize, data: Vec<u8>) -> Image {
 
 // ---------------------------------------------------------------------------- stickers
 
-pub const STICKERS: usize = 60;
+pub const STICKERS: usize = oz_brick::build::STICKERS as usize;
 const N: usize = 96;
 
 pub fn sticker_name(i: u8) -> String {

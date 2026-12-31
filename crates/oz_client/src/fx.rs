@@ -70,11 +70,11 @@ impl PlaySfx {
 
     /// A gun going off. (What has no powder in it has nothing for a suppressor to do, and is
     /// only fainter.)
-    pub fn shot(kind: u8, quiet: bool, at: Option<Vec3>) -> Self {
+    pub fn shot(voice: Voice, quiet: bool, at: Option<Vec3>) -> Self {
         match quiet {
-            true if oz_core::synth::powder(kind) => Self::new(Sfx::ShotQuiet(kind), at),
-            true => Self::new(Sfx::Shot(kind), at).quiet(0.3),
-            false => Self::new(Sfx::Shot(kind), at),
+            true if voice.powder() => Self::new(Sfx::ShotQuiet(voice), at),
+            true => Self::new(Sfx::Shot(voice), at).quiet(0.3),
+            false => Self::new(Sfx::Shot(voice), at),
         }
     }
 

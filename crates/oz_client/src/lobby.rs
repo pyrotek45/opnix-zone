@@ -161,7 +161,7 @@ fn refresh_lobby(
     (focused, mut request): (Res<ui::Focused>, ResMut<FocusRequest>),
     observer: Option<Res<LocalObserver>>,
     (observers, notices): (Res<oz_sim::net::ObserverList>, Res<crate::hud::Notices>),
-    mut last: Local<Option<(Vec<RosterEntry>, Vec<String>, u8, i32, Phase, String, (u8, u8), (Rules, u8, u8, bool), Option<String>)>>,
+    mut last: Local<Option<(Vec<RosterEntry>, Vec<String>, u8, i32, Phase, String, (oz_sim::versus::Hours, oz_sim::versus::Skies), (Rules, u8, u8, bool), Option<String>)>>,
 ) {
     if *screen != Screen::Lobby {
         *last = None;
@@ -473,8 +473,8 @@ pub fn build_lobby(
     let next_map_name = coop.map_or_else(|| map_title(state.next_map), |def| coop_map_title(def, state.next_map));
     let mut order = Order::default();
     let n = rules.team_size;
-    let time = oz_sim::versus::TIME_MODES[(state.time_mode as usize).min(3)];
-    let weather = oz_sim::versus::WEATHER_MODES[(state.weather_mode as usize).min(5)];
+    let time = state.time_mode.name();
+    let weather = state.weather_mode.name();
     let score = if rules.score_limit == 0 { "NONE".to_string() } else { rules.score_limit.to_string() };
     let bots = if rules.no_bots { "OFF - HUMANS ONLY" } else { "FILL EMPTY SLOTS" };
     let skill = skill_name(rules.difficulty);
@@ -781,7 +781,7 @@ fn scoreboard(
     }
     let me = players.single().map_or(255, |p| p.id);
     let results = *screen == Screen::GameOver;
-    commands.spawn((Scoreboard, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(20))).with_children(|root| {
+    commands.spawn((Scoreboard, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(crate::layers::TABLE))).with_children(|root| {
         if results {
             // The results panel has the left: both teams stack on the right.
             root.spawn(Node { position_type: PositionType::Absolute, top: Val::Px(110.0), right: Val::Px(24.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(12.0), ..default() }).with_children(|teams| {

@@ -1148,6 +1148,10 @@ to your own controls, and drive it.
 * **Quick to build.** Ready pieces (axles, arms, whole frames, wired already) snap onto a machine. Mirror the
   sides, the ends or both, wires included; fill in a missing side; put down another one as far on as the
   last; drag parts, draw a box round many, make them longer, flip them, keep your own pieces.
+* **Nothing is lost.** Undo is a tree: go back, try something else, and the first idea stays as a branch
+  in the History panel, one click away. Right click removes a part.
+* **Gears without end.** Trains of gears hold their ratio exactly, 15,625 to 1 and beyond, up or down.
+* **Your keys.** Every key, mouse button and controller button can be changed, for bench, camera, driving and editor.
 * **Blueprints.** Every saved machine is one. Copy its code into any chat, or hand it to everyone in your
   online room; paste a code to get the machine, paint, wires, buttons and all.
 * **Make your own levels.** Thirty kinds of pieces: desks, ramps, hammers, sweepers, tunnels, belts,

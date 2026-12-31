@@ -612,7 +612,7 @@ fn a_hostile_shot_once_from_80_m_turns_on_the_shooter_at_once() {
     // One round from 80 m clips it.
     let eye = shooter + Vec3::Y * EYE;
     app.world_mut().get_mut::<Health>(bot).unwrap().hp -= 18.0;
-    app.world_mut().write_message(FxEvent::Shot { by: 0, sound: 0, from: eye, to: at + Vec3::Y * 1.1, beam: false, tracer: oz_core::model::Paint::Gold, quiet: false, muzzle_flash: 100, local: false });
+    app.world_mut().write_message(FxEvent::Shot { by: 0, sound: Voice::Pistol, from: eye, to: at + Vec3::Y * 1.1, beam: false, tracer: oz_core::model::Paint::Gold, quiet: false, muzzle_flash: 100, local: false });
     let (mut turned, mut acted) = (None, None);
     let mut seconds = 0.0;
     while seconds < 0.5 {

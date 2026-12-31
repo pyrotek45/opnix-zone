@@ -152,8 +152,8 @@ pub struct Carry {
     /// Remote humans, spawned by the authority straight into their old ids.
     pub seats: Vec<Seat>,
     pub observing: bool,
-    pub time_mode: u8,
-    pub weather_mode: u8,
+    pub time_mode: crate::versus::Hours,
+    pub weather_mode: crate::versus::Skies,
     /// Back from a co-op match: the host's co-op pick (mode, map) the lobby still shows.
     pub pick: Option<(u8, u8)>,
     pub countdown: f32,
@@ -453,10 +453,7 @@ pub fn start_pending_match(
         stock: rules.start_stock,
         upgrades: vec![0; catalog.upgrades.len()],
         // The lobby's weather setting is for versus; co-op maps keep their own look.
-        weather: match carry.weather_mode {
-            n @ 1..=4 if rules.pvp => oz_core::worldgen::Weather::ALL[(n - 1) as usize],
-            _ => rules.recipe.weather,
-        },
+        weather: carry.weather_mode.fixed().filter(|_| rules.pvp).unwrap_or(rules.recipe.weather),
         time_mode: carry.time_mode,
         weather_mode: carry.weather_mode,
         next_mode: carry.pick.map_or(rules.mode, |pick| pick.0),

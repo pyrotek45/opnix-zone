@@ -3,7 +3,7 @@
 
 use crate::{
     catalog::{Kind, def, find},
-    control::{Channel, Ctl, blank_channels},
+    control::{CHANNELS, Channel, Ctl, blank_channels},
     grid::Orient,
     part::*,
 };
@@ -12,6 +12,23 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{HashMap, HashSet};
 
 pub type PartId = u32;
+
+/// The most parts a machine can have.
+pub const MOST_PARTS: usize = 600;
+/// The most ropes and belts, and the most wires, that are kept of a machine from outside.
+const MOST_TIES: usize = 600;
+const MOST_WIRES: usize = 4800;
+/// No part is further out than this (studs).
+const FAR_OUT: i32 = 200;
+/// Part numbers above this are not ours, and would run out.
+const LAST_ID: PartId = 1 << 30;
+/// The longest name of a machine and of a channel.
+const LONG_NAME: usize = 24;
+const LONG_LABEL: usize = 16;
+/// How much longer than its ends are apart a rope can be made (studs).
+const MOST_SLACK: f32 = 12.0;
+/// How many pictures there are for stickers.
+pub const STICKERS: u8 = 60;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Finish {
@@ -173,7 +190,8 @@ pub struct Contact {
 /// What moves with what.
 #[derive(Clone, Debug, Default)]
 pub struct Skeleton {
-    /// Body number of every half of every part.
+    /// Body number of every half of every part. A beam that an axle runs through has one more
+    /// entry for each of its cells: the shaft in that hole, or the beam itself.
     pub body: Vec<Vec<usize>>,
     pub bodies: usize,
     /// Joints as (part, joint index) that still have two different bodies.
@@ -192,6 +210,17 @@ impl Skeleton {
         n
     }
 }
+
+/// An axle through one beam or several side by side.
+struct Hole {
+    /// The halves on either side, which turn as one.
+    ends: [(usize, Node); 2],
+    /// Beams it goes through, and which of their cells.
+    beams: Vec<(usize, usize)>,
+}
+
+/// How hard an axle rubs in a beam's hole: like in an Axle Block.
+const HOLE_DRAG: f32 = 0.6;
 
 struct Union(Vec<usize>);
 impl Union {
@@ -218,7 +247,56 @@ pub struct Problem {
     pub serious: bool,
 }
 
+/// Text that came from outside: only what can be shown, and not endless.
+fn plain(text: &str, most: usize) -> String {
+    text.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(most).collect::<String>().trim().to_string()
+}
+
 impl Build {
+    /// Makes a machine that came from a file, a code or the network safe to use: whatever is out
+    /// of range goes back into it, and what leads nowhere is left out. False if it is beyond
+    /// that: far too big, or with parts inside each other.
+    pub fn tidy(&mut self) -> bool {
+        if self.parts.len() > MOST_PARTS || self.parts.iter().any(|p| p.rot > 23 || p.id >= LAST_ID || p.at.min_element() <= -FAR_OUT || p.at.max_element() >= FAR_OUT) { return false }
+        let ids: HashSet<PartId> = self.parts.iter().map(|p| p.id).collect();
+        if ids.len() != self.parts.len() || self.occupied().len() != self.parts.iter().map(|p| p.def().cells.len()).sum::<usize>() { return false }
+        self.name = plain(&self.name, LONG_NAME);
+        if self.name.is_empty() { self.name = "My machine".into() }
+        self.next = self.parts.iter().map(|p| p.id + 1).max().unwrap_or(1).max(self.next.min(LAST_ID));
+        for p in &mut self.parts {
+            let d = p.def();
+            p.tune = match d.device.and_then(Device::tuning) { Some((_, lo, hi, usual)) => if p.tune.is_finite() { p.tune.clamp(lo, hi) } else { usual }, None => 0.0 };
+            let mut faces = HashSet::new();
+            p.stickers.retain(|s| s.picture < STICKERS && s.dir.abs().element_sum() == 1 && d.cells.iter().any(|c| c.at == s.cell) && faces.insert((s.cell, s.dir)));
+            for s in &mut p.stickers { s.turn %= 4 }
+        }
+        self.channels.truncate(CHANNELS);
+        for (i, blank) in blank_channels().into_iter().enumerate() { if i >= self.channels.len() { self.channels.push(blank) } }
+        for (i, c) in self.channels.iter_mut().enumerate() {
+            c.name = plain(&c.name, LONG_LABEL);
+            if c.name.is_empty() { c.name = format!("Channel {}", i + 1) }
+            c.snap = if c.snap.is_finite() { c.snap.clamp(0.0, 1.0) } else { 1.0 };
+            for list in [&mut c.plus, &mut c.minus] { let mut seen = HashSet::new(); list.retain(|k| seen.insert(*k)) }
+        }
+        let mut seen = HashSet::new();
+        self.cuts.retain(|(a, b)| a < b && ids.contains(a) && ids.contains(b) && seen.insert((*a, *b)));
+        let (ropes, belts, wires) = (std::mem::take(&mut self.ropes), std::mem::take(&mut self.belts), std::mem::take(&mut self.wires));
+        for r in ropes.into_iter().take(MOST_TIES) {
+            // Tying a second time would untie.
+            if !self.ropes.iter().any(|o| (o.a, o.b) == (r.a, r.b) || (o.a, o.b) == (r.b, r.a)) && self.toggle_rope(r.a, r.b, r.kind) == Some(true) && let Some(new) = self.ropes.last_mut() { new.slack = if r.slack.is_finite() { r.slack.clamp(0.0, MOST_SLACK) } else { 0.0 } }
+        }
+        for r in belts.into_iter().take(MOST_TIES) {
+            if !self.belts.iter().any(|o| (o.a, o.b) == (r.a, r.b) || (o.a, o.b) == (r.b, r.a)) { let _ = self.toggle_belt(r.a, r.b); }
+        }
+        let devices: HashMap<PartId, Device> = self.parts.iter().filter_map(|p| Some((p.id, p.def().device?))).collect();
+        let mut seen = HashSet::new();
+        for w in wires.into_iter().take(MOST_WIRES) {
+            let from = match w.from { Source::Channel(c) => (c as usize) < CHANNELS, Source::Part(p) => p != w.to && devices.get(&p).is_some_and(|d| d.has_output()) };
+            if from && w.gain.is_finite() && devices.get(&w.to).is_some_and(|d| d.has_input()) && seen.insert((w.from, w.to)) { self.wires.push(Wire { gain: w.gain.clamp(-1.0, 1.0), ..w }) }
+        }
+        true
+    }
+
     pub fn get(&self, id: PartId) -> Option<&Part> {
         self.parts.iter().find(|p| p.id == id)
     }
@@ -261,16 +339,80 @@ impl Build {
     }
 
     pub fn skeleton(&self) -> Skeleton {
-        self.skeleton_with(&self.touching(), &self.cuts.iter().copied().collect())
+        self.skeleton_with(&self.touching(), &self.cuts.iter().copied().collect(), &[])
+    }
+
+    /// Joint `j` of part `i`: one of its own, or the hole of a beam that an axle turns in.
+    pub fn joint(&self, i: usize, j: usize) -> JointDef {
+        let d = self.parts[i].def();
+        d.joints.get(j).copied().unwrap_or_else(|| {
+            let hole = j - d.joints.len();
+            JointDef { a: d.cells[hole].node, b: d.nodes + hole as Node, at: d.cells[hole].at.as_vec3(), axis: Vec3::Z, kind: JointKind::Spin { drag: HOLE_DRAG } }
+        })
+    }
+
+    /// Every joint a part has, given how many entries [`Skeleton::body`] has for it.
+    pub fn joints_of(&self, i: usize, bodies: usize) -> impl Iterator<Item = JointDef> + '_ {
+        let d = self.parts[i].def();
+        (0..d.joints.len() + bodies.saturating_sub(d.nodes as usize)).map(move |j| self.joint(i, j))
+    }
+
+    /// Axles that run on behind a beam: they turn in its holes instead of being stuck to it.
+    /// Something must be on both sides, in one line, and at least one of the two an axle.
+    fn holes(&self, contacts: &[Contact], cuts: &HashSet<(PartId, PartId)>) -> Vec<Hole> {
+        let shaft = |(i, n): (usize, Node), dir: IVec3| {
+            let p = &self.parts[i];
+            let d = p.def();
+            match d.nodes {
+                1 => matches!(d.family, Family::Drive | Family::Wheels) && d.device.is_none() && p.orient().apply(IVec3::X).dot(dir) != 0,
+                _ => d.joints.iter().any(|j| j.b == n && matches!(j.kind, JointKind::Spin { .. }) && p.orient().applyf(j.axis).dot(dir.as_vec3()).abs() > 0.9),
+            }
+        };
+        // From a face, looking along `dir`: which half is on the other side of it?
+        let mut beyond: HashMap<(IVec3, IVec3), (usize, Node)> = HashMap::new();
+        for c in contacts {
+            let (a, b) = (self.parts[c.a.0].id, self.parts[c.b.0].id);
+            if !cuts.contains(&(a.min(b), a.max(b))) {
+                beyond.insert((c.cell, c.dir), c.a);
+                beyond.insert((c.cell + c.dir, -c.dir), c.b);
+            }
+        }
+        let mut out = Vec::new();
+        for (i, p) in self.parts.iter().enumerate().filter(|(_, p)| p.def().is_axle()) {
+            let n = p.cells().count() as i32;
+            let x = p.orient().apply(IVec3::X);
+            for (from, dir) in [(p.at, -x), (p.at + x * (n - 1), x)] {
+                let mut cell = from;
+                let mut beams = Vec::new();
+                let far = loop {
+                    let Some(next) = beyond.get(&(cell, dir)).copied() else { break None };
+                    cell += dir;
+                    let q = &self.parts[next.0];
+                    if !q.def().is_holed() || q.orient().apply(IVec3::Z).dot(dir) == 0 {
+                        break (!beams.is_empty() && shaft(next, dir)).then_some(next);
+                    }
+                    let Some(hole) = q.cells().position(|(c, _)| c == cell) else { break None };
+                    beams.push((next.0, hole));
+                };
+                let Some(far) = far else { continue };
+                // An axle on both sides finds the same hole twice.
+                if self.parts[far.0].def().is_axle() && far.0 < i { continue }
+                out.push(Hole { ends: [(i, 0), far], beams });
+            }
+        }
+        out
     }
 
     /// The skeleton once these parts have come loose from everything they touched.
     pub fn skeleton_without(&self, broken: &[bool]) -> Skeleton {
-        let left: Vec<Contact> = self.touching().into_iter().filter(|c| !broken[c.a.0] && !broken[c.b.0]).collect();
-        self.skeleton_with(&left, &self.cuts.iter().copied().collect())
+        self.skeleton_with(&self.touching(), &self.cuts.iter().copied().collect(), broken)
     }
 
-    fn skeleton_with(&self, contacts: &[Contact], cuts: &HashSet<(PartId, PartId)>) -> Skeleton {
+    fn skeleton_with(&self, contacts: &[Contact], cuts: &HashSet<(PartId, PartId)>, broken: &[bool]) -> Skeleton {
+        let whole = |i: usize| broken.get(i) != Some(&true);
+        // Found before anything broke: half an axle does not stick to the beam it turned in.
+        let holes = self.holes(contacts, cuts);
+        let turning: HashSet<(usize, usize)> = holes.iter().flat_map(|h| h.ends.iter().flat_map(|e| h.beams.iter().map(|b| (e.0.min(b.0), e.0.max(b.0))))).collect();
         let mut start = Vec::with_capacity(self.parts.len());
         let mut total = 0;
         for p in &self.parts {
@@ -280,9 +422,13 @@ impl Build {
         let mut union = Union((0..total).collect());
         for c in contacts {
             let (a, b) = (self.parts[c.a.0].id, self.parts[c.b.0].id);
-            if !cuts.contains(&(a.min(b), a.max(b))) {
+            if whole(c.a.0) && whole(c.b.0) && !cuts.contains(&(a.min(b), a.max(b))) && !turning.contains(&(c.a.0.min(c.b.0), c.a.0.max(c.b.0))) {
                 union.join(start[c.a.0] + c.a.1 as usize, start[c.b.0] + c.b.1 as usize);
             }
+        }
+        for h in &holes {
+            let [a, b] = h.ends;
+            if whole(a.0) && whole(b.0) { union.join(start[a.0] + a.1 as usize, start[b.0] + b.1 as usize) }
         }
         let mut number = HashMap::new();
         let mut s = Skeleton::default();
@@ -294,6 +440,17 @@ impl Build {
             }).collect());
         }
         s.bodies = number.len();
+        for h in &holes {
+            let end = h.ends.iter().find(|e| whole(e.0)).map(|e| s.body[e.0][e.1 as usize]);
+            for (i, hole) in &h.beams {
+                let d = self.parts[*i].def();
+                let (first, own) = (d.nodes as usize, s.body[*i][d.cells[*hole].node as usize]);
+                if s.body[*i].len() == first { s.body[*i].resize(first + d.cells.len(), own) }
+                let Some(end) = end.filter(|e| *e != own && whole(*i)) else { continue };
+                s.body[*i][first + hole] = end;
+                s.joints.push((*i, d.joints.len() + hole));
+            }
+        }
         for (i, p) in self.parts.iter().enumerate() {
             for (j, joint) in p.def().joints.iter().enumerate() {
                 let same = s.body[i][joint.a as usize] == s.body[i][joint.b as usize];
@@ -307,7 +464,7 @@ impl Build {
     pub fn assemblies(&self, s: &Skeleton) -> Vec<usize> {
         let mut union = Union((0..s.bodies).collect());
         for (i, j) in &s.joints {
-            let d = &self.parts[*i].def().joints[*j];
+            let d = self.joint(*i, *j);
             union.join(s.body[*i][d.a as usize], s.body[*i][d.b as usize]);
         }
         (0..s.bodies).map(|b| union.root(b)).collect()
@@ -340,7 +497,7 @@ impl Build {
         let mut cuts: HashSet<(PartId, PartId)> = self.cuts.iter().copied().collect();
         // Start loose from everything, then lock on one neighbour at a time.
         cuts.extend(near.iter().map(|(n, _)| (*n, id)));
-        let mut before = self.skeleton_with(&contacts, &cuts);
+        let mut before = self.skeleton_with(&contacts, &cuts, &[]);
         for (i, (n, frame)) in near.iter().enumerate() {
             let other = self.index(*n).unwrap();
             if plain && *frame && i > 0 {
@@ -351,7 +508,7 @@ impl Build {
                 }
             }
             cuts.remove(&(*n, id));
-            let after = self.skeleton_with(&contacts, &cuts);
+            let after = self.skeleton_with(&contacts, &cuts, &[]);
             if after.locked.len() > before.locked.len() {
                 cuts.insert((*n, id));
             } else {
@@ -566,6 +723,14 @@ impl Build {
         (used, devices().map(|(_, d)| d.supply()).sum())
     }
 
+    /// How strong everything is at full use: 1 is as written on the parts, less when there is not
+    /// enough power, more with batteries to spare.
+    pub fn strength(&self) -> f32 {
+        let (need, have) = self.power();
+        let batteries = self.parts.iter().filter_map(|p| p.def().device).filter(|d| matches!(d, Device::Battery { .. })).map(Device::supply).sum();
+        strength(need, have, batteries)
+    }
+
     /// What stands between this machine and working.
     pub fn problems(&self) -> Vec<Problem> {
         let mut out = Vec::new();
@@ -608,6 +773,13 @@ impl Build {
                 whole.iter_mut().filter(|w| **w == b).for_each(|w| *w = a);
             }
         }
+        // A wheel or gear locked to what should carry it does nothing.
+        let frame = s.body[self.index(receiver.id).unwrap()][0];
+        for (i, p) in self.parts.iter().enumerate() {
+            let d = p.def();
+            let round = d.nodes == 1 && (d.rim.is_some() || d.family == Family::Wheels && d.device.is_none() && d.collide.iter().any(|c| matches!(c.solid, Solid::Disc(..))));
+            if round && s.body[i][0] == frame { say(format!("{} cannot turn: it is fixed to the frame. Put it on a motor's shaft or an Axle Hub.", d.name), Some(p.id), false) }
+        }
         let main = whole[s.body[self.index(receiver.id).unwrap()][0]];
         let loose: Vec<&Part> = self.parts.iter().enumerate().filter(|(i, _)| whole[s.body[*i][0]] != main).map(|(_, p)| p).collect();
         if let Some(first) = loose.first() {
@@ -615,6 +787,16 @@ impl Build {
         }
         out
     }
+}
+
+/// The most that spare batteries add to the strength of motors and all else that is powered.
+pub const BOOST: f32 = 0.5;
+
+/// How strong everything is that needs `need`, with `have` of power, `batteries` of it from batteries.
+/// The receiver alone only feeds; what a battery has to spare makes everything stronger and faster.
+pub fn strength(need: f32, have: f32, batteries: f32) -> f32 {
+    if need > have { return have / need }
+    1.0 + BOOST * ((have - need).min(batteries) / need.max(1.0)).min(1.0)
 }
 
 pub fn collide_mass(part: &Part, c: &Collide) -> f32 {

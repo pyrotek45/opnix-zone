@@ -553,8 +553,8 @@ pub fn build_site(
             value(list, "GRID", format!("{} M", SNAPS[editor.snap]), Act::Forge(ForgeAct::Snap(1)), Act::Forge(ForgeAct::Snap(-1)));
             value(list, "TURN BY", format!("{} DEGREES", TURN_STEPS[editor.turn_step] as u32 * 360 / TURNS as u32), Act::Forge(ForgeAct::TurnStep(1)), Act::Forge(ForgeAct::TurnStep(-1)));
             if host {
-                let time = oz_sim::versus::TIME_MODES[(state.time_mode as usize).min(3)];
-                let weather = oz_sim::versus::WEATHER_MODES[(state.weather_mode as usize).min(5)];
+                let time = state.time_mode.name();
+                let weather = state.weather_mode.name();
                 value(list, "TIME OF DAY", time.into(), Act::Lobby(LobbyAction::TimeOfDay(1)), Act::Lobby(LobbyAction::TimeOfDay(-1)));
                 value(list, "WEATHER", weather.into(), Act::Lobby(LobbyAction::Weather(1)), Act::Lobby(LobbyAction::Weather(-1)));
             }

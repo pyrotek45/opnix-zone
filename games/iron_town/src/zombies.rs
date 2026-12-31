@@ -83,7 +83,7 @@ fn horde_only(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> Vec<W
             reload: 1.5,
             range: 40.0,
             recoil: 0.6,
-            sound: 4,
+            sound: Voice::ArcLance,
             frame: Some(GunFrame {
                 body: Paint::White,
                 accent: Paint::Aether,
@@ -103,7 +103,7 @@ fn horde_only(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> Vec<W
             mag: shotgun.mag.max(8),
             damage: shotgun.damage * 1.9,
             reload: shotgun.reload * 0.8,
-            sound: 4,
+            sound: Voice::ArcLance,
             frame: Some(GunFrame {
                 body: Paint::Dark,
                 accent: Paint::Violet,
@@ -129,7 +129,7 @@ fn horde_only(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> Vec<W
             ads_spread: 1.0,
             range: 32.0,
             recoil: 0.04,
-            sound: 4,
+            sound: Voice::ArcLance,
             frame: Some(GunFrame { body: Paint::White, accent: Paint::Red, furniture: Paint::Dark, barrel: 0.5, bore: 0.06, barrel_shape: BarrelShape::Shroud, ..frame }),
             ..lance.clone()
         },
@@ -192,7 +192,7 @@ fn map_special(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> Weap
         ads_spread: 1.0,
         range,
         recoil: 0.04,
-        sound: 4,
+        sound: Voice::ArcLance,
         frame: Some(GunFrame { body, accent, furniture, barrel: 0.4, bore: 0.08, barrel_shape, ..frame }),
         ..lance.clone()
     };
@@ -234,7 +234,7 @@ fn map_special(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> Weap
             interval: 0.55,
             reload: 2.2,
             mode: FireMode::Projectile { speed: 15.0, gravity: 0.0 },
-            sound: 4,
+            sound: Voice::ArcLance,
             frame: Some(GunFrame { body: Paint::Teal, accent: Paint::Green, furniture: Paint::Wood, ..weapons[gun::LAUNCHER].frame.unwrap_or(GunFrame::RIFLE) }),
             ..weapons[gun::LAUNCHER].clone()
         },
@@ -254,7 +254,7 @@ fn map_special(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> Weap
                 reload: 2.0,
                 range: 45.0,
                 mode: FireMode::Projectile { speed: 65.0, gravity: 0.0 },
-                sound: 4,
+                sound: Voice::ArcLance,
                 frame: Some(GunFrame { body: Paint::Gold, accent: Paint::Glow, furniture: Paint::Sandstone, barrel_shape: BarrelShape::Shroud, ..carbine.frame.unwrap_or(GunFrame::RIFLE) }),
                 ..carbine.clone()
             }
@@ -275,7 +275,7 @@ fn map_special(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> Weap
                 reload: 2.3,
                 range: 40.0,
                 mode: FireMode::Projectile { speed: 48.0, gravity: 1.5 },
-                sound: 4,
+                sound: Voice::ArcLance,
                 frame: Some(GunFrame { body: Paint::Coral, accent: Paint::Glow, furniture: Paint::Gold, barrel_shape: BarrelShape::Fluted, ..smg.frame.unwrap_or(GunFrame::RIFLE) }),
                 ..smg.clone()
             }
@@ -293,7 +293,7 @@ fn map_special(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> Weap
             interval: 0.65,
             reload: 2.3,
             mode: FireMode::Projectile { speed: 34.0, gravity: 9.0 },
-            sound: 4,
+            sound: Voice::ArcLance,
             frame: Some(GunFrame { body: Paint::Red, accent: Paint::Aether, furniture: Paint::Walnut, ..weapons[gun::LAUNCHER].frame.unwrap_or(GunFrame::RIFLE) }),
             ..weapons[gun::LAUNCHER].clone()
         },
@@ -307,7 +307,7 @@ fn map_special(layout: oz_core::worldgen::Layout, weapons: &[WeaponDef]) -> Weap
                 mag: double.mag.max(3),
                 damage: double.damage * 2.2,
                 reload: double.reload * 0.85,
-                sound: 4,
+                sound: Voice::ArcLance,
                 frame: Some(GunFrame { body: Paint::Iron, accent: Paint::Green, furniture: Paint::Wood, barrel_shape: BarrelShape::Brake, ..double.frame.unwrap_or(GunFrame::RIFLE) }),
                 ..double.clone()
             }

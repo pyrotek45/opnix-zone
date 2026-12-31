@@ -86,6 +86,7 @@ game could want it, add it to the engine (see `AGENTS.md`).
 * [`oz_client::use_action`](oz_client.md#oz_clientuse_action): Resolve the shared use button once, when the press begins.
 * [`oz_client::juice`](oz_client.md#oz_clientjuice): Feel-good feedback on top of the plain effects: medal banners for your kills (double kill, headshot, revenge, first blood...), killstreak fanfares and call-in announcements, a heartbeat when you are nearly dead, and a little punch of the view on every kill. Also sends the killstreak call-in controls and targeting overlay.
 * [`oz_client::killcam`](oz_client.md#oz_clientkillcam): Kill-cam: after you go down, watch how it happened.
+* [`oz_client::layers`](oz_client.md#oz_clientlayers): What lies over what on the screen: every `GlobalZIndex` of the shooters, from the back to the front. Something new goes by the name of what it belongs with, not by a number of its own.
 * [`oz_client::launch`](oz_client.md#oz_clientlaunch): Command-line shortcuts past the menu, shared by every game binary.
 * [`oz_client::lighting`](oz_client.md#oz_clientlighting): The renderer's side of [`oz_core::lighting`]: every map light is spawned from the map's data, flickers the way its fixture does, comes on at dusk if it is a street lamp, and is budgeted against the camera so only the lights that matter are lit (fading, never popping) and only the nearest key lights cast shadows.
 * [`oz_client::loadout`](oz_client.md#oz_clientloadout): The armory: five classes, each with two weapons and their attachments, a perk and a piece of gear, edited on one screen with the gun turning beside the lists.
@@ -152,11 +153,14 @@ game could want it, add it to the engine (see `AGENTS.md`).
 * [`oz_core::forge::file`](oz_core.md#oz_coreforgefile): Forged maps as text files: one line per setting, then one line per object.
 * [`oz_core::forge::props`](oz_core.md#oz_coreforgeprops): The prop catalogue: everything that can be placed in Forge, made from primitives.
 * [`oz_core::forge::starters`](oz_core.md#oz_coreforgestarters): Maps to start from: played as they are, or opened in Forge and taken apart to see how a map with every kind of place in it is made.
+* [`oz_core::history`](oz_core.md#oz_corehistory): Undo that never forgets: going back and doing something else starts a new branch, and the old one stays there to return to.
 * [`oz_core::kit`](oz_core.md#oz_corekit): A ready-made arsenal any game can start from.
 * [`oz_core::kit::gun`](oz_core.md#oz_corekitgun): Index of each kit gun in [`standard_guns`].
+* [`oz_core::legible`](oz_core.md#oz_corelegible): Whether writing can be read on what is behind it. A game's colors are tested with this, so a pretty gray that nobody can read is found by `cargo test` and not on somebody's sofa.
 * [`oz_core::lighting`](oz_core.md#oz_corelighting): Lighting: how every light in the game looks and behaves, apart from any renderer.
 * [`oz_core::material`](oz_core.md#oz_corematerial): Surface properties shared by map collision and combat.
 * [`oz_core::model`](oz_core.md#oz_coremodel): Block models: every visual asset in the game is a list of painted primitives.
+* [`oz_core::named`](oz_core.md#oz_corenamed): Names in place of numbers: [`named_bytes!`](crate::named_bytes) makes an enum that is still a single byte in saves and on the wire, so a bare `u8` can be given names without a new version.
 * [`oz_core::noise`](oz_core.md#oz_corenoise): Smooth chance: value noise over a plane ([`value`], [`fbm`]) and through space ([`value3`]), and [`smooth`], the curve under it.
 * [`oz_core::rng`](oz_core.md#oz_corerng): Small, fast, deterministic RNG (splitmix64). Same seed, same world - on every machine.
 * [`oz_core::robot`](oz_core.md#oz_corerobot): The robot with a television for a head, as painted parts.
@@ -214,6 +218,7 @@ creatures, words and sound. It knows nothing of any game, nor of shooting: the s
 
 * [`oz_input::actions`](oz_input.md#oz_inputactions): A game's whole control scheme: for every action up to two keys (or mouse buttons) and a pad button, all rebindable, saved as text, and named for prompts.
 * [`oz_input::bind`](oz_input.md#oz_inputbind): Keyboard keys and mouse buttons as things a player can bind, name and save.
+* [`oz_input::chord`](oz_input.md#oz_inputchord): A key or mouse button together with Ctrl, Shift or Alt: "CTRL+SHIFT+Z". For editors, which have more shortcuts than there are keys.
 * [`oz_input::device`](oz_input.md#oz_inputdevice): Which device the player is using right now, for prompts, the cursor and rumble.
 * [`oz_input::hands`](oz_input.md#oz_inputhands): All the devices, gathered once a frame into one resource. HUSH runs on this.
 * [`oz_input::hands::bind`](oz_input.md#oz_inputhandsbind): One physical button: a key, a mouse button or a pad button, with a name for the settings file and one for the screen.
@@ -257,6 +262,7 @@ one loading screen between them ([`curtain`]), one lettering for both ([`typefac
 settings that are about the player rather than a game ([`shared`]).
 
 * [`oz_shell::curtain`](oz_shell.md#oz_shellcurtain): The way from one place to the next: the picture goes dark, the loading screen says where to, and it opens again once everything there can be drawn. The same screen stands on both sides of the change, so it reads as one.
+* [`oz_shell::fit`](oz_shell.md#oz_shellfit): An interface laid out for one size of window, and right in every other.
 * [`oz_shell::frame`](oz_shell.md#oz_shellframe): The one window, and what is in it now.
 * [`oz_shell::profile`](oz_shell.md#oz_shellprofile): Where a frame's time goes, in any game: `cargo run --release -p opnix_zone --features profile -- slipstone` with `OPNIX_PROFILE=5` prints, every five seconds, what each system, render pass and wait took of each frame. `OPNIX_PROFILE_TOP=n` prints only the first n of them.
 * [`oz_shell::shared`](oz_shell.md#oz_shellshared): What a player sets once for every game: their name, how loud it is, and the window.

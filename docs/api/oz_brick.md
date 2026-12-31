@@ -27,6 +27,18 @@ pub type PartId = u32;
 ```
 
 ```rust
+pub const MOST_PARTS: usize = 600;
+```
+
+The most parts a machine can have.
+
+```rust
+pub const STICKERS: u8 = 60;
+```
+
+How many pictures there are for stickers.
+
+```rust
 pub enum Finish {
     Gloss,
     Matte,
@@ -130,6 +142,7 @@ pub struct Build {
 }
 ```
 
+* `pub fn tidy(&mut self) -> bool` - Makes a machine that came from a file, a code or the network safe to use: whatever is out of range goes back into it, and what leads nowhere is left out. False if it is beyond that: far too big, or with parts inside each other.
 * `pub fn get(&self, id: PartId) -> Option<&Part>`
 * `pub fn get_mut(&mut self, id: PartId) -> Option<&mut Part>`
 * `pub fn index(&self, id: PartId) -> Option<usize>`
@@ -138,6 +151,8 @@ pub struct Build {
 * `pub fn is_cut(&self, a: PartId, b: PartId) -> bool`
 * `pub fn touching(&self) -> Vec<Contact>` - Every pair of connecting faces that touch, loose or not.
 * `pub fn skeleton(&self) -> Skeleton`
+* `pub fn joint(&self, i: usize, j: usize) -> JointDef` - Joint `j` of part `i`: one of its own, or the hole of a beam that an axle turns in.
+* `pub fn joints_of(&self, i: usize, bodies: usize) -> impl Iterator<Item = JointDef> + '_` - Every joint a part has, given how many entries [`Skeleton::body`] has for it.
 * `pub fn skeleton_without(&self, broken: &[bool]) -> Skeleton` - The skeleton once these parts have come loose from everything they touched.
 * `pub fn assemblies(&self, s: &Skeleton) -> Vec<usize>` - Which articulated machine (bodies held together by joints) each body is in.
 * `pub fn place(&mut self, mut part: Part, onto: Option<PartId>) -> Option<PartId>` - Adds a part. It locks to `onto` first; then to its other neighbours unless that would jam a joint or fuse a moving arm to the frame, in which case those stay loose.
@@ -160,6 +175,7 @@ pub struct Build {
 * `pub fn mirrored_gain(&self, part: &Part, twin: &Part, across: usize, from: Source, gain: f32) -> f32` - The strength a wire needs on the mirror image of a part, so that the pair works together: both sides drive the same way, and a steering channel turns the machine.
 * `pub fn shift(&mut self, by: IVec3)`
 * `pub fn power(&self) -> (f32, f32)` - Electricity: (most it can use, how much it has).
+* `pub fn strength(&self) -> f32` - How strong everything is at full use: 1 is as written on the parts, less when there is not enough power, more with batteries to spare.
 * `pub fn problems(&self) -> Vec<Problem>` - What stands between this machine and working.
 
 ```rust
@@ -175,7 +191,8 @@ Two halves (part index, node) pressed together at a face.
 
 ```rust
 pub struct Skeleton {
-    /// Body number of every half of every part.
+    /// Body number of every half of every part. A beam that an axle runs through has one more
+    /// entry for each of its cells: the shaft in that hole, or the beam itself.
     pub body: Vec<Vec<usize>>,
     pub bodies: usize,
     /// Joints as (part, joint index) that still have two different bodies.
@@ -199,6 +216,19 @@ pub struct Problem {
 ```
 
 Something the workbench should point out.
+
+```rust
+pub const BOOST: f32 = 0.5;
+```
+
+The most that spare batteries add to the strength of motors and all else that is powered.
+
+```rust
+pub fn strength(need: f32, have: f32, batteries: f32) -> f32
+```
+
+How strong everything is that needs `need`, with `have` of power, `batteries` of it from batteries.
+The receiver alone only feeds; what a battery has to spare makes everything stronger and faster.
 
 ```rust
 pub fn collide_mass(part: &Part, c: &Collide) -> f32
@@ -1466,6 +1496,10 @@ pub struct PartDef {
     pub lift: f32,
     /// Area that catches air, facing local y.
     pub sail: f32,
+    /// How far the sail leans forward (radians): then speed presses it down.
+    pub pitch: f32,
+    /// A fin that bends as it is swung: how much it drives forwards (along local x), compared with what it pushes aside.
+    pub flex: f32,
     /// Cloth: holds back movement in any direction.
     pub drag: f32,
     /// Replaces the material's bounce when above 0.
@@ -1478,10 +1512,14 @@ pub struct PartDef {
     pub tough: f32,
     /// Which of its own axes it looks the same along both ways; used by the mirror tool.
     pub symmetric: usize,
+    /// A bare shaft: it turns in the hole of a beam when something is on the other side.
+    pub axle: bool,
 }
 ```
 
 * `pub fn material_choice(&self) -> bool` - Can the player pick what it is made of?
+* `pub fn is_axle(&self) -> bool` - A bare shaft?
+* `pub fn is_holed(&self) -> bool` - Has holes from side to side (along local z) that an axle can turn in?
 
 
 ## `oz_brick::proven`
@@ -1757,6 +1795,7 @@ pub struct Sim {
 * `pub fn rope_views(&self, machine: usize) -> impl Iterator<Item = RopeView> + '_`
 * `pub fn velocity(&self, machine: usize) -> Vec3` - How fast and which way the receiver is going.
 * `pub fn joint_speed(&self, machine: usize, part: PartId, joint: usize) -> f32` - Turning speed of a part's joint (for sounds and tests).
+* `pub fn worst_gap(&self, machine: usize) -> (f32, Option<PartId>)` - How far the worst joint of a machine is pulled apart, in studs, and which part it is in. Sliding along a rail does not count. Sound machines stay well under half a stud.
 * `pub fn point_on(&self, machine: usize, part: PartId, node: Node, local: Vec3) -> Vec3` - World position of a point given in a part's half.
 * `pub fn nudge(&mut self, machine: usize, by: Vec3)` - Dev tools: shove a machine.
 * `pub fn teleport(&mut self, machine: usize, by: Vec3)` - Dev tools: carry a machine somewhere, stopped.

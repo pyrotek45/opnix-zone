@@ -1,6 +1,7 @@
 //! What is kept between sessions: settings, times, relics, ghosts and your own levels. Plain
 //! files in the settings folder, each replaced whole so a crash never leaves half of one.
 
+use crate::race::Handling;
 use crate::{
     campaign::{self, LEVELS_PER_WORLD, Medal},
     controls::Do,
@@ -78,7 +79,7 @@ pub struct Settings {
     pub show_splits: bool,
     pub show_tips: bool,
     pub hardcore: bool,
-    /// 0: every marble alike, for times that compare. 1: each its own nature. 2: as set below.
+    /// Which of [`Handling`]: see [`Settings::handling`].
     pub handling: u8,
     pub feel_weight: f32,
     pub feel_push: f32,
@@ -232,6 +233,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// How marbles are to roll.
+    pub fn handling(&self) -> Handling {
+        Handling::try_from(self.handling).unwrap_or_default()
+    }
+
     /// The marble each seat rolls: its own choice, unless someone before it has the same one.
     /// (Whoever is told apart from nobody else gets another on loan.)
     pub fn worn(&self) -> [u8; 4] {
