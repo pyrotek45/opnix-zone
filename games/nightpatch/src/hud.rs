@@ -11,10 +11,9 @@ use crate::{
     save::{self, Settings},
     session::{Session, Standing},
     sound::{Fx, Sound},
-    things::{GLOWS, find},
+    things::GLOWS,
     ui::{COOL, DIM, INK, Letters, RED, ACCENT, color, glass, words},
 };
-use oz_input::bind::Bind;
 use bevy::{prelude::*, render::view::screenshot::{Screenshot, save_to_disk}};
 
 #[derive(Component)]
@@ -51,7 +50,7 @@ fn px(v: f32) -> Val {
 }
 
 /// The keys worth a button at the bottom of the screen.
-const HINTS: [(&str, &str); 10] = [("B", "ADD"), ("TAB", "POINTER"), ("P", "START, STOP"), ("O", "POWER"), ("R", "RECORD"), ("H", "HEADPHONES"), ("L", "CABLES"), ("T", "TALK"), ("Q", "POINT"), ("ESC", "MENU")];
+const HINTS: [(&str, &str); 9] = [("B", "ADD"), ("TAB", "POINTER"), ("P", "PLAY"), ("R", "RECORD"), ("H", "HEADPHONES"), ("L", "CABLES"), ("T", "TALK"), ("Q", "POINT"), ("ESC", "MENU")];
 
 pub fn raise(mut commands: Commands, letters: Res<Letters>) {
     let text = |part: Part, size: f32, c: u32, loud: bool| (words(&letters, "", size, color(c, 1.0), loud), part);
@@ -84,27 +83,13 @@ pub fn raise(mut commands: Commands, letters: Res<Letters>) {
         // Keys.
         p.spawn(Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), bottom: px(14.0), justify_content: JustifyContent::Center, column_gap: px(7.0), ..default() }).with_children(|p| {
             for (n, (key, what)) in HINTS.iter().enumerate() {
-                p.spawn((Part::Hint(n), Interaction::None, Node { border_radius: BorderRadius::all(px(8.0)), align_items: AlignItems::Center, column_gap: px(7.0), padding: UiRect::axes(px(9.0), px(6.0)), ..default() }, BackgroundColor(glass(0.55)))).with_children(|p| {
+                p.spawn((Part::Hint(n), Node { border_radius: BorderRadius::all(px(8.0)), align_items: AlignItems::Center, column_gap: px(7.0), padding: UiRect::axes(px(9.0), px(6.0)), ..default() }, BackgroundColor(glass(0.55)))).with_children(|p| {
                     p.spawn((Node { border_radius: BorderRadius::all(px(5.0)), padding: UiRect::axes(px(6.0), px(3.0)), ..default() }, BackgroundColor(color(INK, 0.14)))).with_child((words(&letters, *key, 11.5, color(ACCENT, 1.0), true), Part::HintKey(n)));
                     p.spawn(words(&letters, *what, 11.5, color(INK, 0.85), false));
                 });
             }
         });
     });
-}
-
-/// With the pointer loose, the keys along the bottom can be clicked.
-pub fn clicked(mut me: ResMut<Me>, menu: Res<Menu>, hints: Query<(&Part, Ref<Interaction>)>) {
-    let on = me.free && !menu.busy() && !menu.ate;
-    let over = on && hints.iter().any(|(_, i)| *i != Interaction::None);
-    if me.over != over {
-        me.over = over;
-    }
-    for (part, i) in &hints {
-        if on && i.is_changed() && *i == Interaction::Pressed && let Part::Hint(n) = part {
-            me.asked = match Bind::parse(HINTS[*n].0) { Some(Bind::Key(k)) => Some(k), _ => None };
-        }
-    }
 }
 
 /// What to press at the computer or a table.
@@ -145,6 +130,7 @@ pub fn tell(
     notes.retain(|n| n.1 > now);
     let first = notes.len().saturating_sub(3);
     *rec_for = if sound.recording.is_some() { *rec_for + time.delta_secs() } else { 0.0 };
+    let beat = sound.view.lock().map_or(0.0, |v| v.beat);
     let s = &session.studio;
     let look = if menu.busy() && menu.chatting().is_none() { None } else { hands::words(&me, &session) };
     let quiet = settings.hints || matches!(me.grip, Grip::Carry(_) | Grip::Cable(_));
@@ -157,13 +143,8 @@ pub fn tell(
             Part::HintKey(n) => pad.key(HINTS[*n].0),
             Part::Studio => s.name.clone(),
             Part::Beat => {
-                // The machine looked at, or how many play.
-                let here = me.look.map(|l| l.1.id()).and_then(|id| s.starter(id));
-                let time = here.map_or(sound.now, |id| session.time(id));
-                let who = here.and_then(|id| find(&s.things.get(&id)?.key)).map_or(String::new(), |i| format!("{}   ", i.name));
-                let n = s.things.values().filter(|t| t.playing).count();
-                let bar = if time.playing { format!("{:.0} BPM   {}.{}", time.bpm, time.beat as u64 / 4 + 1, time.beat as u64 % 4 + 1) } else if here.is_some() { format!("{:.0} BPM   STOPPED", time.bpm) } else { "NOTHING PLAYS".into() };
-                format!("{who}{bar}{}{}", if n > 1 && here.is_none() { format!("   {n} PLAY") } else { String::new() }, if me.phones.is_some() { "   HEADPHONES" } else { "" })
+                let bar = if s.playing { format!("{}.{}", beat as u64 / 4 + 1, beat as u64 % 4 + 1) } else { "STOPPED".into() };
+                format!("{:.0} BPM   {bar}{}", s.bpm, if me.phones.is_some() { "   HEADPHONES" } else { "" })
             }
             Part::Rec => if sound.recording.is_some() { format!("REC {}:{:02}", *rec_for as u32 / 60, *rec_for as u32 % 60) } else { String::new() },
             Part::People => {
@@ -200,8 +181,8 @@ pub fn tell(
                 back.set_if_neq(BackgroundColor(color(if db > -1.5 { RED } else if db > -8.0 { ACCENT } else { COOL }, 0.9)));
             }
             Part::Hint(n) => {
-                let lit = match n { 1 => me.free, 2 => s.plays(), 4 => sound.recording.is_some(), 5 => me.phones.is_some(), 6 => me.thin > 0, _ => false };
-                back.set_if_neq(BackgroundColor(if lit { color(if *n == 4 { RED } else { ACCENT }, 0.34) } else { glass(0.55) }));
+                let lit = match n { 1 => me.free, 2 => s.playing, 3 => sound.recording.is_some(), 4 => me.phones.is_some(), 5 => me.thin > 0, _ => false };
+                back.set_if_neq(BackgroundColor(if lit { color(if *n == 3 { RED } else { ACCENT }, 0.34) } else { glass(0.55) }));
             }
             _ => {}
         }

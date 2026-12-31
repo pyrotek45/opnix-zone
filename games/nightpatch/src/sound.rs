@@ -18,7 +18,7 @@ use oz_rack::{
     space::{Ears, Stand},
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -116,9 +116,7 @@ pub struct Sound {
     lost: Arc<AtomicBool>,
     stop: Option<std::sync::mpsc::Sender<()>>,
     replan: bool,
-    /// The music people dance to: that of whatever has been playing first.
-    pub now: Clock,
-    rolling: HashSet<Id>,
+    rolling: bool,
     noises: HashMap<Fx, Arc<[f32]>>,
     pub level: [f32; 2],
     pub recording: Option<String>,
@@ -136,23 +134,7 @@ pub struct Sound {
     pub paused: bool,
 }
 
-/// Where a machine is in its music.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Clock {
-    pub playing: bool,
-    pub bpm: f32,
-    /// Quarter notes since it began.
-    pub beat: f64,
-}
-
 impl Sound {
-    /// What time it is on every machine, by its own clock or the one it is plugged into.
-    pub fn clocks(&self, studio: &Studio) -> HashMap<Id, Clock> {
-        let Ok(view) = self.view.lock() else { return HashMap::new() };
-        let timed = studio.things.iter().filter(|(_, t)| crate::studio::time_of(&t.key).has_tempo());
-        timed.filter_map(|(id, _)| self.patch.slot(*id).and_then(|s| view.looks.get(s)).map(|l| (*id, Clock { playing: l.playing, bpm: l.bpm, beat: l.beat }))).collect()
-    }
-
     pub fn open(frames: u32, by_hand: bool) -> Self {
         let lost = Arc::new(AtomicBool::new(false));
         let (tx, rx) = rtrb::RingBuffer::new(16_384);
@@ -178,7 +160,7 @@ impl Sound {
 
     #[allow(clippy::too_many_arguments)]
     fn with(tx: rtrb::Producer<Cmd>, trash: Option<rtrb::Consumer<Trash>>, here: Option<(Box<Engine>, rtrb::Consumer<Cmd>)>, view: Arc<Mutex<View>>, sr: f32, card: String, lost: Arc<AtomicBool>, stop: Option<std::sync::mpsc::Sender<()>>) -> Self {
-        Self { effort: default(), line: SyncCell::new(Line { tx, trash, waiting: default(), clears: vec![], here }), view, patch: Patch::new(sr), wells: HashMap::new(), sr, card, lost, stop, replan: false, now: default(), rolling: default(), noises: noises(sr), level: [0.0; 2], recording: None, keep_takes: true, by_me: true, felt: 0.0, taking: 0, vol: -1.0, kept: None, paused: false }
+        Self { effort: default(), line: SyncCell::new(Line { tx, trash, waiting: default(), clears: vec![], here }), view, patch: Patch::new(sr), wells: HashMap::new(), sr, card, lost, stop, replan: false, rolling: false, noises: noises(sr), level: [0.0; 2], recording: None, keep_takes: true, by_me: true, felt: 0.0, taking: 0, vol: -1.0, kept: None, paused: false }
     }
 
     /// How much of the time there is for it the sound takes, 0 to 1 (more: it crackles). 0 without a card.
@@ -280,34 +262,8 @@ impl Sound {
             self.score(*id, studio);
         }
         self.send(Cmd::Phones(None));
-        self.rolling.clear();
-        for id in studio.things.keys() {
-            self.time(*id, studio);
-            self.power(*id, studio);
-        }
-    }
-
-    /// Starts, stops or paces a machine as the studio says.
-    fn time(&mut self, id: Id, studio: &Studio) {
-        let (Some(slot), Some(t)) = (self.patch.slot(id), studio.things.get(&id)) else { return };
-        if !crate::studio::time_of(&t.key).has_tempo() {
-            return;
-        }
-        // Another tempo goes on from where the music is; pressing play starts it over.
-        let start = if t.playing { self.rolling.insert(id) } else { self.rolling.remove(&id); false };
-        if start {
-            self.score(id, studio);
-        }
-        self.send(Cmd::Time { slot, playing: t.playing, bpm: t.bpm, beat: start.then_some(0.0) });
-    }
-
-    /// Whether it has power, for it and all that is in it.
-    fn power(&mut self, id: Id, studio: &Studio) {
-        for id in [id].into_iter().chain(studio.inside(id)) {
-            if let Some(slot) = self.patch.slot(id) {
-                self.send(Cmd::Power { slot, on: studio.powered(id) });
-            }
-        }
+        self.rolling = studio.playing;
+        self.send(Cmd::Play { playing: studio.playing, bpm: studio.bpm, beat: Some(0.0) });
     }
 
     fn add(&mut self, id: Id, t: &Thing) {
@@ -379,13 +335,10 @@ impl Sound {
                 self.replan = true;
                 self.stand(*id, studio);
                 self.score(*id, studio);
-                self.time(*id, studio);
-                self.power(*id, studio);
                 self.room(studio);
             }
             Op::At { id, say: Say::Song(_) } => self.score(*id, studio),
             Op::Remove { .. } => {
-                self.rolling.retain(|id| studio.things.contains_key(id));
                 for id in self.wells.keys().filter(|id| !studio.things.contains_key(id)).copied().collect::<Vec<_>>() {
                     self.tape(id, studio);
                 }
@@ -399,7 +352,6 @@ impl Sound {
             Op::Move { id, .. } | Op::Rest { id, .. } => {
                 self.tape(*id, studio);
                 self.stand(*id, studio);
-                self.power(*id, studio);
             }
             Op::Param { id, index, value } => {
                 if let Some(slot) = self.patch.slot(*id) {
@@ -435,21 +387,16 @@ impl Sound {
                     self.stand(*id, studio);
                 }
             }
-            Op::Run { id, .. } => {
-                self.time(*id, studio);
-                self.power(*id, studio);
+            Op::Play { playing, bpm } => {
+                // Another tempo goes on from where the music is; pressing play starts it over.
+                let start = *playing && !self.rolling;
+                self.rolling = *playing;
+                if start {
+                    studio.things.keys().for_each(|id| self.score(*id, studio));
+                }
+                self.send(Cmd::Play { playing: *playing, bpm: *bpm, beat: start.then_some(0.0) });
             }
-            // (Handed over in one go, so all of them begin together.)
-            Op::Play { playing, .. } => {
-                if *playing { self.rolling.clear() }
-                studio.things.keys().for_each(|id| self.time(*id, studio));
-            }
-            Op::Pace(_) => studio.things.keys().for_each(|id| self.time(*id, studio)),
-            Op::Switch { id, .. } => {
-                self.time(*id, studio);
-                self.power(*id, studio);
-            }
-            Op::Paint { .. } | Op::Name(_) | Op::Write { .. } | Op::At { .. } => {}
+            Op::Paint { .. } | Op::Switch { .. } | Op::Name(_) | Op::Write { .. } | Op::At { .. } => {}
         }
     }
 

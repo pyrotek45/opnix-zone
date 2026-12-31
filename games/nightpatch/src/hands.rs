@@ -102,12 +102,6 @@ pub struct Me {
     /// The pointer is loose: better for a long stay at the rack.
     pub free: bool,
     pub grip: Grip,
-    /// Buttons pressed with a key: which, and when they come up again.
-    pressed: Vec<(Id, u16, f32)>,
-    /// A key clicked on the screen.
-    pub asked: Option<KeyCode>,
-    /// The pointer is over keys on the screen, not over the room.
-    pub over: bool,
     pub look: Option<(f32, Hit)>,
     pub from: Vec3,
     pub dir: Vec3,
@@ -152,7 +146,7 @@ pub struct Me {
 impl Default for Me {
     fn default() -> Self {
         Self {
-            at: Vec3::new(1.6, 0.0, 1.6), fall: 0.0, yaw: -0.5, pitch: -0.05, crouch: false, high: EYES, seat: None, zoom: 0.0, free: false, pressed: vec![], asked: None, over: false, grip: Grip::None, look: None, from: Vec3::Y, dir: Vec3::NEG_Z, play: None, arcade: None, desk: None, ping: None, timer: 0.0, typing: false, octave: 0, keys: vec![],
+            at: Vec3::new(1.6, 0.0, 1.6), fall: 0.0, yaw: -0.5, pitch: -0.05, crouch: false, high: EYES, seat: None, zoom: 0.0, free: false, grip: Grip::None, look: None, from: Vec3::Y, dir: Vec3::NEG_Z, play: None, arcade: None, desk: None, ping: None, timer: 0.0, typing: false, octave: 0, keys: vec![],
             learn: None, instrument: None, midi: vec![], phones: None, emote: None, mug: false, third: false, cable_color: 0, found: None, thin: 0, playing_until: 0.0, play_hands: None, touch: Vec3::ZERO, cable_ends: None, wheel: None, clock: 0.0, stride: 0.0,
         }
     }
@@ -534,7 +528,7 @@ impl Me {
             return;
         }
         let turn = ((self.yaw / (PI / 12.0)).round() * (PI / 12.0)).rem_euclid(TAU);
-        self.grip = Grip::Carry(Box::new(Carried::new(Thing::new(key, Place::Room { at: [0.0; 3], yaw: 0.0 }).with_a_beat(), None, -turn, Transform::from_xyz(0.0, -50.0, 0.0))));
+        self.grip = Grip::Carry(Box::new(Carried::new(Thing::new(key, Place::Room { at: [0.0; 3], yaw: 0.0 }), None, -turn, Transform::from_xyz(0.0, -50.0, 0.0))));
     }
 }
 
@@ -634,124 +628,10 @@ fn use_thing(me: &mut Me, id: Id, session: &mut Session, sound: &mut Sound) -> b
             session.act(Op::Switch { id, on: !on }, sound);
             sound.fx(Fx::Click, Some(at.translation), 0.4);
         }
-        _ if keyboard(item.key).is_none() && has_switch(&session.studio, id) => flip(id, session, sound),
         _ => return false,
     }
     true
 }
-
-/// What has the switch for this: itself, or the rack whose modules all hang on one.
-fn switch_of(studio: &Studio, id: Id) -> Id {
-    match studio.things.get(&id) {
-        Some(Thing { key, place: Place::Rack { rack, .. }, .. }) if find(key).is_some_and(|i| matches!(i.what, What::Module(_))) => *rack,
-        _ => id,
-    }
-}
-
-/// Whether it can be switched on and off.
-fn has_switch(studio: &Studio, id: Id) -> bool {
-    studio.things.get(&switch_of(studio, id)).and_then(|t| find(&t.key)).is_some_and(|i| i.key != "tape" && (i.module().is_some() || i.trick || i.glows() || matches!(i.what, What::Rack { .. } | What::Bay { .. })))
-}
-
-/// Gives it power, or takes it away.
-fn flip(id: Id, session: &mut Session, sound: &mut Sound) {
-    let id = switch_of(&session.studio, id);
-    let Some((on, name)) = session.studio.things.get(&id).and_then(|t| Some((!t.on, find(&t.key)?.name))) else { return };
-    let mut ops = vec![Op::Switch { id, on }];
-    // (What is in a rack that is off cannot be switched on alone.)
-    if on && let Some(Place::Rack { rack, .. }) = session.studio.things.get(&id).map(|t| t.place) && !session.studio.powered(rack) {
-        ops.push(Op::Switch { id: rack, on });
-    }
-    session.act_kept(ops, sound);
-    sound.fx(Fx::Clunk, reach::place(&session.studio, id).map(|p| p.translation), 0.35);
-    session.notes.push(format!("{name}: {}", if on { "ON" } else { "OFF" }));
-}
-
-/// Makes sure what somebody is about to play has power.
-fn wake(id: Id, session: &mut Session, sound: &mut Sound) {
-    if !session.studio.powered(id) {
-        flip(id, session, sound);
-        if !session.studio.powered(id) { flip(id, session, sound) }
-    }
-}
-
-/// The settings a tape machine is started and stopped with, and whether it runs.
-fn tape_keys(id: Id, session: &Session, sound: &Sound) -> Option<(u16, bool)> {
-    let m = find(&session.studio.things.get(&id)?.key)?.module()?;
-    let def = &modules::all()[m];
-    let button = |names: &[&str]| reach::counts()[m].params.iter().position(|p| names.contains(&p.name.as_str()) && p.held);
-    let (play, stop) = (button(&["PLAY", "PLAY A"])?, button(&["STOP"])?);
-    let lights = def.ctls.iter().filter_map(|c| if let Ctl::Led(name, _) = c { Some(*name) } else { None });
-    let slot = sound.patch.slot(id)?;
-    let runs = sound.view.lock().ok().is_some_and(|v| v.looks.get(slot).is_some_and(|l| lights.enumerate().any(|(n, name)| matches!(name, "PLAY" | "REC") && l.leds.get(n).is_some_and(|v| *v > 0.1))));
-    Some((if runs { stop } else { play } as u16, runs))
-}
-
-/// The play button of a machine, or of the one that keeps time for it.
-fn start_stop(me: &mut Me, id: Id, session: &mut Session, sound: &mut Sound) {
-    let at = me.look.map(|l| me.from + me.dir * l.0);
-    let name = |s: &Session, id: Id| s.studio.things.get(&id).and_then(|t| find(&t.key)).map_or("", |i| i.name);
-    if let Some(who) = session.studio.starter(id) {
-        let playing = !session.time(who).playing;
-        if playing { wake(who, session, sound) }
-        let bpm = session.studio.things.get(&who).map_or(session.studio.bpm, |t| t.bpm);
-        session.act(Op::Run { id: who, playing, bpm }, sound);
-        sound.fx(Fx::Click, at, 0.4);
-        if playing && session.studio.things.get(&who).is_some_and(|t| t.is_blank()) {
-            session.notes.push("ITS STEPS ARE ALL OFF: CLICK SOME OF THEM".into());
-        }
-        if who != id {
-            session.notes.push(format!("{} {}: IT KEEPS TIME FOR THIS", name(session, who), if playing { "PLAYS" } else { "STOPS" }));
-        }
-    } else if let Some((index, _)) = tape_keys(id, session, sound) {
-        wake(id, session, sound);
-        session.act(Op::Param { id, index, value: 1.0 }, sound);
-        me.pressed.push((id, index, me.clock + PRESS));
-        sound.fx(Fx::Clunk, at, 0.4);
-    } else if session.studio.things.get(&id).is_some_and(|t| keyboard(&t.key).is_some()) {
-        session.notes.push("THAT ONE IS PLAYED BY HAND: F".into());
-    } else {
-        session.notes.push("THAT DOES NOT PLAY BY ITSELF. SHIFT + P STARTS EVERYTHING".into());
-    }
-}
-
-/// Something new stands here: straight to playing it, or what to do with it.
-fn placed(me: &mut Me, id: Id, session: &mut Session, sound: &mut Sound) {
-    let Some(item) = session.studio.things.get(&id).and_then(|t| find(&t.key)) else { return };
-    if item.key == "computer" {
-        return;
-    }
-    if keyboard(item.key).is_some() {
-        // Without a speaker of its own it goes into the nearest amplifier or mixer with a jack to spare.
-        let ops = if matches!(item.key, "guitar" | "bassguitar") { hear(&session.studio, id) } else { vec![] };
-        if !ops.is_empty() {
-            session.act_kept(ops, sound);
-            sound.fx(Fx::PlugIn, None, 0.5);
-        }
-        play_it(me, id, session, sound);
-    } else if item.module().is_some() && crate::studio::time_of(item.key).runs() {
-        session.notes.push("P: IT PLAYS   O: ITS POWER   [ ]: ITS TEMPO".into());
-    }
-}
-
-/// The cable from an instrument to the nearest thing it can be heard through.
-fn hear(studio: &Studio, id: Id) -> Vec<Op> {
-    let at = |id: Id| reach::place(studio, id).map_or(Vec3::splat(99.0), |p| p.translation);
-    let here = at(id);
-    let free = |(to, t): (&Id, &Thing)| {
-        let item = find(&t.key)?;
-        if !matches!(item.key, "desk" | "console" | "amp") && !item.key.starts_with("amp_") {
-            return None;
-        }
-        let jack = reach::counts()[item.module()?].ins.iter().enumerate().position(|(n, name)| name.starts_with("IN") && !studio.cables.contains_key(&(*to, n as u8)))?;
-        Some(((*to, jack as u8), at(*to).distance(here)))
-    };
-    let near = studio.things.iter().filter_map(free).min_by(|a, b| a.1.total_cmp(&b.1));
-    near.map(|(to, _)| Op::Plug { from: (id, 0), to, color: 0 }).into_iter().collect()
-}
-
-/// How long a button is held down that is pressed with a key.
-const PRESS: f32 = 0.12;
 
 /// Headphones on or off: straight from the box they are plugged into, no room in between.
 fn wear(me: &mut Me, box_: Option<Id>, session: &mut Session, sound: &mut Sound) {
@@ -825,8 +705,6 @@ pub fn hold(input: Input, mut menu: ResMut<Menu>, mut session: ResMut<Session>, 
     }
 
     plugged_in(me, session, sound, &reach, &midi);
-    let now = me.clock;
-    me.pressed.retain(|(id, index, until)| now < *until || { session.act(Op::Param { id: *id, index: *index, value: 0.0 }, sound); false });
 
     if menu.busy() || menu.ate {
         if !matches!(me.grip, Grip::Carry(_)) {
@@ -865,10 +743,6 @@ pub fn hold(input: Input, mut menu: ResMut<Menu>, mut session: ResMut<Session>, 
             let low = (from as i32 / 12 + if n > 40 { 2 } else { 1 } + me.octave) * 12;
             PIANO.iter().filter_map(|(c, k)| u8::try_from(low + *k as i32).ok().filter(|v| *v >= from && (*v as u16) < from as u16 + n as u16).map(|v| (*c, v))).collect()
         };
-        // Its own beat, or that of what keeps time for it.
-        if tap(KeyCode::Space) {
-            start_stop(me, id, session, sound);
-        }
         let mut up = Vec::new();
         me.keys.retain(|k| keys.pressed(k.0) || { up.push(*k); false });
         for (_, id, note) in up {
@@ -888,7 +762,7 @@ pub fn hold(input: Input, mut menu: ResMut<Menu>, mut session: ResMut<Session>, 
     }
 
     let notch = match wheel.unit { MouseScrollUnit::Line => wheel.delta.y, MouseScrollUnit::Pixel => wheel.delta.y / 40.0 };
-    let (down, up) = (mouse.just_pressed(MouseButton::Left) && !me.over, mouse.just_released(MouseButton::Left));
+    let (down, up) = (mouse.just_pressed(MouseButton::Left), mouse.just_released(MouseButton::Left));
     let looked = me.look.map(|l| l.1);
     match std::mem::take(&mut me.grip) {
         Grip::None => {
@@ -1134,8 +1008,6 @@ pub fn hold(input: Input, mut menu: ResMut<Menu>, mut session: ResMut<Session>, 
                 if c.id.is_none() && shift {
                     c.wind = None;
                     me.grip = Grip::Carry(c);
-                } else if c.id.is_none() && thrown.is_none() {
-                    placed(me, id, session, sound);
                 }
                 return;
             }
@@ -1167,8 +1039,6 @@ pub fn hold(input: Input, mut menu: ResMut<Menu>, mut session: ResMut<Session>, 
                     }
                 };
                 sound.fx(if item.key == "tape" && matches!(place, Place::Rack { .. }) { Fx::Clunk } else { Fx::Put }, Some(c.at.translation), if ok { 0.6 } else { 0.1 });
-                if ok && c.id.is_none() && !shift
-                    && let Some(new) = session.newest(&c.thing.key) { placed(me, new, session, sound) }
                 // Several of the same: hold shift.
                 if c.id.is_none() && shift {
                     me.grip = Grip::Carry(c);
@@ -1344,8 +1214,6 @@ fn take_hold(me: &mut Me, looked: Option<Hit>, fresh: bool, session: &mut Sessio
                 me.grip = Grip::Cable(Box::new(lead));
             }
         }
-        Hit::Spot { id, spot: Spot::Power, .. } => flip(id, session, sound),
-        Hit::Spot { id, spot: Spot::Play, .. } => start_stop(me, id, session, sound),
         Hit::Spot { id, spot: Spot::Well(n), .. } => {
             let tape = session.studio.things.iter().find(|(_, t)| t.key == "tape" && matches!(t.place, Place::Rack { rack, x, .. } if rack == id && x as usize == n)).map(|t| *t.0);
             match tape {
@@ -1359,21 +1227,11 @@ fn take_hold(me: &mut Me, looked: Option<Hit>, fresh: bool, session: &mut Sessio
                 let near = [1.6, 0.6];
                 session.act(Op::Near { id, near }, sound);
                 me.grip = Grip::Air { id, near };
-            } else if !matches!(looked, Some(Hit::Spot { .. })) && session.studio.things.get(&id).is_some_and(|t| keyboard(&t.key).is_some()) {
-                play_it(me, id, session, sound);
-            } else if session.studio.things.get(&id).and_then(|t| find(&t.key)).is_some_and(|i| i.module().is_none() || i.trick) {
+            } else {
                 use_thing(me, id, session, sound);
             }
         }
     }
-}
-
-/// Hands on the keys: from now on the keyboard is an instrument.
-fn play_it(me: &mut Me, id: Id, session: &mut Session, sound: &mut Sound) {
-    wake(id, session, sound);
-    (me.play, me.instrument) = (Some(id), Some(id));
-    let runs = session.studio.starter(id).is_some();
-    session.notes.push(format!("YOU PLAY IT NOW{}. ENTER: STOP", if runs { ". SPACE: ITS OWN BEAT" } else { "" }));
 }
 
 /// Takes a cassette in the hand, out of whatever it is in.
@@ -1400,9 +1258,7 @@ pub fn turn_round(studio: &Studio, id: Id) -> Vec<Op> {
 /// One key, one thing.
 fn short_keys(me: &mut Me, keys: &ButtonInput<KeyCode>, shift: bool, ctrl: bool, menu: &mut Menu, session: &mut Session, sound: &mut Sound) {
     use KeyCode::*;
-    // (Recording is the menu's.)
-    let asked = me.asked.take_if(|k| *k != KeyR);
-    let tap = |k: KeyCode| keys.just_pressed(k) || asked == Some(k);
+    let tap = |k: KeyCode| keys.just_pressed(k);
     let target = me.look.map(|l| l.1.id());
     let carrying = matches!(me.grip, Grip::Carry(_));
     if me.arcade.is_some() {
@@ -1448,40 +1304,14 @@ fn short_keys(me: &mut Me, keys: &ButtonInput<KeyCode>, shift: bool, ctrl: bool,
         me.third = !me.third;
     }
     if tap(KeyP) {
-        let plays = session.studio.plays();
-        match target.filter(|id| !shift && asked.is_none() && session.studio.things.get(id).and_then(|t| find(&t.key)).is_some_and(|i| i.module().is_some() || matches!(i.what, What::Rack { .. }))) {
-            Some(id) => start_stop(me, id, session, sound),
-            // Everything, or nothing any more.
-            None if plays || shift || asked.is_some() => {
-                session.act(Op::Play { playing: !plays }, sound);
-                sound.fx(Fx::Click, None, 0.3);
-                session.notes.push(if plays { "EVERYTHING STOPS" } else { "EVERYTHING PLAYS" }.into());
-            }
-            None => session.notes.push("LOOK AT A MACHINE AND PRESS P. SHIFT + P STARTS EVERYTHING".into()),
-        }
-    }
-    if tap(KeyO) {
-        match target.filter(|id| has_switch(&session.studio, *id)) {
-            Some(id) => flip(id, session, sound),
-            None => session.notes.push("LOOK AT SOMETHING WITH A SWITCH".into()),
-        }
+        let (playing, bpm) = (!session.studio.playing, session.studio.bpm);
+        session.act(Op::Play { playing, bpm }, sound);
+        sound.fx(Fx::Click, None, 0.3);
     }
     for (step, k) in [(-1.0, BracketLeft), (1.0, BracketRight)] {
         if tap(k) {
-            let by = step * if shift { 10.0 } else { 1.0 };
-            // That of what is looked at, or of everything.
-            let who = target.map(|id| session.studio.starter(id).unwrap_or(id)).filter(|id| session.studio.things.get(id).is_some_and(|t| crate::studio::time_of(&t.key).has_tempo()));
-            match who.and_then(|id| Some((id, session.studio.things.get(&id)?))) {
-                Some((id, t)) => {
-                    let (playing, bpm) = (t.playing, (t.bpm + by).round());
-                    session.act(Op::Run { id, playing, bpm }, sound);
-                }
-                None => {
-                    let bpm = (session.studio.bpm + by).round();
-                    session.act(Op::Pace(bpm), sound);
-                    session.notes.push(format!("EVERYTHING AT {:.0} BPM", session.studio.bpm));
-                }
-            }
+            let (playing, bpm) = (session.studio.playing, (session.studio.bpm + step * if shift { 10.0 } else { 1.0 }).clamp(20.0, 300.0));
+            session.act(Op::Play { playing, bpm }, sound);
         }
     }
     for (n, k) in [Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8].into_iter().enumerate() {
@@ -1552,14 +1382,15 @@ fn short_keys(me: &mut Me, keys: &ButtonInput<KeyCode>, shift: bool, ctrl: bool,
     }
     if tap(KeyE) && !use_thing(me, id, session, sound) {
         if keyboard(&thing.key).is_some() {
-            play_it(me, id, session, sound);
+            me.play = Some(id);
         } else if tumble::light(item) && item.module().is_none() {
             return pick_up(me, id, session, sound);
         }
     }
     if tap(KeyF) {
         if keyboard(&thing.key).is_some() {
-            play_it(me, id, session, sound);
+            me.play = Some(id);
+            me.instrument = Some(id);
         } else {
             session.notes.push("THAT HAS NO KEYS TO PLAY".into());
         }
@@ -1850,12 +1681,6 @@ pub fn words(me: &Me, session: &Session) -> Option<(String, String)> {
             let c = studio.cables.get(&to)?;
             (format!("{}  >  {}", jack_name(c.from.0, Spot::Out(c.from.1 as usize))?, jack_name(to.0, Spot::In(to.1 as usize))?), "CLICK: TAKE THIS END OUT   V: COLOUR   X: AWAY   L: TIDY".into())
         }
-        Hit::Spot { spot: Spot::Power, .. } => (format!("{}: POWER {}", item.name, if studio.powered(id) { "ON" } else { "OFF" }), "CLICK".into()),
-        Hit::Spot { spot: Spot::Play, .. } => {
-            let time = session.time(id);
-            let by = studio.clocked_by(id).and_then(|by| find(&studio.things.get(&by)?.key)).map_or(String::new(), |i| format!("   IN TIME WITH {}", i.name));
-            (format!("{}: {}   {:.0} BPM{by}", item.name, if time.playing { "PLAYING" } else { "STOPPED" }, time.bpm), "CLICK   [: SLOWER   ]: FASTER".into())
-        }
         Hit::Spot { spot: Spot::Well(n), .. } => {
             let tape = studio.things.values().find(|t| t.key == "tape" && matches!(t.place, Place::Rack { rack, x, .. } if rack == id && x as usize == n));
             match tape {
@@ -1863,7 +1688,7 @@ pub fn words(me: &Me, session: &Session) -> Option<(String, String)> {
                 None => ("NO CASSETTE IN IT".into(), "BRING ONE HERE IN YOUR HAND, AND CLICK".into()),
             }
         }
-        Hit::Key { .. } => (item.name.into(), if me.play.is_some() { "ENTER: STOP PLAYING   ARROWS: OCTAVE   SPACE: ITS BEAT" } else { "CLICK A KEY   F: PLAY   P: ITS BEAT   M: GIVE IT YOUR MIDI KEYBOARD" }.into()),
+        Hit::Key { .. } => (item.name.into(), if me.play.is_some() { "ENTER: STOP PLAYING   ARROWS: OCTAVE" } else { "CLICK A KEY   F: PLAY   M: GIVE IT YOUR MIDI KEYBOARD" }.into()),
         _ => {
             let mut can = Vec::new();
             if item.seat.is_some() {
@@ -1892,14 +1717,6 @@ pub fn words(me: &Me, session: &Session) -> Option<(String, String)> {
             if keyboard(item.key).is_some() {
                 can.push("F: PLAY");
             }
-            if studio.starter(id).is_some() {
-                can.push(if session.time(studio.starter(id).unwrap_or(id)).playing { "P: STOP" } else { "P: START" });
-            } else if item.module().is_some_and(|m| reach::counts()[m].params.iter().any(|p| p.held && p.name.starts_with("PLAY"))) {
-                can.push("P: PLAY AND STOP");
-            }
-            if has_switch(studio, id) {
-                can.push(if studio.powered(id) { "O: OFF" } else { "O: ON" });
-            }
             let root = studio.things.get(&cords::holder(studio, id)).and_then(|t| find(&t.key));
             if item.module().is_some() && root.is_some_and(|r| r.on == On::Floor) || matches!(item.what, What::Rack { .. } | What::Bay { .. }) {
                 can.push("K: TURN IT ROUND");
@@ -1915,37 +1732,6 @@ pub fn words(me: &Me, session: &Session) -> Option<(String, String)> {
 mod tests {
     use super::*;
     use crate::{starts, studio::halves};
-
-    /// Somebody takes a thing from the catalogue and puts it down: the next key they press is music.
-    #[test]
-    fn what_is_put_down_can_be_played_at_once() {
-        let (mut s, mut sound, mut me) = (Session::default(), Sound::open(0, true), Me::default());
-        s.enter(crate::starts::empty(), 0, &mut sound);
-        let mut put = |key: &str, x: f32, me: &mut Me, s: &mut Session| {
-            let id = s.new_id();
-            assert!(s.act(Op::Add { id, thing: Thing::new(key, Place::Room { at: [x, 0.0, 0.0], yaw: 0.0 }).with_a_beat() }, &mut sound), "{key}");
-            assert_eq!(s.newest(key), Some(id));
-            placed(me, id, s, &mut sound);
-            id
-        };
-        let amp = put("amp_clean", 0.0, &mut me, &mut s);
-        assert_eq!(me.play, None);
-        // Without a speaker of its own it is plugged in by itself.
-        let guitar = put("guitar", 1.5, &mut me, &mut s);
-        assert_eq!((me.play, s.studio.cables.iter().next().map(|(to, c)| (to.0, c.from.0))), (Some(guitar), Some((amp, guitar))));
-        let poly = put("poly", -1.5, &mut me, &mut s);
-        assert_eq!((me.play, s.studio.cables.len()), (Some(poly), 1));
-        let drums = put("beatbox", 3.0, &mut me, &mut s);
-        assert!(!s.studio.things[&drums].is_blank() && Thing::new("beatbox", Place::Room { at: [0.0; 3], yaw: 0.0 }).is_blank());
-        // Switched off, then played: it wakes up.
-        flip(poly, &mut s, &mut sound);
-        assert!(!s.studio.powered(poly));
-        play_it(&mut me, poly, &mut s, &mut sound);
-        assert!(s.studio.powered(poly));
-        // Only the one that is told to starts.
-        start_stop(&mut me, drums, &mut s, &mut sound);
-        assert!(s.studio.things[&drums].playing && s.studio.things.values().filter(|t| t.playing).count() == 1);
-    }
 
     #[test]
     fn a_desk_takes_what_is_on_it_along() {

@@ -67,7 +67,7 @@ pub fn all() -> Vec<Def> {
                 io.leds[0] = if io.has(1) { slid.abs() / 8.0 } else { x };
             })
         }),
-        def("lfo", "LFO", Mod, "A slow wave to move knobs with. SYNC ties it to its tempo.", &[
+        def("lfo", "LFO", Mod, "A slow wave to move knobs with. SYNC ties it to the studio's tempo.", &[
             led("WAVE", Tint::Cyan), freq("RATE", 0.02, 40.0, 1.0).big(), amt("DEPTH", 1.0), sw("SYNC", &["FREE", "4 BARS", "2 BARS", "1 BAR", "1/2", "1/4", "1/8", "1/16"], 0), tog("ABOVE 0", false), inp("RATE"), inp("RESET"), out("SINE"), out("TRI"), out("SAW"), out("SQUARE"),
         ], |mk| {
             let inv = 1.0 / mk.sr;

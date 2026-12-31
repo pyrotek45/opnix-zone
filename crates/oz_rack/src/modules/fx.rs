@@ -16,7 +16,7 @@ fn stereo(io: &Io, s: usize) -> [f32; 2] {
 
 pub fn all() -> Vec<Def> {
     vec![
-        def("delay", "ECHO", Fx, "Says it again, quieter each time. SYNC makes the echoes fall on the beat; CROSS bounces them left and right.", &[
+        def("delay", "ECHO", Fx, "Says it again, quieter each time. SYNC makes the echoes fall on the studio's beat; CROSS bounces them left and right.", &[
             secs("TIME", 0.005, 2.5, 0.375).big(), amt("AGAIN", 0.45), amt("MIX", 0.35), amt("DULL", 0.3), sw("SYNC", &["FREE", "1/4", "1/8 D", "1/8", "1/8 T", "1/16"], 0), tog("CROSS", true), L, R, inp("TIME"), inp("AGAIN"), OL, OR,
         ], |mk| {
             let sr = mk.sr;

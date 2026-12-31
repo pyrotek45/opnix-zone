@@ -139,7 +139,7 @@ pub fn all() -> Vec<Def> {
     let bars: Vec<Ctl> = ["16", "5 1/3", "8", "4", "2 2/3", "2", "1 3/5", "1 1/3", "1"].into_iter().zip([0.8, 0.4, 0.9, 0.5, 0.0, 0.2, 0.0, 0.0, 0.3]).map(|(name, def)| Ctl::Slider { name, min: 0.0, max: 1.0, def, unit: "%" }).collect();
     let hums: Vec<Ctl> = [0.8, 0.6, 0.5, 0.35, 0.25, 0.15].into_iter().zip(["ROOT", "FIFTH", "OCTAVE", "THIRD", "NINTH", "HIGH"]).map(|(def, name)| Ctl::Slider { name, min: 0.0, max: 1.0, def, unit: "%" }).collect();
     vec![
-        def("leadbox", "LEAD SYNTH", Machine, "One loud voice: two oscillators, noise, a growling filter and an arpeggio in a tempo of its own. Hold a chord and turn CUTOFF.", &[
+        def("leadbox", "LEAD SYNTH", Machine, "One loud voice: two oscillators, noise, a growling filter and an arpeggio that keeps time with the studio. Hold a chord and turn CUTOFF.", &[
             sw("WAVE", &["SAW", "PULSE", "BOTH"], 0), semi("SECOND", 24.0), knob("DETUNE", 0.0, 50.0, 9.0).unit("ct"), amt("NOISE", 0.0), amt("SUB", 0.4), freq("CUTOFF", 40.0, 14000.0, 700.0).big(), amt("RESONANCE", 0.35), amt("ENVELOPE", 0.5), amt("DRIVE", 0.3), secs("ATTACK", 0.001, 3.0, 0.004), secs("DECAY", 0.02, 4.0, 0.35), amt("SUSTAIN", 0.4), secs("RELEASE", 0.01, 5.0, 0.2), secs("GLIDE", 0.001, 1.0, 0.02),
             sw("ARPEGGIO", &["OFF", "UP", "DOWN", "UP & DOWN", "CHANCE"], 0), sw("RATE", &["1/4", "1/8", "1/16", "1/32"], 2), sw("OCTAVES", &["1", "2", "3"], 1), tog("HOLD", false), knob("LEVEL", 0.0, 1.5, 0.8), amt("SPEAKER", 0.3),
             inp("PITCH"), inp("GATE"), inp("CUTOFF"), out("OUT"), out("PITCH"), out("GATE"), Ctl::Keys { from: 36, n: 37 },

@@ -493,24 +493,6 @@ pub fn move_parts(mut commands: Commands, time: Res<Time>, session: Res<Session>
         let Some(thing) = session.studio.things.get(&m.id) else { continue };
         let params = &thing.params;
         let def = &modules::all()[m.def];
-        // Without power nothing on it is lit.
-        let powered = session.studio.powered(m.id);
-        if powered != m.powered {
-            m.powered = powered;
-            m.knobs.iter_mut().for_each(|k| k.shown = f32::NAN);
-        }
-        let bright = if powered { bright } else { 0.0 };
-        let dark = if powered { 0.09 } else { 0.0 };
-        let clock = session.time(m.id);
-        // (The play button is brightest on the beat.)
-        let play = if !powered { 0.02 } else if clock.playing { 0.95 - 0.55 * clock.beat.rem_euclid(1.0) as f32 } else { 0.16 };
-        for (lamp, k) in [(&mut m.power, if powered { 0.75 } else { 0.03 }), (&mut m.play, play)] {
-            let k = (k * (GLOW_STEPS - 1) as f32).round() as u8;
-            if let Some((e, shown)) = lamp.as_mut().filter(|l| l.1 != k) {
-                *shown = k;
-                set(*e, &looks.glow[k as usize]);
-            }
-        }
         let info = &reach::counts()[m.def].params;
         let look = sound.patch.slot(m.id).and_then(|s| view.looks.get(s));
         for k in &mut m.knobs {
@@ -527,7 +509,7 @@ pub fn move_parts(mut commands: Commands, time: Res<Time>, session: Res<Session>
                 Part::Slider(long) => place.translation = k.rest.translation + Vec3::Y * long * (k.shown - 0.5),
                 Part::Button | Part::Step => {
                     place.translation = k.rest.translation - Vec3::Z * if t > 0.5 && k.part == Part::Button { 0.06 * m.cell } else { 0.0 };
-                    set(k.entity, looks.glow_at(if t > 0.5 { 0.62 * bright } else { dark }));
+                    set(k.entity, looks.glow_at(if t > 0.5 { 0.62 * bright } else { 0.09 }));
                     // (A step that was lit by the running light is looked at again.)
                     k.lit = false;
                 }
@@ -542,11 +524,11 @@ pub fn move_parts(mut commands: Commands, time: Res<Time>, session: Res<Session>
             // The step that plays now.
             let now = look.mem.get(40).map_or(0, |v| *v as usize);
             for k in m.knobs.iter_mut().filter(|k| k.part == Part::Step) {
-                let lit = powered && now > 0 && k.column + 1 == now;
+                let lit = now > 0 && k.column + 1 == now;
                 if lit != k.lit {
                     k.lit = lit;
                     let on = params.get(k.param).is_some_and(|v| *v > 0.5);
-                    set(k.entity, looks.glow_at(match (lit, on) { (true, true) => 1.0, (true, false) => 0.3, (false, true) => 0.62 * bright, _ => dark }));
+                    set(k.entity, looks.glow_at(match (lit, on) { (true, true) => 1.0, (true, false) => 0.3, (false, true) => 0.62 * bright, _ => 0.09 }));
                 }
             }
             for (n, (e, shown)) in m.leds.iter_mut().enumerate() {

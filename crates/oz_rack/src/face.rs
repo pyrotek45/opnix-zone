@@ -2,7 +2,7 @@
 //! and in what order, and it is laid out the same way every time: name, lights, screen, knobs,
 //! then inputs, then outputs at the bottom.
 
-use crate::def::{Ctl, Def, Form, Show, Tint};
+use crate::def::{Ctl, Def, Form, Show};
 
 /// Cells a rack module is high.
 pub const ROWS: f32 = 9.0;
@@ -25,9 +25,6 @@ pub enum Spot {
     Keys,
     Pads,
     Well(usize),
-    /// The switch that gives it power, and the button that starts and stops it.
-    Power,
-    Play,
 }
 
 /// One thing on the panel, in cells from the top left corner.
@@ -357,28 +354,7 @@ fn unit(def: &Def, u: u8) -> Face {
     Face { w, h: high, places, plate }
 }
 
-/// Smaller gear than this has no switch of its own: pedals and little boxes.
-const LEAST_SWITCHED: f32 = 4.5;
-/// Across and down, for the two buttons in the title.
-const TITLE_BUTTON: f32 = 0.6;
-
-/// The panel, with its power switch and its play button.
 pub fn face(def: &Def) -> Face {
-    let mut f = panel(def);
-    let (name, side) = (TITLE * 0.48, 0.44);
-    let mut put = |spot: Spot, x: f32, y: f32, size: f32| f.places.push(Place { ctl: Ctl::Led("", if spot == Spot::Play { Tint::Green } else { Tint::Red }), spot, x, y, w: size, h: size });
-    match def.form {
-        Form::Unit { .. } => put(Spot::Power, UNIT_W - 0.3, f.h * 0.5, 0.54),
-        Form::Deck { w, .. } if w >= LEAST_SWITCHED => put(Spot::Power, side, name, TITLE_BUTTON),
-        _ => {}
-    }
-    if def.time.runs() && !matches!(def.form, Form::Unit { .. }) {
-        put(Spot::Play, f.w - if matches!(def.form, Form::Module) { 0.38 } else { side }, name, TITLE_BUTTON);
-    }
-    f
-}
-
-fn panel(def: &Def) -> Face {
     match def.form {
         Form::Unit { u } => unit(def, u),
         Form::Deck { w, h } if def.strips > 0 => columns(def, w, h),

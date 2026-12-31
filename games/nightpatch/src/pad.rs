@@ -30,12 +30,12 @@ use oz_input::{
 use std::collections::HashMap;
 
 /// Keys that can be put somewhere else, and what they do.
-pub const KEYS: [(KeyCode, &str); 28] = {
+pub const KEYS: [(KeyCode, &str); 27] = {
     use KeyCode::*;
     [
         (KeyW, "WALK FORWARD"), (KeyS, "WALK BACK"), (KeyA, "WALK LEFT"), (KeyD, "WALK RIGHT"), (ShiftLeft, "RUN, FINER"), (Space, "JUMP"), (KeyC, "CROUCH"),
         (KeyE, "USE, SIT"), (KeyF, "PLAY AN INSTRUMENT"), (KeyB, "CATALOGUE"), (KeyG, "MOVE A THING"), (KeyN, "ONE MORE"), (KeyV, "COLOUR"), (KeyX, "TAKE AWAY"), (KeyK, "TURN IT ROUND"),
-        (KeyP, "START AND STOP"), (KeyO, "POWER"), (KeyR, "RECORD"), (BracketLeft, "SLOWER"), (BracketRight, "FASTER"), (KeyM, "LINK A MIDI KNOB"),
+        (KeyP, "PLAY AND STOP"), (KeyR, "RECORD"), (BracketLeft, "SLOWER"), (BracketRight, "FASTER"), (KeyM, "LINK A MIDI KNOB"),
         (KeyH, "HEADPHONES"), (KeyL, "CABLES"), (KeyT, "TALK"), (KeyQ, "POINT"), (Tab, "POINTER"), (F5, "SEE YOURSELF"), (F2, "PHOTO"),
     ]
 };
@@ -174,7 +174,6 @@ pub fn outs(b: G, way: Way, more: bool, sharp: bool) -> Vec<Out> {
             (G::North, true) => vec![Key(KeyN)],
             (G::East, true) => vec![Key(KeyV)],
             (G::RightTrigger2, true) => vec![Key(ShiftLeft), left],
-            (G::LeftTrigger2, true) => vec![Key(KeyO)],
             (G::RightTrigger, true) => vec![Key(KeyM)],
             (G::DPadUp, true) => vec![Key(BracketRight)],
             (G::DPadDown, true) => vec![Key(BracketLeft)],
@@ -244,7 +243,6 @@ impl Pad {
             "L" => more(G::DPadRight),
             "T" => more(G::Select),
             "M" => more(G::RightTrigger),
-            "O" => more(G::LeftTrigger2),
             "K" => more(G::RightThumb),
             "SHIFT" => self.label(G::LeftTrigger2).into(),
             "SHIFT + CLICK" => more(G::RightTrigger2),

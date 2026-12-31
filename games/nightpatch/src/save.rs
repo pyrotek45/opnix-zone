@@ -150,17 +150,10 @@ struct Kept {
     place: Place,
     color: u8,
     on: bool,
-    /// Its tempo, if that is not the room's.
-    #[serde(default, skip_serializing_if = "no_tempo")]
-    bpm: f32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     settings: BTreeMap<String, f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     song: Option<Box<oz_rack::score::Song>>,
-}
-
-fn no_tempo(bpm: &f32) -> bool {
-    *bpm == 0.0
 }
 
 #[derive(Serialize, Deserialize)]
@@ -206,7 +199,7 @@ pub fn to_text(s: &Studio) -> String {
                     let params = &reach::counts()[m].params;
                     unique(params.iter().map(|p| p.name.as_str())).into_iter().zip(params).zip(&t.params).filter(|((_, p), v)| **v != p.def).map(|((n, _), v)| (n, *v)).collect()
                 });
-                Kept { id: *id, key: t.key.clone(), place: t.place, color: t.color, on: t.on, bpm: if t.bpm == s.bpm { 0.0 } else { t.bpm }, settings: settings.unwrap_or_default(), song: t.shared.as_ref().and_then(|s| s.song()).map(|s| Box::new(s.0.clone())) }
+                Kept { id: *id, key: t.key.clone(), place: t.place, color: t.color, on: t.on, settings: settings.unwrap_or_default(), song: t.shared.as_ref().and_then(|s| s.song()).map(|s| Box::new(s.0.clone())) }
             })
             .collect(),
         cables: s.cables.iter().filter_map(|(to, c)| Some(Cord { from: c.from.0, out: jack(c.from.0, c.from.1, true)?, to: to.0, into: jack(to.0, to.1, false)?, color: c.color })).collect(),
@@ -224,7 +217,7 @@ pub fn from_text(text: &str) -> Option<Studio> {
     let (tapes, racked): (Vec<_>, Vec<_>) = racked.into_iter().partition(|t| t.key == "tape");
     for k in room.into_iter().chain(racked).chain(tapes) {
         let mut thing = Thing::new(&k.key, k.place);
-        (thing.color, thing.on, thing.bpm) = (k.color, k.on, k.bpm);
+        (thing.color, thing.on) = (k.color, k.on);
         if let (Some(mut song), Some(shared)) = (k.song, &mut thing.shared) {
             song.rewind();
             shared.what = crate::shared::What::Song(song, Default::default());
@@ -542,7 +535,7 @@ mod tests {
 
     #[test]
     fn a_studio_comes_back_as_it_was() {
-        let s = crate::starts::night();
+        let s = Studio { playing: false, ..crate::starts::night() };
         assert_eq!(from_text(&to_text(&s)).unwrap(), s);
     }
 

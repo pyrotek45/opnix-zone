@@ -130,8 +130,6 @@ pub struct Def {
     pub reel: Option<(usize, f32)>,
     /// Its jacks and knobs are repeated channel by channel, this many times.
     pub strips: u8,
-    /// What time is to it: whether it has a tempo and a play button of its own.
-    pub time: crate::time::Time,
     pub make: fn(&Make) -> Run,
 }
 
@@ -227,7 +225,7 @@ impl Def {
     }
 }
 
-/// A machine's clock: its own, or the one a cable brings it.
+/// The studio's clock, shared by everybody in it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Beat {
     /// Quarter notes since play was pressed.
@@ -317,7 +315,7 @@ impl Io<'_> {
 // ---- Writing entries -----------------------------------------------------------------------
 
 pub fn def(key: &'static str, name: &'static str, group: Group, help: &'static str, ctls: &[Ctl], make: fn(&Make) -> Run) -> Def {
-    Def { key, name, group, help, ctls: ctls.to_vec(), form: Form::Module, reel: None, strips: 0, time: Default::default(), make }
+    Def { key, name, group, help, ctls: ctls.to_vec(), form: Form::Module, reel: None, strips: 0, make }
 }
 
 impl Def {

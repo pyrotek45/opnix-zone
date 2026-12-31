@@ -245,7 +245,6 @@ creatures, words and sound. It knows nothing of any game, nor of shooting: the s
 * [`oz_rack::reel`](oz_rack.md#oz_rackreel): Recordings. The sound thread writes and reads them while other threads draw, save or send them: every sample is its own atomic, so nobody ever waits.
 * [`oz_rack::score`](oz_rack.md#oz_rackscore): Songs as the studio computer keeps them: eight tracks, sixteen patterns, and the order the patterns come in. Where in a song the music is follows from the shared clock alone, so everybody in a studio is always at the same note.
 * [`oz_rack::space`](oz_rack.md#oz_rackspace): Sound in a room, heard by one person. Every loudspeaker reaches the ears straight and off each wall, a little later at the far ear, duller from behind or through a wall, and feeds the room's own ringing, which is long in a bare room and short in one full of sofas and foam.
-* [`oz_rack::time`](oz_rack.md#oz_racktime): Every machine's own clock. As in life each has its own tempo and its own play button, and two of them are together only if a cable makes them so: from a clock, or from the SYNC OUT of one into the SYNC of the next. What comes in there is counted in sixteenths. A machine that hears another's clock is exactly where that one is; with anything else (a slow wave, a tape) it counts the ticks.
 
 ## [`oz_shell`](oz_shell.md)
 

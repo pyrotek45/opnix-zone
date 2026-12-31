@@ -14,7 +14,6 @@ use crate::{
     reel::Reel,
     score::{Event, FULL, Song},
     space::{Ears, Ring, Room, Stand, Voice},
-    time::{Pulse, SYNC, Time, followed},
 };
 use std::{
     cell::UnsafeCell,
@@ -78,20 +77,6 @@ pub struct Node {
     jump: Jump,
     held: Vec<f32>,
     score: Option<Arc<Song>>,
-    /// Its own clock, the jack another one comes in by, and where it was in each block of this run (the
-    /// first is the last one of the run before).
-    time: Time,
-    clock: Beat,
-    sync: Option<usize>,
-    pulse: Pulse,
-    beats: Vec<Beat>,
-    ran: usize,
-    /// What a tick of each output is to those who follow it, and which knob makes them late.
-    ticks: Vec<Option<f64>>,
-    swing: Option<usize>,
-    /// Whether it is switched on, and how far it has come up or gone down: 0 is dark and silent.
-    on: bool,
-    power: f32,
     /// Which input takes MIDI, which notes came in there and are still down.
     midi: Option<usize>,
     down: u128,
@@ -125,15 +110,6 @@ impl Node {
         if !self.smooth[index] {
             self.now[index] = value;
         }
-    }
-
-    /// Sets its own clock. What only has a tempo runs whether it is told to or not.
-    fn set_time(&mut self, playing: bool, bpm: f32, beat: Option<f64>, sr: f32) {
-        if self.time == Time::None {
-            return;
-        }
-        let bpm = bpm.clamp(20.0, 400.0);
-        self.clock = Beat { playing: self.time == Time::Tempo || self.time.runs() && playing, bpm, per_frame: bpm as f64 / 60.0 / sr as f64, beat: beat.unwrap_or(self.clock.beat) };
     }
 
     fn hear(&mut self, e: Event) {
@@ -214,8 +190,6 @@ struct Step {
 const COARSE: u32 = 8;
 /// Seconds of silence before something is said to have nothing to do: longer than any echo here.
 const REST: f32 = 7.0;
-/// Seconds a machine takes to come on or go off.
-const POWER: f32 = 0.012;
 
 /// Sends what a master recorder is given somewhere (a file being written).
 pub type Tap = Box<dyn FnMut(f32, f32) + Send>;
@@ -235,9 +209,6 @@ pub enum Cmd {
     /// Which headphone station this player is plugged into.
     Phones(Option<usize>),
     Play { playing: bool, bpm: f32, beat: Option<f64> },
-    /// One machine's own clock; `Play` is all of them at once.
-    Time { slot: usize, playing: bool, bpm: f32, beat: Option<f64> },
-    Power { slot: usize, on: bool },
     Volume(f32),
     Shot { sound: Arc<[f32]>, at: Option<[f32; 3]>, gain: f32 },
     /// Listening back to something recorded, left and right by turns; the studio is quiet
@@ -272,21 +243,18 @@ pub struct Look {
     pub mem: [f64; MEM],
     /// Settings a song moves just now: which, and how far round.
     pub moved: [(u8, f32); MOVED],
-    /// Where it is in its music, and whether it is playing: by its own clock or another's.
-    pub beat: f64,
-    pub playing: bool,
-    pub bpm: f32,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { leds: [0.0; LEDS], outs: [0.0; 40], screen: [0.0; SCREEN], mem: [0.0; MEM], moved: [(NONE, 0.0); MOVED], beat: 0.0, playing: false, bpm: 120.0 }
+        Self { leds: [0.0; LEDS], outs: [0.0; 40], screen: [0.0; SCREEN], mem: [0.0; MEM], moved: [(NONE, 0.0); MOVED] }
     }
 }
 
 #[derive(Default)]
 pub struct View {
     pub looks: Vec<Look>,
+    pub beat: f64,
     /// How loud it is at the ears, left and right.
     pub level: [f32; 2],
     /// A take is being listened to.
@@ -322,6 +290,7 @@ pub struct Engine {
     busy: f32,
     helped: bool,
     cans: Cans,
+    beat: Beat,
     ears: Ears,
     room: Room,
     ring: Ring,
@@ -363,6 +332,7 @@ impl Engine {
             busy: 0.0,
             helped: false,
             cans: Cans(UnsafeCell::new(vec![[[0.0; BLOCK]; 2]; RUN])),
+            beat: Beat { bpm: 120.0, per_frame: 2.0 / sr as f64, ..Default::default() },
             ears: Ears::default(),
             room: Room::default(),
             ring: Ring::new(sr),
@@ -453,21 +423,13 @@ impl Engine {
             Cmd::Room(room) => self.room = room,
             Cmd::Phones(slot) => self.phones = slot,
             Cmd::Play { playing, bpm, beat } => {
-                let sr = self.sr;
-                self.nodes.iter_mut().filter_map(|n| n.0.get_mut().as_mut()).for_each(|n| n.set_time(playing, bpm, beat, sr));
-            }
-            Cmd::Time { slot, playing, bpm, beat } => {
-                let sr = self.sr;
-                self.node(slot)?.set_time(playing, bpm, beat, sr);
-            }
-            Cmd::Power { slot, on } => {
-                let node = self.node(slot)?;
-                if node.on && !on {
-                    // (Nothing hangs when it comes on again.)
-                    node.unheard();
+                let bpm = bpm.clamp(20.0, 400.0);
+                self.beat.playing = playing;
+                self.beat.bpm = bpm;
+                self.beat.per_frame = bpm as f64 / 60.0 / self.sr as f64;
+                if let Some(beat) = beat {
+                    self.beat.beat = beat;
                 }
-                node.on = on;
-                node.still = 0;
             }
             Cmd::Volume(v) => self.volume = v.clamp(0.0, 1.5),
             Cmd::Shot { sound, at, gain } => {
@@ -514,7 +476,7 @@ impl Engine {
     /// is at hand only once, and those that do not hear each other at the same time if there is much to do.
     fn blocks(&mut self, blocks: usize, trash: &mut impl FnMut(Trash)) {
         let start = Instant::now();
-        let stage = Stage { nodes: &self.nodes, plan: &self.plan, cans: &self.cans, blocks, first: self.blocks, sr: self.sr, ears: self.ears, room: self.room, phones: self.phones };
+        let stage = Stage { nodes: &self.nodes, plan: &self.plan, cans: &self.cans, blocks, first: self.blocks, sr: self.sr, beat: self.beat, ears: self.ears, room: self.room, phones: self.phones };
         match self.crew.as_ref().filter(|_| self.helped) {
             // SAFETY: the crew gives out every lot once, and after all it listens to.
             Some(crew) => crew.play(&self.plan.order, &|lot| unsafe { stage.lot(lot) }),
@@ -610,6 +572,9 @@ impl Engine {
                 self.level[ear] = v.abs().max(self.level[ear] * 0.9998);
             }
         }
+        if self.beat.playing {
+            self.beat.beat += self.beat.per_frame * BLOCK as f64;
+        }
         if let Some((sound, pos)) = &mut self.take {
             *pos += BLOCK * 2;
             if *pos + (0.2 * self.sr) as usize > sound.len() {
@@ -641,11 +606,9 @@ impl Engine {
                     look.screen = node.screen;
                     look.mem = node.mem;
                     look.moved = node.moved;
-                    if let Some(b) = node.beats.get(node.ran) {
-                        (look.beat, look.playing, look.bpm) = (b.beat + if b.playing { b.per_frame * BLOCK as f64 } else { 0.0 }, b.playing && node.on, b.bpm);
-                    }
                 }
             }
+            view.beat = self.beat.beat;
             view.level = self.level;
             view.taking = self.taking;
         }
@@ -661,6 +624,7 @@ struct Stage<'a> {
     /// The number of the first of them.
     first: u32,
     sr: f32,
+    beat: Beat,
     ears: Ears,
     room: Room,
     phones: Option<usize>,
@@ -679,19 +643,6 @@ impl Slot {
     }
 }
 
-impl Slot {
-    /// Where the clock there was in a block, for who follows that output of it. None if it is no clock.
-    ///
-    /// # Safety
-    /// As for [`Slot::past`].
-    unsafe fn time(&self, port: usize, block: usize) -> Option<Beat> {
-        // SAFETY: the caller's promise.
-        let node = unsafe { (*self.0.get()).as_deref() }?;
-        let ticks = (*node.ticks.get(port)?)?;
-        Some(followed(node.beats[block], ticks, node.swing.map_or(0.0, |n| node.now[n])))
-    }
-}
-
 impl Stage<'_> {
     /// Plays one lot.
     ///
@@ -705,8 +656,6 @@ impl Stage<'_> {
             if let Some(node) = unsafe { (*self.nodes[step.slot as usize].0.get()).as_deref_mut() } {
                 node.heard = 0;
                 node.keep(0);
-                node.beats[0] = node.beats[RUN.min(node.ran)];
-                node.ran = self.blocks;
             }
         }
         let knob = glide(0.006, self.sr / BLOCK as f32);
@@ -727,42 +676,12 @@ impl Stage<'_> {
     unsafe fn step(&self, Step { slot, from, late, noticed }: &Step, k: usize, knob: f32, fade: f32, ins: &mut [Buf; JACKS]) {
         let count = self.first.wrapping_add(k as u32);
         let at = self.nodes[*slot as usize].0.get();
+        let mut beat = self.beat;
+        if beat.playing {
+            beat.beat += beat.per_frame * (k * BLOCK) as f64;
+        }
         // SAFETY: the caller's promise.
         let Some(node) = (unsafe { (*at).as_deref_mut() }) else { return };
-        // What time it is there: by its own clock, or by the one it is plugged into.
-        let lead = node.sync.and_then(|n| from[n].map(|f| (n, f)));
-        let mut beat = node.clock;
-        let mut counted = None;
-        if let Some((n, (s, port))) = lead {
-            let block = if late >> n & 1 == 1 { k } else { k + 1 };
-            // SAFETY: as for what comes through its cables, below.
-            match (s != *slot).then(|| unsafe { self.nodes[s as usize].time(port as usize, block) }).flatten() {
-                Some(there) => beat = there,
-                None => counted = Some(n),
-            }
-        } else if node.clock.playing && node.on {
-            node.clock.beat += node.clock.per_frame * BLOCK as f64;
-        }
-        if !node.on && node.power == 0.0 {
-            // Switched off: dark, silent, and no work at all.
-            node.notes.clear();
-            if node.beats[k].playing || node.screen[0] != 0.0 || node.leds.iter().any(|l| *l != 0.0) || node.still != u32::MAX {
-                node.outs.fill([0.0; BLOCK]);
-                node.leds.fill(0.0);
-                node.screen.fill(0.0);
-                node.air = [0.0; BLOCK];
-                node.held.fill(0.0);
-                node.still = u32::MAX;
-            }
-            node.beats[k + 1] = Beat { playing: false, ..beat };
-            node.keep(k + 1);
-            if self.phones == Some(*slot as usize) {
-                // SAFETY: as below.
-                unsafe { (&mut *self.cans.0.get())[k] = [[0.0; BLOCK]; 2] };
-            }
-            return;
-        }
-        node.beats[k + 1] = if counted.is_some() { node.beats[k] } else { beat };
         if !noticed && !count.is_multiple_of(COARSE) {
             node.keep(k + 1);
             return;
@@ -822,10 +741,6 @@ impl Stage<'_> {
             }
             node.last[n] = input[BLOCK - 1];
         }
-        if let Some(n) = counted {
-            beat = node.pulse.follow(&ins[n], self.sr);
-            node.beats[k + 1] = beat;
-        }
         if node.turning {
             still = false;
             let mut turning = false;
@@ -837,7 +752,7 @@ impl Stage<'_> {
             node.turning = turning;
         }
         // (Machines that play by themselves may be counting a long rest.)
-        let rests = node.may_rest && !(node.plays && beat.playing);
+        let rests = node.may_rest && !(node.plays && self.beat.playing);
         if !still || !rests || node.jump != Jump::Done {
             node.still = 0;
         }
@@ -891,16 +806,6 @@ impl Stage<'_> {
         if n.jump == Jump::Done {
             for (out, last) in n.outs.iter().chain([&n.air]).zip(&mut n.held) {
                 *last = out[BLOCK - 1];
-            }
-        }
-        // Switched on or off it comes and goes in a moment, not in none.
-        let goal = n.on as u8 as f32;
-        if n.power != goal {
-            let step = (goal - n.power).signum() / (POWER * self.sr);
-            let from = n.power;
-            n.power = if (goal - from).abs() <= step.abs() * BLOCK as f32 { goal } else { from + step * BLOCK as f32 };
-            for buf in n.outs.iter_mut().chain([&mut n.air]).chain(&mut n.phones) {
-                buf.iter_mut().enumerate().for_each(|(s, v)| *v *= (from + step * (s + 1) as f32).clamp(0.0, 1.0));
             }
         }
         // The power rails; and nothing that is not a number ever gets further. Asleep only once nothing at
@@ -1077,16 +982,6 @@ impl Patch {
             tapes: Default::default(),
             jump: Jump::Done,
             held: vec![0.0; counts.outs.len() + 1],
-            time: d.time,
-            clock: Beat { bpm: 120.0, per_frame: 2.0 / self.sr as f64, playing: d.time == Time::Tempo, beat: 0.0 },
-            sync: counts.ins.iter().position(|n| *n == SYNC).filter(|_| d.time != Time::None),
-            pulse: Pulse::default(),
-            beats: vec![Beat::default(); RUN + 1],
-            ran: 0,
-            ticks: counts.outs.iter().map(|n| crate::time::ticks(n).filter(|_| d.time.runs())).collect(),
-            swing: (d.key == "studio").then(|| counts.params.iter().position(|p| p.name == "SWING")).flatten(),
-            on: true,
-            power: 1.0,
             params: counts.params,
         };
         self.held.insert(id, Held { slot, def, ins: counts.ins.len(), outs: counts.outs.len(), reel });

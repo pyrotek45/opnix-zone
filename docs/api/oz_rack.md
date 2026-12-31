@@ -13,7 +13,6 @@ Generated from the source by `cargo run -p api_docs`; do not edit by hand.
 * [`graph`]: a patch being edited, and the running [`graph::Engine`] that plays it
 * [`crew`]: the patch played on as many processors as it needs
 * [`space`]: loudspeakers in a room, heard from where somebody stands
-* [`time`]: every machine's own clock, and how a cable keeps two of them together
 * [`reel`]: recordings that the sound thread and everyone else can share
 
 Signals are volts: audio about 5 V each way, pitch 1 V per octave from C4, gates 0 or 8 V.
@@ -233,8 +232,6 @@ pub struct Def {
     pub reel: Option<(usize, f32)>,
     /// Its jacks and knobs are repeated channel by channel, this many times.
     pub strips: u8,
-    /// What time is to it: whether it has a tempo and a play button of its own.
-    pub time: crate::time::Time,
     pub make: fn(&Make) -> Run,
 }
 ```
@@ -287,7 +284,7 @@ pub struct Beat {
 }
 ```
 
-A machine's clock: its own, or the one a cable brings it.
+The studio's clock, shared by everybody in it.
 
 ```rust
 pub struct Note {
@@ -601,9 +598,6 @@ pub enum Spot {
     Keys,
     Pads,
     Well(usize),
-    /// The switch that gives it power, and the button that starts and stops it.
-    Power,
-    Play,
 }
 ```
 
@@ -650,8 +644,6 @@ The back of a wide unit, seen from behind: inputs on the left, outputs on the ri
 ```rust
 pub fn face(def: &Def) -> Face
 ```
-
-The panel, with its power switch and its play button.
 
 
 ## `oz_rack::graph`
@@ -727,9 +719,6 @@ pub enum Cmd {
     /// Which headphone station this player is plugged into.
     Phones(Option<usize>),
     Play { playing: bool, bpm: f32, beat: Option<f64> },
-    /// One machine's own clock; `Play` is all of them at once.
-    Time { slot: usize, playing: bool, bpm: f32, beat: Option<f64> },
-    Power { slot: usize, on: bool },
     Volume(f32),
     Shot { sound: Arc<[f32]>, at: Option<[f32; 3]>, gain: f32 },
     /// Listening back to something recorded, left and right by turns; the studio is quiet
@@ -767,10 +756,6 @@ pub struct Look {
     pub mem: [f64; MEM],
     /// Settings a song moves just now: which, and how far round.
     pub moved: [(u8, f32); MOVED],
-    /// Where it is in its music, and whether it is playing: by its own clock or another's.
-    pub beat: f64,
-    pub playing: bool,
-    pub bpm: f32,
 }
 ```
 
@@ -779,6 +764,7 @@ What can be seen of a running module.
 ```rust
 pub struct View {
     pub looks: Vec<Look>,
+    pub beat: f64,
     /// How loud it is at the ears, left and right.
     pub level: [f32; 2],
     /// A take is being listened to.
@@ -1187,61 +1173,4 @@ The ringing of the room itself.
 
 * `pub fn new(sr: f32) -> Self`
 * `pub fn run(&mut self, send: &Buf, room: &Room, inside: bool, out: &mut [Buf; 2])`
-
-
-## `oz_rack::time`
-
-Every machine's own clock. As in life each has its own tempo and its own play button, and two of
-them are together only if a cable makes them so: from a clock, or from the SYNC OUT of one into
-the SYNC of the next. What comes in there is counted in sixteenths. A machine that hears another's
-clock is exactly where that one is; with anything else (a slow wave, a tape) it counts the ticks.
-
-```rust
-pub const SYNC: &str = "SYNC";
-```
-
-What the jacks are called.
-
-```rust
-pub const SYNC_OUT: &str = "SYNC OUT";
-```
-
-```rust
-pub enum Time {
-    /// Nothing.
-    None,
-    /// It has a tempo, and is always running: an echo in time, a light that blinks.
-    Tempo,
-    /// It plays by itself once it is told to.
-    Runs,
-    /// It has buttons of its own to run by, and minds a clock only if there is a cable from one.
-    Waits,
-}
-```
-
-What time is to a module.
-
-* `pub fn has_tempo(self) -> bool` - Whether it has a tempo that can be set.
-* `pub fn runs(self) -> bool`
-
-```rust
-pub fn ticks(name: &str) -> Option<f64>
-```
-
-How many sixteenths a tick of a clock's output is counted as, by its name: a machine synced to
-eighths goes half as fast. None for what is no clock.
-
-```rust
-pub fn followed(from: Beat, ticks: f64, swing: f32) -> Beat
-```
-
-What the ticks of `from` are to who follows them; `swing`: how late every other one is, 0 to 1.
-
-```rust
-pub struct Pulse { /* private fields */ }
-```
-
-Counts ticks that come in as a voltage.
-
-* `pub fn follow(&mut self, input: &Buf, sr: f32) -> Beat` - Where the music is in this block, as far as the ticks in it tell.
 

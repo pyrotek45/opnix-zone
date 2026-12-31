@@ -292,7 +292,7 @@ pub fn reach_out(shoulder: Vec3, hand: Vec3, side: f32) -> (Quat, Quat) {
 pub fn animate(time: Res<Time>, sound: Res<crate::sound::Sound>, mut robots: Query<(Entity, &mut Robot)>, mut places: Query<&mut Transform>, mut seen: Query<&mut Visibility>) {
     let dt = time.delta_secs().min(0.1);
     let now = time.elapsed_secs();
-    let beat = sound.now.beat as f32;
+    let beat = sound.view.lock().map_or(0.0, |v| v.beat) as f32;
     for (root, mut r) in &mut robots {
         let r = &mut *r;
         let ease = |k: f32| 1.0 - (-dt * k).exp();
