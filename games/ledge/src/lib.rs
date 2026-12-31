@@ -52,6 +52,7 @@ pub static GAME: Game = Game {
     brief: pages::brief,
     page: pages::page,
     extras: &[],
+    board: |_| Vec::new(),
     act: pages::act,
     pack: pages::pack,
     unpack: pages::unpack,

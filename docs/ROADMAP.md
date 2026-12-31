@@ -53,7 +53,7 @@ co-op modes are planned:
   changed program could show enemies through walls, and one that aims by itself looks
   like a good shot. Nothing here can tell.
 * **No relay.** Join codes punch through ordinary home routers, but two
-  players both behind symmetric NAT need a forwarded UDP port or a VPN. A
+  players both behind symmetric NAT (one alone is fine) need a forwarded UDP port or a VPN. A
   relay fallback would need a public server.
 * **Join codes can take a while.** The DHT needs nobody's service, but searching
   it can take several seconds. Networks that block it need a direct invite, an

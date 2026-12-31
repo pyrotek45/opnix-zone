@@ -42,6 +42,9 @@ Pick what applies; each line has caught something real.
 - [ ] Paused, left, restarted and joined again from everywhere. No screen without a way back.
 - [ ] An old save, a broken save, no save. A guest who drops out, and one with another version.
 - [ ] Two copies meet by a code: `sudo tools/nat_test.sh` (routers in between) and the real program twice (`open` and `join` in a script).
+- [ ] A whole match between two houses with trouble on the line: `OZ_GAME=... OZ_TROUBLE="45:cut 70:port" tools/nat_test.sh guest`.
+- [ ] The room, as host and as guest: change teams, look on and come back, more people than places, somebody sent out, the host leaves.
+- [ ] After a change to a shared crate, `cargo clippy --workspace --all-targets`: a new field broke four other games that nobody had looked at.
 - [ ] The tests, `clippy`, `docs/api` and the documents.
 
 ## Designing
@@ -146,8 +149,27 @@ all addresses of the other until something comes through (hole punching). When "
   that takes nothing new keeps out the one that is right.
 - **Do not wait for what may never come.** The nodes known from last time were only asked after names had been looked up, and where those are not
   answered that takes half a minute. Start with what is there.
-- **What cannot work:** a router that gives every line another port (many mobile and company networks), and nothing opened on
-  the other side. That would need a computer in between. Say so on the screen, with what to try: the other one hosts, a phone's hotspot.
+- **Strict routers can be got through, if only one side has one.** Such a router (hotspots, many providers) gives every line another port, so
+  the address in the phone book is not where to knock. `Wire::search_wide`: after four seconds both sides write from 256 sockets at once
+  *and* knock at ports by chance. By the birthday sum one of 252 knocks hits; it takes about five seconds. Nobody has to find out who has
+  which router. An answer must go out by the same socket the question came in by (`via`).
+- **What cannot work:** such a router on *both* sides and nothing opened. That needs a computer in between. Say so on the screen, with what to
+  try: another host, another network.
+- **A player is a secret number, not an address.** Routers change ports, people go from cable to wireless, and two ways can lead to one host.
+  With the address as the name that is a second player, or silence.
+- **A line is dead for a while in every evening.** Three things went wrong at once: the search for the host was thrown away when nobody
+  answered *just then*, the old line was given up though it would have come back by itself, and trying for a new one stopped its own clock. Keep
+  the old line open beside the new attempt, begin again from the start when everybody is silent, let one clock run over all of it.
+- **"Connected" is where it starts.** A test that stops there says nothing on the match. Compare the sums of both machines all through
+  one, on a line that is slow, loses packets, changes ports and dies for 10 and 20 seconds (`OZ_GAME`, `OZ_TROUBLE` in `nat_test.sh`,
+  `hand` and `state` in FAULTLINE's scripts).
+- **Order of news:** what was told in the same frame as "the round begins" reached the guests first and was thrown away as belonging to no round.
+  It healed itself a second later, so nobody saw it as a bug. *Count how often something has to heal itself.*
+- **Both machines work out the same battle**, so nothing in it may use `sin`, `exp` and the like: they differ between Windows and Linux.
+- **A room is about who plays with whom.** Teams as columns with a card for each place, and pressing a place sits down there: nobody
+  has to be told how. "YOUR TEAM: A" in a list, two pages deep, was not found, and where it was found the rules put it back in silence. If a wish
+  cannot be granted as asked, grant what was meant (change places with the other one) or say why not.
+- **Show a guest only what a guest can do.** Rows they may not touch are words at the side.
 - **Test it with routers.** Two copies on one computer reach each other over the loopback and prove little. `tools/nat_test.sh` builds
   two houses, their routers and a DHT out of network namespaces, and takes seconds. A pretended router has to *drop* what nobody asked for: one
   that takes it for itself holds the port, and a connection fails that would work at home.

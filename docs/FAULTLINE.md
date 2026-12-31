@@ -14,12 +14,19 @@ holding out together against waves, stories, and maps of your own. Empty places 
 bots: EASY, MEDIUM, HARD, BRUTAL, and UNFAIR, which gathers 40% more. Friends join with a code.
 
 **Practice** is the one place where a build order stands beside the picture, step by step. Take the bot
-away under **SIT WHERE** to have the field to yourself; nothing ends then until you leave.
+away under **BOTS** (NONE) to have the field to yourself; nothing ends then until you leave.
 
 **Troops with nothing to do** shoot at what comes near, and go to help when somebody beside them is hit. Whoever is
 told to HOLD stays where they are.
 
-**Looking on.** Set **YOU** to LOOK ON and somebody else, a friend or a bot, gets the place; whoever joins a full
+**The room.** Each team is a column with a card for every place, and whoever looks on has a column of their own.
+Press an empty place or a bot's to sit there (a bot changes places with you, so the sides stay even), or turn **YOUR TEAM**.
+Your own card, or **YOUR PEOPLE**, opens the five peoples with what each is like, and your color. The host presses a
+bot for how good it is, its people and build order; a friend to put them on another team, let them look on or send them out;
+**SHUFFLE THE TEAMS** and **BOTS** (NONE to UNFAIR) do it for all at once. START says who is not ready yet. The bumpers, or
+the key shown below, go from the list to the teams and back.
+
+**Looking on.** Press **LOOK ON** and somebody else, a friend or a bot, gets the place; whoever joins a full
 room looks on by themselves. Alone it is a game between bots. Onlookers see the whole field or what one player
 sees, both armies on a pair of scales, everyone's income, and one of four books: armies, what is in the works, what was
 lost, what was learned. The view follows the fighting until you move it. All of it is on the order card, with keys.

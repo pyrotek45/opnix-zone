@@ -59,6 +59,7 @@ pub static GAME: Game = Game {
     setup: pages::setup,
     own: |_| Vec::new(),
     brief: pages::brief,
+    board: |_| Vec::new(),
     page: pages::page,
     extras: &[("THE KEEPERS", Act::Go(Page::Game(pages::BOOK)))],
     act: pages::act,

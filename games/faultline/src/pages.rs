@@ -14,10 +14,11 @@ use bevy::{
     asset::RenderAssetUsages,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
-use oz_arcade::{prelude::*, ui::{Shape, image}};
+use oz_arcade::{prelude::*, ui::image};
 
 pub const RESULT: u8 = 0;
-pub const PLAYERS: u8 = 1;
+/// What can be done about one place at the table.
+pub const PLACE: u8 = 1;
 pub const UNITS: u8 = 2;
 pub const ORDERS: u8 = 3;
 
@@ -28,6 +29,20 @@ const BOTS_ACT: u16 = 3;
 const PEOPLE_ACT: u16 = 4;
 const PLAN_ACT: u16 = 5;
 const LOOK_ACT: u16 = 8;
+const TEAM_ACT: u16 = 9;
+const SHUFFLE_ACT: u16 = 10;
+/// Acts about place 0, 1, ...: sit there, put a bot there, empty it, open its page.
+const SIT_ACT: u16 = 130;
+const BOT_ACT: u16 = 140;
+const EMPTY_ACT: u16 = 150;
+const OPEN_ACT: u16 = 160;
+/// About the person with this number in the room.
+const LOOK_ON_ACT: u16 = 170;
+const AWAY_ACT: u16 = 180;
+/// My people are to be these.
+const THESE_ACT: u16 = 190;
+/// I want to be on this team.
+const SIDE_ACT: u16 = 124;
 pub const WATCH_ACT: u16 = 6;
 pub const EDIT_ACT: u16 = 7;
 const PLACE_ACT: u16 = 100;
@@ -42,6 +57,8 @@ pub struct Shown {
     maps: Vec<(String, Handle<Image>)>,
     graph: Option<(u32, Handle<Image>)>,
     pub people: usize,
+    /// The place whose page is open.
+    place: usize,
 }
 
 fn accent() -> Vec3 {
@@ -68,9 +85,10 @@ pub fn setup(world: &World) -> Vec<Item<Act>> {
         Item::new("GAME", Act::Own(GAME_ACT)).turns(if t.theirs.is_some() { "AS THE HOST CHOSE" } else { t.sort.name() }),
         Item::new("MAP", Act::Own(MAP_ACT)).turns(map),
     ];
-    if let Some(level) = t.places.iter().find_map(|p| if let Who::Bot(l) = p.who { Some(l) } else { None }) {
-        let same = t.places.iter().all(|p| !matches!(p.who, Who::Bot(l) if l != level));
-        out.push(Item::new("BOTS", Act::Own(BOTS_ACT)).turns(if same { level.name() } else { "MIXED" }));
+    let mut levels: Vec<Level> = t.places.iter().filter_map(|p| if let Who::Bot(l) = p.who { Some(l) } else { None }).collect();
+    levels.dedup();
+    if t.battle() {
+        out.push(Item::new("BOTS", Act::Own(BOTS_ACT)).turns(match levels[..] { [] => "NONE", [l] => l.name(), _ => "MIXED" }));
     }
     out.push(Item::new("SPEED", Act::Own(SPEED_ACT)).turns(SPEEDS[t.speed as usize % SPEEDS.len()].0));
     let _ = room;
@@ -79,27 +97,45 @@ pub fn setup(world: &World) -> Vec<Item<Act>> {
 
 pub fn own(world: &World) -> Vec<Item<Act>> {
     let (t, room) = (world.resource::<Table>(), world.resource::<Room>());
-    let seat = Item::new("SIT WHERE", Act::Go(Page::Game(PLAYERS))).value(sides(t));
-    let look = |on: bool| Item::new("YOU", Act::Own(LOOK_ACT)).turns(if on { "LOOK ON" } else { "PLAY" });
-    let Some(me) = t.mine(room) else {
-        // (A place may be free again, or not: whoever has none looks on.)
-        return if t.theirs.is_some() || room.hosting() { vec![look(true), seat] } else { Vec::new() };
-    };
+    // (Whoever has no place sees on the board that they look on, and sits down there.)
+    let Some(me) = t.mine(room) else { return Vec::new() };
     let p = &t.places[me];
     let color = People::ALL.get(p.people as usize).map(|p| people_color(*p));
     let mut yours = Item::new("YOUR PEOPLE", Act::Own(PEOPLE_ACT)).turns(people_name(p.people));
     if let Some(c) = color {
         yours = yours.color(c);
     }
-    let mut out = vec![look(false), yours];
+    let mut out = Vec::new();
+    if t.battle() && t.places_here() > 1 {
+        out.push(Item::new("YOUR TEAM", Act::Own(TEAM_ACT)).turns(with_whom(t, room, me)));
+    }
+    out.push(yours);
+    if room.hosting() && t.battle() && t.places_here() > 2 {
+        out.push(Item::new("SHUFFLE THE TEAMS", Act::Own(SHUFFLE_ACT)));
+    }
     if t.practice() {
         out.push(Item::new("BUILD ORDER", Act::Own(PLAN_ACT)).turns(plan_name(p.people, p.plan)));
     }
-    out.push(seat);
     if t.trying.is_some() {
         out.push(Item::new("BACK TO THE MAP", Act::Own(crate::editor::GO_ON)));
     }
     out
+}
+
+/// "TEAM A, WITH ANNA".
+fn with_whom(t: &Table, room: &Room, me: usize) -> String {
+    let team = t.places[me].team;
+    let others: Vec<String> = t.places[..t.places_here()].iter().enumerate().filter(|(i, p)| *i != me && p.team == team).filter_map(|(_, p)| match p.who {
+        Who::Person(id) => Some(room.name(id)),
+        Who::Bot(_) => Some("A BOT".into()),
+        Who::Nobody => None,
+    }).collect();
+    let letter = (b'A' + team) as char;
+    match others.len() {
+        0 => format!("{letter}, ALONE"),
+        1 => format!("{letter}, WITH {}", others[0]),
+        n => format!("{letter}, WITH {n} OTHERS"),
+    }
 }
 
 /// "2 AGAINST 2".
@@ -138,22 +174,20 @@ pub fn brief(world: &World) -> Vec<Line> {
             out.push(line("FIFTEEN WAVES OUT OF THE FAULT. ALL OF YOU TOGETHER, OR NOBODY.").size(14.0).color(GOLD));
         }
     }
-    for p in t.places.iter().filter(|p| p.who != Who::Nobody) {
-        let (who, color) = match p.who {
-            Who::Person(id) => (room.name(id), room.color(id)),
-            Who::Bot(l) => (format!("BOT, {}", l.name()), DIM),
-            Who::Nobody => continue,
-        };
-        out.push(pair(format!("{}  {who}", (b'A' + p.team) as char), people_name(p.people)).size(15.0).color(color));
+    if !room.playing() {
+        let sort = if t.theirs.is_some() { String::new() } else { format!("{}, ", t.sort.name()) };
+        let sort = if sort.starts_with(&sides(t)) { String::new() } else { sort };
+        out.push(pair(format!("{sort}{}", sides(t)), SPEEDS[t.speed as usize % SPEEDS.len()].0).size(15.0).color(GOLD));
     }
-    for id in t.watchers.iter().filter(|w| room.seat(**w).is_some()) {
-        out.push(pair(room.name(*id), "LOOKS ON").size(15.0).color(room.color(*id)));
+    let standing = room.seats().iter().filter(|s| !t.places.iter().any(|p| p.who == Who::Person(s.id)) && !t.watchers.contains(&s.id)).count();
+    if standing > 0 && room.hosting() {
+        out.push(line(format!("NO PLACE FOR {standing} MORE ON THIS MAP: CHOOSE A LARGER GAME, OR THEY LOOK ON")).color(BAD));
     }
     if let Some(why) = t.trouble() {
         out.push(line(why).color(BAD));
     }
     if t.practice() {
-        out.push(line("THE BUILD ORDER STANDS BESIDE THE PICTURE, STEP BY STEP. TAKE THE BOT AWAY UNDER \"SIT WHERE\" TO HAVE THE FIELD TO YOURSELF.").size(14.0).color(GOLD));
+        out.push(line("THE BUILD ORDER STANDS BESIDE THE PICTURE, STEP BY STEP. SET BOTS TO NONE TO HAVE THE FIELD TO YOURSELF.").size(14.0).color(GOLD));
     }
     if t.mine(room).is_none() {
         out.push(line("YOU LOOK ON: EVERYTHING, OR WHAT ONE OF THEM SEES. WITH NOBODY BUT BOTS IT IS A GAME BETWEEN THEM.").size(14.0).color(GOLD));
@@ -172,48 +206,128 @@ pub fn brief(world: &World) -> Vec<Line> {
 pub fn page(world: &World, n: u8) -> View<Act> {
     match n {
         RESULT => result(world),
-        PLAYERS => players(world),
+        PLACE => place(world),
         UNITS => book(world),
         ORDERS => orders(world),
         _ => crate::editor::page(world, n),
     }
 }
 
-fn players(world: &World) -> View<Act> {
+const TEAMS: [Vec3; 6] = [Vec3::new(0.35, 0.65, 1.0), Vec3::new(1.0, 0.5, 0.25), Vec3::new(0.45, 0.9, 0.4), Vec3::new(0.9, 0.45, 0.95), Vec3::new(1.0, 0.85, 0.3), Vec3::new(0.35, 0.9, 0.9)];
+
+/// Who plays with whom: a column for each team, and one for those who look on. Pressing a card sits
+/// down there, or opens what else can be done about it.
+pub fn board(world: &World) -> Vec<(Column, Vec<Item<Act>>)> {
     let (t, room) = (world.resource::<Table>(), world.resource::<Room>());
-    let mut v = View::new("WHO SITS WHERE", accent());
-    v.sub = format!("{}   -   {}", t.theirs.as_ref().map_or(t.chosen().0.name.clone(), |s| s.0.clone()), sides(t));
-    v.shape = Shape::Cards(4);
-    let host = room.hosting();
-    let n = t.theirs.as_ref().map_or(t.starts(), |s| s.2 as usize);
-    for (i, p) in t.places.iter().enumerate().take(n) {
-        let act = |c: u16| Act::Own(PLACE_ACT + i as u16 * 4 + c);
-        let mine = p.who == Who::Person(room.me);
-        let on = p.who != Who::Nobody;
-        let (name, what) = match p.who {
-            Who::Nobody => ("EMPTY".into(), "PRESS FOR A BOT"),
-            Who::Person(id) => (room.name(id), if mine { "YOU" } else { "A FRIEND" }),
-            Who::Bot(l) => (l.name().to_string(), "BOT"),
-        };
-        let mut who = Item::new(name, act(0)).value(what).lock(!host || matches!(p.who, Who::Person(_)));
-        if let Who::Person(id) = p.who {
-            who = who.color(room.color(id));
-        }
-        let may = on && (mine || host && matches!(p.who, Who::Bot(_)));
-        let mut people = Item::new(if on { people_name(p.people) } else { "-" }, act(1)).value("PEOPLE").lock(!may);
-        if let Some(q) = People::ALL.get(p.people as usize).filter(|_| on) {
-            people = people.color(people_color(*q));
-        }
-        v.items.extend([who, people]);
-        v.items.push(Item::new(if on { format!("TEAM {}", (b'A' + p.team) as char) } else { "-".into() }, act(2)).value("SIDE").lock(!(on && (mine || host) && t.chosen().1 == Mode::Battle)));
-        // (A friend's is their own business; one's own is shown only in practice.)
-        let person = matches!(p.who, Who::Person(_));
-        let secret = !on || person && !(mine && t.practice());
-        v.items.push(Item::new(if secret { "-" } else if p.plan == ANY && !mine { "ANY" } else { plan_name(p.people, p.plan) }, act(3)).value("BUILD ORDER").lock(!may || secret));
+    if room.seats().is_empty() {
+        return Vec::new();
     }
-    let looking: Vec<String> = t.watchers.iter().filter(|w| room.seat(**w).is_some()).map(|w| room.name(*w)).collect();
-    if !looking.is_empty() {
-        v.sub += &format!("   -   LOOKING ON: {}", looking.join(", "));
+    let (n, host, battle) = (t.places_here(), room.hosting(), t.battle());
+    let mine = t.mine(room);
+    let mut teams: Vec<u8> = t.places[..n].iter().map(|p| p.team).chain(if battle && n > 1 { vec![0, 1] } else { Vec::new() }).collect();
+    teams.sort_unstable();
+    teams.dedup();
+    let mut out = Vec::new();
+    for team in teams {
+        let mut cards = Vec::new();
+        for (i, p) in t.places.iter().enumerate().take(n).filter(|(_, p)| p.team == team) {
+            let (open, sit) = (Act::Own(OPEN_ACT + i as u16), Act::Own(SIT_ACT + i as u16));
+            cards.push(match p.who {
+                Who::Person(id) => {
+                    let me = Some(i) == mine;
+                    let tag = match room.seat(id) {
+                        _ if me => "YOU".into(),
+                        Some(s) if !s.here => "LINE BROKEN".into(),
+                        _ if id == HOST => "HOST".into(),
+                        Some(s) if s.ready => "READY".into(),
+                        Some(s) => format!("{} MS", s.ping),
+                        None => String::new(),
+                    };
+                    let card = Item::new(room.name(id), if me || host { open } else { Act::None }).value(people_name(p.people)).color(room.color(id));
+                    card.tag(tag).mark(me)
+                }
+                Who::Bot(l) => Item::new(format!("{} BOT", l.name()), if host { open } else { sit }).value(if host { people_name(p.people) } else { "PRESS TO SIT HERE" }).tag(if host { "CHANGE" } else { "" }),
+                Who::Nobody => Item::new("EMPTY", if host { open } else { sit }).value(if host { "SIT HERE, OR A BOT" } else { "PRESS TO SIT HERE" }),
+            });
+        }
+        if cards.is_empty() {
+            cards.push(Item::new("NOBODY YET", Act::Own(SIDE_ACT + team as u16)).value("PRESS TO BE THE FIRST"));
+        }
+        let ours = mine.is_some_and(|i| t.places[i].team == team);
+        let title = if battle { format!("TEAM {}", (b'A' + team) as char) } else { "TOGETHER".into() };
+        out.push((Column { title, note: if ours && battle { "YOUR TEAM" } else { "" }.into(), color: TEAMS[team as usize % TEAMS.len()], cards: 0 }, cards));
+    }
+    let mut cards: Vec<Item<Act>> = room.seats().iter().filter(|s| !t.places.iter().any(|p| p.who == Who::Person(s.id))).map(|s| {
+        let me = s.id == room.me;
+        Item::new(s.name.clone(), if me { Act::Own(LOOK_ACT) } else { Act::None }).value(if me { "PRESS TO PLAY" } else { "" }).color(room.color(s.id)).tag(if me { "YOU" } else { "" }).mark(me)
+    }).collect();
+    if mine.is_some() {
+        cards.push(Item::new("LOOK ON", Act::Own(LOOK_ACT)).value("WATCH THE GAME"));
+    }
+    out.push((Column { title: "LOOKING ON".into(), note: String::new(), color: DIM, cards: 0 }, cards));
+    out
+}
+
+/// The seat of whoever opened the room.
+const HOST: u8 = 0;
+
+/// What can be done about one place.
+fn place(world: &World) -> View<Act> {
+    let (t, room, shell) = (world.resource::<Table>(), world.resource::<Room>(), world.resource::<Shell>());
+    let i = world.resource::<Shown>().place.min(5);
+    let (p, host, n) = (t.places[i], room.hosting(), i as u16);
+    let of = |what: u16| Act::Own(PLACE_ACT + n * 4 + what);
+    let mut v = View::new("", accent());
+    let team = |v: &mut View<Act>| {
+        if t.battle() && t.places_here() > 1 {
+            v.items.push(Item::new("TEAM", of(2)).turns(((b'A' + p.team) as char).to_string()));
+        }
+    };
+    match p.who {
+        Who::Person(id) if id == room.me => {
+            (v.title, v.sub) = ("YOUR PEOPLE".into(), "WHOM YOU LEAD".into());
+            v.items = (0..People::ALL.len() as u8).chain([ANY]).enumerate().map(|(k, q)| {
+                let item = Item::new(people_name(q), Act::Own(THESE_ACT + k as u16)).value(if p.people == q { "CHOSEN" } else { "" }).mark(p.people == q);
+                if let Some(q) = People::ALL.get(q as usize) { item.color(people_color(*q)) } else { item }
+            }).collect();
+            v.items.push(Item::new("YOUR COLOR", Act::Color).turns(format!("{}", world.resource::<Settings>().color + 1)).color(room.color(id)));
+            v.side = match People::ALL.get(shell.at()) {
+                Some(q) => vec![big(q.name(), 24.0, people_color(*q)), line(q.how())],
+                None if shell.at() == People::ALL.len() => vec![line("LUCK DECIDES WHEN THE GAME BEGINS.")],
+                None => vec![line("HOW YOUR FRIENDS KNOW YOUR PEOPLE ON THE FIELD.")],
+            };
+        }
+        Who::Person(id) => {
+            (v.title, v.sub) = (room.name(id), people_name(p.people).into());
+            if host {
+                team(&mut v);
+                v.items.push(Item::new("LET THEM LOOK ON", Act::Own(LOOK_ON_ACT + id as u16)));
+                v.items.push(Item::new("SEND THEM OUT", Act::Own(AWAY_ACT + id as u16)).value("THEY CAN COME BACK"));
+            }
+        }
+        Who::Bot(l) => {
+            (v.title, v.sub) = ("A BOT".into(), if l == Level::Unfair { "GATHERS 40% MORE THAN ANYBODY ELSE" } else { "PLAYS BY THE SAME RULES AS YOU" }.into());
+            if host {
+                v.items.push(Item::new("HOW GOOD", of(0)).turns(l.name()));
+                v.items.push(Item::new("ITS PEOPLE", of(1)).turns(people_name(p.people)));
+                v.items.push(Item::new("BUILD ORDER", of(3)).turns(if p.plan == ANY { "ANY" } else { plan_name(p.people, p.plan) }));
+                team(&mut v);
+                v.items.push(Item::new("SIT HERE MYSELF", Act::Own(SIT_ACT + n)).value("IT TAKES YOUR PLACE"));
+                v.items.push(Item::new("TAKE IT AWAY", Act::Own(EMPTY_ACT + n)));
+            }
+        }
+        Who::Nobody => {
+            (v.title, v.sub) = ("AN EMPTY PLACE".into(), "A FRIEND WHO JOINS SITS DOWN IN IT BY THEMSELVES".into());
+            if host {
+                v.items.push(Item::new("PUT A BOT HERE", Act::Own(BOT_ACT + n)));
+                v.items.push(Item::new("SIT HERE", Act::Own(SIT_ACT + n)));
+                team(&mut v);
+            }
+        }
+    }
+    if v.items.is_empty() {
+        // (The place changed while its page was open.)
+        v.items.push(Item::new("BACK TO THE ROOM", Act::Back));
     }
     v
 }
@@ -437,7 +551,8 @@ pub fn act(world: &mut World, n: u16, by: i32) {
     if n >= crate::editor::ACTS {
         return crate::editor::act(world, n, by);
     }
-    let by = if by == 0 { 1 } else { by.signum() };
+    let once = by == 0;
+    let by = if once { 1 } else { by.signum() };
     if n == WATCH_ACT {
         return watch(world);
     }
@@ -447,7 +562,7 @@ pub fn act(world: &mut World, n: u16, by: i32) {
     }
     let turn = |v: usize, of: usize| (v as i32 + by).rem_euclid(of.max(1) as i32) as usize;
     world.resource_scope(|world, mut t: Mut<Table>| {
-        world.resource_scope(|world, room: Mut<Room>| {
+        world.resource_scope(|world, mut room: Mut<Room>| {
             let host = room.hosting();
             match n {
                 GAME_ACT if host => {
@@ -459,6 +574,7 @@ pub fn act(world: &mut World, n: u16, by: i32) {
                         i = turn(i, all.len());
                     }
                     t.sort = all[i];
+                    world.resource_mut::<Profile>().set("sort", i as i64 + 1);
                     t.map = t.fitting(all[i])[0];
                     t.fill(&room);
                     if let Some(mine) = t.mine(&room).filter(|_| all[i] == Sort::Practice) {
@@ -476,15 +592,83 @@ pub fn act(world: &mut World, n: u16, by: i32) {
                     t.fill(&room);
                 }
                 SPEED_ACT if host => t.speed = turn(t.speed as usize, SPEEDS.len()) as u8,
+                SHUFFLE_ACT if host => {
+                    let luck = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+                    t.shuffle(luck);
+                }
+                SIT_ACT..BOT_ACT => {
+                    let to = (n - SIT_ACT) as usize;
+                    if host {
+                        if t.mine(&room).is_none() {
+                            // (Room is made first, for whoever only looked on.)
+                            t.places[to].who = Who::Nobody;
+                            t.watch(&room, false);
+                        }
+                        if let Some(i) = t.mine(&room) {
+                            t.sit(i, to);
+                        }
+                    } else {
+                        t.ask_for(to);
+                    }
+                    leave_place(world);
+                }
+                BOT_ACT..EMPTY_ACT if host => {
+                    let (i, level) = ((n - BOT_ACT) as usize, t.level);
+                    t.places[i] = crate::table::Place { who: Who::Bot(level), people: ANY, plan: ANY, team: t.places[i].team };
+                }
+                EMPTY_ACT..OPEN_ACT if host => {
+                    t.places[(n - EMPTY_ACT) as usize].who = Who::Nobody;
+                    leave_place(world);
+                }
+                OPEN_ACT..LOOK_ON_ACT => {
+                    world.resource_mut::<Shown>().place = (n - OPEN_ACT) as usize;
+                    world.resource_mut::<Shell>().go(Page::Game(PLACE));
+                }
+                LOOK_ON_ACT..AWAY_ACT if host => {
+                    t.look_on((n - LOOK_ON_ACT) as u8, &room);
+                    leave_place(world);
+                }
+                AWAY_ACT..THESE_ACT if host => {
+                    room.send_away((n - AWAY_ACT) as u8);
+                    leave_place(world);
+                }
+                SIDE_ACT..SIT_ACT => {
+                    if let Some(i) = t.mine(&room) {
+                        side_with(&mut t, &room, i, (n - SIDE_ACT) as u8);
+                    }
+                }
+                THESE_ACT..crate::editor::ACTS => {
+                    if let Some(i) = t.mine(&room) {
+                        let k = (n - THESE_ACT) as usize;
+                        lead(&mut t, i, if k < People::ALL.len() { k as u8 } else { ANY }, host);
+                        world.resource_mut::<Profile>().set("people", t.wish.people as i64);
+                    }
+                    leave_place(world);
+                }
+                PEOPLE_ACT if once => {
+                    if let Some(i) = t.mine(&room) {
+                        world.resource_mut::<Shown>().place = i;
+                        world.resource_mut::<Shell>().go(Page::Game(PLACE));
+                    }
+                }
                 BOTS_ACT if host => {
-                    let now = t.places.iter().find_map(|p| if let Who::Bot(l) = p.who { Some(l) } else { None }).unwrap_or_default();
-                    let next = Level::ALL[turn(Level::ALL.iter().position(|l| *l == now).unwrap_or(0), Level::ALL.len())];
-                    t.places.iter_mut().filter(|p| matches!(p.who, Who::Bot(_))).for_each(|p| p.who = Who::Bot(next));
-                    t.level = next;
+                    // None, then one after the other.
+                    let now = t.places.iter().find_map(|p| if let Who::Bot(l) = p.who { Level::ALL.iter().position(|x| *x == l) } else { None }).map_or(0, |i| i + 1);
+                    let next = turn(now, Level::ALL.len() + 1);
+                    t.bots(next.checked_sub(1).map(|i| Level::ALL[i]));
                 }
                 LOOK_ACT => {
                     let playing = t.mine(&room).is_some();
                     t.watch(&room, playing);
+                    if let Some(free) = (0..t.places_here()).find(|i| !matches!(t.places[*i].who, Who::Person(_))).filter(|_| !playing && !host) {
+                        t.ask_for(free);
+                    }
+                }
+                TEAM_ACT => {
+                    if let Some(i) = t.mine(&room) {
+                        let team = t.next_team(i, by);
+                        side_with(&mut t, &room, i, team);
+                    }
                 }
                 PEOPLE_ACT | PLAN_ACT => {
                     if let Some(i) = t.mine(&room) {
@@ -493,7 +677,7 @@ pub fn act(world: &mut World, n: u16, by: i32) {
                         world.resource_mut::<Profile>().set("people", people as i64);
                     }
                 }
-                PLACE_ACT..=199 => {
+                PLACE_ACT..SIDE_ACT => {
                     let (i, c) = (((n - PLACE_ACT) / 4) as usize % 6, (n - PLACE_ACT) % 4);
                     choose(&mut t, &room, i, c, by, host);
                 }
@@ -519,7 +703,7 @@ fn choose(t: &mut Table, room: &Room, i: usize, what: u16, by: i32, host: bool) 
                 Who::Nobody => Who::Bot(Level::Easy),
                 Who::Bot(l) => {
                     let k = Level::ALL.iter().position(|x| *x == l).unwrap_or(0) as i32 + by;
-                    if (0..Level::ALL.len() as i32).contains(&k) { Who::Bot(Level::ALL[k as usize]) } else { Who::Nobody }
+                    Who::Bot(Level::ALL[k.rem_euclid(Level::ALL.len() as i32) as usize])
                 }
                 who => who,
             };
@@ -531,15 +715,51 @@ fn choose(t: &mut Table, room: &Room, i: usize, what: u16, by: i32, host: bool) 
             p.people = next(p.people, People::ALL.len() as u8);
             p.plan = if t.practice() && mine && p.people != ANY { 0 } else { ANY };
         }
-        2 if mine || host => p.team = (p.team as i32 + by).rem_euclid(t.starts().clamp(2, 6) as i32) as u8,
+        2 if mine || host => {
+            let n = t.places_here();
+            // (With more places, any of them may be a team of its own.)
+            let team = if n == 2 { t.next_team(i, by) } else { (p.team as i32 + by).rem_euclid(n.clamp(2, 6) as i32) as u8 };
+            if n == 2 {
+                return side_with(t, room, i, team);
+            }
+            p.team = team;
+        }
         3 if mine || host => p.plan = next(p.plan, People::ALL.get(p.people as usize).map_or(0, |q| plans::of(*q).count() as u8)),
         _ => return,
     }
     if mine {
-        t.wish = crate::table::Wish { people: p.people, team: p.team, plan: p.plan, watch: false };
+        t.wish = crate::table::Wish { people: p.people, place: i as u8, team: p.team, plan: p.plan, watch: false };
     }
     if host {
         t.places[i] = p;
+    }
+}
+
+/// Back from the page of a place to the room, if it was opened from there.
+fn leave_place(world: &mut World) {
+    let mut shell = world.resource_mut::<Shell>();
+    if shell.page() == Some(Page::Game(PLACE)) {
+        shell.back();
+    }
+}
+
+/// These people for me.
+fn lead(t: &mut Table, i: usize, people: u8, host: bool) {
+    let plan = if t.practice() && people != ANY { 0 } else { ANY };
+    t.wish = crate::table::Wish { people, place: i as u8, team: t.places[i].team, plan, watch: false };
+    if host {
+        (t.places[i].people, t.places[i].plan) = (people, plan);
+    }
+}
+
+/// Goes over to a team; a guest asks the host for it.
+fn side_with(t: &mut Table, room: &Room, i: usize, team: u8) {
+    let p = t.places[i];
+    if p.who == Who::Person(room.me) {
+        t.wish = crate::table::Wish { people: p.people, place: i as u8, team, plan: p.plan, watch: false };
+    }
+    if room.hosting() {
+        t.change_team(i, team);
     }
 }
 

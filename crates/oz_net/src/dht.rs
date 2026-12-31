@@ -95,6 +95,8 @@ pub struct Dht {
     target: Id,
     id: Id,
     nodes: Vec<Node>,
+    /// Where the search began: from there again if nobody at all answered (the line was dead just then).
+    first: Vec<SocketAddr>,
     next: Instant,
     began: Instant,
     announced: Option<Instant>,
@@ -257,7 +259,7 @@ impl Dht {
         }
         let now = Instant::now();
         Self {
-            start, target: [0; 20], id, nodes: Vec::new(), next: now, began: now, announce: true, announced: None, refreshed: now,
+            start, target: [0; 20], id, nodes: Vec::new(), first: Vec::new(), next: now, began: now, announce: true, announced: None, refreshed: now,
             peers: HashSet::new(), fresh: Vec::new(), public: None, remember,
             call: *b"oz", side: Side::Host, keys: Arc::default(), note: None, notes: Vec::new(), ours: Vec::new(),
         }
@@ -290,13 +292,17 @@ impl Dht {
         }
         if let Some((target, first)) = self.start.lock().ok().and_then(|mut s| s.take()) {
             self.target = target;
+            self.first.extend(&first);
             self.nodes.extend(first.into_iter().map(|addr| Node { id: None, addr, asked: None, answered: false, token: Vec::new() }));
+        }
+        // Nodes that never answered make room for ones that do.
+        self.nodes.retain(|n| n.answered || n.asked.is_none_or(|at| now - at < PATIENCE));
+        if self.nodes.is_empty() {
+            self.nodes.extend(self.first.iter().map(|addr| Node { id: None, addr: *addr, asked: None, answered: false, token: Vec::new() }));
         }
         if self.nodes.is_empty() {
             return;
         }
-        // Nodes that never answered make room for ones that do.
-        self.nodes.retain(|n| n.answered || n.asked.is_none_or(|at| now - at < PATIENCE));
         let target = self.target;
         self.nodes.sort_by_key(|n| n.id.map_or([0xff; 20], |id| distance(&id, &target)));
         self.nodes.truncate(KEEP);
@@ -603,6 +609,14 @@ mod tests {
         let mut players = [player(entries[0]), player(entries[20])];
         let addrs = [players[0].0.local_addr().unwrap(), players[1].0.local_addr().unwrap()];
         let mut found = [HashSet::new(), HashSet::new()];
+        // One has no network at first: everything they ask goes unanswered.
+        let began = Instant::now();
+        let mut nothing = [0u8; 2048];
+        while began.elapsed() < PATIENCE * 2 {
+            players[0].1.poll(&players[0].0);
+            while players[0].0.recv_from(&mut nothing).is_ok() {}
+            std::thread::sleep(Duration::from_millis(2));
+        }
         let began = Instant::now();
         while !(found[0].contains(&addrs[1]) && found[1].contains(&addrs[0])) {
             for (i, (socket, dht)) in players.iter_mut().enumerate() {

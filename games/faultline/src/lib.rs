@@ -74,7 +74,7 @@ pub static GAME: Game = Game {
     id: "faultline",
     tagline: "FIVE PEOPLES, ONE CRACK IN THE WORLD, AND EVERYTHING IN IT",
     port: 27_681,
-    version: 7,
+    version: 8,
     endless: false,
     most: 8,
     accent: Vec3::new(1.0, 0.62, 0.22),
@@ -136,6 +136,7 @@ pub static GAME: Game = Game {
     setup: pages::setup,
     own: pages::own,
     brief: pages::brief,
+    board: pages::board,
     page: pages::page,
     extras: &[
         ("UNITS AND STORIES", Act::Go(Page::Game(pages::UNITS))),
@@ -179,7 +180,8 @@ pub fn run() {
 }
 
 /// Words for scripts: `map 3`, `seed 7`, `people 1`, `foe 2 3` (people, level), `skip 200`
-/// (seconds, played at once), `lookat 40 50 30` (place, distance), `both` (a bot plays for me too).
+/// (seconds, played at once), `lookat 40 50 30` (place, distance), `both` (a bot plays for me too),
+/// `hand 3` (the same online), `state` (says in the log how the battle stands).
 fn script(words: &mut oz_arcade::script::Words) {
     let n = |n: &[f32], i: usize, or: f32| n.get(i).copied().unwrap_or(or);
     let _ = n;
@@ -213,6 +215,15 @@ fn script(words: &mut oz_arcade::script::Words) {
         if let (Some(m), Some(b)) = (r.me, r.world.as_mut()) {
             b.players[m as usize].bot = Some(Box::new(mind::Mind::new(mind::Level::Brutal, 0, 5)));
         }
+    }));
+    // The same online: its orders go over the line as mine do. `hand 3`: which way of playing.
+    words.0.push(("hand", |w, n| {
+        w.resource_mut::<round::Round>().hand = Some(Box::new(mind::Mind::new(mind::Level::Brutal, 0, n.first().map_or(5, |k| *k as u64))));
+    }));
+    words.0.push(("state", |w, _| {
+        let told = w.resource::<round::Round>().told();
+        let room = w.resource::<oz_arcade::room::Room>();
+        eprintln!("STATE {told} mending {} here {}", room.mending(), room.here().count());
     }));
     words.0.push(("skip", |w, n| {
         let mut r = w.resource_mut::<round::Round>();

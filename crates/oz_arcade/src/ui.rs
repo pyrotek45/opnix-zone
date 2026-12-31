@@ -56,12 +56,28 @@ pub struct Item<A> {
     /// A dot, or the swatch itself.
     pub color: Option<Vec3>,
     pub marked: bool,
+    /// A word in the corner of a card: YOU, READY.
+    pub tag: String,
     pub act: A,
 }
 
+/// One column of a board: cards that belong together, such as the places of a team.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Column {
+    pub title: String,
+    pub note: String,
+    pub color: Vec3,
+    /// How many cards are in it.
+    pub cards: usize,
+}
+
+/// Columns side by side; more stand below.
+const COLUMNS: usize = 3;
+const CARD: Vec2 = Vec2::new(226.0, 56.0);
+
 impl<A> Item<A> {
     pub fn new(label: impl Into<String>, act: A) -> Self {
-        Self { label: label.into(), value: String::new(), turns: false, along: None, locked: false, color: None, marked: false, act }
+        Self { label: label.into(), value: String::new(), turns: false, along: None, locked: false, color: None, marked: false, tag: String::new(), act }
     }
     pub fn value(mut self, value: impl Into<String>) -> Self {
         self.value = value.into();
@@ -83,6 +99,10 @@ impl<A> Item<A> {
     }
     pub fn color(mut self, color: Vec3) -> Self {
         self.color = Some(color);
+        self
+    }
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tag = tag.into();
         self
     }
     pub fn mark(mut self, marked: bool) -> Self {
@@ -150,6 +170,8 @@ pub struct View<A> {
     pub turners: (String, String),
     pub shape: Shape,
     pub items: Vec<Item<A>>,
+    /// Beside a list: its last items as cards in columns, with the words below them.
+    pub board: Vec<Column>,
     pub side: Vec<Line>,
     /// (button, what it does)
     pub foot: Vec<(String, String)>,
@@ -168,7 +190,54 @@ pub struct View<A> {
 
 impl<A> View<A> {
     pub fn new(title: impl Into<String>, accent: Vec3) -> Self {
-        Self { title: title.into(), sub: String::new(), tabs: Vec::new(), turners: default(), shape: Shape::List, items: Vec::new(), side: Vec::new(), foot: Vec::new(), accent, logo: false, clear: false, low: false, big_sub: false, caps: Vec::new() }
+        Self { title: title.into(), sub: String::new(), tabs: Vec::new(), turners: default(), shape: Shape::List, items: Vec::new(), board: Vec::new(), side: Vec::new(), foot: Vec::new(), accent, logo: false, clear: false, low: false, big_sub: false, caps: Vec::new() }
+    }
+}
+
+impl<A> View<A> {
+    /// How many of the items are in the list; the others are on the board.
+    pub fn listed(&self) -> usize {
+        self.items.len().saturating_sub(self.board.iter().map(|c| c.cards).sum())
+    }
+    /// Where a card is: band, column, row.
+    fn card(&self, n: usize) -> Option<(usize, usize, usize)> {
+        let mut at = self.listed();
+        for (c, column) in self.board.iter().enumerate() {
+            if (at..at + column.cards).contains(&n) {
+                return Some((c / COLUMNS, c % COLUMNS, n - at));
+            }
+            at += column.cards;
+        }
+        None
+    }
+    fn at(&self, band: usize, column: usize, row: usize) -> Option<usize> {
+        let c = band * COLUMNS + column;
+        let here = self.board.get(c).filter(|_| column < COLUMNS)?;
+        let before: usize = self.board[..c].iter().map(|c| c.cards).sum();
+        (here.cards > 0).then(|| self.listed() + before + row.min(here.cards - 1))
+    }
+    /// The card that is mine, or the first.
+    pub fn mine(&self) -> usize {
+        let from = self.listed();
+        (from..self.items.len()).find(|i| self.items[*i].marked).unwrap_or(from).min(self.items.len().saturating_sub(1))
+    }
+    /// Where the cursor goes from here.
+    pub fn walk(&self, cursor: usize, x: i32, y: i32) -> usize {
+        if self.board.is_empty() {
+            return walk(self.shape, self.items.len(), cursor, if self.shape == Shape::List { 0 } else { x }, y);
+        }
+        let Some((band, column, row)) = self.card(cursor) else {
+            return if x > 0 { self.mine() } else { walk(Shape::List, self.listed(), cursor, 0, y) };
+        };
+        let to = match (x, y) {
+            (-1, _) if column == 0 => Some(0),
+            (x, 0) => self.at(band, column.saturating_add_signed(x as isize), row),
+            (_, -1) if row > 0 => self.at(band, column, row - 1),
+            (_, -1) => band.checked_sub(1).and_then(|b| self.at(b, column, usize::MAX)),
+            _ if self.at(band, column, row + 1) != Some(cursor) => self.at(band, column, row + 1),
+            _ => (0..=column).rev().find_map(|c| self.at(band + 1, c, 0)),
+        };
+        to.unwrap_or(cursor)
     }
 }
 
@@ -301,14 +370,14 @@ pub fn draw<A>(commands: &mut Commands, faces: &Faces, view: &View<A>, cursor: u
                 }
                 match view.shape {
                     Shape::List => {
-                        body.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(5.0), width: Val::Px(if view.items.iter().any(|i| i.along.is_some()) { 640.0 } else { 520.0 }), flex_shrink: 0.0, ..default() }).with_children(|list| {
+                        body.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(5.0), width: Val::Px(if !view.board.is_empty() { 430.0 } else if view.items.iter().any(|i| i.along.is_some()) { 640.0 } else { 520.0 }), flex_shrink: 0.0, ..default() }).with_children(|list| {
                             if first > 0 {
                                 list.spawn((Press::More(-1), Button, Node::default())).with_child(text(faces, format!("{first} MORE ABOVE"), NOTE_PIXELS, DIM.lerp(INK, 0.3), false));
                             }
-                            for (i, item) in view.items.iter().enumerate().skip(first).take(SHOWN) {
+                            for (i, item) in view.items.iter().enumerate().take(view.listed()).skip(first).take(SHOWN) {
                                 row(list, faces, item, i, i == cursor, a);
                             }
-                            let after = view.items.len().saturating_sub(first + SHOWN);
+                            let after = view.listed().saturating_sub(first + SHOWN);
                             if after > 0 {
                                 list.spawn((Press::More(1), Button, Node::default())).with_child(text(faces, format!("{after} MORE BELOW"), NOTE_PIXELS, DIM.lerp(INK, 0.3), false));
                             }
@@ -327,7 +396,9 @@ pub fn draw<A>(commands: &mut Commands, faces: &Faces, view: &View<A>, cursor: u
                         });
                     }
                 }
-                if !view.side.is_empty() {
+                if !view.board.is_empty() {
+                    board(body, faces, view, cursor);
+                } else if !view.side.is_empty() {
                     body.spawn((Node { border_radius: BorderRadius::right(Val::Px(10.0)), flex_direction: FlexDirection::Column, row_gap: Val::Px(5.0), flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(280.0), align_self: if view.low { AlignSelf::FlexEnd } else { AlignSelf::FlexStart }, padding: UiRect::all(Val::Px(20.0)), border: UiRect::left(Val::Px(4.0)), ..default() }, BackgroundColor(paint(GLASS, PANEL)), BorderColor::all(paint(a, 1.0)))).with_children(|side| {
                         for l in &view.side {
                             words(side, faces, l);
@@ -345,6 +416,69 @@ pub fn draw<A>(commands: &mut Commands, faces: &Faces, view: &View<A>, cursor: u
                     }
                 }
             });
+        });
+}
+
+/// Columns of cards, and under them a picture with the words beside it.
+fn board<A>(body: &mut ChildSpawnerCommands, faces: &Faces, view: &View<A>, cursor: usize) {
+    let a = view.accent;
+    body.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(12.0), flex_grow: 1.0, flex_basis: Val::Px(0.0), ..default() }).with_children(|all| {
+        let mut i = view.listed();
+        all.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: Val::Px(9.0), row_gap: Val::Px(12.0), width: Val::Px((CARD.x + 9.0) * COLUMNS as f32), ..default() }).with_children(|grid| {
+            for column in &view.board {
+                grid.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), width: Val::Px(CARD.x), ..default() }).with_children(|c| {
+                    c.spawn((Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, height: Val::Px(30.0), padding: UiRect::horizontal(Val::Px(10.0)), border: UiRect::bottom(Val::Px(4.0)), ..default() }, BackgroundColor(paint(GLASS, PANEL)), BorderColor::all(paint(column.color, 1.0)))).with_children(|h| {
+                        h.spawn(text(faces, column.title.clone(), 18.0, INK, true));
+                        h.spawn(text(faces, column.note.clone(), NOTE_PIXELS, column.color.lerp(INK, 0.45), false));
+                    });
+                    for _ in 0..column.cards {
+                        if let Some(item) = view.items.get(i) {
+                            seat(c, faces, item, i, i == cursor, a);
+                        }
+                        i += 1;
+                    }
+                });
+            }
+        });
+        if view.side.is_empty() {
+            return;
+        }
+        all.spawn((Node { border_radius: BorderRadius::right(Val::Px(10.0)), column_gap: Val::Px(16.0), padding: UiRect::all(Val::Px(12.0)), border: UiRect::left(Val::Px(4.0)), width: Val::Px((CARD.x + 9.0) * COLUMNS as f32 - 9.0), ..default() }, BackgroundColor(paint(GLASS, PANEL)), BorderColor::all(paint(a, 1.0)))).with_children(|panel| {
+            for l in view.side.iter().filter(|l| l.image.is_some()) {
+                panel.spawn(Node { flex_shrink: 0.0, ..default() }).with_children(|p| words(p, faces, l));
+            }
+            panel.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), flex_grow: 1.0, flex_basis: Val::Px(0.0), ..default() }).with_children(|side| {
+                for l in view.side.iter().filter(|l| l.image.is_none()) {
+                    words(side, faces, l);
+                }
+            });
+        });
+    });
+}
+
+/// A card of a board.
+fn seat<A>(column: &mut ChildSpawnerCommands, faces: &Faces, item: &Item<A>, i: usize, on: bool, a: Vec3) {
+    let ink = if on { Vec3::ZERO } else { INK };
+    let soft = if on { Vec3::ZERO } else { DIM.lerp(INK, 0.3) };
+    column
+        .spawn((
+            Choice(i),
+            Button,
+            Node { height: Val::Px(CARD.y), border_radius: BorderRadius::all(Val::Px(8.0)), border: UiRect::all(Val::Px(3.0)), flex_direction: FlexDirection::Column, justify_content: JustifyContent::Center, padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)), row_gap: Val::Px(3.0), overflow: Overflow::clip(), ..default() },
+            BackgroundColor(if on { paint(a, 1.0) } else { paint(GLASS, PANEL) }),
+            BorderColor::all(if item.marked { paint(if on { INK } else { a }, 1.0) } else { Color::NONE }),
+        ))
+        .with_children(|c| {
+            c.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(8.0), ..default() }).with_children(|r| {
+                if let Some(color) = item.color {
+                    r.spawn((Node { border_radius: BorderRadius::MAX, width: Val::Px(14.0), height: Val::Px(14.0), border: UiRect::all(Val::Px(1.0)), flex_shrink: 0.0, ..default() }, BackgroundColor(paint(color, 1.0)), BorderColor::all(paint(ink, 0.8))));
+                }
+                r.spawn((Node { flex_grow: 1.0, ..default() }, text(faces, item.label.clone(), 16.0, ink, false)));
+                r.spawn(text(faces, item.tag.clone(), NOTE_PIXELS, if on { Vec3::ZERO } else { a.lerp(INK, 0.4) }, false));
+            });
+            if !item.value.is_empty() {
+                c.spawn(text(faces, item.value.clone(), NOTE_PIXELS, soft, false));
+            }
         });
 }
 
@@ -506,6 +640,19 @@ mod tests {
                         assert!(walk(shape, count, cursor, x, y) < count);
                     }
                 }
+            }
+        }
+        // A list of three beside two teams of two, one card for those who look on, and a band below.
+        let mut v = View::new("", INK);
+        v.items = (0..10).map(|i| Item::new("", i).mark(i == 5)).collect();
+        v.board = [2, 2, 1, 2].map(|cards| Column { title: String::new(), note: String::new(), color: INK, cards }).to_vec();
+        assert_eq!(v.listed(), 3);
+        assert_eq!((v.walk(0, 1, 0), v.walk(0, 0, -1), v.walk(2, 0, 1)), (5, 2, 0), "to mine; round the list");
+        assert_eq!((v.walk(5, -1, 0), v.walk(3, -1, 0), v.walk(6, 1, 0), v.walk(7, 1, 0)), (3, 0, 7, 7), "across, and back to the list");
+        assert_eq!((v.walk(4, 0, 1), v.walk(8, 0, -1), v.walk(9, 0, 1), v.walk(6, 0, 1)), (8, 4, 9, 8), "down to the next band and up again");
+        for i in 0..10 {
+            for (x, y) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                assert!(v.walk(i, x, y) < 10);
             }
         }
         assert_eq!(walk(Shape::Cards(3), 7, 6, 0, 1), 0);

@@ -103,9 +103,9 @@ players can join it in progress.
   one house answer each other directly. A direct address works as well.
 * **By address:** the Join field also takes an IP (or `ip:port`).
 
-Hole punching works with almost every home router. It cannot get through
-"symmetric" NATs (some mobile hotspots and office networks); if both players
-are on one of those, someone needs a forwarded UDP port or a VPN.
+Hole punching works with almost every home router, and also when one of the two
+is behind a "symmetric" NAT (some mobile hotspots and office networks); that takes
+some ten seconds longer. If both are, someone needs a forwarded UDP port or a VPN.
 
 What makes it play well online:
 

@@ -568,10 +568,13 @@ impl<In: DeserializeOwned, Out: Serialize> Host<In, Out> {
             }
             let Some((kind, conn, body)) = parse(packet) else { return };
             let existing = peers.iter().position(|(_, s)| s.addr == from);
+            // The number is a secret of 64 bits: who knows it is that player, wherever they write from.
+            let known = peers.iter().position(|(_, s)| s.conn == conn);
             match kind {
                 kind::HELLO => {
                     match existing {
-                        Some(i) if peers[i].1.conn == conn => {}
+                        // (Two ways lead here, or many doors: still one player.)
+                        _ if known.is_some() || welcomes.iter().any(|(_, c)| *c == conn) => {}
                         Some(i) => {
                             // Same address, new game session: the old one is gone.
                             events.push(HostEvent::Disconnected(peers[i].0));
@@ -583,12 +586,15 @@ impl<In: DeserializeOwned, Out: Serialize> Host<In, Out> {
                     let _ = socket.send_to(&header(kind::WELCOME, conn), from);
                 }
                 kind::DATA => {
-                    if let Some(i) = existing.filter(|i| peers[*i].1.conn == conn) {
+                    if let Some(i) = known {
+                        // Their router gave them another port, or they changed from cable to
+                        // wireless, or they liked another way better than the one we took.
+                        peers[i].1.addr = from;
                         peers[i].1.receive(body);
                     }
                 }
                 kind::BYE => {
-                    if let Some(i) = existing.filter(|i| peers[*i].1.conn == conn) {
+                    if let Some(i) = known {
                         peers[i].1.closed = true;
                     }
                 }
@@ -630,6 +636,10 @@ impl<In: DeserializeOwned, Out: Serialize> Host<In, Out> {
                 let _ = self.socket.send_to(&header(kind::PUNCH, 0), *addr);
             }
         }
+        // (Who is in already need not be looked for.)
+        let wanted: Vec<SocketAddr> = self.punches.iter().map(|(a, _)| *a).filter(|a| !self.peers.iter().any(|(_, s)| s.addr.ip() == a.ip())).collect();
+        let ours = self.public_addr();
+        self.socket.search_wide(&header(kind::PUNCH, 0), &wanted, ours);
         if let Some(stun) = &mut self.stun {
             stun.poll(self.socket.v4());
         }
@@ -844,8 +854,11 @@ impl<In: DeserializeOwned, Out: Serialize> Client<In, Out> {
                 // The host's router gave it a port nobody could predict (a "symmetric" NAT), but
                 // its punch got through to us: answer the address it really came from.
                 kind::PUNCH if !*established && punched_from.len() < 4 => punched_from.push(from),
-                kind::DATA if *established && from == session.addr && conn == session.conn => session.receive(body),
-                kind::BYE if *established && from == session.addr && conn == session.conn => session.closed = true,
+                kind::DATA if *established && conn == session.conn => {
+                    session.addr = from;
+                    session.receive(body);
+                }
+                kind::BYE if *established && conn == session.conn => session.closed = true,
                 _ => {}
             }
         });
@@ -873,6 +886,9 @@ impl<In: DeserializeOwned, Out: Serialize> Client<In, Out> {
                 let _ = self.socket.send_to(&hello, *addr);
             }
         }
+        let ours = self.public_addr();
+        let wanted: &[SocketAddr] = if self.established { &[] } else { &self.candidates };
+        self.socket.search_wide(&header(kind::HELLO, self.session.conn), wanted, ours);
         if let Some(stun) = &mut self.stun {
             stun.poll(self.socket.v4());
         }
@@ -917,12 +933,12 @@ impl<In: DeserializeOwned, Out: Serialize> Client<In, Out> {
         !self.session.closed
     }
 
-    /// The host answered and the connection is up.
     /// Some address to try is known.
     pub fn has_candidates(&self) -> bool {
         !self.candidates.is_empty()
     }
 
+    /// The host answered and the connection is up.
     pub fn is_established(&self) -> bool {
         self.established
     }
@@ -957,6 +973,7 @@ pub fn normalize_address(input: &str) -> String {
 mod tests {
     use super::*;
     use serde::Deserialize;
+    use std::net::UdpSocket;
 
     #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
     enum Up {
@@ -977,6 +994,44 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10), "timed out");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// A router that gives a line another port in the middle of a game.
+    #[test]
+    fn a_player_whose_address_changes_stays_the_same_player() {
+        let mut host: Host<Up, Down> = Host::bind("127.0.0.1:0").unwrap();
+        let there = host.local_addr().unwrap();
+        // Two ways lead to the client at once, as with a home address and an outside one.
+        let mut client: Client<Down, Up> = Client::connect(there).unwrap();
+        let second = UdpSocket::bind("127.0.0.1:0").unwrap();
+        second.send_to(&header(kind::HELLO, client.session.conn), there).unwrap();
+        let mut joined = 0;
+        let (mut left, mut heard) = (0, Vec::new());
+        let start = Instant::now();
+        let mut moved = false;
+        client.send(&Up::Count(1));
+        while start.elapsed() < Duration::from_secs(5) && heard.len() < 2 {
+            for event in host.poll() {
+                match event {
+                    HostEvent::Connected(_) => joined += 1,
+                    HostEvent::Disconnected(_) => left += 1,
+                    HostEvent::Message(_, m) => heard.push(m),
+                }
+            }
+            client.poll();
+            if heard.len() == 1 && !moved {
+                moved = true;
+                client.socket = Wire::bind("127.0.0.1:0").unwrap();
+                client.send(&Up::Count(2));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!((joined, left, heard), (1, 0, vec![Up::Count(1), Up::Count(2)]));
+        host.send(1, &Down(7));
+        pump(|| {
+            host.poll();
+            client.poll().into_iter().find_map(|e| matches!(e, ClientEvent::Message(Down(7))).then_some(()))
+        });
     }
 
     #[test]

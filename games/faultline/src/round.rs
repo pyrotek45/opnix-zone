@@ -97,6 +97,11 @@ pub struct Round {
     /// (Steps until it may be asked, or sent, again.)
     asked: f32,
     sent: f32,
+    /// How often the whole battle had to be sent, or was taken in place of ours.
+    pub wholes: u32,
+    /// For trying things out: plays in my place, and its orders go the way of mine.
+    pub hand: Option<Box<crate::mind::Mind>>,
+    thought: u32,
     pub tape: Tape,
     /// Seen from a tape: how quick.
     pub watching: Option<f32>,
@@ -193,6 +198,13 @@ impl Round {
         self.world = Some(Box::new(w));
         // (What is known from the middle on cannot be played again from the start.)
         self.tape.deal = None;
+        self.wholes += 1;
+    }
+    /// How far it is and whether two machines have the same, for the log of a script.
+    pub fn told(&self) -> String {
+        let Some(w) = &self.world else { return "NO BATTLE".into() };
+        let sums: Vec<String> = self.sums.iter().map(|(t, s)| format!("{t}:{s:x}")).collect();
+        format!("tick {} bodies {} wholes {} orders {} over {} sums {}", w.tick, w.bodies.len(), self.wholes, self.tape.turns.len(), w.over.is_some(), sums.join(" "))
     }
     fn step(&mut self, cmds: Vec<(u8, Cmd)>) {
         let Some(w) = &mut self.world else { return };
@@ -257,6 +269,12 @@ pub fn run(mut r: ResMut<Round>, mut room: ResMut<Room>, table: Res<Table>, edit
             }
         }
         follow(r, &mut room, dt);
+        if let (Some(hand), Some(w), Some(me)) = (&mut r.hand, &r.world, r.me)
+            && w.tick != r.thought
+        {
+            r.thought = w.tick;
+            r.cmds.extend(hand.think(w, me));
+        }
         if !r.cmds.is_empty() {
             let cmds = std::mem::take(&mut r.cmds);
             room.say(&Up::Do(cmds));
@@ -298,6 +316,7 @@ fn host(r: &mut Round, room: &mut Room, dt: f32) {
     let Some(w) = &r.world else { return };
     if whole && r.sent <= 0.0 && r.turns.is_empty() {
         r.sent = 1.5;
+        r.wholes += 1;
         room.tell(&Down::Whole(Box::new(deal.clone()), bincode::serialize(&**w).unwrap_or_default()));
     }
     if room.time() < 0.0 {

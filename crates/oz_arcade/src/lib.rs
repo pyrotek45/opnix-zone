@@ -56,7 +56,7 @@ pub mod prelude {
         shell::{Act, Page, Shell},
         sparks::Sparks,
         speaker::Speaker,
-        ui::{Item, Line, View, bar, big, gap, line, pair},
+        ui::{Column, Item, Line, View, bar, big, gap, line, pair},
     };
     pub use bevy::prelude::*;
     pub use serde::{Deserialize, Serialize};

@@ -1,8 +1,9 @@
 //! Drives a game from a script, for pictures and for checking it without hands:
 //! `OZ_SCRIPT="wait 1; key Enter; shot title" OZ_SHOTS=dir reflex`. One frame is a thirtieth of
-//! a second here however long it takes to draw. A game adds words of its own with [`Words`].
+//! a second here however long it takes to draw; with `OZ_REAL=1` the clock on the wall counts (for
+//! playing over a real line, which does not hurry with us). A game adds words of its own with [`Words`].
 
-use crate::{easel::Easel, film::Film, options, room::Room, save::Settings, shell::Shell};
+use crate::{easel::Easel, film::Film, options, room::Room, save::Settings, shell::{Page, Shell}};
 use bevy::{
     input::{
         InputSystems,
@@ -25,6 +26,9 @@ pub struct Words(pub Vec<(&'static str, fn(&mut World, &[f32]))>);
 struct Script {
     steps: VecDeque<Vec<String>>,
     wait: u32,
+    /// With the clock on the wall: when to go on.
+    until: Option<std::time::Instant>,
+    real: bool,
     held: Vec<(KeyCode, u32)>,
     buttons: Vec<(MouseButton, u32)>,
     lift: Vec<(GamepadButton, u32)>,
@@ -44,9 +48,10 @@ pub fn install(app: &mut App) {
     let dir = std::env::var_os("OZ_SHOTS").map_or_else(|| PathBuf::from("."), PathBuf::from);
     // (Nobody is looking at the window, but the frames still have to come.)
     app.insert_resource(bevy::winit::WinitSettings { focused_mode: bevy::winit::UpdateMode::Continuous, unfocused_mode: bevy::winit::UpdateMode::Continuous });
-    let step = if std::env::var_os("OZ_REAL").is_some() { TimeUpdateStrategy::Automatic } else { TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(1.0 / 30.0)) };
+    let real = std::env::var_os("OZ_REAL").is_some();
+    let step = if real { TimeUpdateStrategy::Automatic } else { TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(1.0 / 30.0)) };
     crate::film::install(app);
-    app.insert_resource(Script { steps, wait: 5, held: Vec::new(), buttons: Vec::new(), lift: Vec::new(), glide: (Vec2::ZERO, 0), dir, monkey: (0, 1), pad: None, bench: None, hand: None })
+    app.insert_resource(Script { steps, wait: 5, until: None, real, held: Vec::new(), buttons: Vec::new(), lift: Vec::new(), glide: (Vec2::ZERO, 0), dir, monkey: (0, 1), pad: None, bench: None, hand: None })
         .insert_resource(step)
         .add_systems(PreUpdate, play.after(InputSystems).before(crate::controls::read).before(bevy::ui::UiSystems::Focus));
 }
@@ -58,7 +63,7 @@ fn play(world: &mut World) {
 fn step(world: &mut World, script: &mut Script) {
     // Drawing is most of the work, and long waits have nobody to look at them.
     let filming = world.resource::<Film>().rolling();
-    let draw = script.wait < 8 || script.bench.is_some() || filming;
+    let draw = script.wait < 8 && script.until.is_none() || script.bench.is_some() || filming;
     for mut camera in world.query::<&mut Camera>().iter_mut(world) {
         if camera.is_active != draw {
             camera.is_active = draw;
@@ -106,6 +111,14 @@ fn step(world: &mut World, script: &mut Script) {
         script.monkey.0 -= 1;
         mash(world, script);
     }
+    if let Some(until) = script.until {
+        if std::time::Instant::now() < until {
+            // (No more often than a screen would ask.)
+            std::thread::sleep(Duration::from_millis(12));
+            return;
+        }
+        (script.until, script.wait) = (None, 8);
+    }
     if script.wait > 0 {
         script.wait -= 1;
         return;
@@ -120,6 +133,7 @@ fn step(world: &mut World, script: &mut Script) {
     let word = |i: usize| step.get(i).map_or("", String::as_str);
     let number = |i: usize| word(i).parse::<f32>().unwrap_or(0.0);
     match word(0) {
+        "wait" if script.real => script.until = Some(std::time::Instant::now() + Duration::from_secs_f32(number(1))),
         "wait" => script.wait = (number(1) * 30.0) as u32,
         // The sky is made on another thread; pictures wait for it.
         "sky" => {
@@ -186,6 +200,7 @@ fn step(world: &mut World, script: &mut Script) {
         // As through the menu, for friends elsewhere; the code goes to the log for whoever joins.
         "open" => world.resource_scope(|world, mut room: Mut<Room>| {
             room.open(&mut world.resource_mut::<Settings>(), false);
+            world.resource_mut::<Shell>().show(&[Page::Title, Page::Setup]);
             eprintln!("ROOM {}", room.code().unwrap_or("WITHOUT A CODE"));
         }),
         "join" => world.resource_scope(|world, mut room: Mut<Room>| room.join(word(1), &mut world.resource_mut::<Settings>())),

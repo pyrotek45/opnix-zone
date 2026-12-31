@@ -101,6 +101,9 @@ pub struct Shell {
     drawn: Option<(View<Act>, usize, usize)>,
     page_drawn: Option<Page>,
     mouse: Vec2,
+    /// How many are in the room, and whether somebody came just now.
+    here: usize,
+    came: bool,
     round: u32,
     playing: bool,
     joining: bool,
@@ -109,7 +112,7 @@ pub struct Shell {
 
 impl Default for Shell {
     fn default() -> Self {
-        Self { results: None, pages: vec![Page::Title], cursors: vec![0], first: 0, loose: false, typed: String::new(), written: None, asks: String::new(), waiting: None, note: None, doubt: None, drawn: None, page_drawn: None, mouse: Vec2::ZERO, round: 0, playing: false, joining: false, accent: game().accent }
+        Self { results: None, pages: vec![Page::Title], cursors: vec![0], first: 0, loose: false, typed: String::new(), written: None, asks: String::new(), waiting: None, note: None, doubt: None, drawn: None, page_drawn: None, mouse: Vec2::ZERO, here: 0, came: false, round: 0, playing: false, joining: false, accent: game().accent }
     }
 }
 
@@ -211,35 +214,51 @@ fn compose(world: &World, page: Page) -> View<Act> {
         Page::Setup => {
             v.title = if room.online() { "THE ROOM" } else { "PLAY" }.into();
             let mine = room.hosting();
+            let board = (g.board)(world);
+            let teams = !board.is_empty();
             if let Some(code) = room.code() {
                 v.sub = format!("CODE  {code}");
+                v.big_sub = teams;
                 foot.push((menu.extra(), "COPY THE CODE".into()));
             } else if room.online() {
                 v.sub = room.port().map_or("GETTING A CODE...".into(), |p| format!("GETTING A CODE... (ON THIS NETWORK: PORT {p})"));
             }
             if mine {
-                let waiting = !room.all_ready();
-                v.items.push(it(if waiting { "START ANYWAY" } else { "START" }, Act::Begin).value(if waiting { "SOME ARE NOT READY" } else { "" }));
+                let late: Vec<&str> = room.seats().iter().filter(|s| s.here && s.id != room.me && !s.ready).map(|s| s.name.as_str()).collect();
+                let why = match late[..] { [] => String::new(), [one] => format!("{one} IS NOT READY"), _ => format!("{} ARE NOT READY", late.len()) };
+                v.items.push(it(if late.is_empty() { "START" } else { "START ANYWAY" }, Act::Begin).value(why));
             } else {
                 v.items.push(it(if room.am_ready() { "READY!" } else { "I AM READY" }, Act::Ready).mark(room.am_ready()).value(if room.playing() { "THEY ARE PLAYING" } else { "" }));
             }
-            v.items.extend((g.setup)(world).into_iter().map(|i| if mine { i } else { Item { turns: false, locked: true, act: Act::None, ..i } }));
+            // (With teams to look at, what only the host may change stands in words beside them.)
+            v.items.extend((g.setup)(world).into_iter().filter(|_| mine || !teams).map(|i| if mine { i } else { Item { turns: false, locked: true, act: Act::None, ..i } }));
             v.items.extend((g.own)(world));
             if room.online() {
-                v.items.push(it("YOUR COLOR", Act::Color).turns(format!("{}", settings.color + 1)).color(room.color(room.me)));
+                if !teams {
+                    v.items.push(it("YOUR COLOR", Act::Color).turns(format!("{}", settings.color + 1)).color(room.color(room.me)));
+                }
                 v.items.push(it("SAY SOMETHING", Act::Go(Page::Typing(Field::Chat))));
                 v.items.push(it("LEAVE THE ROOM", Act::Leave));
             }
             v.side = (g.brief)(world);
             if room.online() {
+                if !teams {
                 v.side.extend([gap(), big(format!("HERE: {} OF {}", room.seats().len(), g.most), 20.0, v.accent)]);
                 for s in room.seats() {
                     let state = if !s.here { "LINE BROKEN".into() } else if s.id == 0 { "HOST".into() } else if s.ready { "READY".into() } else { format!("{} MS", s.ping) };
                     v.side.push(pair(s.name.clone(), state).color(room.color(s.id)));
                 }
+                }
                 v.side.push(gap());
                 let from = room.talk.len().saturating_sub(5);
                 v.side.extend(room.talk[from..].iter().map(|(who, what, _)| line(format!("{who}: {what}")).size(14.0)));
+            }
+            for (column, cards) in board {
+                v.board.push(ui::Column { cards: cards.len(), ..column });
+                v.items.extend(cards);
+            }
+            if teams {
+                foot.push((menu.turners().1, "TO THE TEAMS".into()));
             }
         }
         Page::Typing(field) => {
@@ -519,6 +538,9 @@ fn follow(world: &mut World) {
             } else if room.online() && !room.joining() {
                 unpack = Some(room.setup().to_vec());
             }
+            let here = room.seats().iter().filter(|s| s.here).count();
+            shell.came = !room.playing() && room.online() && shell.here > 0 && here > shell.here;
+            shell.here = here;
             let arrived = shell.joining && !room.joining() && room.online();
             shell.joining = room.joining();
             if let Some(note) = room.note.take() {
@@ -538,6 +560,10 @@ fn follow(world: &mut World) {
             (shell.playing, shell.round) = (room.playing(), room.round());
             room.paused = shell.busy() && room.playing();
         });
+        if std::mem::take(&mut shell.came) {
+            // (Whoever waits for friends may be looking elsewhere.)
+            click(world, 1);
+        }
         if let Some(bytes) = unpack {
             (game().unpack)(world, &bytes);
         }
@@ -638,7 +664,7 @@ fn steer(world: &mut World, page: Page, typed: &[KeyboardInput]) {
     let (x, y) = (nav.right as i32 - nav.left as i32, nav.down as i32 - nav.up as i32);
     let turned = view.items.get(cursor).filter(|i| i.turns && x != 0).map(|i| i.act);
     if y != 0 || (x != 0 && turned.is_none()) {
-        cursor = ui::walk(view.shape, count, cursor, if view.shape == Shape::List { 0 } else { x }, y);
+        cursor = view.walk(cursor, x, y);
         shell.loose = false;
     }
     shell.put(cursor);
@@ -690,7 +716,7 @@ fn steer(world: &mut World, page: Page, typed: &[KeyboardInput]) {
                     }
                     Press::Foot(n) => if let Some((b, _)) = view.foot.get(n) {
                         let menu = world.resource::<Menu>();
-                        if *b == menu.back() { nav.back = true } else if *b == menu.extra() { extra = true } else if *b == menu.other() { other = true } else if *b == menu.accept() && let Some(i) = view.items.get(cursor) { todo.push((i.act, 0)) }
+                        if *b == menu.back() { nav.back = true } else if *b == menu.extra() { extra = true } else if *b == menu.other() { other = true } else if *b == menu.turners().1 { nav.tab_next = true } else if *b == menu.accept() && let Some(i) = view.items.get(cursor) { todo.push((i.act, 0)) }
                     },
                     Press::More(by) => {
                         let mut shell = world.resource_mut::<Shell>();
@@ -721,6 +747,13 @@ fn steer(world: &mut World, page: Page, typed: &[KeyboardInput]) {
             if extra && tab == KEYS_TAB && let Some(Act::Bind(a, _)) = view.items.get(cursor).map(|i| i.act) {
                 todo.push((Act::Bind(a, true), 0));
             }
+        }
+        // From the list to the teams and back.
+        Page::Setup if !view.board.is_empty() && (nav.tab_next || nav.tab_prev) => {
+            cursor = if cursor < view.listed() { view.mine() } else { 0 };
+            let mut shell = world.resource_mut::<Shell>();
+            shell.put(cursor);
+            shell.loose = false;
         }
         Page::Setup if extra => todo.push((Act::Copy, 0)),
         Page::Typing(_) => {
@@ -797,7 +830,8 @@ fn show(world: &mut World) {
             let n = v.items.len();
             let cursor = shell.cursor().min(n.saturating_sub(1));
             shell.put(cursor);
-            shell.first = ui::first(shell.first, cursor, n, shell.loose);
+            let listed = v.listed();
+            shell.first = ui::first(shell.first, cursor.min(listed.saturating_sub(1)), listed, shell.loose);
             (v, cursor, shell.first)
         });
         if want == shell.drawn {

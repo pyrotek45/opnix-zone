@@ -26,6 +26,8 @@ const LOST: Duration = Duration::from_secs(8);
 const GIVEN_UP: Duration = Duration::from_secs(14);
 /// How long a guest keeps trying after a line broke.
 const MENDING: f32 = 40.0;
+/// The same when the host said goodbye: they may only have opened the room anew.
+const AFTER_GOODBYE: f32 = 12.0;
 const TALK_KEPT: usize = 40;
 const LONGEST_LINE: usize = 90;
 
@@ -120,6 +122,10 @@ pub struct Room {
     pub note: Option<String>,
     target: String,
     mending: f32,
+    /// The line that broke: if the network comes back soon, it goes on as if nothing had been.
+    old: Option<Box<Attempt<Down, Up>>>,
+    /// Where the host was: tried first, before anybody is asked.
+    last_seen: Option<std::net::SocketAddr>,
     retry: f32,
     finder: Option<Finder>,
     pub found: Vec<Found>,
@@ -197,6 +203,10 @@ impl Room {
     pub fn tell<T: Serialize>(&mut self, what: &T) {
         let bytes = pack(what);
         if let Line::Host { lobby, .. } = &mut self.line {
+            // (First which round it is: what is told of one that nobody has heard of is thrown away.)
+            if std::mem::take(&mut self.dirty) {
+                lobby.host.broadcast(&Down::Room(self.shared.clone()));
+            }
             lobby.host.broadcast(&Down::Told(self.shared.round, bytes.clone()));
         }
         self.told.push(bytes);
@@ -282,12 +292,14 @@ impl Room {
 
     pub fn alone(&mut self, settings: &Settings) {
         self.line = Line::Alone;
+        (self.old, self.mending) = (None, 0.0);
         self.sit_down(settings);
     }
 
     /// `local`: only this computer (tests).
     pub fn open(&mut self, settings: &mut Settings, local: bool) -> bool {
         self.line = Line::Alone;
+        (self.old, self.mending) = (None, 0.0);
         let boards = (!local).then(Boards::chosen);
         match Lobby::open_as(game().port, boards, Some(&settings.room_code).filter(|c| !c.is_empty()).map(|c| c.as_str())) {
             Ok(lobby) => {
@@ -308,6 +320,7 @@ impl Room {
 
     pub fn join(&mut self, target: &str, settings: &mut Settings) {
         self.forget();
+        (self.old, self.mending) = (None, 0.0);
         self.known = false;
         self.token = settings.token;
         self.target = target.trim().into();
@@ -355,6 +368,7 @@ impl Room {
         self.shared.playing = false;
         self.shared.seats.clear();
         self.mending = 0.0;
+        self.old = None;
         self.forget();
     }
     /// The host changed what will be played. Everyone has to be ready anew.
@@ -412,6 +426,20 @@ impl Room {
         }
         self.dirty = true;
     }
+    /// The host: sends somebody out of the room.
+    pub fn send_away(&mut self, id: u8) {
+        if let Line::Host { lobby, guests, .. } = &mut self.line {
+            let theirs: Vec<PeerId> = guests.iter().filter(|(_, g)| g.0 == id).map(|(p, _)| *p).collect();
+            for peer in theirs {
+                lobby.host.send(peer, &Down::No("THE HOST SENT YOU OUT OF THE ROOM".into()));
+                lobby.host.kick(peer);
+                guests.remove(&peer);
+            }
+            self.shared.seats.retain(|s| s.id != id || s.id == self.me);
+            self.poses.remove(&id);
+            self.dirty = true;
+        }
+    }
     pub fn chat(&mut self, text: &str) {
         let text: String = text.trim().chars().filter(|c| !c.is_control()).take(LONGEST_LINE).collect();
         if text.is_empty() {
@@ -458,15 +486,20 @@ impl Room {
             Line::Guest(attempt) => self.poll_guest(attempt),
         }
         // A line that broke in the middle of things.
-        if self.mending > 0.0 && matches!(self.line, Line::Alone) {
+        if self.mending > 0.0 {
+            // (Trying counts too, or a room that is gone would be looked for for minutes.)
             self.mending -= dt;
             self.retry -= dt;
+            if self.the_old_line_lives() {
+                return;
+            }
             if self.mending <= 0.0 {
                 self.leave();
                 self.note = Some("THE ROOM IS GONE".into());
-            } else if self.retry <= 0.0 {
+            } else if self.retry <= 0.0 && matches!(self.line, Line::Alone) {
                 self.retry = 10.0;
-                if let Ok(a) = Attempt::join(&self.target, Boards::chosen()) {
+                if let Ok(mut a) = Attempt::join(&self.target, Boards::chosen()) {
+                    a.client.add_candidates(self.last_seen.as_slice());
                     self.line = Line::Joining(Box::new(a));
                 }
             }
@@ -491,6 +524,9 @@ impl Room {
                     // Someone from before, or a free chair.
                     let old = self.tokens.iter().find(|(id, t)| **t == token && self.shared.seats.iter().any(|s| s.id == **id)).map(|(id, _)| *id);
                     if let Some(id) = old {
+                        // (Their old line, if it is still there, is not to hear a word more.)
+                        let before: Vec<PeerId> = guests.iter().filter(|(p, g)| g.0 == id && **p != peer).map(|(p, _)| *p).collect();
+                        before.into_iter().for_each(|p| lobby.host.kick(p));
                         guests.retain(|_, g| g.0 != id);
                     }
                     let Some(id) = old.or_else(|| (0..game().most as u8).find(|id| self.seat(*id).is_none())) else {
@@ -512,6 +548,9 @@ impl Room {
                     self.tokens.insert(id, token);
                     guests.insert(peer, (id, token));
                     lobby.host.send(peer, &Down::Welcome(id));
+                    if old.is_none() {
+                        talk.push((id, "IS HERE".to_string()));
+                    }
                     self.dirty = true;
                 }
                 HostEvent::Message(peer, message) => {
@@ -593,6 +632,7 @@ impl Room {
                 match m {
                     Down::Welcome(id) => {
                         self.me = id;
+                        self.old = None;
                         self.mending = 0.0;
                         self.pinged = 0.0;
                         self.poses.clear();
@@ -623,6 +663,26 @@ impl Room {
         self.line = Line::Joining(attempt);
     }
 
+    fn the_old_line_lives(&mut self) -> bool {
+        if matches!(&self.line, Line::Joining(new) if new.client.is_established()) {
+            // (The host has given our chair to the new one already.)
+            return false;
+        }
+        let Some(mut old) = self.old.take() else { return false };
+        let events = old.poll();
+        if events.iter().any(|e| matches!(e, ClientEvent::Disconnected)) || !old.client.is_connected() {
+            // (The host has given us up. We need a new one.)
+            return false;
+        }
+        if old.client.silent_for() < LOST {
+            self.mending = 0.0;
+            self.guest(old, events);
+            return true;
+        }
+        self.old = Some(old);
+        false
+    }
+
     fn poll_guest(&mut self, mut attempt: Box<Attempt<Down, Up>>) {
         let events = attempt.poll();
         self.guest(attempt, events);
@@ -630,11 +690,12 @@ impl Room {
 
     fn guest(&mut self, mut attempt: Box<Attempt<Down, Up>>, events: Vec<ClientEvent<Down>>) {
         let mut broken = attempt.client.silent_for() > LOST;
+        let mut patience = MENDING;
         for event in events {
             let message = match event {
                 ClientEvent::Message(m) => m,
                 ClientEvent::Disconnected => {
-                    broken = true;
+                    (broken, patience) = (true, AFTER_GOODBYE);
                     continue;
                 }
             };
@@ -673,9 +734,11 @@ impl Room {
             }
         }
         if broken {
-            self.mending = MENDING;
+            self.mending = patience;
             self.retry = 0.5;
             self.line = Line::Alone;
+            self.last_seen = attempt.client.host_addr();
+            self.old = attempt.client.is_connected().then_some(attempt);
             return;
         }
         if (self.clock - self.pinged).abs() > if self.known { 0.5 } else { 0.1 } {
@@ -750,8 +813,11 @@ mod tests {
         assert_ne!(host.name(0), host.name(1), "told apart");
         guest.ready(true);
         run(&mut host, &mut guest, &b, |h, _| h.all_ready());
+        // What is told in the breath of the start is not lost.
         host.start(0.0);
-        run(&mut host, &mut guest, &b, |_, g| g.playing());
+        host.tell(&40u32);
+        run(&mut host, &mut guest, &b, |_, g| g.playing() && !g.told.is_empty());
+        assert_eq!(guest.news::<u32>(), vec![40]);
         assert!((host.time() - guest.time()).abs() < 0.05, "{} {}", host.time(), guest.time());
         guest.say(&41u32);
         run(&mut host, &mut guest, &b, |h, _| !h.heard.is_empty());
@@ -778,6 +844,15 @@ mod tests {
         assert_eq!((guest.me, host.seats().len()), (1, 2));
         host.finish();
         run(&mut host, &mut guest, &b, |_, g| !g.playing());
+        // The host goes: the guest is told soon, however long looking for somebody takes.
+        host.leave();
+        let mut seconds = 0.0;
+        while guest.note.is_none() && seconds < 60.0 {
+            guest.poll(0.1, &b);
+            seconds += 0.1;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(guest.note.is_some() && seconds < AFTER_GOODBYE + 5.0, "{seconds} {:?}", guest.note);
     }
 
     #[test]

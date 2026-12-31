@@ -428,6 +428,8 @@ pub struct Game {
     pub own: fn(&World) -> Vec<Item<Act>>,
     /// Words about what is chosen.
     pub brief: fn(&World) -> Vec<Line>,
+    /// Who plays with whom, as columns of cards beside the list; none: a game without teams.
+    pub board: fn(&World) -> Vec<(crate::ui::Column, Vec<Item<Act>>)>,
     /// Pages of its own, by number.
     pub page: fn(&World, u8) -> View<Act>,
     /// More things on the title page.
@@ -748,6 +750,7 @@ pub struct Room {
 * `pub fn dress(&mut self, settings: &Settings)`
 * `pub fn start(&mut self, wait: f64)` - The host: begin, so many seconds from now.
 * `pub fn finish(&mut self)` - The host: back to the room, everybody.
+* `pub fn send_away(&mut self, id: u8)` - The host: sends somebody out of the room.
 * `pub fn chat(&mut self, text: &str)`
 * `pub fn poll(&mut self, dt: f32, settings: &Settings)`
 * `pub fn settled(&self) -> bool` - The clock is right (a guest needs a moment to find out).
@@ -818,7 +821,8 @@ Numbers a game keeps: best times, what is open, what was met.
 
 Drives a game from a script, for pictures and for checking it without hands:
 `OZ_SCRIPT="wait 1; key Enter; shot title" OZ_SHOTS=dir reflex`. One frame is a thirtieth of
-a second here however long it takes to draw. A game adds words of its own with [`Words`].
+a second here however long it takes to draw; with `OZ_REAL=1` the clock on the wall counts (for
+playing over a real line, which does not hurry with us). A game adds words of its own with [`Words`].
 
 ```rust
 pub struct Words(pub Vec<(&'static str, fn(&mut World, &[f32]))>);
@@ -1331,6 +1335,8 @@ pub struct Item<A> {
     /// A dot, or the swatch itself.
     pub color: Option<Vec3>,
     pub marked: bool,
+    /// A word in the corner of a card: YOU, READY.
+    pub tag: String,
     pub act: A,
 }
 ```
@@ -1341,7 +1347,20 @@ pub struct Item<A> {
 * `pub fn along(mut self, k: Option<f32>) -> Self`
 * `pub fn lock(mut self, locked: bool) -> Self`
 * `pub fn color(mut self, color: Vec3) -> Self`
+* `pub fn tag(mut self, tag: impl Into<String>) -> Self`
 * `pub fn mark(mut self, marked: bool) -> Self`
+
+```rust
+pub struct Column {
+    pub title: String,
+    pub note: String,
+    pub color: Vec3,
+    /// How many cards are in it.
+    pub cards: usize,
+}
+```
+
+One column of a board: cards that belong together, such as the places of a team.
 
 ```rust
 pub struct Line {
@@ -1396,6 +1415,8 @@ pub struct View<A> {
     pub turners: (String, String),
     pub shape: Shape,
     pub items: Vec<Item<A>>,
+    /// Beside a list: its last items as cards in columns, with the words below them.
+    pub board: Vec<Column>,
     pub side: Vec<Line>,
     /// (button, what it does)
     pub foot: Vec<(String, String)>,
@@ -1414,6 +1435,9 @@ pub struct View<A> {
 ```
 
 * `pub fn new(title: impl Into<String>, accent: Vec3) -> Self`
+* `pub fn listed(&self) -> usize` - How many of the items are in the list; the others are on the board.
+* `pub fn mine(&self) -> usize` - The card that is mine, or the first.
+* `pub fn walk(&self, cursor: usize, x: i32, y: i32) -> usize` - Where the cursor goes from here.
 
 ```rust
 pub struct Sheet;

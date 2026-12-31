@@ -55,6 +55,8 @@ struct Shown {
 #[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct Wish {
     pub people: u8,
+    /// Which place, and which team it is to be for.
+    pub place: u8,
     pub team: u8,
     pub plan: u8,
     pub watch: bool,
@@ -201,6 +203,77 @@ impl Table {
     pub fn starts(&self) -> usize {
         self.chosen().0.starts.len().clamp(1, 6)
     }
+    /// Places on the map that is played, also when it is the host's.
+    pub fn places_here(&self) -> usize {
+        self.theirs.as_ref().map_or(self.starts(), |s| s.2 as usize).clamp(1, 6)
+    }
+    /// The team after (or before) that of place `i`, of those there are.
+    pub fn next_team(&self, i: usize, by: i32) -> u8 {
+        let mut teams: Vec<u8> = self.places[..self.places_here()].iter().map(|p| p.team).chain([0, 1]).collect();
+        teams.sort_unstable();
+        teams.dedup();
+        let at = teams.iter().position(|t| *t == self.places[i].team).unwrap_or(0) as i32;
+        teams[(at + by).rem_euclid(teams.len() as i32) as usize]
+    }
+    /// Whoever sits at `i` goes over to a team: into an empty place of theirs, or they and a bot change
+    /// places, so that the sides stay as they were and everybody starts beside their own. With two
+    /// places the two change over. If only people sit there, they are one more.
+    pub fn change_team(&mut self, i: usize, team: u8) {
+        let n = self.places_here();
+        if i >= n || self.places[i].team == team {
+            return;
+        }
+        let free = |bots: bool| (0..n).find(|j| self.places[*j].team == team && if bots { matches!(self.places[*j].who, Who::Bot(_)) } else { self.places[*j].who == Who::Nobody });
+        let to = if n == 2 { Some(1 - i) } else { free(false).or_else(|| free(true)) };
+        match to {
+            Some(j) => self.swap(i, j),
+            None => self.places[i].team = team,
+        }
+    }
+    /// They change places; the teams stay where they are.
+    fn swap(&mut self, i: usize, j: usize) {
+        let (a, b) = (self.places[i], self.places[j]);
+        self.places[i] = Place { team: a.team, ..b };
+        self.places[j] = Place { team: b.team, ..a };
+    }
+    /// Whoever sits at `i` moves to `j`, unless a person sits there.
+    pub fn sit(&mut self, i: usize, j: usize) -> bool {
+        let n = self.places_here();
+        let free = i < n && j < n && i != j && !matches!(self.places[j].who, Who::Person(_));
+        if free {
+            self.swap(i, j);
+        }
+        free
+    }
+    /// What a player says to the host who wants to be at place `j`.
+    pub fn ask_for(&mut self, j: usize) {
+        self.wish = Wish { place: j as u8, team: self.places[j].team, watch: false, ..self.wish };
+    }
+    /// Everybody somewhere else, as luck has it.
+    pub fn shuffle(&mut self, mut luck: u64) {
+        let on: Vec<usize> = (0..self.starts()).filter(|i| self.places[*i].who != Who::Nobody).collect();
+        for k in (1..on.len()).rev() {
+            luck = luck.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+            self.swap(on[k], on[(luck >> 33) as usize % (k + 1)]);
+        }
+    }
+    /// Bots of one kind in every place nobody has; none: all of them go.
+    pub fn bots(&mut self, level: Option<Level>) {
+        self.level = level.unwrap_or(self.level);
+        let n = self.starts();
+        for p in self.places.iter_mut().take(n).filter(|p| !matches!(p.who, Who::Person(_))) {
+            *p = match level {
+                Some(l) if matches!(p.who, Who::Bot(_)) => Place { who: Who::Bot(l), ..*p },
+                Some(l) => Place { who: Who::Bot(l), people: ANY, plan: ANY, ..*p },
+                None => Place { who: Who::Nobody, ..*p },
+            };
+        }
+    }
+    /// The host sends somebody to those who look on.
+    pub fn look_on(&mut self, id: u8, room: &Room) {
+        self.seat(id, true);
+        self.tidy(room);
+    }
     /// Sits people down where there is room, and gives each side of the map a team.
     pub fn tidy(&mut self, room: &Room) {
         let (n, mode) = (self.starts(), self.chosen().1);
@@ -260,6 +333,15 @@ impl Table {
         }
         self.tidy(room);
     }
+    /// The kind of game of last time.
+    fn recall(&mut self, sort: i64, room: &Room) {
+        // (0: never chosen.)
+        let Some(sort) = usize::try_from(sort - 1).ok().and_then(|i| Sort::ALL.get(i)) else { return };
+        if let Some(map) = self.fitting(*sort).first() {
+            (self.sort, self.map) = (*sort, *map);
+            self.fill(room);
+        }
+    }
     /// Sits down, or gets up to look on.
     pub fn watch(&mut self, room: &Room, on: bool) {
         self.wish.watch = on;
@@ -278,12 +360,30 @@ impl Table {
     pub fn practice(&self) -> bool {
         if self.theirs.is_some() { self.told } else { self.sort == Sort::Practice }
     }
+    /// Whether there are sides at all.
+    pub fn battle(&self) -> bool {
+        self.theirs.as_ref().map_or(self.chosen().1, |s| s.1) == Mode::Battle
+    }
+    /// Gives a guest what they asked for.
+    pub fn grant(&mut self, from: u8, wish: Wish) {
+        let Some(i) = self.places.iter().position(|p| p.who == Who::Person(from)) else { return };
+        let p = &mut self.places[i];
+        (p.people, p.plan) = (if (wish.people as usize) < People::ALL.len() { wish.people } else { ANY }, wish.plan);
+        let to = wish.place as usize;
+        if to != i {
+            self.sit(i, to);
+        } else if wish.team < 6 && self.battle() {
+            self.change_team(i, wish.team);
+        }
+    }
     /// What stands in the way of a start.
     pub fn trouble(&self) -> Option<&'static str> {
-        let on: Vec<&Place> = self.places[..self.starts()].iter().filter(|p| p.who != Who::Nobody).collect();
+        let on: Vec<&Place> = self.places[..self.places_here()].iter().filter(|p| p.who != Who::Nobody).collect();
         if on.is_empty() {
             Some("NOBODY PLAYS")
-        } else if !self.practice() && self.chosen().1 == Mode::Battle && on.iter().all(|p| p.team == on[0].team) {
+        } else if !self.practice() && self.battle() && on.len() == 1 {
+            Some("NOBODY TO FIGHT YET: SEND A FRIEND THE CODE, OR CHOOSE BOTS")
+        } else if !self.practice() && self.battle() && on.iter().all(|p| p.team == on[0].team) {
             Some("EVERYONE IS ON ONE TEAM: NOBODY TO FIGHT")
         } else {
             None
@@ -351,6 +451,7 @@ pub fn run(mut table: ResMut<Table>, mut room: ResMut<Room>, profile: Res<Profil
         *begun = true;
         table.wish.people = profile.get("people").try_into().unwrap_or(0);
         table.own = crate::editor::shelf();
+        table.recall(profile.get("sort"), &room);
     }
     if room.playing() || room.seats().is_empty() {
         return;
@@ -364,19 +465,14 @@ pub fn run(mut table: ResMut<Table>, mut room: ResMut<Room>, profile: Res<Profil
                 t.seat(from, wish.watch);
                 t.tidy(&room);
             }
-            if let Some(p) = t.places.iter_mut().find(|p| p.who == Who::Person(from)) {
-                (p.people, p.plan) = (if (wish.people as usize) < People::ALL.len() { wish.people } else { ANY }, wish.plan);
-                if wish.team < 6 {
-                    p.team = wish.team;
-                }
-            }
+            t.grant(from, wish);
         }
         t.tidy(&room);
     } else if room.online() && !room.joining() && t.theirs.is_some() {
         if t.wished.is_none() {
             // (Sat down on the side the host has room on.)
             let Some(i) = t.mine(&room) else { return };
-            (t.wish.team, t.wish.watch) = (t.places[i].team, false);
+            (t.wish.place, t.wish.team, t.wish.watch) = (i as u8, t.places[i].team, false);
         }
         if t.wished != Some(t.wish) {
             t.wished = Some(t.wish);
@@ -384,5 +480,80 @@ pub fn run(mut table: ResMut<Table>, mut room: ResMut<Room>, profile: Res<Profil
         }
     } else {
         t.wished = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sat(who: &[(Who, u8)], starts: usize) -> Table {
+        let mut t = Table::default();
+        t.map = (0..t.maps()).find(|m| t.land(*m).0.starts.len() == starts && t.land(*m).1 == Mode::Battle).unwrap();
+        for (p, (who, team)) in t.places.iter_mut().zip(who) {
+            (p.who, p.team) = (*who, *team);
+        }
+        t
+    }
+    /// Who is on a team, by the places on the map.
+    fn on(t: &Table, team: u8) -> Vec<Who> {
+        t.places[..t.starts()].iter().filter(|p| p.team == team && p.who != Who::Nobody).map(|p| p.who).collect()
+    }
+    fn ask(t: &mut Table, who: u8, team: u8) {
+        let place = t.places.iter().position(|p| p.who == Who::Person(who)).unwrap_or(0) as u8;
+        t.grant(who, Wish { people: 1, place, team, plan: ANY, watch: false });
+    }
+
+    #[test]
+    fn everybody_can_choose_their_team() {
+        const BOT: Who = Who::Bot(Level::Hard);
+        let (host, guest) = (Who::Person(0), Who::Person(1));
+        // Two with a bot each: the guest joins the host, and the bots are left to each other.
+        let mut t = sat(&[(host, 0), (guest, 1), (BOT, 0), (BOT, 1)], 4);
+        ask(&mut t, 1, 0);
+        assert_eq!((on(&t, 0), on(&t, 1)), (vec![host, guest], vec![BOT, BOT]));
+        assert_eq!(t.places.iter().find(|p| p.who == guest).unwrap().people, 1);
+        // The same asked again (with other people, say) changes nothing.
+        ask(&mut t, 1, 0);
+        assert_eq!(on(&t, 0), vec![host, guest]);
+        // And back.
+        ask(&mut t, 1, 1);
+        assert_eq!(on(&t, 1).len(), 2);
+        assert!(on(&t, 1).contains(&guest) && t.trouble().is_none());
+        // An empty place is taken before a bot is moved.
+        let mut t = sat(&[(host, 0), (guest, 1), (Who::Nobody, 0), (BOT, 1)], 4);
+        ask(&mut t, 1, 0);
+        assert_eq!((on(&t, 0), on(&t, 1)), (vec![host, guest], vec![BOT]));
+        // Nobody to change with: three against one, if that is what they want.
+        let mut t = sat(&[(host, 0), (guest, 1), (Who::Person(2), 0), (BOT, 1)], 4);
+        ask(&mut t, 1, 0);
+        assert_eq!(on(&t, 0).len(), 3);
+        // Two places: they change over, and there is still somebody to fight.
+        let mut t = sat(&[(host, 0), (guest, 1)], 2);
+        ask(&mut t, 1, 0);
+        assert_eq!((on(&t, 0), on(&t, 1), t.trouble()), (vec![guest], vec![host], None));
+        // A certain place: a bot makes room, a person does not.
+        let mut t = sat(&[(host, 0), (guest, 1), (BOT, 0), (BOT, 1)], 4);
+        let to = |place| Wish { people: 1, place, team: 0, plan: ANY, watch: false };
+        t.grant(1, to(2));
+        assert_eq!((t.places[2].who, t.places[2].team, t.places[1].who, t.places[1].team), (guest, 0, BOT, 1));
+        t.grant(1, to(0));
+        t.grant(1, to(77));
+        assert_eq!((t.places[0].who, t.places[2].who), (host, guest));
+        // Mixed up, everybody is still there, two on each side.
+        for luck in 0..20 {
+            t.shuffle(luck);
+            assert_eq!((on(&t, 0).len(), on(&t, 1).len()), (2, 2));
+            assert!([host, guest].iter().all(|w| t.places.iter().filter(|p| p.who == *w).count() == 1));
+        }
+        t.bots(None);
+        assert_eq!(t.places.iter().filter(|p| p.who != Who::Nobody).count(), 2);
+        t.bots(Some(Level::Hard));
+        assert_eq!(on(&t, 0).len() + on(&t, 1).len(), 4);
+        // Nonsense from outside does nothing.
+        let mut t = sat(&[(guest, 0), (host, 1)], 2);
+        ask(&mut t, 1, 200);
+        ask(&mut t, 9, 1);
+        assert_eq!(on(&t, 0), vec![guest]);
     }
 }

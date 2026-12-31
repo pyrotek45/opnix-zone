@@ -80,6 +80,8 @@ They share what is generic. Anything else that a second one could use belongs th
 
 * Every press is **heard and seen in the same frame**, also the ones that do nothing (a dull sound, the
   reason). If the work takes longer, the button still answers at once.
+* A list with things that belong in groups beside it (teams, decks): `View::board` of `oz_arcade::ui` draws columns of cards, and
+  the cursor goes over with right or the bumpers. A game fills it with `Game::board`.
 * Move with stick, D-pad and arrows (`oz_input::nav` repeats held ones and has the times). From the last
   entry one gets to the first. Left and right change a value where it stands.
 * Whoever came by keys or controller finds one thing chosen, on every screen, and on the way back what

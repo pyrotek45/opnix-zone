@@ -68,6 +68,8 @@ pub struct Game {
     pub own: fn(&World) -> Vec<Item<Act>>,
     /// Words about what is chosen.
     pub brief: fn(&World) -> Vec<Line>,
+    /// Who plays with whom, as columns of cards beside the list; none: a game without teams.
+    pub board: fn(&World) -> Vec<(crate::ui::Column, Vec<Item<Act>>)>,
     /// Pages of its own, by number.
     pub page: fn(&World, u8) -> View<Act>,
     /// More things on the title page.
@@ -113,6 +115,7 @@ const EMPTY: Game = Game {
     setup: |_| Vec::new(),
     own: |_| Vec::new(),
     brief: |_| Vec::new(),
+    board: |_| Vec::new(),
     page: |_, _| View::new("", Vec3::ONE),
     extras: &[],
     act: |_, _, _| {},
