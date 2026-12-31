@@ -12,7 +12,8 @@ enum Which { Person(u32), Kind(Kind, u32) }
 
 /// What a foe looks like, by a number, and how to make it.
 fn which(f: &Foe) -> (u64, Which) {
-    let look = f.id % bodies::LOOKS;
+    // One without all its sirens looks it.
+    let look = if f.kind.sirens() > 0 { u32::from(f.broken) } else { f.id % bodies::LOOKS };
     if f.side == Side::Friend && matches!(f.kind, Kind::Usher | Kind::Rustler) { (key(("friend", look)), Which::Person(look)) } else { (key((f.kind, look)), Which::Kind(f.kind, look)) }
 }
 

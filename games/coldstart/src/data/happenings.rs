@@ -156,7 +156,7 @@ pub static HAPPENINGS: [Happening; 74] = [
     h("STRANGER AT A FIRE", Prop::Camper, "SIT DOWN", None, 2.5, false, &[Honest, Memory, Ambush, Tip, Gamble, Follows], &["ROOM FOR ONE MORE. MIND THE POT.", "YOU LOOK COLD. EVERYBODY LOOKS COLD.", "EVENING. IS IT EVENING?"]),
     h("BROKEN DOWN", Prop::Stranger, "GIVE THEM PARTS", Some(heap(Parts, 1)), 2.0, true, &[Honest, Ambush, Tip, Follows, Honest], &["HEY! HEY, STOP! DO YOU HAVE A BELT? A HOSE? ANYTHING?", "IT WAS RUNNING A MINUTE AGO. IT WAS SINGING."]),
     h("OUT OF FUEL", Prop::Stranger, "GIVE A LITRE", Some(heap(Fuel, 1)), 1.5, true, &[Honest, Ambush, Tip, Race], &["ONE LITRE! I'M ONE LITRE FROM HOME!", "YOU WOULDN'T LEAVE A BUS DRIVER, WOULD YOU?"]),
-    h("ONE HUNGRY TRAVELLER", Prop::Stranger, "SHARE A TIN", Some(heap(Tin, 1)), 2.0, false, &[Honest, Memory, Tip, Follows, Mimic], &["I DON'T NEED TO EAT. I JUST MISS IT.", "DO YOU SMELL SOUP? TELL ME YOU SMELL SOUP."]),
+    h("ONE HUNGRY TRAVELLER", Prop::Stranger, "SHARE CANNED FOOD", Some(heap(Tin, 1)), 2.0, false, &[Honest, Memory, Tip, Follows, Mimic], &["I DON'T NEED TO EAT. I JUST MISS IT.", "DO YOU SMELL SOUP? TELL ME YOU SMELL SOUP."]),
     h("TOLL", Prop::Stranger, "PAY", Some(heap(Token, 25)), 1.6, true, &[Ambush, Honest, Duel, Ambush], &["ROAD'S PRIVATE. ALWAYS WAS.", "TWENTY-FIVE, OR WE TALK ABOUT IT."]),
     h("A PHONE IS RINGING", Prop::Phone, "ANSWER IT", None, 2.4, false, &[Tip, Memory, Alarm, Honest, Siege, Mimic], &["RRRING. RRRING.", "RRRING. IT HAS BEEN DISCONNECTED FOR YEARS. RRRING."]),
     h("A CALL FOR YOU", Prop::Phone, "ANSWER IT", None, 0.8, false, &[Memory, Mimic, Race], &["RRRING. THE SCREEN SAYS IT IS YOU CALLING."]),

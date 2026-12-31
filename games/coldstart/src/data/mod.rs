@@ -9,6 +9,7 @@ pub mod encounters;
 pub mod finds;
 pub mod fits;
 pub mod foes;
+pub mod guide;
 pub mod guns;
 pub mod happenings;
 pub mod lore;

@@ -5,12 +5,13 @@ use super::{
     bag::Item,
     body::{Do, Hand, Input, xz},
     car::{Car, PARTS, fix_price},
-    chunk::{CarKind, Holds, Job, Station},
+    chunk::{CarKind, Chunk, Holds, Job, Station},
     contact::{CarPart, LOW_MISS, Looks, Lying, Meant, NEAR_MISS, Section, about, car_parts},
     foe::Side,
     game::{Ask, Game, Keep, News, Page, SIREN_SECONDS, Tell, Who},
     loot::{Came, Loot, thing},
     places::{BOARD_HEALTH, BOARDS, Placed},
+    touch::Touch,
     world::{chunk_of, chunk_seed, level_at},
 };
 use crate::data::{
@@ -18,9 +19,10 @@ use crate::data::{
     fits::Fit,
     guns::GunSeed,
     lore::{CHATTER, RADIO},
-    recipes::{Made, Place, RECIPES, Works, board_price},
+    recipes::{Made, Place, RECIPES, Works, BOARD_PRICE},
     skills::{Perk, Skill},
     stuff::{Heap, Rare, Stuff, heap},
+    touch::Touchy,
 };
 use glam::{IVec2, Vec3};
 use oz_core::rng::Rng;
@@ -136,8 +138,13 @@ const WALKS_OFF: f32 = 1.0;
 const BEGUN: f32 = 0.7;
 /// Seconds between two sounds of work.
 const BEATS: f32 = 0.42;
+/// The middle of what can be climbed into from outside is lower than this over the floor of a house (m).
+const GROUND_FLOOR: f32 = 2.6;
 /// How far from a pump a car may stand to be filled up there (m).
 pub const HOSE: f32 = 8.0;
+/// Slower than this a car stands at a pump (m/s), and after so many seconds of that it is filled.
+const STANDS: f32 = 0.4;
+const FILLS_AFTER: f32 = 1.0;
 
 /// How many different things a trader has: guns, a blade, a plate and parts for guns.
 const THINGS: u16 = 10;
@@ -226,6 +233,13 @@ pub enum Slot {
 const MEETS_FROM: f32 = 3.2;
 /// Half of somebody who stands there (m).
 const BODY: Vec3 = Vec3::new(0.32, 0.9, 0.32);
+/// Metres from the middle of a counter within which whoever stands there is the one behind it.
+const BEHIND_A_COUNTER: f32 = 1.6;
+/// Who stands behind that counter.
+fn behind(chunk: &Chunk, counter: &Touch) -> Option<u16> {
+    let far = |at: Vec3| xz(at - counter.foot).length();
+    chunk.people.iter().enumerate().filter(|(_, p)| far(p.at) < BEHIND_A_COUNTER).min_by(|a, b| far(a.1.at).total_cmp(&far(b.1.at))).map(|(n, _)| n as u16)
+}
 /// Metres from the eye to a part of a car.
 const CAR_REACH: f32 = 2.7;
 /// What has not been moved and is further off than this is not even looked at (m).
@@ -258,6 +272,9 @@ pub fn heap_fetches(what: Stuff, many: u16) -> u16 {
 pub fn item_fetches(i: &Item) -> u16 {
     (i.worth() / 2).clamp(1, 9999) as u16
 }
+
+/// Metres from a bench or a fire within which things are made at it.
+const WORKS_WITHIN: f32 = 6.0;
 
 impl Game {
     // ---- What is in front ----
@@ -298,7 +315,15 @@ impl Game {
             l.offer(Thing::Mate(m.id), body, 2.4, 0.0, -0.1);
         }
         for e in self.events.iter().filter(|e| e.waits()) { l.offer(Thing::Event(e.id), Section::square(e.at + Vec3::Y * 0.9, Vec3::new(0.7, 0.9, 0.7)), 3.0, NEAR_MISS, LIES) }
-        for (id, h) in self.meet_prompts() { l.offer(Thing::Meet(id, h.n), about(h.at), MEETS_FROM, 0.3, LIES) }
+        // Cups on a table stand close together: each is only as wide as leaves the next one free, from the side as well.
+        const OF_THE_GAP: f32 = 0.12;
+        let meets = self.meet_prompts();
+        for (id, h) in &meets {
+            let next = meets.iter().filter(|(i, o)| i == id && o.n != h.n).map(|(_, o)| o.at.distance(h.at)).fold(f32::MAX, f32::min);
+            let mut around = about(h.at);
+            around.half = around.half.min(Vec3::splat((next * OF_THE_GAP).max(0.04)));
+            l.offer(Thing::Meet(*id, h.n), around, MEETS_FROM, 0.3, LIES);
+        }
         for f in self.foes.iter().filter(|f| f.side == Side::Friend && f.alive()) {
             let facts = f.kind.facts();
             l.offer(Thing::Friend(f.id), Section::square(f.at + Vec3::Y * facts.tall / 2.0, Vec3::new(facts.wide, facts.tall / 2.0, facts.wide)), 2.2, 0.0, -0.1);
@@ -333,7 +358,12 @@ impl Game {
                     if chunk.home(lamp.at).is_some() || c == IVec2::ZERO { l.offer(Thing::Lamp(c, n as u16), boxed(&chunk.lies.lamps, n, lamp.at), 2.9, NEAR_MISS / 2.0, -0.2) }
                 }
                 // Last of all, and never when something is after one: it is in nobody's way.
-                for (n, t) in chunk.touches.iter().enumerate().filter(|(_, t)| leisure || t.find.is_some()) {
+                for (n, t) in chunk.touches.iter().enumerate().filter(|(_, t)| leisure || t.find.is_some() || t.what == Touchy::Stall) {
+                    // Whoever looks at a counter means the one behind it. The bell is for the second button.
+                    if t.what == Touchy::Stall && let Some(keeper) = behind(chunk, t) {
+                        l.offer(Thing::Person(c, keeper), self.touch_box((c, n as u16), t), REACH + 0.4, NEAR_MISS, LIES);
+                        continue;
+                    }
                     if t.foot.distance_squared(eye) > NOT_NEAR * NOT_NEAR && !self.touches.contains_key(&(c, n as u16)) { continue }
                     l.offer(Thing::Touch(c, n as u16), self.touch_box((c, n as u16), t), REACH, NEAR_MISS, if t.find.is_some() { 0.05 } else { TOUCHES });
                 }
@@ -400,33 +430,38 @@ impl Game {
             Thing::Cap(id) => {
                 let c = self.cars.iter().find(|c| c.id == id)?;
                 if c.kind.facts().tank - c.fuel < TANK_FULL { return None }
-                if self.pump_by(c.at).is_some() { return one("FILL IT UP AT THE PUMP") }
+                if self.pump_by(c.at).is_some() { return Some((format!("FILL UP THE {} ({}% FULL)", c.called(), c.percent()), None)) }
                 let has = self.hero.life.bag.has(Stuff::Fuel);
                 if has == 0 { None } else { Some((format!("POUR IN {} OF YOUR FUEL", has.min((c.kind.facts().tank - c.fuel).ceil() as u16)), None)) }
             }
             Thing::Hoard(_) => one("DIG"),
             Thing::Hold(c, n) => {
                 let s = self.places.made.get(&c)?.holds.get(usize::from(n))?;
-                if s.kind == Holds::Pump && let Some(car) = self.thirsty_by(s.at) { return Some((format!("FILL UP THE {}", car.kind.facts().name), None)) }
+                if s.kind == Holds::Pump && let Some(car) = self.thirsty_by(s.at) { return Some((format!("FILL UP THE {} ({}% FULL)", car.called(), car.percent()), self.thirsty_after(s.at).map(|c| format!("THE {} INSTEAD", c.called())))) }
                 self.can_open(c, n).then(|| (format!("{} THE {}", if s.locked { "PICK" } else { "SEARCH" }, s.kind.name()), None))
             }
             Thing::Gate(c, n) => {
                 let g = self.places.made.get(&c)?.gates.get(usize::from(n))?;
                 let s = self.places.shut(c, n);
-                let cost = board_price(!g.door);
-                let board = (s.boards < BOARDS).then(|| format!("BOARD IT UP ({} {} EACH)", cost.many, cost.what.name()));
+                let name = if g.door { "DOOR" } else { "WINDOW" };
+                let board = (s.boards < BOARDS).then(|| format!("BOARD IT UP (TAKES {}, YOU HAVE {})", BOARDS - s.boards, self.to_hand(BOARD_PRICE.what)));
                 // Where nothing is left to open, boards are the one thing to do.
                 if s.broken && s.boards == 0 { return board.map(|b| (b, None)) }
-                Some((if s.boards > 0 { "TAKE A BOARD OFF" } else if s.open { "SHUT IT" } else { "OPEN IT" }.into(), board))
+                Some((if s.boards > 0 { "TAKE A BOARD OFF".into() } else { format!("{} THE {name}", if s.open { "SHUT" } else { "OPEN" }) }, board))
             }
             Thing::Station(s, at) => self.station_words(s, at).map(|w| (w, None)),
-            Thing::Person(c, n) => Some((format!("TALK TO {}", self.places.made.get(&c)?.people.get(usize::from(n))?.name), None)),
+            Thing::Person(c, n) => Some((format!("TALK TO {}", self.places.made.get(&c)?.people.get(usize::from(n))?.name), self.counter_of(c, n).map(|_| Touchy::Stall.row().tap.into()))),
             Thing::Page(c, n) => if self.places.changed.get(&c).is_some_and(|k| k.taken.contains(&n)) { None } else { one("READ IT") },
             Thing::Mess(c, n) => if self.places.changed.get(&c).is_some_and(|k| k.cleared.contains(&n)) { None } else { one("CLEAR IT AWAY") },
             Thing::Lamp(c, n) => one(if self.places.changed.get(&c).is_some_and(|k| k.dark.contains(&n)) { "LIGHT IT" } else { "PUT IT OUT" }),
             Thing::Touch(c, n) => self.touch((c, n)).and_then(|t| self.touch_words((c, n), &t)),
             Thing::Placed(c, id) => { let p = self.places.changed.get(&c)?.placed.iter().find(|p| p.id == id)?; Some((self.placed_words(p)?, Some(if burns(p) { "PUT IT OUT" } else { "TAKE IT DOWN" }.into()))) }
         }
+    }
+    /// The counter somebody stands behind, if they do.
+    fn counter_of(&self, c: IVec2, person: u16) -> Option<(IVec2, u16)> {
+        let chunk = self.places.made.get(&c)?;
+        chunk.touches.iter().position(|t| t.what == Touchy::Stall && behind(chunk, t) == Some(person)).map(|n| (c, n as u16))
     }
     fn car_kind(&self, id: u32) -> Option<CarKind> { self.cars.iter().find(|c| c.id == id).map(|c| c.kind) }
 
@@ -438,9 +473,40 @@ impl Game {
         let chunks = (lo.x..=hi.x).flat_map(move |x| (lo.y..=hi.y).map(move |z| IVec2::new(x, z)));
         chunks.filter_map(|c| Some((c, self.places.made.get(&c)?))).flat_map(|(c, k)| k.holds.iter().enumerate().filter(|(_, h)| h.kind == Holds::Pump).map(move |(n, h)| ((c, n as u16), h.at.distance(at)))).filter(|p| p.1 < HOSE).min_by(|a, b| a.1.total_cmp(&b.1)).map(|p| p.0)
     }
-    /// The car nearest to a pump that has room in its tank.
-    fn thirsty_by(&self, pump: Vec3) -> Option<&Car> {
-        self.cars.iter().filter(|c| c.at.distance(pump) < HOSE && c.kind.facts().tank - c.fuel >= TANK_FULL).min_by(|a, b| a.at.distance(pump).total_cmp(&b.at.distance(pump)))
+    /// All cars at a pump that have room in their tanks, by their numbers: so they stay in order.
+    fn thirsty(&self, pump: Vec3) -> Vec<&Car> {
+        let mut all: Vec<&Car> = self.cars.iter().filter(|c| c.at.distance(pump) < HOSE && c.kind.facts().tank - c.fuel >= TANK_FULL).collect();
+        all.sort_by_key(|c| c.id);
+        all
+    }
+    /// The one a pump would fill: the one chosen or last sat in, or else the nearest.
+    pub fn thirsty_by(&self, pump: Vec3) -> Option<&Car> {
+        let all = self.thirsty(pump);
+        all.iter().find(|c| self.fuels == Some(c.id)).or_else(|| all.iter().min_by(|a, b| a.at.distance(pump).total_cmp(&b.at.distance(pump)))).copied()
+    }
+    /// The one after that, where there are several.
+    fn thirsty_after(&self, pump: Vec3) -> Option<&Car> {
+        let (all, now) = (self.thirsty(pump), self.thirsty_by(pump)?.id);
+        let n = all.iter().position(|c| c.id == now)?;
+        all.get((n + 1) % all.len()).filter(|c| c.id != now).copied()
+    }
+    /// The pump that hold is, if it is one.
+    pub fn pump_at(&self, chunk: IVec2, hold: u16) -> Option<Vec3> {
+        self.places.made.get(&chunk)?.holds.get(usize::from(hold)).filter(|h| h.kind == Holds::Pump).map(|h| h.at)
+    }
+    /// Whoever stops beside a pump is filled up there, at the wheel, with nothing to press.
+    fn pump_step(&mut self, dt: f32) {
+        if let Some((id, _)) = self.hero.seat { self.fuels = Some(id) }
+        let Some(c) = self.my_car().filter(|c| c.pace().abs() < STANDS && matches!(self.hero.seat, Some((_, 0)))) else { self.at_pump = 0.0; return };
+        if self.at_pump < 0.0 { return }
+        if c.kind.facts().tank - c.fuel < TANK_FULL || self.pump_by(c.at).is_none() { self.at_pump = 0.0; return }
+        let (car, name) = (c.id, c.called());
+        self.at_pump += dt;
+        if self.at_pump < FILLS_AFTER { return }
+        self.at_pump = -1.0;
+        self.ask(Ask::Pump { car });
+        self.toast(format!("THE {name} HAS A FULL TANK"));
+        self.cue(Cue::Splash);
     }
     /// At a pump, on the machine that keeps the world: to the brim, whoever it is.
     pub(super) fn pumped(&mut self, car: u32) {
@@ -452,7 +518,7 @@ impl Game {
 
     fn station_words(&self, s: Station, at: Vec3) -> Option<String> {
         let words = match s {
-            Station::Bench => "USE THE BENCH", Station::Stove | Station::Fire => "COOK SOMETHING", Station::Bed => "LIE DOWN", Station::Stash => "OPEN THE STASH", Station::Radio => "LISTEN", Station::Quests => "READ THE BOARD", Station::Guitar => "PLAY THE GUITAR",
+            Station::Bench => "USE THE BENCH", Station::Stove | Station::Fire => "COOK SOMETHING", Station::Bed => "SLEEP, AND WAKE UP HERE FROM NOW ON", Station::Stash => "OPEN THE STASH", Station::Radio => "LISTEN", Station::Quests => "READ THE BOARD", Station::Guitar => "PLAY THE GUITAR",
             Station::Piano => "PLAY THE PIANO", Station::Tap => "DRINK", Station::Window => "LOOK OUT", Station::Dummy => return None,
             Station::Slots => return Some(format!("PULL IT. {} TOKENS", super::pit::PULL)),
             Station::Race | Station::Range | Station::Mast | Station::Magnet | Station::Wheel | Station::Dice | Station::Ride | Station::Firework => return self.pastime_words(s, at),
@@ -464,7 +530,7 @@ impl Game {
     fn placed_words(&self, p: &Placed) -> Option<String> {
         Some(match p.what {
             Works::Doorway => if p.on { "SHUT IT" } else { "OPEN IT" }, Works::Fire => if p.on { "COOK SOMETHING" } else { "LIGHT IT" }, Works::Lamp => if p.on { "PUT IT OUT" } else { "LIGHT IT" }, Works::Generator => if p.on { "STOP IT" } else { "START IT" },
-            Works::Bench => "USE THE BENCH", Works::Cot => "LIE DOWN", Works::Chest => "OPEN IT", Works::Guitar => "PLAY THE GUITAR", Works::Radio => "ASK WHO IS OUT THERE", Works::Planter => "PICK WHAT IS RIPE", Works::Turret => "IT EATS LIGHT ROUNDS FROM A CHEST NEAR IT",
+            Works::Bench => "USE THE BENCH", Works::Cot => "SLEEP, AND WAKE UP HERE FROM NOW ON", Works::Chest => "OPEN IT", Works::Guitar => "PLAY THE GUITAR", Works::Radio => "ASK WHO IS OUT THERE", Works::Planter => "PICK WHAT IS RIPE", Works::Turret => "IT EATS LIGHT ROUNDS FROM A CHEST NEAR IT",
             // A wall is only looked at: there is nothing to press for.
             _ => "",
         }.into())
@@ -473,6 +539,7 @@ impl Game {
     // ---- The button ----
 
     pub(super) fn use_step(&mut self, input: &Input, dt: f32) {
+        self.pump_step(dt);
         if self.task.is_some() { self.task_step(input, dt); return }
         if self.work.is_some() { self.work_step(input, dt); return }
         // One press gets out of a cabin or lets go of a rope, and does nothing else where one lands.
@@ -509,6 +576,8 @@ impl Game {
             Thing::Placed(chunk, id) => self.begin(Doing::TakeDown(chunk, id)),
             Thing::Drop(id) => self.swap_for(id),
             Thing::Touch(c, n) => self.touch_other((c, n)),
+            Thing::Hold(c, n) => if let Some(next) = self.pump_at(c, n).and_then(|at| self.thirsty_after(at)).map(|c| c.id) { self.fuels = Some(next); self.cue(Cue::Tick) },
+            Thing::Person(c, n) => if let Some(bell) = self.counter_of(c, n) { self.touch_tap(bell) },
             _ => {}
         }
     }
@@ -593,7 +662,7 @@ impl Game {
         match s {
             Station::Bench => self.opens(Page::Bench),
             Station::Stove | Station::Fire => { if s == Station::Stove { self.stove = Some((at, self.steps + STOVE_STAYS)) } self.opens(Page::Cook) }
-            Station::Bed => self.rest(),
+            Station::Bed => self.rest(at),
             Station::Stash => self.opens(Page::Chest(Keep::Stash)),
             Station::Quests => self.opens(Page::Quests(at)),
             Station::Radio => { let words = self.on_the_air().to_string(); self.news.push(News::Speech { at: at + Vec3::Y * 0.5, words }); self.opens(Page::Quests(at)) }
@@ -620,13 +689,15 @@ impl Game {
     }
 
     /// Lies down until something happens.
-    fn rest(&mut self) {
+    fn rest(&mut self, bed: Vec3) {
         let mut near = self.foes.iter().filter(|f| f.wild() && f.alive() && f.hunts());
         let at = self.hero.at;
         if near.any(|f| f.at.distance(at) < 16.0) { self.toast("NOT WITH THAT SO NEAR"); self.cue(Cue::Deny); return }
         self.hero.resting = true;
         self.hero.vel = Vec3::ZERO;
         self.cue(Cue::Sleep);
+        // From now on this is theirs.
+        if self.wakes.is_none_or(|w| w.distance(bed) > 1.0) { self.wakes = Some(bed); self.toast("THIS IS YOUR BED NOW. IF YOU FALL, YOU WAKE UP HERE.") }
         let late = self.phase().curfew() || self.until() < SIREN_SECONDS * 4.0;
         self.toast(if !late { "A SHORT REST. IT IS TOO EARLY TO SLEEP." } else if self.mates.is_empty() { "SLEEPING UNTIL THE BLACK HAS GONE BY" } else { "IT PASSES QUICKLY ONCE EVERYBODY LIES DOWN" });
     }
@@ -643,7 +714,7 @@ impl Game {
             }
             Works::Doorway | Works::Fire | Works::Lamp | Works::Generator => { self.ask(Ask::Toggle { chunk, id }); self.cue(if p.what == Works::Doorway { if p.on { Cue::DoorShut } else { Cue::DoorOpen } } else { Cue::Click }) }
             Works::Bench => self.opens(Page::Bench),
-            Works::Cot => self.rest(),
+            Works::Cot => self.rest(p.at),
             Works::Chest => self.opens(Page::Chest(Keep::Chest(chunk, id))),
             Works::Guitar => self.begin(Doing::Tune),
             Works::Radio => self.opens(Page::Quests(p.at)),
@@ -662,7 +733,7 @@ impl Game {
         let price = match job {
             Doing::Fix(_, part) => Some(fix_price(usize::from(part))),
             Doing::Mend(_) => Some(MENDS_WITH),
-            Doing::Board(c, n) => self.places.made.get(&c).and_then(|k| k.gates.get(usize::from(n))).map(|g| board_price(!g.door)),
+            Doing::Board(c, n) => self.places.made.get(&c).and_then(|k| k.gates.get(usize::from(n))).map(|_| BOARD_PRICE),
             _ => None,
         };
         if let Some(why) = self.is_whole_already(job) { self.toast(why); self.cue(Cue::Deny); return }
@@ -758,14 +829,30 @@ impl Game {
         self.done(w.job, w.thing, 1.0);
     }
 
+    /// How a door or a window is, in a word or two.
+    pub fn gate_state(&self, c: IVec2, n: u16) -> String {
+        let s = self.places.shut(c, n);
+        if s.boards > 0 { format!("{} OF {BOARDS} BOARDS", s.boards) } else if s.broken { "BROKEN: ANYTHING GETS IN".into() } else if s.open { "OPEN".into() } else { "SHUT".into() }
+    }
+    /// Says how many ways into that house still have no board on them, now that this one has.
+    fn says_what_is_open(&mut self, c: IVec2, n: u16) {
+        let Some(k) = self.places.made.get(&c) else { return };
+        let Some(g) = k.gates.get(usize::from(n)) else { return };
+        let Some(home) = k.homes.get(usize::from(g.home)) else { return };
+        let left = k.gates.iter().enumerate().filter(|(i, o)| *i != usize::from(n) && o.home == g.home && o.out != Vec3::ZERO && o.mid.y - home.min.y < GROUND_FLOOR && self.places.shut(c, *i as u16).boards == 0).count();
+        self.toast(match left { 0 => "EVERY WAY IN IS BOARDED. NOTHING GETS IN QUIETLY.".into(), 1 => "ONE WAY IN STILL HAS NO BOARDS".into(), n => format!("{n} WAYS IN STILL HAVE NO BOARDS") });
+    }
+
     /// One board more. Whether there is something to go on with.
     fn boards_up(&mut self, chunk: IVec2, gate: u16) -> bool {
-        let Some(g) = self.places.made.get(&chunk).and_then(|k| k.gates.get(usize::from(gate))).copied() else { return false };
-        let price = [board_price(!g.door)];
-        if !self.pay(&price) { self.lack_beside(&price); return false }
+        if self.places.made.get(&chunk).is_none_or(|k| usize::from(gate) >= k.gates.len()) { return false }
+        let price = [BOARD_PRICE];
+        if !self.pay(&price) { self.toast("NO BOARDS LEFT. HIT A TREE WITH YOUR BLADE: AN AXE IS BEST."); self.cue(Cue::Deny); return false }
         let health = BOARD_HEALTH * (1.0 + self.hero.perk(Perk::Carpenter)) * (1.0 + 0.05 * self.hero.skill(Skill::Homes));
         self.ask(Ask::Board { chunk, gate, health });
-        self.learn(Skill::Homes, 4.0);
+        // Taking a board off and putting it up again teaches nothing new.
+        let taught = self.nailed.entry((chunk, gate)).or_default();
+        if *taught < BOARDS { *taught += 1; self.learn(Skill::Homes, 4.0) }
         self.make_noise(14.0);
         // What was asked a moment ago may not be back yet: this many are up then, counting it.
         self.affords(&price)
@@ -800,7 +887,7 @@ impl Game {
             }
             Doing::Board(chunk, gate) => {
                 let had = self.places.shut(chunk, gate).boards;
-                if self.boards_up(chunk, gate) && had + 1 < BOARDS { self.work = Some(Work { job, thing, t: 0.0, long: job.seconds(), from: self.hero.at, beat: 0.0 }) }
+                if self.boards_up(chunk, gate) && had + 1 < BOARDS { self.work = Some(Work { job, thing, t: 0.0, long: job.seconds(), from: self.hero.at, beat: 0.0 }) } else { self.says_what_is_open(chunk, gate) }
             }
             Doing::TakeDown(chunk, id) => { self.ask(Ask::TakeDown { chunk, id }); self.cue(Cue::WoodBreak) }
             Doing::Pour(car) => self.pour(car),
@@ -826,8 +913,8 @@ impl Game {
         let at = self.hero.at;
         let mut out = (false, false);
         for (c, k) in self.places.made.iter().filter(|(c, _)| (c.as_vec2() * 64.0 + 32.0).distance(xz(at)) < 60.0) {
-            for (s, p) in &k.stations { if p.distance(at) < 4.0 { match s { Station::Bench => out.0 = true, Station::Fire | Station::Stove => out.1 = true, _ => {} } } }
-            for p in self.places.changed.get(c).iter().flat_map(|k| &k.placed) { if p.at.distance(at) < 4.0 { match p.what { Works::Bench => out.0 = true, Works::Fire if p.on => out.1 = true, _ => {} } } }
+            for (s, p) in &k.stations { if p.distance(at) < WORKS_WITHIN { match s { Station::Bench => out.0 = true, Station::Fire | Station::Stove => out.1 = true, _ => {} } } }
+            for p in self.places.changed.get(c).iter().flat_map(|k| &k.placed) { if p.at.distance(at) < WORKS_WITHIN { match p.what { Works::Bench => out.0 = true, Works::Fire if p.on => out.1 = true, _ => {} } } }
         }
         out
     }
@@ -1123,7 +1210,7 @@ impl Game {
     pub(super) fn board(&mut self, who: Who, c: IVec2, n: u16, health: f32) {
         let mut s = self.places.shut(c, n);
         let Some(g) = self.places.made.get(&c).map(|k| k.gates[usize::from(n)]) else { return };
-        if s.boards >= BOARDS { self.tell_one(who, Tell::Refund(vec![board_price(!g.door)])); return }
+        if s.boards >= BOARDS { self.tell_one(who, Tell::Refund(vec![BOARD_PRICE])); return }
         // What was outermost until now is kept for when it is that again.
         if s.boards > 0 {
             let below = self.boarded.entry((c.x, c.y, n)).or_default();

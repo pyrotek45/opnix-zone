@@ -3,6 +3,7 @@
 //! themself. Nothing here stays for ever, and nothing pays twice.
 
 use super::{
+    bag::Item,
     body::{Input, flat, xz},
     game::{Ask, EMOTES_FROM, Emote, Game, News, RIDES, Tell, Who},
     loot::Loot,
@@ -11,6 +12,7 @@ use super::{
     world::{CHUNK, chunk_of},
 };
 use crate::data::{
+    blades::BladeKind,
     cues::Cue,
     secrets::Secret,
     shows::channels,
@@ -797,7 +799,22 @@ impl Game {
     pub(super) fn blow_touches(&mut self) {
         let (eye, dir) = (self.hero.eye(), self.hero.dir());
         let far = self.places.ray(eye, dir, REACH).map_or(REACH, |w| w.far + 0.3);
-        if let Some((s, _)) = self.line_meets(eye, dir, far) { self.strikes_touch(s, dir) }
+        let Some((s, _)) = self.line_meets(eye, dir, far) else { return };
+        self.strikes_touch(s, dir);
+        if self.touch(s).is_some_and(|t| t.what == Touchy::Tree) { self.chops(s) }
+    }
+    /// A blow of a blade at a tree is boards, until there are none left in it.
+    fn chops(&mut self, tree: Spot) {
+        let given = self.chopped.get(&tree).copied().unwrap_or(0);
+        let axe = matches!(self.hero.life.blade, Item::Blade { seed, .. } if seed.kind == BladeKind::FireAxe);
+        let many = if axe { AXE_CUTS } else { BLADE_CUTS }.min(IN_A_TREE - given);
+        if many == 0 { self.toast("THIS TREE HAS NOTHING LEFT TO GIVE. THE NEXT ONE DOES."); return }
+        self.chopped.insert(tree, given + many);
+        let boards = heap(Stuff::Wood, many);
+        self.pockets(&[boards]);
+        self.news.push(News::Got(Loot::Heap(boards)));
+        self.cue(Cue::WoodHit);
+        self.make_noise(CHOP_HEARD);
     }
     /// The lamp there hangs on something that is broken.
     pub fn lamp_broken(&self, chunk: IVec2, at: Vec3) -> bool {
@@ -821,6 +838,12 @@ impl Game {
         match how { How::Struck => far < 160.0, How::Ends | How::Rests => false, _ => far < LAG.min(REACH * 4.0) }
     }
 }
+
+/// Boards out of a tree with one blow of an axe or of any other blade, how many are in one, and how far off that is heard (m).
+const AXE_CUTS: u16 = 4;
+const BLADE_CUTS: u16 = 2;
+const IN_A_TREE: u16 = 16;
+const CHOP_HEARD: f32 = 12.0;
 
 /// How fast each of the four notes is played: a chord that wants to go home.
 pub const NOTES: [f32; 4] = [1.5, 1.0, 1.26, 0.75];

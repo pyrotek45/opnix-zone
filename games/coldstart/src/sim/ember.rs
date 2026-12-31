@@ -217,7 +217,7 @@ impl Game {
         self.leaves_ember(at + Vec3::Y * 0.8);
         // And they are not back tomorrow, however often one comes in again.
         let day = self.day();
-        self.change(super::world::chunk_of(at), |c| c.quiet = Some(day));
+        self.change(super::world::chunk_of(at), |c| c.quiet = c.quiet.max(Some(day)));
     }
 }
 

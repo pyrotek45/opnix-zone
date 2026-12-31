@@ -67,6 +67,8 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
         "lives" => { play.desk.lives[0] = Some(super::new_kept(&life)); play.desk.front = Front::Lives { join: false }; return }
         "new" => { play.desk.front = Front::New { slot: 0, join: false }; return }
         "join" => { play.desk.lives[0] = Some(super::new_kept(&life)); play.desk.front = Front::Join { slot: 0 }; play.desk.code = "K7Q4".into(); return }
+        // `guide:chapter,page`.
+        "guide" => { (play.desk.guide, play.desk.guide_at) = (true, (at(0, 0.0) as usize, at(1, 0.0) as usize)); return }
         "settings" => { play.desk.settings = true; return }
         _ => {}
     }
@@ -75,7 +77,7 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
     // `at:x,z,yaw`: somewhere in particular.
     let place = |g: &mut Game, x: f32, z: f32, yaw: f32| { g.need_land(Vec3::new(x, 0.0, z)); let y = g.places.support(Vec3::new(x, g.places.ground(x, z) + 1.0, z), 0.3, 2.0); g.move_to(Vec3::new(x, y + 0.05, z)); g.hero.yaw = yaw };
     match &*name {
-        "at" | "road" | "meet" | "aimed" | "guns" | "range" | "tale" | "play" | "more" | "fire" | "pit" | "zoo" | "zoo2" | "omen" | "fight" | "juice" | "night" | "friends" | "car" | "aboard" | "build" | "camp" => place(&mut g, at(0, 32.0), at(1, 50.0), at(2, 0.0)),
+        "at" | "road" | "meet" | "aimed" | "guns" | "range" | "crier" | "tale" | "play" | "more" | "fire" | "pit" | "zoo" | "zoo2" | "omen" | "fight" | "juice" | "night" | "friends" | "car" | "aboard" | "build" | "camp" => place(&mut g, at(0, 32.0), at(1, 50.0), at(2, 0.0)),
         "event" => { g.first_fell = true; if at(7, -1.0) >= 0.0 { g.clock = f64::from(at(7, 0.0)) } place(&mut g, at(3, 220.0), at(4, -70.0), at(6, 0.0)) }
         _ => {}
     }
@@ -241,6 +243,16 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
             e.mood = Mood::Hunt;
             if n == 0 { e.health *= 0.6; e.plate = 0.4 }
         }
+    }
+    if name == "crier" {
+        // `crier:x,z,yaw,pitch,metres,broken,awake`: the tallest of them, so far ahead.
+        let f = face(&g);
+        let (p, to) = (g.hero.at + Vec3::new(f.x, 0.0, f.y) * at(4, 30.0), g.hero.at);
+        g.hero.pitch = at(3, 0.0);
+        let e = g.spawn(Kind::Crier, 3, Vec3::new(p.x, g.places.ground(p.x, p.z), p.z));
+        e.yaw = toward(Vec2::new(to.x - p.x, to.z - p.z));
+        e.broken = at(5, 0.0) as u8;
+        if at(6, 0.0) > 0.0 { e.mood = Mood::Hunt } else { e.mind.calm = true; e.mind.goal = Some(p + Vec3::new(f.x, 0.0, f.y) * -60.0); e.mood = Mood::Walk }
     }
     if name == "range" {
         // `range:x,z,yaw,pitch,kind`: three of a kind that stand still and are shot at: see `at_the_range`.

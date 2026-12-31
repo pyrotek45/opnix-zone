@@ -23,7 +23,7 @@ fn middle(desk: &Desk) -> Vec2 {
 }
 
 pub fn turn(time: Res<Time>, mut play: ResMut<Play>, eye: Res<Eye>, windows: Query<&Window>, mut easel: ResMut<Easel>, mut meshes: ResMut<Assets<Mesh>>, mut spun: Local<(u64, f32)>) {
-    if !play.on || play.open.is_none() || play.desk.settings { return }
+    if !play.on || play.open.is_none() || play.desk.covers() { return }
     let Some(item) = play.desk.shown else { return };
     let Ok(w) = windows.single() else { return };
     // A gun goes on turning while parts of it are changed.

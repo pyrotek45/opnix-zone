@@ -5,7 +5,7 @@
 //! Add a law here whenever somebody tells of something that must never be. `tests/laws.rs` then plays for
 //! hours against all of them; with `COLDSTART_LAWS=1` the game itself writes them to its log.
 
-use crate::data::foes::{Build, How};
+use crate::data::foes::How;
 use crate::sim::{Game, body::{TALL, WIDE}, car::Car, foe::{Foe, Mood}, game::{EMOTES_FROM, Pose, Who}};
 use glam::{Quat, Vec3};
 use std::collections::{BTreeMap, VecDeque};
@@ -223,7 +223,7 @@ impl Watch {
             let wall = if facts.wide < 0.8 && f.age > 3.0 { g.places.blocked(f.at + Vec3::Y * facts.tall * 0.35, facts.wide * CORE, facts.tall * 0.3) } else { None };
             if wall.is_some() { self.is(Law::NobodyIsInAWall, id, f.at, step, dt, || format!("{}, IN {wall:?}", says(f))) }
             // Between the three legs of one there is room for all the others.
-            for o in g.foes[n + 1..].iter().filter(|o| o.alive() && o.rides.is_none() && (o.kind.facts().build == Build::Tripod) == (facts.build == Build::Tripod)) {
+            for o in g.foes[n + 1..].iter().filter(|o| o.alive() && o.rides.is_none() && o.kind.strides() == f.kind.strides()) {
                 let of = o.kind.facts();
                 let apart = f.at.with_y(0.0).distance(o.at.with_y(0.0));
                 if apart < (facts.wide + of.wide) * CORE && f.at.y + f.lift() < o.at.y + o.lift() + of.tall && o.at.y + o.lift() < f.at.y + f.lift() + facts.tall { self.is(Law::NobodyIsInsideAnother, pair(f.id, o.id), f.at, step, dt, || format!("{} AND {}, {apart:.2} M APART", says(f), says(o))) }

@@ -299,7 +299,7 @@ impl Game {
         let level = level_at(xz(to)).max(1);
         for _ in 0..many {
             if self.foes.len() >= super::director::MOST_FOES { return }
-            let Some(at) = self.out_of_sight(to, 14.0, 26.0) else { continue };
+            let Some(at) = self.out_of_sight(to, 34.0, 60.0) else { continue };
             let name = (kind == Kind::Rustler).then(|| crate::data::names::someone(&mut self.rng.fork()));
             let f = self.comes_in(kind, level, at);
             (f.mood, f.mind.goal, f.mind.target, f.name) = (Mood::Hunt, Some(to), Some(Target::Hero(after)), name);
@@ -358,7 +358,8 @@ impl Game {
             let p = round(at, n as f32 * 2.4, r);
             self.places.chunk(chunk_of(p));
             let p = Vec3::new(p.x, self.places.ground(p.x, p.z), p.z);
-            if self.stands_free(p, 0.5) { return Some(p) }
+            // Not under a roof either: a garage has no door, and is none the less somebody's.
+            if self.stands_free(p, 0.5) && !self.places.roofed(p) { return Some(p) }
         }
         None
     }

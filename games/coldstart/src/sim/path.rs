@@ -93,6 +93,9 @@ pub struct Search {
     done: bool,
 }
 
+/// So many hard things to ask about are the work of looking at one place.
+const WORK_OF_ONE: usize = 60;
+
 impl Search {
     pub fn new(from: Vec3, to: Vec3, wide: f32, tall: f32, breaks: bool, looks: Looks) -> Self {
         let start = square(from);
@@ -114,9 +117,11 @@ impl Search {
     pub fn go_on(&mut self, places: &Places, left: &mut usize) -> bool {
         let _part = oz_core::cost::part("    a way");
         while !self.done && *left > 0 {
-            *left -= 1;
+            let before = super::places::ASKED.get();
             oz_core::cost::count("places looked at", 1);
             self.done = !self.look(places);
+            // Where much stands about, as on the stairs of a tower, one place is as much work as many elsewhere.
+            *left = left.saturating_sub(1 + (super::places::ASKED.get() - before) / WORK_OF_ONE);
         }
         self.done
     }
@@ -330,28 +335,47 @@ mod tests {
     /// Looks it takes at most up two floors, or up all of a tower.
     const UP_A_TOWER: usize = 14_000;
 
+    /// The middles of the rooms on the highest floor of the tower that is nearest to the middle of the city there: feet get up
+    /// from them to the roof and down to the street, over stairs that begin and end between whole metres.
+    fn rooms_high_up(seed: u64) -> (Places, Vec3, Vec<Vec3>, Vec3) {
+        let mut places = Places::new(seed);
+        let d = places.world.downtown;
+        let mut near: Vec<IVec2> = (-2..=2).flat_map(|x| (-2..=2).map(move |z| IVec2::new(x, z))).collect();
+        near.sort_by_key(|o| o.length_squared());
+        for c in near.into_iter().map(|o| d + o) {
+            let chunk = places.chunk(c);
+            let Some(up) = chunk.throne else { continue };
+            for n in 0..chunk.gates.len() { places.changed.entry(c).or_default().gates.insert(n as u16, super::super::places::Shut { open: true, broken: true, boards: 0, health: 0.0 }); }
+            let Some(g) = chunk.gates.iter().filter(|g| g.door && g.out != Vec3::ZERO).min_by(|a, b| a.mid.distance(up).total_cmp(&b.mid.distance(up))) else { continue };
+            let top = chunk.lairs.iter().filter(|l| l.y < up.y - 1.0 && chunk.home(**l + Vec3::Y).is_some_and(|h| h.1.tower)).map(|l| l.y).fold(0.0, f32::max);
+            let rooms: Vec<Vec3> = chunk.lairs.iter().filter(|l| (l.y - top).abs() < 0.5).filter_map(|l| places.free_near(*l, 0.3, 1.78, 1.5)).collect();
+            if !rooms.is_empty() { return (places, up, rooms, g.mid + g.out - Vec3::Y * g.half.y) }
+        }
+        panic!("no tower");
+    }
+
     #[test]
     fn stairs_that_lie_between_whole_metres_are_found() {
-        // On the seventh floor of a tower in the first world feet got to the roof, and no way did.
-        let mut places = Places::new(1);
-        let from = Vec3::new(425.94, 22.54, -108.85);
-        let c = super::super::world::chunk_of(from);
-        let up = places.chunk(c).throne.expect("somebody sits up there");
-        let way = find_within(&places, from, up, 0.3, 1.78, true, UP_A_TOWER);
-        let ends = way.points.last().copied().unwrap_or(from);
-        assert!(way.through.is_some() || ends.distance(up) < 2.6, "it ends at {ends}, and not at {up}");
+        for seed in [1, 2, 3] {
+            let (places, up, rooms, _) = rooms_high_up(seed);
+            for from in rooms {
+                let way = find_within(&places, from, up, 0.3, 1.78, true, UP_A_TOWER);
+                let ends = way.points.last().copied().unwrap_or(from);
+                assert!(way.through.is_some() || ends.distance(up) < 2.6, "world {seed}: from {from} it ends at {ends}, and not at {up}");
+            }
+        }
     }
 
     #[test]
     fn the_way_down_a_low_stair_is_found() {
-        // In the second world a head met the floor above for as long as the feet did not sink, and nobody came down again.
-        let mut places = Places::new(2);
-        let from = Vec3::new(-422.0, 7.82, 47.0);
-        places.chunk(super::super::world::chunk_of(from));
-        let to = Vec3::new(-424.0, 6.54, 45.0);
-        let way = find_within(&places, from, to, 0.3, 1.78, true, UP_A_TOWER);
-        let ends = way.points.last().copied().unwrap_or(from);
-        assert!(ends.distance(to) < 1.4, "it ends at {ends}");
+        // A head met the floor above for as long as the feet did not sink, and nobody came down again.
+        for seed in [1, 2, 3] {
+            let (places, _, rooms, out) = rooms_high_up(seed);
+            let from = rooms[0];
+            let way = find_within(&places, from, out, 0.3, 1.78, true, UP_A_TOWER * 4);
+            let ends = way.points.last().copied().unwrap_or(from);
+            assert!(ends.distance(out) < 1.4, "world {seed}: from {from} it ends at {ends}, and not at {out}");
+        }
     }
 
     #[test]

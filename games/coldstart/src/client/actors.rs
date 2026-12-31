@@ -16,6 +16,8 @@ use std::{collections::HashMap, f32::consts::{PI, TAU}};
 /// Metres to which each sort of thing is drawn: doors and boards, small things, and what somebody built.
 const DOORS: f32 = 62.0;
 const SMALL: f32 = 38.0;
+/// How soon what is looted swings open (1/s).
+const OPENS: f32 = 7.0;
 /// Metres behind the eye to which creatures are kept, for the light of some reaches that far ahead of
 /// it, and to which everything else is.
 const LIT_BEHIND: f32 = 24.0;
@@ -64,6 +66,8 @@ pub struct Cast {
     pub(super) sits: HashMap<u64, f32>,
     pub(super) bodies: HashMap<u64, Body>,
     doors: HashMap<(IVec2, u16), f32>,
+    /// How far open what was looted stands.
+    opens: HashMap<(IVec2, u16), f32>,
     /// Bodies that are on their way.
     ahead: super::ahead::Ahead,
     /// What the things to come across have moved by.
@@ -341,6 +345,11 @@ fn foe_stance(f: &Foe, now: f32) -> Stance {
         Kind::Barber | Kind::Conductor if f.awake() => s = s.set(ARM_L, 0.9 + 0.2 * sway, 0.0, -0.4).set(ARM_R, 0.9 - 0.2 * sway, 0.0, 0.4).set(FORE_L, 0.9, 0.0, 0.0).set(FORE_R, 0.9, 0.0, 0.0),
         _ => {}
     }
+    if kind == Kind::Crier {
+        // Bent a little under what it carries, the arms hanging; it listens with its head to one side.
+        let lists = if f.awake() { 0.05 } else { 0.22 * (now * 0.35 + id).sin() };
+        s = s.set(CHEST, -0.26, 0.0, 0.0).set(HEAD, if f.awake() { -0.05 } else { 0.12 }, 0.5 * (now * 0.3 + id).sin() * f32::from(u8::from(!f.awake())), lists).set(ARM_L, 0.16 + 0.05 * (now * 0.6).sin(), 0.0, -0.10).set(ARM_R, 0.10 - 0.05 * (now * 0.6).sin(), 0.0, 0.10).set(FORE_L, 0.22, 0.0, 0.0).set(FORE_R, 0.30, 0.0, 0.0);
+    }
     if kind == Kind::Postmaster { s = s.set(ARM_L, 0.55, 0.2, 0.0).set(FORE_L, 1.0, 0.0, 0.0) }
     if kind == Kind::Warden { s = s.set(ARM_L, 0.95, 0.35, 0.0).set(FORE_L, 0.35, 0.0, 0.0).set(ARM_R, 0.5, 0.0, 0.1).set(FORE_R, 0.7, 0.0, 0.0) }
     if kind.facts().build == Build::Crawl {
@@ -512,7 +521,38 @@ fn foe_goes(w: &mut Walker, b: &Body, game: &Game, f: &Foe, g: &Gait, grips: Opt
         w.last = h.stance;
         return h;
     }
-    only(foe_stands(b, f, base, &m))
+    let mut s = foe_stands(b, f, base, &m);
+    if near { this_side(b, &mut s, game, g, size) }
+    only(s)
+}
+
+/// Metres a hand or a head keeps from a wall.
+const FROM_WALL: f32 = 0.07;
+
+/// Nothing of it reaches through a wall, however it leans and strikes: hands stop at it, and it stands up straighter before it.
+fn this_side(b: &Body, s: &mut Stance, game: &Game, g: &Gait, size: f32) {
+    let turn = Quat::from_rotation_y(g.yaw);
+    let world = |p: Vec3| g.at + turn * (p * size);
+    // From over its feet, where it is known to stand free.
+    let wall = |to: Vec3| {
+        let from = Vec3::new(g.at.x, to.y, g.at.z);
+        let d = to - from;
+        let far = d.length();
+        if far < 0.05 { return None }
+        game.places.ray(from, d / far, far + FROM_WALL).map(|h| from + d / far * (h.far - FROM_WALL).max(0.0))
+    };
+    if wall(world(b.at(s, HEAD).0)).is_some() || wall(world(b.at(s, HEAD).0 + Vec3::NEG_Z * 0.14 * b.size)).is_some() {
+        for l in [HIPS, CHEST] { s.turns[l] = s.turns[l].slerp(Quat::IDENTITY, 0.85) }
+    }
+    for limb in [rig::Limb::HandL, rig::Limb::HandR] {
+        let end = rig::end(b, s, limb).0;
+        if let Some(at) = wall(world(end)) {
+            let to = turn.inverse() * (at - g.at) / size;
+            // It gives at the elbow, down and out.
+            let out = if limb == rig::Limb::HandL { -0.8 } else { 0.8 };
+            rig::reach(b, s, limb, to, Vec3::new(out, -0.6, 0.5));
+        }
+    }
 }
 
 /// The same with nothing in its hands: its trunk and arms on top of how it goes, and its feet where they are.
@@ -862,15 +902,34 @@ pub fn act(time: Res<Time>, mut play: ResMut<Play>, eye: Res<Eye>, mut cast: Res
             let p = match t.element() { Element::None => match t { Twist::Plated => Paint::Steel, Twist::Quiet => Paint::Dark, _ => Paint::Violet }, e => e.paint() };
             for i in 0..4 { let a = now * 1.6 + i as f32 * TAU / 4.0; easel.light(meshes, key((who, "twist", i)), key(("shard", p)), Transform { translation: f.middle() + (g.at - f.at) + Vec3::new(a.sin(), 0.25 * (now * 2.0 + i as f32).sin(), a.cos()) * (facts.wide + 0.32), rotation: Quat::from_rotation_y(a), scale: Vec3::new(0.09, 0.26, 0.09) }, shard(p)) }
         }
-        // It is about to: a spark that grows, for as long as there is to answer.
-        if f.mood == Mood::Wind && f.wild() && let Some(a) = f.attack() {
+        // It is about to call the others, or to mend them: a spark that grows. A blow has a mark on the screen.
+        if f.mood == Mood::Wind && f.wild() && let Some(a) = f.attack().filter(|a| a.how.omen().is_none()) {
             let k = (f.t / a.wind).clamp(0.0, 1.0);
-            let blocked = !matches!(a.how, How::Slam(_) | How::Blast(_) | How::Mend(_) | How::Brood(_) | How::Lob(_) | How::Flash(_) | How::Blink(_) | How::Rally(_));
-            let p = if blocked { Paint::Spark } else { Paint::Red };
+            let p = Paint::Red;
             let grown = if k > 0.72 { 0.24 } else { 0.07 + 0.08 * k };
             easel.light(meshes, key((who, "omen")), key(("shard", p)), Transform { translation: head + Vec3::Y * (0.38 * (facts.tall / 1.8).min(2.0)), rotation: Quat::from_rotation_y(now * 9.0), scale: Vec3::new(grown * 0.5, grown * 1.7, grown * 0.5) }, shard(p));
         }
         match f.kind {
+            Kind::Crier => {
+                // The eyes: pale while it goes about, and red from the moment it has found somebody. They are what one sees of it first.
+                let awake = f.awake();
+                let ahead = Vec3::new(f.facing().x, -0.1, f.facing().y);
+                let flickers = if awake { 0.8 + 0.2 * (now * 23.0).sin() } else { 0.75 + 0.25 * (now * 1.1 + f.id as f32).sin() };
+                let rgb = if awake { [1.0, 0.10, 0.05] } else { [1.0, 0.86, 0.62] };
+                // Far enough before the face that it falls on the ground and on you, and leaves the face itself black.
+                shines.push(Shine { at: head + ahead * 5.0 - Vec3::Y * 1.5, rgb, power: if awake { 1.5 } else { 0.7 } * flickers, reach: 26.0 });
+                let (at, q) = placed[HEAD];
+                for x in [-1.0_f32, 1.0] {
+                    let eye_at = root.transform_point(at + q * (Vec3::new(0.0195 * x, 0.147, -0.091) * b.size));
+                    let paint = if awake { Paint::Red } else { Paint::White };
+                    // From far off they are larger than they are, as any light is.
+                    let wide = 0.16 * (1.0 + eye_at.distance(eye.at) * 0.012) * (0.85 + 0.15 * flickers);
+                    easel.light(meshes, key((who, "eye", x as i32, awake)), key(("shard", paint)), Transform { translation: eye_at, rotation: Quat::IDENTITY, scale: Vec3::splat(wide) }, shard(paint));
+                }
+                if f.broken > 0 { let n = fx.due(dt * 9.0 * f32::from(f.broken)); fx.sparks(head, Vec3::NEG_Y, n, [1.0, 0.7, 0.3], 2.6); fx.smoke(head, 0.3, 0.9, dt * 2.0 * f32::from(f.broken)) }
+                // Rings of air in front of the horns while they sound.
+                if f.broken < f.kind.sirens() && matches!(f.mood, Mood::Wind | Mood::Act) && matches!(f.attack().map(|a| a.how), Some(How::Scream | How::Volley(..))) { fx.dust(head + ahead * 2.2, 0.22, dt * 9.0) }
+            }
             Kind::Lamphead => shines.push(Shine { at: head + Vec3::new(f.facing().x, -0.4, f.facing().y) * 1.5, rgb: if f.awake() { [1.0, 0.25, 0.12] } else { [1.0, 0.75, 0.42] }, power: 0.42, reach: 13.0 }),
             Kind::Strider | Kind::Collector | Kind::Choir => shines.push(Shine { at: head + Vec3::new(f.facing().x, -0.8, f.facing().y) * 1.3, rgb: if f.kind == Kind::Strider { [1.0, 0.18, 0.1] } else { [0.3, 0.9, 1.0] }, power: 0.8, reach: 17.0 }),
             Kind::Magpie if f.alive() => { if f.mind_holds() { let n = fx.due(dt * 18.0); fx.sparks(f.middle() - Vec3::Y * 0.2, Vec3::NEG_Y, n, [1.0, 0.8, 0.3], 1.4) } shines.push(Shine { at: f.middle(), rgb: [1.0, 0.75, 0.3], power: 0.22, reach: 5.0 }) }
@@ -1220,12 +1279,29 @@ pub fn act(time: Res<Time>, mut play: ResMut<Play>, eye: Res<Eye>, mut cast: Res
                             let edge = if along { Vec3::X * g.half.x } else { Vec3::Z * g.half.z };
                             let swing = Quat::from_rotation_y(if g.door { *a * 1.75 } else { 0.0 });
                             easel.put(meshes, who, key(("gate", size, g.door, paint)), Transform { translation: g.mid - edge + swing * edge, rotation: swing, scale: Vec3::ONE }, || props::gate(g.half, g.door, paint));
+                            if !g.door { easel.put(meshes, key((who, "sash")), key(("sash", size)), Transform::from_translation(g.mid + Vec3::Y * *a * g.half.y * props::SASH_LIFTS), || props::sash(g.half, -1.0)) }
                         }
                     }
                     if s.boards > 0 { easel.put(meshes, key((who, "boards")), key(("boards", size, s.boards)), Transform::from_translation(g.mid), || props::boards(g.half, s.boards)) }
                 }
             }
             if off < SMALL {
+                // What was looted stands open until there is something in it again.
+                if let Some(changed) = changed {
+                    for n in changed.opened.keys().copied() {
+                        let Some((hold, lies)) = k.holds.get(usize::from(n)).zip(k.lies.holds.get(usize::from(n))) else { continue };
+                        if !near(lies.section.at, SMALL) || game.can_open(c, n) { continue }
+                        let s = lies.section;
+                        let paint = k.layers.get(lies.layer as usize).and_then(|l| lies.parts.iter().filter_map(|p| l.model.parts.get(*p as usize)).max_by(|a, b| a.size.element_product().total_cmp(&b.size.element_product()))).map_or(Paint::Walnut, |p| p.paint);
+                        let a = cast.opens.entry((c, n)).or_insert(0.0);
+                        *a += (1.0 - *a) * (1.0 - (-OPENS * dt).exp());
+                        let looks = (hold.kind as u8, s.half.to_array().map(|v| (v * 100.0) as i32), paint);
+                        for (i, leaf) in super::opened::hinges(hold.kind, s.half).iter().enumerate() {
+                            let (at, turn) = leaf.at(*a);
+                            easel.put(meshes, key(("opened", c, n, i)), key(("opened", looks, i)), Transform { translation: s.at + s.turn * at, rotation: s.turn * turn, scale: Vec3::ONE }, || super::opened::leaf(hold.kind, s.half, paint, i));
+                        }
+                    }
+                }
                 for (n, at) in k.mess.iter().enumerate().filter(|(n, at)| near(**at, SMALL) && !changed.is_some_and(|k| k.cleared.contains(&(*n as u16)))) { easel.light(meshes, key(("mess", c, n)), key(("mess", n % 7)), Transform::from_translation(*at), || props::mess(n as u32 % 7)) }
                 for (n, (at, _)) in k.pages.iter().enumerate().filter(|(n, p)| near(p.0, SMALL) && !changed.is_some_and(|k| k.taken.contains(&(*n as u16)))) {
                     easel.light(meshes, key(("page", c, n)), key("page"), Transform::from_translation(*at + Vec3::Y * (0.14 + 0.02 * (now * 1.8).sin())).with_rotation(Quat::from_rotation_y((eye.at.x - at.x).atan2(eye.at.z - at.z) + PI) * Quat::from_rotation_x(0.3)), props::page);

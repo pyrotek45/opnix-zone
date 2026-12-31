@@ -18,7 +18,7 @@ pub const BOARDS: u8 = 3;
 /// What each of them holds.
 pub const BOARD_HEALTH: f32 = 130.0;
 const DOOR_HEALTH: f32 = 110.0;
-const PANE_HEALTH: f32 = 22.0;
+pub(super) const PANE_HEALTH: f32 = 22.0;
 
 /// Half as wide as the way through a doorway somebody built is, and how high.
 const DOORWAY: f32 = 0.5;
@@ -148,6 +148,11 @@ pub const FEET: f32 = 0.8;
 /// How far up one steps without jumping.
 pub const STEP: f32 = 0.46;
 
+thread_local! {
+    /// How many hard things this thread has asked about so far: whoever has only so much time looks at it.
+    pub(super) static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Places {
     pub fn new(seed: u64) -> Self {
         Self { world: World::new(seed), made: HashMap::new(), changed: HashMap::new(), fallen: HashMap::new() }
@@ -182,8 +187,8 @@ impl Places {
         })
     }
 
-    /// Everything hard that may touch a box.
-    fn near(&self, min: Vec2, max: Vec2, mut each: impl FnMut(Vec3, Vec3, What)) {
+    /// Everything hard that may touch a box, which goes from one height to another.
+    fn near(&self, min: Vec2, max: Vec2, (low, high): (f32, f32), mut each: impl FnMut(Vec3, Vec3, What)) {
         let mut asked = 0;
         // Highways and fences reach a little over the edge of their chunk: so does the search.
         let (lo, hi) = (((min - OVER) / CHUNK).floor().as_ivec2(), ((max + OVER) / CHUNK).floor().as_ivec2());
@@ -191,7 +196,7 @@ impl Places {
             for z in lo.y..=hi.y {
                 let c = IVec2::new(x, z);
                 if let Some(chunk) = self.made.get(&c) {
-                    for s in chunk.near(min, max) {
+                    for s in chunk.near(Vec3::new(min.x, low, min.y), Vec3::new(max.x, high, max.y)) {
                         asked += 1;
                         if s.thing > 0 && !self.fallen.is_empty() && self.fallen.contains_key(&(c, s.thing - 1)) { continue }
                         if s.gate == 0 {
@@ -214,13 +219,14 @@ impl Places {
             }
         }
         cost::count("boxes", asked);
+        ASKED.set(ASKED.get() + asked as usize);
     }
 
     /// All that is hard no further than so many metres off, to be asked many things without looking it up again.
     pub(super) fn around(&self, at: Vec3, far: f32) -> Around<'_> {
         let (p, r) = (Vec2::new(at.x, at.z), Vec2::splat(far));
         let mut hard = Vec::new();
-        self.near(p - r, p + r, |a, b, _| hard.push((a, b)));
+        self.near(p - r, p + r, (f32::MIN, f32::MAX), |a, b, _| hard.push((a, b)));
         Around { places: self, hard }
     }
 
@@ -229,7 +235,7 @@ impl Places {
         let mut best = self.ground(at.x, at.z);
         let r = Vec2::splat(wide);
         let p = Vec2::new(at.x, at.z);
-        self.near(p - r, p + r, |a, b, _| {
+        self.near(p - r, p + r, (best, at.y + step), |a, b, _| {
             if b.y <= at.y + step && b.y > best && a.x < at.x + wide && b.x > at.x - wide && a.z < at.z + wide && b.z > at.z - wide {
                 best = b.y;
             }
@@ -242,7 +248,7 @@ impl Places {
         let mut hit = None;
         let r = Vec2::splat(wide);
         let p = Vec2::new(at.x, at.z);
-        self.near(p - r, p + r, |a, b, what| {
+        self.near(p - r, p + r, (at.y, at.y + tall), |a, b, what| {
             if hit.is_none() && a.x < at.x + wide && b.x > at.x - wide && a.z < at.z + wide && b.z > at.z - wide && a.y < at.y + tall && b.y > at.y + 0.02 {
                 hit = Some(what);
             }
@@ -258,7 +264,7 @@ impl Places {
         let (p, q) = (Vec2::new(from.x, from.z), Vec2::new(to.x, to.z));
         let (lo, hi) = (p.min(q) - r, p.max(q) + r);
         let mut free = true;
-        self.near(lo, hi, |a, b, _| free &= !(a.x < hi.x && b.x > lo.x && a.z < hi.y && b.z > lo.y && a.y < from.y + CHEST.1 && b.y > from.y + CHEST.0));
+        self.near(lo, hi, (from.y + CHEST.0, from.y + CHEST.1), |a, b, _| free &= !(a.x < hi.x && b.x > lo.x && a.z < hi.y && b.z > lo.y && a.y < from.y + CHEST.1 && b.y > from.y + CHEST.0));
         free
     }
 
@@ -326,12 +332,23 @@ impl Places {
         // What may be met on the way is looked up once, and not with every step.
         let (from, wides) = (Vec2::new(at.x, at.z), Vec2::splat(wide));
         let to = from + by;
-        let mut met: Vec<(Vec3, Vec3)> = Vec::new();
-        self.near(from.min(to) - wides, from.max(to) + wides, |a, b, _| met.push((a, b)));
-        let beside = |q: Vec3, a: &Vec3, b: &Vec3| a.x < q.x + wide && b.x > q.x - wide && a.z < q.z + wide && b.z > q.z - wide;
-        let blocked = |q: Vec3| met.iter().any(|(a, b)| beside(q, a, b) && a.y < q.y + tall && b.y > q.y + 0.02);
+        // Everybody who moves comes by here many times in every step, so memory is only asked for where there is a crowd of things.
+        const FEW: usize = 32;
+        let mut few = [(Vec3::ZERO, Vec3::ZERO); FEW];
+        let (mut n, mut many_met) = (0, Vec::new());
         // In small steps, so that nothing thin is stepped through.
         let many = (by.length() / (wide * 0.7)).ceil().max(1.0) as usize;
+        // Nothing under the feet matters, for nobody sinks here, and nothing over what every step of it may lift them to: a
+        // tower has all its floors over each other.
+        let over = at.y + tall + step * (many * 2) as f32;
+        self.near(from.min(to) - wides, from.max(to) + wides, (at.y, over), |a, b, _| {
+            if b.y <= at.y || a.y >= over { return }
+            if n < FEW { few[n] = (a, b) } else { if n == FEW { many_met.extend(few) } many_met.push((a, b)) }
+            n += 1;
+        });
+        let met: &[(Vec3, Vec3)] = if n <= FEW { &few[..n] } else { &many_met };
+        let beside = |q: Vec3, a: &Vec3, b: &Vec3| a.x < q.x + wide && b.x > q.x - wide && a.z < q.z + wide && b.z > q.z - wide;
+        let blocked = |q: Vec3| met.iter().any(|(a, b)| beside(q, a, b) && a.y < q.y + tall && b.y > q.y + 0.02);
         let part = by / many as f32;
         for _ in 0..many {
             for d in [Vec3::new(part.x, 0.0, 0.0), Vec3::new(0.0, 0.0, part.y)] {
@@ -365,7 +382,7 @@ impl Places {
             let e = (s + piece).min(far);
             let (a, b) = (from + dir * s, from + dir * e);
             let (lo, hi) = (a.min(b), a.max(b));
-            self.near(Vec2::new(lo.x, lo.z), Vec2::new(hi.x, hi.z), |min, max, what| {
+            self.near(Vec2::new(lo.x, lo.z), Vec2::new(hi.x, hi.z), (lo.y, hi.y), |min, max, what| {
                 if let Some((t, normal)) = slab(from, inv, min, max)
                     && t <= far && best.is_none_or(|b| t < b.far) {
                         best = Some(Struck { far: t, normal, what });

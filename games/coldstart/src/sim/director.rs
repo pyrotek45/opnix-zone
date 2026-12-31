@@ -46,6 +46,8 @@ const RAIN_EVERY: u64 = 40;
 const STAR_EMBER: f32 = 0.04;
 /// Days until somebody has moved in again.
 const EMPTY_FOR: u32 = 3;
+/// The day up to which a place is empty that somebody has cleared: there is none so late.
+const FOR_GOOD: u32 = u32::MAX - EMPTY_FOR;
 /// Metres from everybody at which somebody who goes along has been left behind and goes home, metres from a car at
 /// which they get in, and steps between two looks at it.
 const LEFT_BEHIND: f32 = 70.0;
@@ -55,9 +57,21 @@ const FRIENDS_EVERY: u64 = 6;
 const SITS_TALL: f32 = 2.1;
 /// How near somebody on their feet has to stay to what is held out for.
 const HOLDS_WITHIN: f32 = 45.0;
+/// Seconds outside until the Crier comes by for the first time, and after that; metres from which it comes, how far past
+/// somebody it means to go, and how far to the side of them.
+const CRIER_FIRST: (f32, f32) = (480.0, 900.0);
+const CRIER_AGAIN: (f32, f32) = (1300.0, 2200.0);
+const CRIER_FROM: (f32, f32) = (85.0, 125.0);
+const CRIER_ON: f32 = 45.0;
+const CRIER_BESIDE: f32 = 24.0;
 /// Seconds something by the road waits for somebody, for as long as they are near, and how it says that it is over.
 const EVENT_WAITS: f32 = 260.0;
 const WAITED: &str = "NOBODY CAME. IT HAS WAITED LONG ENOUGH.";
+/// Metres from everybody at which the nearest and the furthest of those who are called begin; how far off somebody has to
+/// be for one to be put into a room; and how many places are tried.
+const COMES_FROM: (f32, f32) = (50.0, 85.0);
+const ROOMS_FROM: f32 = 32.0;
+const LOOKS_FOR_A_PLACE: usize = 32;
 /// Metres from the middle of the rails at which nothing waits, and those one thing keeps from the next.
 const OFF_THE_RAILS: f32 = 6.0;
 const EVENTS_APART: f32 = 16.0;
@@ -73,6 +87,8 @@ pub struct Director {
     filled: HashMap<IVec2, u32>,
     /// Who sits at the top of a tower: nobody, when they were let go alive and have to come back.
     thrones: HashMap<IVec2, Option<u32>>,
+    /// Who lives in each chunk and is still to be dealt with: when the last of them has fallen, nobody moves in there again.
+    lives: HashMap<IVec2, Vec<u32>>,
     cars: HashMap<IVec2, bool>,
     next_wave: f32,
     /// Called by a scream: where, and how many.
@@ -87,6 +103,8 @@ pub struct Director {
     waited: HashMap<u32, f32>,
     /// Seconds to the next star, and to the next knock on a quiet night.
     next_star: f32,
+    /// Seconds outside, further out, until the Crier comes by again; nought until that is known.
+    next_crier: f32,
 }
 
 /// How far one of them has got.
@@ -147,6 +165,7 @@ impl Game {
         self.let_go();
         for (at, many) in std::mem::take(&mut self.director.owed) { self.wave(at, many, 26.0, 40.0) }
         self.night(dt);
+        self.crier_comes(dt);
         self.pace_step(dt);
     }
 
@@ -163,9 +182,12 @@ impl Game {
             self.director.filled.insert(c, day);
             let chunk = self.places.chunk(c);
             if c == super::pit::AT || chunk.land.name() == "KINDLING" || chunk.people.len() > 3 { continue }
-            let quiet = self.places.changed.get(&c).and_then(|k| k.quiet).is_some_and(|q| day < q + EMPTY_FOR);
+            let quiet = self.places.changed.get(&c).and_then(|k| k.quiet).is_some_and(|q| day < q.saturating_add(EMPTY_FOR));
+            // Whoever cleared it out is not to do it again.
+            if self.is_cleared(c) { continue }
             let mut rng = Rng::new(chunk_seed(self.places.world.seed ^ u64::from(day), c));
             let level = chunk.level;
+            let from = self.foes.len();
             let curfew = self.phase().curfew();
             let near_someone = |g: &Self, p: Vec3, r: f32| g.everybody().any(|e| e.distance(p) < r);
             if let Some(t) = chunk.throne && !quiet && self.quests.iter().all(|q| q.at.distance(t) > 12.0) && !near_someone(self, t, 12.0) && !self.sits(c) {
@@ -175,22 +197,45 @@ impl Game {
                 let id = boss.id;
                 self.director.thrones.insert(c, Some(id));
             }
-            if only_the_great { continue }
+            if only_the_great { self.live_there(c, from); continue }
             let homes = chunk.homes.iter().filter(|h| h.tower).count();
             let share = if quiet { 0.06 } else if first { 0.24 } else { 0.14 } + 0.012 * f32::from(level.min(12));
             for l in &chunk.lairs {
                 let tower = chunk.home(*l).is_some_and(|h| h.1.tower);
-                if !rng.chance(share * if tower && homes > 0 { 0.8 } else { 1.0 }) || self.foes.len() >= MOST_FOES - 8 || near_someone(self, *l, 7.0) || self.witnessed(*l) { continue }
+                if !rng.chance(share * if tower && homes > 0 { 0.8 } else { 1.0 }) || self.foes.len() >= MOST_FOES - 8 || near_someone(self, *l, ROOMS_FROM) || self.witnessed(*l) { continue }
                 let kind = loop { let k = who_walks(level, curfew, rng.unit()); if k.fits() { break k } };
                 self.put(kind, level, *l, &mut rng);
             }
             for l in &chunk.open {
-                if !rng.chance(share * 1.15) || self.foes.len() >= MOST_FOES - 6 || near_someone(self, *l, 24.0) { continue }
+                if !rng.chance(share * 1.15) || self.foes.len() >= MOST_FOES - 6 || near_someone(self, *l, COMES_FROM.0) { continue }
                 let kind = who_walks(level, curfew, rng.unit());
                 // Behind something, or not at all: a street that is looked at stays as it is.
-                if let Some(l) = self.unseen_near(*l, 22.0) { self.put(kind, level, l, &mut rng) }
+                if let Some(l) = Some(*l).filter(|l| !self.could_see(*l)) { self.put(kind, level, l, &mut rng) }
             }
+            self.live_there(c, from);
         }
+    }
+
+    /// Whether everybody who lived there has fallen.
+    pub fn is_cleared(&self, c: IVec2) -> bool {
+        self.places.changed.get(&c).and_then(|k| k.quiet) == Some(FOR_GOOD)
+    }
+    /// All from that one on live there.
+    fn live_there(&mut self, c: IVec2, from: usize) {
+        let new: Vec<u32> = self.foes[from..].iter().map(|f| f.id).collect();
+        if !new.is_empty() { self.director.lives.entry(c).or_default().extend(new) }
+    }
+    /// One of them has fallen. With the last of those who lived there the place is cleared, and stays so.
+    pub(super) fn one_less(&mut self, id: u32) {
+        let Some((c, left)) = self.director.lives.iter_mut().find(|(_, all)| all.contains(&id)) else { return };
+        let c = *c;
+        left.retain(|i| *i != id);
+        if !left.is_empty() { return }
+        self.director.lives.remove(&c);
+        self.change(c, |k| k.quiet = Some(FOR_GOOD));
+        let lo = c.as_vec2() * 64.0;
+        let name = self.places.at(Vec3::new(lo.x + 32.0, 0.0, lo.y + 32.0)).and_then(|k| k.homes.iter().find(|h| h.tower).or(k.homes.first())).map_or("THIS PLACE".to_string(), |h| h.name.clone());
+        self.tell(Tell::Toast(format!("{name} AND ROUND IT: CLEARED. NOBODY COMES BACK HERE.")));
     }
 
     /// Whether the one from the top of the tower there is still about, wherever they have gone.
@@ -246,6 +291,9 @@ impl Game {
             if id.is_some_and(|id| self.foes.iter().any(|f| f.id == id && f.alive() && !stays(f))) { *id = None }
         }
         self.foes.retain(stays);
+        // Who was run away from is still about somewhere: that place is not cleared, and fills again another day.
+        let there: std::collections::HashSet<u32> = self.foes.iter().map(|f| f.id).collect();
+        self.director.lives.retain(|_, all| all.iter().all(|id| there.contains(id)));
         // Land nobody is near is filled again only when there is a new day, unless it was left at once.
         self.director.filled.retain(|_, d| *d == day || *d + 12 > day);
         let gone: Vec<u32> = self.cars.iter().filter(|c| !c.used && far(c.at) > 260.0).map(|c| c.id).collect();
@@ -257,6 +305,8 @@ impl Game {
 
     /// Some of them, out of sight, on their way here.
     pub fn wave(&mut self, to: Vec3, many: usize, near: f32, far: f32) {
+        // Whoever is called has a way to come: they are heard and seen on it.
+        let (near, far) = (near.max(COMES_FROM.0), far.max(COMES_FROM.1));
         let level = level_at(xz(to));
         for _ in 0..many {
             if self.foes.len() >= MOST_FOES && !self.makes_room() { return }
@@ -275,6 +325,17 @@ impl Game {
         }
     }
 
+    /// Lets every other one of these only go about here instead: past somebody, not at them.
+    fn strolls(&mut self, from: usize, past: Vec3) {
+        for i in (from..self.foes.len()).step_by(2) {
+            let (a, r) = (self.rng.range(0.0, TAU), self.rng.range(12.0, 34.0));
+            let to = Vec3::new(past.x + a.cos() * r, 0.0, past.z + a.sin() * r);
+            let to = to.with_y(self.places.ground(to.x, to.z));
+            let f = &mut self.foes[i];
+            (f.mood, f.mind.hunter, f.mind.goal, f.mind.home) = (Mood::Walk, false, Some(to), Some(f.at));
+        }
+    }
+
     /// Whoever sleeps furthest from everybody goes, for those who are coming. False when nobody can be spared.
     pub(super) fn makes_room(&mut self) -> bool {
         /// Nearer than this (m) nobody disappears.
@@ -290,19 +351,17 @@ impl Game {
 
     /// Somewhere nobody is looking, if there is such a place.
     pub(super) fn out_of_sight(&mut self, to: Vec3, near: f32, far: f32) -> Option<Vec3> {
-        let mut seen = None;
-        for _ in 0..14 {
+        for _ in 0..LOOKS_FOR_A_PLACE {
             let (a, r) = (self.rng.range(0.0, TAU), self.rng.range(near, far));
             let p = Vec3::new(to.x + a.cos() * r, 0.0, to.z + a.sin() * r);
             if self.places.at(p).is_none() || Self::in_sanctuary(p) { continue }
             let at = Vec3::new(p.x, self.places.ground(p.x, p.z) + 0.05, p.z);
             let inside = self.places.at(p).is_some_and(|k| k.home(at + Vec3::Y * 0.5).is_some());
             if inside || self.places.blocked(at, 0.4, 1.8).is_some() { continue }
-            if !self.witnessed(at) { return Some(at) }
-            seen = Some(at);
+            // Behind somebody is not out of their sight: they turn round, and there it is.
+            if !self.could_see(at) { return Some(at) }
         }
-        // Then somebody sees it come.
-        seen
+        None
     }
 
     /// The curfew: more and more of them, and they are looking for you.
@@ -325,9 +384,34 @@ impl Game {
         // Who cannot be seen is not found by many.
         let many = (1.0 + level * 0.14 + 0.8 * (self.players() - 1) as f32) * (0.6 + 1.3 * seen) * f.many;
         let before = self.foes.len();
-        self.wave(at, (many.round() as usize).clamp(1, 9), 42.0, 70.0);
+        self.wave(at, (many.round() as usize).clamp(1, 9), 60.0, 92.0);
         // They know that somebody is about here. Where, the light and the noise say.
         for i in before..self.foes.len() { let to = self.guess(at, seen); self.foes[i].mind.goal = Some(to) }
+        self.strolls(before, at);
+    }
+
+    /// Now and then, far enough out, the tallest of them all comes by. It is not after anybody until it sees them.
+    fn crier_comes(&mut self, dt: f32) {
+        let least = Kind::Crier.facts().from_level;
+        let out: Vec<Vec3> = self.everybody().filter(|p| level_at(xz(*p)) >= least && !Self::in_sanctuary(*p)).collect();
+        if out.is_empty() || self.foes.iter().any(|f| f.kind == Kind::Crier && f.alive()) { return }
+        if self.director.next_crier <= 0.0 { self.director.next_crier = self.rng.range(CRIER_FIRST.0, CRIER_FIRST.1) }
+        self.director.next_crier -= dt;
+        if self.director.next_crier > 0.0 { return }
+        let Some(to) = self.rng.pick(&out).copied() else { return };
+        let Some(at) = self.out_of_sight(to, CRIER_FROM.0, CRIER_FROM.1).filter(|at| !self.witnessed(*at)) else { self.director.next_crier = 5.0; return };
+        self.director.next_crier = self.rng.range(CRIER_AGAIN.0, CRIER_AGAIN.1);
+        self.crier(at, to);
+    }
+    /// It is there, and on its way past somebody.
+    pub fn crier(&mut self, at: Vec3, past: Vec3) {
+        let level = level_at(xz(past)).max(Kind::Crier.facts().from_level) + 1;
+        let way = xz(past - at).normalize_or(Vec2::X);
+        let to = xz(past) + way * CRIER_ON + way.perp() * if self.rng.chance(0.5) { CRIER_BESIDE } else { -CRIER_BESIDE };
+        let to = Vec3::new(to.x, self.places.ground(to.x, to.y), to.y);
+        let f = self.comes_by(Comes::Before, Kind::Crier, level, at);
+        (f.mood, f.mind.goal, f.yaw) = (Mood::Walk, Some(to), toward(way));
+        self.tell(Tell::Cue { cue: Cue::CrierFar, at });
     }
 
     /// What sort of night this day ends in.
@@ -645,7 +729,7 @@ impl Game {
             Turn::Ambush => {
                 let many = 2 + usize::from(level / 5).min(2) + self.players() - 1;
                 for i in 0..many {
-                    let p = self.out_of_sight(at, 12.0, 22.0).unwrap_or_else(|| behind(self, 11.0));
+                    let p = self.out_of_sight(at, 24.0, 46.0).unwrap_or_else(|| behind(self, 30.0));
                     let mut rng = self.rng.fork();
                     let f = self.comes_in(Kind::Rustler, level, p);
                     f.name = Some(crate::data::names::someone(&mut rng));

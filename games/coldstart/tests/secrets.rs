@@ -119,7 +119,7 @@ fn solves(g: &mut Game, s: Secret, at: IVec2, words: &str, parts: &[(Spot, Touch
             assert!(g.hero.at.y < 6.0, "it does not go down");
             true
         }
-        Secret::Scarecrow => (0..3).all(|_| g.is_found(s) || tap(g, parts[0].0)),
+        Secret::Scarecrow => (0..4).all(|_| g.is_found(s) || tap(g, parts[0].0)),
         Secret::OwesYou | Secret::LonelySeat => (0..3).all(|_| hold(g, parts[0].0)),
         Secret::KnockTwice => {
             if !stands_before(g, parts[0].0) { return false }

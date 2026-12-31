@@ -33,11 +33,14 @@ pub struct Gate {
 /// What things are kept in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[rustfmt::skip]
-pub enum Holds { Fridge, Cupboard, Drawers, Wardrobe, Shelf, Locker, Crate, Register, Toolbox, Cabinet, Safe, Bin, Trunk, Rack, Prize, Bag, Pump }
+pub enum Holds { Fridge, Cupboard, Drawers, Wardrobe, Shelf, Locker, Crate, Register, Toolbox, Cabinet, Safe, Bin, Trunk, Rack, Prize, Bag, Pump, GunSafe, PartsRack, Engine, Vending, Suitcase, Mailbox }
+
 
 impl Holds {
+    /// Every one of them.
+    pub const ALL: [Holds; 23] = [Holds::Fridge, Holds::Cupboard, Holds::Drawers, Holds::Wardrobe, Holds::Shelf, Holds::Locker, Holds::Crate, Holds::Register, Holds::Toolbox, Holds::Cabinet, Holds::Safe, Holds::Bin, Holds::Trunk, Holds::Rack, Holds::Prize, Holds::Bag, Holds::Pump, Holds::GunSafe, Holds::PartsRack, Holds::Engine, Holds::Vending, Holds::Suitcase, Holds::Mailbox];
     pub fn name(self) -> &'static str {
-        ["FRIDGE", "CUPBOARD", "DRAWERS", "WARDROBE", "SHELF", "LOCKER", "CRATE", "TILL", "TOOLBOX", "MEDICINE CABINET", "SAFE", "BIN", "BOOT", "GUN RACK", "THE GOOD CHEST", "BAG", "PUMP"][self as usize]
+        ["FRIDGE", "CUPBOARD", "DRAWERS", "WARDROBE", "SHELF", "LOCKER", "CRATE", "TILL", "TOOLBOX", "MEDICINE CABINET", "SAFE", "BIN", "BOOT", "GUN RACK", "THE GOOD CHEST", "BAG", "PUMP", "GUN SAFE", "CAR PARTS", "ENGINE", "VENDING MACHINE", "SUITCASE", "MAILBOX"][self as usize]
     }
 }
 
@@ -155,8 +158,12 @@ pub struct Chunk {
     pub ribbons: Vec<Ribbon>,
     pub scenery: Vec<Stand>,
     pub solids: Vec<Solid>,
-    /// Which solids are in each square of four metres.
-    grid: Vec<Vec<u16>>,
+    /// Which solids are in which square and storey: `kept[starts[n]..starts[n + 1]]` for the n-th.
+    starts: Vec<u32>,
+    kept: Vec<u16>,
+    /// How low the lowest storey begins, and how many there are.
+    low: f32,
+    storeys: usize,
     pub gates: Vec<Gate>,
     pub holds: Vec<Hold>,
     pub stations: Vec<(Station, Vec3)>,
@@ -193,11 +200,15 @@ const PIECE: f32 = 0.4;
 /// Metres along one square of the grid solids are kept in.
 const SQUARE: f32 = 4.0;
 const SQUARES: usize = 16;
+/// How high one storey of them is, and how many there are at most: what is higher is in the highest. A tower has all its floors
+/// over each other, and whoever walks on one of them has nothing to do with the others.
+const STOREY: f32 = 4.0;
+const STOREYS: usize = 24;
 
 impl Chunk {
     pub fn new(at: IVec2, land: Land, level: u8) -> Self {
         Self {
-            at, land, level, heights: vec![0.0; SIDE * SIDE], ground: vec![Paint::Mud; (SIDE - 1) * (SIDE - 1)], layers: vec![Layer::default()], ribbons: Vec::new(), scenery: Vec::new(), solids: Vec::new(), grid: vec![Vec::new(); SQUARES * SQUARES],
+            at, land, level, heights: vec![0.0; SIDE * SIDE], ground: vec![Paint::Mud; (SIDE - 1) * (SIDE - 1)], layers: vec![Layer::default()], ribbons: Vec::new(), scenery: Vec::new(), solids: Vec::new(), starts: Vec::new(), kept: Vec::new(), low: 0.0, storeys: 0,
             gates: Vec::new(), holds: Vec::new(), stations: Vec::new(), people: Vec::new(), lamps: Vec::new(), cars: Vec::new(), homes: Vec::new(), mess: Vec::new(), touches: Vec::new(), spaces: Vec::new(), pages: Vec::new(), lairs: Vec::new(), open: Vec::new(), throne: None, name: None, finds: Vec::new(), stood: Vec::new(), lies: super::contact::Lies::default(),
         }
     }
@@ -260,28 +271,44 @@ impl Chunk {
         self.layers[layer].model.hulls.extend(model.hulls.iter().map(|h| oz_core::model::Hull { points: h.points.iter().map(|p| at + turn * *p).collect(), ..h.clone() }));
     }
 
+    /// The storeys that lie between two heights.
+    fn storeys_of(&self, lo: f32, hi: f32) -> std::ops::RangeInclusive<usize> {
+        let storey = |y: f32| (((y - self.low) / STOREY).floor().max(0.0) as usize).min(self.storeys.saturating_sub(1));
+        storey(lo)..=storey(hi)
+    }
+
     /// Sorts the solids into their squares. Once, when all of them are there.
     pub fn sort(&mut self) {
         let c = self.corner();
-        for (n, s) in self.solids.iter().enumerate() {
-            let square = |v: f32| ((v / SQUARE).floor().max(0.0) as usize).min(SQUARES - 1);
-            for i in square(s.min.x - c.x)..=square(s.max.x - c.x) {
-                for k in square(s.min.z - c.z)..=square(s.max.z - c.z) {
-                    self.grid[k * SQUARES + i].push(n as u16);
-                }
-            }
-        }
+        let square = |v: f32| ((v / SQUARE).floor().max(0.0) as usize).min(SQUARES - 1);
+        let (low, high) = self.solids.iter().fold((f32::MAX, f32::MIN), |(a, b), s| (a.min(s.min.y), b.max(s.max.y)));
+        if self.solids.is_empty() { return }
+        (self.low, self.storeys) = (low, (((high - low) / STOREY).ceil() as usize).clamp(1, STOREYS));
+        let places = |s: &Solid| {
+            let (is, ks) = (square(s.min.x - c.x)..=square(s.max.x - c.x), square(s.min.z - c.z)..=square(s.max.z - c.z));
+            self.storeys_of(s.min.y, s.max.y).flat_map(move |y| { let is = is.clone(); ks.clone().flat_map(move |k| is.clone().map(move |i| (y * SQUARES + k) * SQUARES + i)) })
+        };
+        // First how many there are in each, and then what they are.
+        let mut starts = vec![0u32; self.storeys * SQUARES * SQUARES + 1];
+        for s in &self.solids { for n in places(s) { starts[n + 1] += 1 } }
+        for n in 1..starts.len() { starts[n] += starts[n - 1] }
+        let mut next = starts.clone();
+        let mut kept = vec![0u16; *starts.last().unwrap_or(&0) as usize];
+        for (m, s) in self.solids.iter().enumerate() { for n in places(s) { kept[next[n] as usize] = m as u16; next[n] += 1 } }
+        (self.starts, self.kept) = (starts, kept);
     }
 
-    /// Everything hard that may touch a box, by square: some may come twice.
-    pub fn near(&self, min: Vec2, max: Vec2) -> impl Iterator<Item = &Solid> {
-        let c = Vec2::new(self.corner().x, self.corner().z);
+    /// Everything hard that may touch a box, by square and storey: some may come twice.
+    pub fn near(&self, min: Vec3, max: Vec3) -> impl Iterator<Item = &Solid> {
+        let c = self.corner();
         let square = |v: f32| ((v / SQUARE).floor().max(0.0) as usize).min(SQUARES - 1);
         let (lo, hi) = (min - c, max - c);
         // What reaches over the edge is in the squares along it.
-        let away = hi.x < -OVER || hi.y < -OVER || lo.x > CHUNK + OVER || lo.y > CHUNK + OVER;
-        let (is, ks) = (square(lo.x)..=square(hi.x), square(lo.y)..=square(hi.y));
-        ks.flat_map(move |k| is.clone().map(move |i| k * SQUARES + i)).filter(move |_| !away).flat_map(|n| self.grid[n].iter()).map(|n| &self.solids[*n as usize])
+        let away = hi.x < -OVER || hi.z < -OVER || lo.x > CHUNK + OVER || lo.z > CHUNK + OVER || self.storeys == 0;
+        let (is, ks) = (square(lo.x)..=square(hi.x), square(lo.z)..=square(hi.z));
+        let all = if away { None } else { Some(self.storeys_of(min.y, max.y)) };
+        all.into_iter().flatten().flat_map(move |y| { let is = is.clone(); ks.clone().flat_map(move |k| is.clone().map(move |i| (y * SQUARES + k) * SQUARES + i)) })
+            .flat_map(|n| self.kept[self.starts[n] as usize..self.starts[n + 1] as usize].iter()).map(|n| &self.solids[*n as usize])
     }
 
     /// The house a place is in.

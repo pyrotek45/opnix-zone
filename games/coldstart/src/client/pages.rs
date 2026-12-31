@@ -51,6 +51,9 @@ pub const FRIENDS: usize = 4;
 pub struct Desk {
     pub front: Front,
     pub settings: bool,
+    /// The guide lies open, over whatever else there is, at which of its chapters and which page of that.
+    pub guide: bool,
+    pub guide_at: (usize, usize),
     page: usize,
     waiting: bool,
     pub typed: String,
@@ -108,8 +111,10 @@ pub struct Desk {
 impl Desk {
     pub fn new(lives: Vec<Option<saves::Kept>>) -> Self {
         let last = saves::latest(&super::options::home()).filter(|n| lives.get(*n).is_some_and(Option::is_some)).or_else(|| lives.iter().position(Option::is_some)).unwrap_or(0);
-        Self { front: Front::Title, settings: false, page: 0, waiting: false, typed: String::new(), paint: 0, code: String::new(), word: String::new(), more: None, fits: None, pulls: None, order: Order::Best, map: None, fly: None, pointed: false, lets_go: None, empty: 0, atlas: Atlas::default(), tab: 0, shown: None, turned: Vec2::ZERO, window: Vec2::splat(0.5), close: 1.0, place: 0, to: None, lays: None, picks: None, theirs: false, picked_at: 400, note: 0, lives, last, icons: super::icons::Icons::default(), away: false }
+        Self { front: Front::Title, settings: false, guide: false, guide_at: (0, 0), page: 0, waiting: false, typed: String::new(), paint: 0, code: String::new(), word: String::new(), more: None, fits: None, pulls: None, order: Order::Best, map: None, fly: None, pointed: false, lets_go: None, empty: 0, atlas: Atlas::default(), tab: 0, shown: None, turned: Vec2::ZERO, window: Vec2::splat(0.5), close: 1.0, place: 0, to: None, lays: None, picks: None, theirs: false, picked_at: 400, note: 0, lives, last, icons: super::icons::Icons::default(), away: false }
     }
+    /// Something lies over the page there was.
+    pub fn covers(&self) -> bool { self.settings || self.guide }
     pub fn is_typing(&self) -> bool {
         matches!(self.front, Front::New { .. } | Front::Join { .. })
     }
@@ -166,7 +171,7 @@ pub fn front(ui: &mut Ui, desk: &mut Desk, visit: Option<&Visit>, near: &[(Strin
             ui.c.bold(x, y, 6, [255, 190, 104, 255], "COLD");
             ui.c.bold(x + canvas::width("COLD ") * 6 + 6, y, 6, if dead { [86, 56, 38, 255] } else { [255, 190, 104, 255] }, "START");
             ui.c.text(x + 2, y + 54, 1, PALE, "THE SUN WENT OUT. WE DID NOT.");
-            let mut y = h / 2 - 8;
+            let mut y = h / 2 - 34;
             let any = desk.lives.iter().any(Option::is_some);
             if let Some(k) = desk.lives.get(desk.last).and_then(Option::as_ref) {
                 let did = ui.large(1, x, y, 230, "GO ON");
@@ -181,6 +186,8 @@ pub fn front(ui: &mut Ui, desk: &mut Desk, visit: Option<&Visit>, near: &[(Strin
             if ui.large(3, x, y, 230, "JOIN A FRIEND").accept {
                 desk.front = if any { Front::Lives { join: true } } else { Front::New { slot: 0, join: true } };
             }
+            y += 27;
+            if ui.large(6, x, y, 230, "THE GUIDE").accept { desk.guide = true }
             y += 27;
             if ui.large(4, x, y, 230, "SETTINGS").accept { desk.settings = true }
             y += 27;
@@ -429,11 +436,12 @@ pub fn pause(ui: &mut Ui, desk: &mut Desk, open: &mut Option<Open>, game: &Game,
     ui.c.bold(x, 40, 3, AMBER, if goes_on { "THE WORLD DOES NOT WAIT" } else { "THE WORLD WAITS" });
     ui.c.text(x, 70, 1, DIM, &format!("{}.  {}", game.phase().name(), game.places.world.land(chunk_of(game.hero.at)).name()));
     let mut wants = None;
-    let mut y = 100;
+    let mut y = 92;
     let mut next = |ui: &mut Ui, id, t: &str| { let d = ui.large(id, x, y, 250, t); y += 27; d.accept };
     if next(ui, 1, "GO ON") || ui.back() { *open = None }
     if next(ui, 2, "PACK") { *open = Some(Open::Pack(0)) }
     if next(ui, 3, "FRIENDS") { *open = Some(Open::Pack(FRIENDS)) }
+    if next(ui, 7, "THE GUIDE") { desk.guide = true }
     if next(ui, 4, "SETTINGS") { desk.settings = true }
     if next(ui, 5, if guest { "SAY GOODBYE" } else { "SAVE AND LEAVE" }) { wants = Some(Wants::Home) }
     if next(ui, 6, oz_shell::frame::quit_label()) { wants = Some(Wants::Quit) }
@@ -497,7 +505,7 @@ pub fn over(ui: &mut Ui, desk: &mut Desk, open: &mut Option<Open>, game: &mut Ga
     }
     if let Some(to) = desk.to.take() { *open = Some(to) }
     if !desk.is_choosing() && ui.back() || std::mem::take(&mut desk.away) { if *open == Some(Open::World(Page::Trade)) { game.stop_trading() } *open = None }
-    let t = if d.is_pad() { d.family.hint(&hint) } else { hint.replace("(RT) DROP", "G DROP").replace("(A)", "CLICK").replace("(B)", "ESC").replace("(Y)", "Z").replace("(LS) MOVE   (LT) (RT) NEARER, FARTHER", "DRAG OR WASD MOVES IT   WHEEL NEARER, FARTHER").replace("(RS) TURN IT", "DRAG TURNS IT").replace("(X)", "X").replace("(LB)(RB)", "Q E") };
+    let t = if d.is_pad() { d.family.hint(&hint) } else { hint.replace("(RT) DROP", "G DROP").replace("(A)", "CLICK").replace("(B)", "ESC").replace("(Y)", "Z").replace("(LS) MOVE   (LT) (RT) FARTHER, NEARER", "DRAG OR WASD MOVES IT   WHEEL NEARER, FARTHER").replace("(RS) TURN IT", "DRAG TURNS IT").replace("(X)", "X").replace("(LB)(RB)", "Q E") };
     ui.hint(&name_buttons(&t, o, d));
     out
 }
@@ -995,7 +1003,7 @@ fn map(ui: &mut Ui, desk: &mut Desk, g: &mut Game, now: f32) -> String {
     let reach = 60_000.0;
     desk.map = Some((mid.clamp(Vec2::splat(-reach), Vec2::splat(reach)), scale));
     let third = way.map_or_else(|| if errand.is_some() && !story { "LET IT GO".to_string() } else { "BACK TO YOU".into() }, |w| w.1);
-    format!("(A) {}   (X) NOTE   (Y) {third}   (LS) MOVE   (LT) (RT) NEARER, FARTHER   (B) BACK", if near.is_some_and(|s| matches!(s.look, Look::Way { mine: true })) { "NO MARK" } else { "GO HERE" })
+    format!("(A) {}   (X) NOTE   (Y) {third}   (LS) MOVE   (LT) (RT) FARTHER, NEARER   (B) BACK", if near.is_some_and(|s| matches!(s.look, Look::Way { mine: true })) { "NO MARK" } else { "GO HERE" })
 }
 
 /// Across a table from a friend. What one lays down is only given once both have shaken on it.

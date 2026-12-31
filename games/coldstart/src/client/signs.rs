@@ -69,6 +69,7 @@ pub fn all(g: &Game) -> Vec<Sign> {
     let sign = |at, look, ink, name: String| Sign { at, look, ink, name, yaw: 0.0, who: 0 };
     let mut all: Vec<Sign> = g.known.iter().map(|k| sign(k.spot, Look::Place(k.what), if matches!(k.what, Place::Home | Place::Settlement | Place::Fair) { AMBER } else if matches!(k.what, Place::Race | Place::Range | Place::Mast | Place::Vault) { [126, 220, 206, 255] } else { [206, 192, 166, 255] }, k.name.clone())).collect();
     for k in g.places.changed.values() { all.extend(k.placed.iter().filter(|p| p.what == Works::Cot).map(|p| sign(p.at, Look::Camp, GOOD, "YOUR CAMP".into()))) }
+    all.extend(g.wakes.map(|at| sign(at, Look::Camp, GOOD, "YOUR BED".into())));
     all.extend(g.cars.iter().filter(|c| c.used && g.hero.seat.is_none_or(|s| s.0 != c.id)).map(|c| sign(c.at, Look::Car, STEEL, format!("YOUR {}", c.kind.facts().name))));
     all.extend(g.notes.iter().map(|n| Sign { who: n.who, ..sign(n.at, Look::Note(n.what), if n.what == Note::Danger { BAD } else { ink(paint_of(g, n.who)) }, n.what.words().into()) }));
     all.extend(g.foes.iter().filter(|f| f.side != Side::Friend && f.alive() && f.wild() && f.hunts() && f.at.distance(g.hero.at) < HEARD).map(|f| sign(f.at, Look::Foe(f.kind), BAD, f.kind.facts().name.into())));

@@ -203,7 +203,7 @@ pub fn works(w: Works, on: bool) -> BlockModel {
 /// A door or a pane, about its middle: `half` is half of it, thin one way.
 pub fn gate(half: Vec3, door: bool, paint: P) -> BlockModel {
     let s = half * 2.0;
-    if !door { return b().cube(P::Screen, [0.0; 3], [s.x.max(0.02).min(if s.x < s.z { 0.02 } else { 9.0 }), s.y, s.z.max(0.02).min(if s.z < s.x { 0.02 } else { 9.0 })]).cube(P::Cream, [0.0; 3], if s.x < s.z { [0.05, 0.05, s.z] } else { [s.x, 0.05, 0.05] }).cube(P::Cream, [0.0; 3], [0.05, s.y, 0.05]) }
+    if !door { return sash(half, 1.0) }
     let along = s.x > s.z;
     let (w, t) = if along { (s.x, s.z) } else { (s.z, s.x) };
     let t = t.min(0.07);
@@ -211,6 +211,28 @@ pub fn gate(half: Vec3, door: bool, paint: P) -> BlockModel {
     let at = |a: f32, y: f32, d: f32| if along { [a, y, d] } else { [d, y, a] };
     b().cube(paint, [0.0; 3], size(w, s.y, t)).cube(P::Walnut, at(0.0, s.y * 0.22, 0.0), size(w * 0.68, s.y * 0.34, t * 1.25)).cube(P::Walnut, at(0.0, -s.y * 0.22, 0.0), size(w * 0.68, s.y * 0.34, t * 1.25)).cube(P::Gold, at(w * 0.4, -0.04, 0.0), size(0.05, 0.05, t * 2.6))
 }
+/// One half of a window that slides, in its rails: the upper one, which stays (`side` 1), or the lower one (`side` -1), which
+/// is pushed up behind it. So an open window is a hole, and a shut one is not.
+pub fn sash(half: Vec3, side: f32) -> BlockModel {
+    let along = half.x > half.z;
+    let (w, h) = (half.x.max(half.z) * 2.0, half.y);
+    let of = |v: [f32; 3]| if along { v } else { [v[2], v[1], v[0]] };
+    let (y, d) = (side * h / 2.0, side * SASH_APART);
+    let mut m = b().cube(P::Screen, of([0.0, y, d]), of([w - SASH_RAIL, h - SASH_RAIL, 0.014]));
+    for e in [-1.0, 1.0] {
+        m = m.cube(P::Cream, of([0.0, y + e * (h - SASH_RAIL) / 2.0, d]), of([w, SASH_RAIL, 0.034]));
+        m = m.cube(P::Cream, of([e * (w - SASH_RAIL) / 2.0, y, d]), of([SASH_RAIL, h - SASH_RAIL * 1.5, 0.03]));
+    }
+    m = m.cube(P::Cream, of([0.0, y, d]), of([0.035, h - SASH_RAIL * 1.5, 0.026]));
+    // What one takes hold of, inside and outside.
+    if side < 0.0 { m = m.cube(P::Copper, of([0.0, y - (h - SASH_RAIL) / 2.0, d]), of([0.16, 0.025, 0.07])) }
+    m
+}
+/// How wide the wood round a pane is, and how far from the middle of the wall each half slides (m).
+const SASH_RAIL: f32 = 0.07;
+const SASH_APART: f32 = 0.022;
+/// How much of its height the lower half goes up.
+pub const SASH_LIFTS: f32 = 0.9;
 /// The boards over an opening: this many.
 pub fn boards(half: Vec3, many: u8) -> BlockModel {
     let s = half * 2.0;

@@ -46,27 +46,27 @@ pub static RECIPES: [Recipe; 24] = [
     r("PATCH KIT", Anywhere, Craft, 0, &[heap(Cloth, 2), heap(Wire, 1)], Made::Heap(heap(Patch, 1))),
     r("FLARE", Anywhere, Craft, 0, &[heap(Chems, 1), heap(Cloth, 1)], Made::Heap(heap(Flare, 2))),
     r("FIREBOMB", Anywhere, Craft, 1, &[heap(Fuel, 1), heap(Cloth, 1)], Made::Heap(heap(Firebomb, 1))),
-    r("LIGHT ROUNDS", Bench, Craft, 0, &[heap(Scrap, 3), heap(Chems, 1)], Made::Heap(heap(Light, 20))),
-    r("SHELLS", Bench, Craft, 1, &[heap(Scrap, 3), heap(Chems, 1), heap(Cloth, 1)], Made::Heap(heap(Shell, 8))),
-    r("HEAVY ROUNDS", Bench, Craft, 2, &[heap(Scrap, 4), heap(Chems, 2)], Made::Heap(heap(Heavy, 16))),
-    r("CELLS", Bench, Craft, 2, &[heap(Battery, 1), heap(Wire, 2)], Made::Heap(heap(Cell, 30))),
-    r("PIPE BOMB", Bench, Craft, 2, &[heap(Scrap, 3), heap(Chems, 2), heap(Wire, 1)], Made::Heap(heap(Pipebomb, 1))),
-    r("ROCKET", Bench, Craft, 6, &[heap(Scrap, 6), heap(Chems, 4), heap(Wire, 2)], Made::Heap(heap(Rocket, 1))),
-    r("MUSIC BOX", Bench, Craft, 3, &[heap(Scrap, 2), heap(Wire, 2)], Made::Heap(heap(MusicBox, 1))),
-    r("SURGE", Bench, Craft, 3, &[heap(Battery, 1), heap(Chems, 2)], Made::Heap(heap(Surge, 1))),
-    r("BATTERY", Bench, Craft, 2, &[heap(Scrap, 3), heap(Chems, 2), heap(Wire, 1)], Made::Heap(heap(Battery, 1))),
-    r("CAR PARTS", Bench, Skill::Engines, 1, &[heap(Scrap, 6), heap(Wire, 1)], Made::Heap(heap(Parts, 2))),
-    r("BOARDS FROM SCRAP", Bench, Craft, 0, &[heap(Scrap, 3)], Made::Heap(heap(Wood, 3))),
-    r("SOMETHING TO SWING", Bench, Craft, 1, &[heap(Scrap, 10), heap(Cloth, 2)], Made::Blade),
-    r("SOMETHING TO WEAR", Bench, Craft, 2, &[heap(Scrap, 12), heap(Cloth, 6)], Made::Plate),
-    r("A PART FOR A GUN", Bench, Craft, 2, &[heap(Scrap, 8), heap(Wire, 2), heap(Parts, 1)], Made::Fit),
-    r("A GUN OF YOUR OWN", Bench, Craft, 4, &[heap(Scrap, 20), heap(Wire, 4), heap(Parts, 2)], Made::Gun),
-    r("SKEWER", Fire, Cooking, 0, &[heap(Shroom, 2)], Made::Heap(heap(Skewer, 1))),
-    r("HOT CUP", Fire, Cooking, 0, &[heap(Syrup, 1)], Made::Heap(heap(Cocoa, 1))),
-    r("STEW", Fire, Cooking, 1, &[heap(Tin, 1), heap(Shroom, 1)], Made::Heap(heap(Stew, 1))),
-    r("STEW FOR EVERYONE", Fire, Cooking, 4, &[heap(Tin, 2), heap(Shroom, 2), heap(Grain, 1)], Made::Heap(heap(Stew, 4))),
-    r("BREAD", Fire, Cooking, 2, &[heap(Grain, 3)], Made::Heap(heap(Bread, 1))),
-    r("SWEET LOAF", Fire, Cooking, 5, &[heap(Grain, 3), heap(Syrup, 1)], Made::Heap(heap(Bread, 3))),
+    r("LIGHT ROUNDS", Anywhere, Craft, 0, &[heap(Scrap, 5)], Made::Heap(heap(Light, 24))),
+    r("SHELLS", Anywhere, Craft, 0, &[heap(Scrap, 5), heap(Cloth, 1)], Made::Heap(heap(Shell, 10))),
+    r("HEAVY ROUNDS", Anywhere, Craft, 0, &[heap(Scrap, 5), heap(Chems, 1)], Made::Heap(heap(Heavy, 18))),
+    r("ENERGY CELLS", Anywhere, Craft, 0, &[heap(Battery, 1), heap(Scrap, 3)], Made::Heap(heap(Cell, 30))),
+    r("PIPE BOMB", Bench, Craft, 1, &[heap(Scrap, 3), heap(Chems, 1), heap(Wire, 1)], Made::Heap(heap(Pipebomb, 1))),
+    r("ROCKET", Bench, Craft, 3, &[heap(Scrap, 6), heap(Chems, 3), heap(Wire, 2)], Made::Heap(heap(Rocket, 1))),
+    r("MUSIC BOX", Bench, Craft, 1, &[heap(Scrap, 2), heap(Wire, 2)], Made::Heap(heap(MusicBox, 1))),
+    r("SURGE", Bench, Craft, 1, &[heap(Battery, 1), heap(Chems, 2)], Made::Heap(heap(Surge, 1))),
+    r("BATTERY", Bench, Craft, 0, &[heap(Scrap, 3), heap(Chems, 1), heap(Wire, 1)], Made::Heap(heap(Battery, 1))),
+    r("CAR PARTS", Bench, Skill::Engines, 0, &[heap(Scrap, 6), heap(Wire, 1)], Made::Heap(heap(Parts, 2))),
+    r("BOARDS FROM SCRAP", Anywhere, Craft, 0, &[heap(Scrap, 3)], Made::Heap(heap(Wood, 3))),
+    r("MELEE WEAPON", Bench, Craft, 0, &[heap(Scrap, 10), heap(Cloth, 2)], Made::Blade),
+    r("ARMOR", Bench, Craft, 0, &[heap(Scrap, 12), heap(Cloth, 6)], Made::Plate),
+    r("GUN ATTACHMENT", Bench, Craft, 1, &[heap(Scrap, 8), heap(Wire, 2), heap(Parts, 1)], Made::Fit),
+    r("A GUN OF YOUR OWN", Bench, Craft, 2, &[heap(Scrap, 20), heap(Wire, 4), heap(Parts, 2)], Made::Gun),
+    r("MUSHROOM SKEWER", Fire, Cooking, 0, &[heap(Shroom, 2)], Made::Heap(heap(Skewer, 1))),
+    r("HOT CHOCOLATE", Fire, Cooking, 0, &[heap(Syrup, 1)], Made::Heap(heap(Cocoa, 1))),
+    r("STEW", Fire, Cooking, 0, &[heap(Tin, 1), heap(Shroom, 1)], Made::Heap(heap(Stew, 1))),
+    r("STEW FOR EVERYONE", Fire, Cooking, 2, &[heap(Tin, 2), heap(Shroom, 2), heap(Grain, 1)], Made::Heap(heap(Stew, 4))),
+    r("BREAD", Fire, Cooking, 0, &[heap(Grain, 3)], Made::Heap(heap(Bread, 1))),
+    r("CHOCOLATE BREAD", Fire, Cooking, 2, &[heap(Grain, 3), heap(Syrup, 1)], Made::Heap(heap(Bread, 3))),
 ];
 
 /// What can be put up, anywhere there is room for it.
@@ -102,8 +102,8 @@ static WORKS: [WorksFacts; 20] = [
     w("STEPS", "UP.", &[heap(Wood, 5)], 200.0, Paint::Wood, [1.0, 1.4, 1.0], true),
     w("ROOF", "KEEPS THE SKY OFF.", &[heap(Scrap, 4)], 200.0, Paint::Metal, [1.0, 0.06, 1.0], true),
     w("FENCE", "SLOWS THEM DOWN.", &[heap(Wood, 2)], 120.0, Paint::Wood, [1.0, 0.55, 0.06], true),
-    w("CAMPFIRE", "WARMTH, LIGHT, SUPPER, AND EVERYTHING KNOWS WHERE YOU ARE.", &[heap(Wood, 3)], 60.0, Paint::Burnt, [0.45, 0.2, 0.45], false),
-    w("WORKBENCH", "FOR MAKING, MENDING AND TAKING APART.", &[heap(Wood, 6), heap(Scrap, 6)], 160.0, Paint::Oak, [0.9, 0.5, 0.4], true),
+    w("CAMPFIRE", "WARMTH, LIGHT, SUPPER, AND EVERYTHING KNOWS WHERE YOU ARE.", &[heap(Wood, 2)], 60.0, Paint::Burnt, [0.45, 0.2, 0.45], false),
+    w("WORKBENCH", "FOR MAKING, MENDING AND TAKING APART.", &[heap(Wood, 4), heap(Scrap, 4)], 160.0, Paint::Oak, [0.9, 0.5, 0.4], true),
     w("COT", "SLEEP UNTIL THE BLACK HAS GONE BY. WAKE UP HERE IF YOU DO NOT.", &[heap(Wood, 3), heap(Cloth, 4)], 100.0, Paint::Canvas, [0.45, 0.25, 0.95], true),
     w("CHEST", "WHAT IS IN IT IS EVERYBODY'S.", &[heap(Wood, 4), heap(Scrap, 2)], 160.0, Paint::Walnut, [0.5, 0.35, 0.35], true),
     w("LAMP", "PUT IT OUT BEFORE THE SIREN.", &[heap(Scrap, 2), heap(Wire, 1)], 40.0, Paint::Glow, [0.12, 0.8, 0.12], false),
@@ -114,7 +114,7 @@ static WORKS: [WorksFacts; 20] = [
     w("TURRET", "EATS LIGHT ROUNDS FROM THE NEAREST CHEST.", &[heap(Scrap, 16), heap(Parts, 3), heap(Wire, 5)], 160.0, Paint::Gunmetal, [0.35, 0.6, 0.35], true),
     w("RADIO", "SOMEBODY IS STILL OUT THERE. ASK IT WHERE.", &[heap(Scrap, 5), heap(Wire, 4), heap(Battery, 1)], 60.0, Paint::Walnut, [0.35, 0.3, 0.25], true),
     w("RUG", "IT PULLS THE ROOM TOGETHER.", &[heap(Cloth, 4)], 30.0, Paint::Rose, [1.0, 0.02, 0.7], false),
-    w("PLANTER", "PALE CAPS, EVERY MORNING.", &[heap(Wood, 3), heap(Grain, 1)], 60.0, Paint::Mud, [0.7, 0.25, 0.4], true),
+    w("PLANTER", "MUSHROOMS, EVERY MORNING.", &[heap(Wood, 3), heap(Grain, 1)], 60.0, Paint::Mud, [0.7, 0.25, 0.4], true),
 ];
 
 impl Works {
@@ -128,10 +128,8 @@ impl Works {
     }
 }
 
-/// What a kind of place gives when it is taken apart or searched: for the finds.
-pub const fn board_price(windows: bool) -> Heap {
-    heap(Wood, if windows { 2 } else { 3 })
-}
+/// What one board over a door or a window takes: a board. A night's shelter has to be easy to come by.
+pub const BOARD_PRICE: Heap = heap(Wood, 1);
 
 #[cfg(test)]
 mod tests {

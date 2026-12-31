@@ -15,6 +15,10 @@ use std::{collections::HashMap, sync::{Arc, mpsc::Sender}};
 
 /// Metres within which those out there are listened to.
 const HEARS: f32 = 38.0;
+/// The same for the tallest of them, how loud it is at the least from anywhere within that, and how loud its steps are.
+const HEARS_CRIER: f32 = 145.0;
+const CRIER_AT_LEAST: f32 = 0.24;
+const CRIER_TREADS: f32 = 0.10;
 /// Seconds between two sounds of the same sort, so that ten at once are not ten times as loud.
 const APART: f32 = 0.035;
 /// Metres off from which the black is heard to come, how loud it is once it is there, and how low: it is
@@ -80,7 +84,7 @@ fn begin(mut commands: Commands, mut live: ResMut<Assets<Live>>) {
     first.extend([Sound::Bed(Bed::Wind), Sound::Hit(false), Sound::Hit(true), Sound::Bed(Bed::Room), Sound::Bed(Bed::Heart), Sound::Casing, Sound::Bed(Bed::Fire), Sound::Bed(Bed::Engine), Sound::Chain]);
     // The first time somebody asks for one that is not made yet it is not heard at all.
     first.extend([
-        Bell, Phone, Scream, Knock, SirenFar, Horn, TrainHorn, CarHorn, Dig, Crash, Stall, Tyre, Splash, StepMetal, StepSnow, Whistle, Ding, Cheer, Kick, Rocket, Rolls, Vault, Zap, Burn, Hot, Sizzle, Skill, Perk, QuestDone, Storied, Bark, Caw, Beep, Hatch, Lob, Flash, Hush, Heavy, Long,
+        Bell, Phone, Scream, Knock, SirenFar, Horn, TrainHorn, CarHorn, Dig, Crash, Stall, Tyre, Splash, StepMetal, StepSnow, Whistle, Ding, Cheer, Kick, Rocket, Rolls, Vault, Zap, Burn, Hot, Sizzle, Skill, Perk, QuestDone, Storied, Bark, Caw, Beep, Hatch, Lob, Flash, Hush, Heavy, Long, Crier, CrierFar, CrierTalk,
         Launcher, Jam, Locked, Ring, Clap,
     ].map(Sound::Cue));
     first.extend((0..3).flat_map(|size| [Space::Street, Space::Open, Space::Room].map(|place| Sound::Tail(size, place))));
@@ -292,7 +296,8 @@ fn hear(time: Res<Time<Real>>, mut play: ResMut<Play>, o: Res<Options>, eye: Res
             let known = f.hunts();
             great |= f.kind.facts().great && known && far < 60.0;
             heat = heat.max(if known && far < 16.0 || matches!(f.mood, Mood::Wind | Mood::Act) && far < 25.0 { 2.0 } else if known && far < 40.0 { 1.1 } else if far < 14.0 { 0.75 } else { 0.0 });
-            if still || far > HEARS || f.side == Side::Friend { continue }
+            let crier = f.kind == Kind::Crier;
+            if still || far > if crier { HEARS_CRIER } else { HEARS } || f.side == Side::Friend { continue }
             let first = 1.0 + e.dice.unit() * 6.0;
             let (mut gone, mut next, was) = *e.feet.entry(f.id).or_insert((0.0, first, f.at));
             gone += was.distance(f.at).min(1.0);
@@ -302,12 +307,15 @@ fn hear(time: Res<Time<Real>>, mut play: ResMut<Play>, o: Res<Options>, eye: Res
             let low = (1.8 / tall).powf(0.45).clamp(0.5, 1.4);
             if gone > tall * 0.5 {
                 gone = 0.0;
-                if f.kind.aloft() == 0.0 { let s = from_here(&eye, g, f.at); e.play(Sound::Cue(Cue::FoeStep), s, if tall > 2.6 { 1.0 } else { 0.32 }, low, 0.0, Bus::World) }
+                if f.kind.aloft() == 0.0 { let s = from_here(&eye, g, f.at); let s = if crier { Heard { gain: s.gain.max(CRIER_TREADS), ..s } } else { s }; e.play(Sound::Cue(Cue::FoeStep), s, if tall > 2.6 { 1.0 } else { 0.32 }, low, 0.0, Bus::World) }
             }
             if next <= 0.0 {
                 next = if known { 3.0 } else { 5.0 } + e.dice.unit() * 7.0;
-                let c = match f.kind { Kind::Hound | Kind::Plough => Cue::Growl, Kind::Tick | Kind::Kite | Kind::Photographer => Cue::Beep, Kind::Magpie => Cue::Caw, Kind::Matron => Cue::Hatch, Kind::Vendor | Kind::Commuter | Kind::LostProperty => Cue::Click, Kind::Moth | Kind::Wasp | Kind::Owl => Cue::Beep, Kind::Ballerina | Kind::Carousel | Kind::Chandelier => Cue::Bell, Kind::PiggyBank => Cue::Coin, Kind::DrumMajor => Cue::FoeStep, Kind::Teddy | Kind::Locomotive => Cue::Growl, Kind::Strider | Kind::Collector => Cue::Servo, _ => if e.dice.unit() < 0.6 { Cue::Groan } else { Cue::Servo } };
+                let c = match f.kind { Kind::Crier => if far > 45.0 || e.dice.unit() < 0.35 { Cue::CrierFar } else { Cue::CrierTalk }, Kind::Hound | Kind::Plough => Cue::Growl, Kind::Tick | Kind::Kite | Kind::Photographer => Cue::Beep, Kind::Magpie => Cue::Caw, Kind::Matron => Cue::Hatch, Kind::Vendor | Kind::Commuter | Kind::LostProperty => Cue::Click, Kind::Moth | Kind::Wasp | Kind::Owl => Cue::Beep, Kind::Ballerina | Kind::Carousel | Kind::Chandelier => Cue::Bell, Kind::PiggyBank => Cue::Coin, Kind::DrumMajor => Cue::FoeStep, Kind::Teddy | Kind::Locomotive => Cue::Growl, Kind::Strider | Kind::Collector => Cue::Servo, _ => if e.dice.unit() < 0.6 { Cue::Groan } else { Cue::Servo } };
                 let s = from_here(&eye, g, f.at + Vec3::Y * tall * 0.8);
+                let s = if crier { Heard { gain: s.gain.max(CRIER_AT_LEAST), ..s } } else { s };
+                // Its horns are as deep as they are made.
+                let low = if crier { 1.0 } else { low };
                 e.play(Sound::Cue(c), s, 0.5, low, 0.0, Bus::World);
             }
             e.feet.insert(f.id, (gone, next, f.at));
@@ -383,7 +391,7 @@ fn happened(e: &mut Ears, n: &News, g: &Game, eye: &Eye) {
             e.play(Sound::Cue(*c), if is_sign(*c) { Heard { wet: 0.08, ..NEAR } } else { NEAR }, weight(*c), 1.0, 0.0, Bus::Player);
             if matches!(c, Cue::Parry | Cue::LevelUp | Cue::Storied | Cue::Down) { e.tell(Command::Duck(0.6)) }
         }
-        News::CueAt(c, at) => { let h = from_here(eye, g, *at); let h = if matches!(c, Cue::Siren | Cue::SirenFar | Cue::Horn | Cue::TrainHorn | Cue::Blast) { Heard { gain: h.gain.max(0.3), ..h } } else { h }; e.play(Sound::Cue(*c), h, weight(*c), 1.0, 0.0, Bus::World) }
+        News::CueAt(c, at) => { let h = from_here(eye, g, *at); let h = if matches!(c, Cue::Siren | Cue::SirenFar | Cue::Crier | Cue::Horn | Cue::TrainHorn | Cue::Blast) { Heard { gain: h.gain.max(0.3), ..h } } else { h }; e.play(Sound::Cue(*c), h, weight(*c), 1.0, 0.0, Bus::World) }
         News::Fired { who, from, to, gun, silent: false } => {
             let built = gun.build();
             let cue = if built.element == Element::Shock { Cue::Zap } else if built.loud() < 14.0 { Cue::Hush } else { Game::gun_cue(gun.kind) };

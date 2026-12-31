@@ -359,7 +359,7 @@ impl Game {
     /// Something one of the guests asks for, as far as it can be.
     fn is_asked(&mut self, who: Who, a: Ask) {
         self.shares_news();
-        let held = super::fair::held_out(self, &a);
+        let held = super::fair::held_out(&a);
         if let Some(a) = self.fair(who, a) { self.settle(who, a) } else { self.gives_back(who, held) }
         self.all_know();
     }

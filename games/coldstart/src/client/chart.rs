@@ -242,6 +242,12 @@ fn fine(world: &World, k: &Chunk) -> Vec<Ink> {
         } }
         if h.tower { let (mx, mz) = ((x0 + x1) / 2, (z0 + z1) / 2); for d in -3..=3 { dot(mx + d, mz, &|_| WALL); dot(mx, mz + d, &|_| WALL) } }
     }
+    // Where one can work: a small hammer, light on dark.
+    for (_, at) in k.stations.iter().filter(|(s, _)| *s == crate::sim::chunk::Station::Bench) {
+        let (x, z) = ((at.x - lo.x) as i32, (at.z - lo.y) as i32);
+        for dz in -2..=3 { for dx in -2..=2 { dot(x + dx, z + dz, &|_| WALL) } }
+        for (dx, dz) in [(-1, -1), (0, -1), (1, -1), (0, 0), (0, 1), (0, 2)] { dot(x + dx, z + dz, &|_| [250, 196, 92, 255]) }
+    }
     dots
 }
 impl Atlas {

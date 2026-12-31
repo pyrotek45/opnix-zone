@@ -86,8 +86,10 @@ const VEIL_FIRST: f32 = SKY_FIRST - 10.0;
 /// Metres to the dome.
 const DOME: f32 = 300.0;
 /// The haze over the edge of the world has the sky altogether up to the first, and none of it from the
-/// second on (sines of the height): a hill far off ends in it and not in front of the stars.
-const VEIL: (f32, f32) = (0.10, 0.55);
+/// second on (sines of the height): a hill or a tower far off ends in it and not in front of the stars.
+const VEIL: (f32, f32) = (0.26, 0.72);
+/// Metres of land there are at the least behind where the fog has everything.
+const LAND_BEYOND: f32 = 12.0;
 /// How much of the ember comes through where it is as thick as fog.
 const THROUGH_FOG: f32 = 0.10;
 /// How much of the straight up fog has.
@@ -361,7 +363,7 @@ pub fn see(
         }
         fog.color = Color::LinearRgba(base);
         // Never further than there is land, or its edge is seen coming.
-        fog.falloff = FogFalloff::Linear { start: 3.0, end: far.min(super::scene::DRAWS[worth.level.min(2)] - 8.0) };
+        fog.falloff = FogFalloff::Linear { start: 3.0, end: far.min(super::scene::DRAWS[worth.level.min(2)] - LAND_BEYOND) };
         fog.directional_light_color = Color::srgba(1.0, 0.3, 0.12, 0.35 * grey);
         fog.directional_light_exponent = 14.0;
         camera.clear_color = ClearColorConfig::Custom(Color::LinearRgba(base));

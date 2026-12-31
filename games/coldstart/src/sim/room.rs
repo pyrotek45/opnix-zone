@@ -7,7 +7,7 @@ use super::{
     foe::{Foe, Mood},
     game::{Game, STEP},
 };
-use crate::data::foes::{Build, Habit, Kind};
+use crate::data::foes::{Habit, Kind};
 use glam::{Quat, Vec2, Vec3};
 use std::f32::consts::TAU;
 
@@ -58,7 +58,7 @@ impl Foe {
     }
     /// So tall on its three legs that the others go under it.
     fn is_over(&self) -> bool {
-        self.kind.facts().build == Build::Tripod
+        self.kind.strides()
     }
     /// It stands on top of one there, or that one on it.
     fn level_with(&self, y: f32, tall: f32) -> bool {
@@ -77,7 +77,7 @@ impl Game {
         let f = kind.facts();
         let (wide, tall) = (f.wide.min(BODY_WIDE), f.tall.min(BODY_TALL));
         let free = || self.places.blocked(at + Vec3::Y * 0.05, wide, tall - 0.05).is_none();
-        if f.build == Build::Tripod { return free() }
+        if kind.strides() { return free() }
         let near = |p: Vec3, r: f32, up: f32| xz(p - at).length() < r && at.y < p.y + up && p.y < at.y + f.tall;
         !self.foes.iter().any(|o| o.is_solid() && near(o.at, (o.kind.facts().wide + f.wide) * SHOULDERS, o.kind.facts().tall))
             && !self.everybody().any(|p| near(p, f.wide + FROM_PLAYERS, 1.8))

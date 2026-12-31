@@ -15,10 +15,10 @@ mkdir -p "$to"
 # Two seconds are a bar of the music. Eight bars each: the dark, the fight, the road, friends, the night, all of it, the name.
 cut="sun street face siren
 title fight blade loot shells strider train
-drive bike glass ash hotel vault mast
+drive bike ram garage hotel vault mast
 wheel dance goal race range five fireworks
 build gear trade map revive camp
-horde stand pit great1 great2 great3 great4 blast fire
+horde crier great1 great2 great3 great4 blast fire
 end"
 
 cargo build -p coldstart --bin coldstart --example trailer_music

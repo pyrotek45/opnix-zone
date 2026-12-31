@@ -141,7 +141,8 @@ impl Game {
                 if !next || run.first().is_some_and(|f| now - f.2 > BREATH) { run.clear() }
                 if run.is_empty() && n != 0 { false } else { run.push((n, who, now)); run.len() == 4 }
             },
-            Secret::Scarecrow => s.turn > 0 && {
+            // However often it was turned: one that looked at the house from the beginning is turned all the way round.
+            Secret::Scarecrow => how == How::Tap && {
                 let way = flat(t.yaw + std::f32::consts::PI + f32::from(s.turn) * std::f32::consts::FRAC_PI_2);
                 self.places.made.get(&c).and_then(|k| k.homes.first().map(|h| (h.min + h.max) / 2.0)).is_some_and(|h| super::body::xz(h - t.foot).normalize_or_zero().dot(way) > LOOKS)
             },

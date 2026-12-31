@@ -11,7 +11,7 @@ pub enum Cue {
     // Feet.
     StepHard, StepSoft, StepWood, StepMetal, StepSnow, Land, Jump,
     // Them.
-    Groan, Growl, Shriek, Scream, FoeStep, Servo, WindUp, Break, Fall, Beep, Horn, Bark, Caw, Hot, Hatch, Lob, Flash,
+    Groan, Growl, Shriek, Scream, FoeStep, Servo, WindUp, Break, Fall, Beep, Horn, Bark, Caw, Hot, Hatch, Lob, Flash, Crier, CrierFar, CrierTalk,
     // The world.
     Blast, Burn, Glass, WoodHit, WoodBreak, Hammer, DoorOpen, DoorShut, Chest, Locked, Click, Siren, SirenFar, Phone, Bell, Knock, TrainHorn, Splash, Shock, Acid, Frost,
     // One's own.

@@ -283,7 +283,7 @@ fn one_press_fills_the_tank() {
         if let Some(c) = g.cars.iter_mut().find(|c| c.id == id) { c.fuel = 0.0; c.at = at + Vec3::new(0.0, 0.0, HOSE - 1.5) }
         g.move_to(stand);
         g.step(&i.unwrap());
-        assert_eq!(g.prompt().map(|p| p.tap).as_deref(), Some("FILL UP THE VAN"), "{:?}", g.prompt());
+        assert_eq!(g.prompt().map(|p| p.tap).as_deref(), Some(format!("FILL UP THE {} (0% FULL)", g.cars.iter().find(|c| c.id == id).unwrap().called()).as_str()), "{:?}", g.prompt());
         press(&mut g, i.unwrap(), false);
         assert!(g.work.is_some());
         waits(&mut g, 2.5);
@@ -309,4 +309,165 @@ fn work_begun_with_one_press_goes_on_by_itself_and_is_stopped_by_another_or_by_w
     let away = Input { go: glam::Vec2::NEG_Y, ..i };
     for _ in 0..70 { g.step(&away) }
     assert!(g.work.is_none() && g.cars[0].fuel == fuel, "it is stopped, and nothing went in");
+}
+
+#[test]
+fn a_pump_says_which_car_it_fills_and_another_can_be_chosen() {
+    let mut g = game(5);
+    let (c, n, at) = pump(&mut g);
+    g.move_to(at + Vec3::X * 2.0);
+    waits(&mut g, 0.2);
+    g.cars.clear();
+    let pumps = g.places.made[&chunk_of(at)].lies.holds[usize::from(n)].section;
+    let (_, _, i) = from_all_sides(&mut g, pumps, |t| *t == Thing::Hold(c, n));
+    let (i, stand) = (i.unwrap(), g.hero.at);
+    let ids = [CarKind::Van, CarKind::Pickup].map(|kind| {
+        let id = g.new_id();
+        let z = if kind == CarKind::Van { HOSE - 1.5 } else { 1.5 - HOSE };
+        let mut car = Car::new(id, kind, at + Vec3::Z * z, 0.0, 1.0);
+        (car.used, car.fuel) = (true, 0.0);
+        g.cars.push(car);
+        id
+    });
+    let fuel = |g: &Game, id: u32| g.cars.iter().find(|c| c.id == id).unwrap().fuel;
+    g.move_to(stand);
+    g.step(&i);
+    let first = g.thirsty_by(at).unwrap().id;
+    let other = ids.into_iter().find(|id| *id != first).unwrap();
+    let p = g.prompt().unwrap();
+    assert!(p.tap.contains(&g.cars.iter().find(|c| c.id == first).unwrap().called()), "{p:?}");
+    assert!(p.other.is_some(), "the other one can be chosen: {p:?}");
+    press(&mut g, i, true);
+    assert_eq!(g.thirsty_by(at).unwrap().id, other);
+    press(&mut g, i, false);
+    waits(&mut g, 2.5);
+    // Others that stand about at such a place are thirsty too.
+    g.cars.retain(|c| ids.contains(&c.id));
+    assert!(fuel(&g, other) > 10.0 && fuel(&g, first) < 1.0, "the one that was named is filled, and no other");
+    // With one left there is nothing to choose.
+    g.step(&i);
+    assert_eq!(g.prompt().unwrap().other, None);
+}
+
+#[test]
+fn whoever_stops_at_a_pump_is_filled_up_at_the_wheel() {
+    let mut g = game(5);
+    let (_, _, at) = pump(&mut g);
+    g.move_to(at + Vec3::X * 2.0);
+    waits(&mut g, 0.2);
+    g.cars.clear();
+    let id = g.new_id();
+    let mut car = Car::new(id, CarKind::Van, at + Vec3::new(0.0, 0.0, HOSE - 1.5), 0.0, 1.0);
+    (car.used, car.fuel, car.seats[0]) = (true, 5.0, Some(g.me));
+    g.cars.push(car);
+    g.hero.seat = Some((id, 0));
+    waits(&mut g, 0.5);
+    assert!(g.cars[0].fuel < 6.0, "driving past does not fill it");
+    waits(&mut g, 1.5);
+    let c = g.cars.iter().find(|c| c.id == id).unwrap();
+    assert!(c.fuel > c.kind.facts().tank - 1.0, "{}", c.fuel);
+    assert!(g.hero.seat.is_some());
+}
+
+#[test]
+fn a_tree_gives_boards_and_each_opening_takes_one_at_a_time_and_says_how_it_is() {
+    use coldstart::data::touch::Touchy;
+    let mut g = game(5);
+    let (spot, tree) = (0..12_i32).flat_map(|r| (-r..=r).flat_map(move |x| (-r..=r).map(move |z| IVec2::new(x, z)))).find_map(|c| {
+        let k = g.places.chunk(c);
+        k.touches.iter().enumerate().find(|(_, t)| t.what == Touchy::Tree).map(|(n, t)| ((c, n as u16), t.aim()))
+    }).expect("a tree somewhere");
+    g.hero.life.bag.heaps.iter_mut().for_each(|n| *n = 0);
+    g.move_to(tree.with_y(g.places.ground(tree.x, tree.z + 1.2)) + Vec3::Z * 1.2);
+    waits(&mut g, 0.3);
+    let had = g.hero.life.bag.has(Stuff::Wood);
+    for _ in 0..240 {
+        g.foes.clear();
+        g.step(&Input { yaw: 0.0, melee: g.steps % 60 == 0, ..Input::default() });
+    }
+    let got = g.hero.life.bag.has(Stuff::Wood) - had;
+    assert!((2..=16).contains(&got), "{got} boards out of {spot:?}");
+}
+
+/// A window near the ground, with room on both sides of it: which one, and what it is.
+fn window(g: &mut Game) -> (IVec2, u16, coldstart::sim::chunk::Gate) {
+    for c in (0..8_i32).flat_map(|r| (-r..=r).flat_map(move |x| (-r..=r).map(move |z| IVec2::new(x, z)))) {
+        let all: Vec<_> = g.places.chunk(c).gates.iter().copied().enumerate().filter(|(_, w)| !w.door && w.out != Vec3::ZERO).collect();
+        for (n, w) in all {
+            let out = w.mid + w.out * 0.9;
+            g.move_to(out.with_y(g.places.ground(out.x, out.z)));
+            g.hero.yaw = (w.out.x).atan2(w.out.z);
+            if g.places.shut(c, n as u16).boards == 0 && g.window_ahead().is_some_and(|a| (a.0, a.1) == (c, n as u16)) { return (c, n as u16, w) }
+        }
+    }
+    panic!("no window anywhere")
+}
+
+#[test]
+fn one_jumps_in_at_a_window_and_out_again_but_not_through_boards() {
+    let mut g = game(5);
+    let (c, n, w) = window(&mut g);
+    g.foes.clear();
+    let side = |g: &Game| (g.hero.at - w.mid).dot(w.out);
+    let yaw = g.hero.yaw;
+    assert!(side(&g) > 0.0);
+    // Boarded up it keeps everybody out.
+    let shut = g.places.shut(c, n);
+    g.places.changed.entry(c).or_default().gates.insert(n, coldstart::sim::places::Shut { boards: 1, open: false, ..shut });
+    assert!(g.window_ahead().is_none());
+    // Shut, the glass goes with whoever goes through.
+    g.places.changed.entry(c).or_default().gates.insert(n, coldstart::sim::places::Shut { boards: 0, open: false, broken: false, ..shut });
+    for (yaw, inside) in [(yaw, true), (yaw + std::f32::consts::PI, false)] {
+        g.step(&Input { yaw, jump: true, ..Input::default() });
+        for _ in 0..50 {
+            g.foes.clear();
+            g.step(&Input { yaw, ..Input::default() });
+        }
+        assert_eq!(side(&g) < 0.0, inside, "{} at {}", side(&g), g.hero.at);
+        assert!(g.places.shut(c, n).broken, "the pane is still whole");
+        assert!(g.hero.on_ground && g.hero.at.is_finite());
+        assert!(g.places.blocked(g.hero.at + Vec3::Y * 0.5, 0.25, 1.2).is_none(), "in a wall at {}", g.hero.at);
+        // Up to it again, for the way back.
+        let at = w.mid - w.out * 0.9 * if inside { 1.0 } else { -1.0 };
+        g.move_to(at.with_y(g.hero.at.y));
+        waits(&mut g, 0.2);
+    }
+}
+
+#[test]
+fn what_is_looted_falls_apart_onto_the_floor() {
+    let mut g = game(5);
+    let (mut boxes, mut many, mut high) = (0, 0, 0);
+    for c in (0..3_i32).flat_map(|r| (-r..=r).flat_map(move |x| (-r..=r).map(move |z| IVec2::new(x, z)))) {
+        g.need_land(Vec3::new(c.x as f32 * 64.0 + 32.0, 0.0, c.y as f32 * 64.0 + 32.0));
+        for n in 0..g.places.chunk(c).holds.len() as u16 {
+            let hold = g.places.chunk(c).holds[usize::from(n)];
+            if hold.locked || hold.kind == Holds::Pump { continue }
+            let section = g.places.made[&c].lies.holds[usize::from(n)].section;
+            let (had, _, i) = from_all_sides(&mut g, section, |t| *t == Thing::Hold(c, n));
+            let Some(i) = i.filter(|_| had > 0) else { continue };
+            g.drops.clear();
+            g.foes.clear();
+            press(&mut g, i, false);
+            for _ in 0..70 { g.foes.clear(); g.step(&Input { yaw: i.yaw, pitch: i.pitch, ..Input::default() }) }
+            let floor = g.hero.at.y;
+            // (What falls elsewhere at that moment is not out of this.)
+            g.drops.retain(|d| d.at.distance(hold.at) < 6.0);
+            if g.drops.len() < 2 { continue }
+            boxes += 1;
+            for d in &g.drops {
+                many += 1;
+                // In a small room something may come to lie on the table next to it, but never as high as out of reach.
+                assert!((d.at.y - floor).abs() < 1.2, "{:?}: something hangs, {} over the floor", hold.kind, d.at.y - floor);
+                // Whoever stood on something for it finds it lower down.
+                high += usize::from(d.at.y - floor > 0.7);
+            }
+            let near = (1..g.drops.len()).filter(|k| g.drops[*k].at.distance(g.drops[k - 1].at) < 0.05).count();
+            assert_eq!(near, 0, "{:?}: they lie in one another", hold.kind);
+            if boxes > 25 { break }
+        }
+        if boxes > 25 { break }
+    }
+    assert!(high * 10 <= many, "{high} of {many} do not lie on the floor");
+    assert!(boxes > 8, "only {boxes} were looted, {many} things");
 }

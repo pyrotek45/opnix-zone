@@ -239,6 +239,7 @@ creatures, words and sound. It knows nothing of any game, nor of shooting: the s
 * [`oz_engine::lean`](oz_engine.md#oz_enginelean): The light on everything, for as little as it can be had.
 * [`oz_engine::lod`](oz_engine.md#oz_enginelod): Drawing no more than can be seen.
 * [`oz_engine::net`](oz_engine.md#oz_enginenet): Closed forms made of triangles, and what can be done to them: turned on a lathe, cut out of a sheet, drawn as a tube, rounded, bent, painted, and cut into one another.
+* [`oz_engine::omens`](oz_engine.md#oz_engineomens): The mark over somebody's head who is about to strike: its shape says how the blow comes, and so what answers it; what closes on it says when.
 * [`oz_engine::pace`](oz_engine.md#oz_enginepace): How much a machine can be asked to draw, found out by watching it.
 * [`oz_engine::present`](oz_engine.md#oz_enginepresent): What is drawn small is shown large, in one go.
 * [`oz_engine::retro`](oz_engine.md#oz_engineretro): Full-screen ordered colour quantisation, after tonemapping and before UI.

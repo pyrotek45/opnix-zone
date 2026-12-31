@@ -510,8 +510,10 @@ impl Game {
         self.news.push(News::Blast { at, reach, element });
         self.ask(Ask::Blasted { at, reach, element });
         let near: Vec<(u32, f32, Vec2, Vec3)> = self.foes.iter().filter(|f| f.alive() && f.wild()).filter_map(|f| {
-            let off = (f.middle() - at).length() - f.kind.facts().wide;
-            (off < reach && self.sees(at + Vec3::Y * 0.3, f.middle())).then(|| (f.id, 1.0 - 0.6 * (off / reach).clamp(0.0, 1.0), xz(f.at - at).normalize_or_zero(), f.middle()))
+            // Of one as tall as a house what is nearest counts, and that may be its feet.
+            let mid = if f.kind.strides() { f.at.with_y(at.y.clamp(f.at.y + 0.5, f.at.y + f.kind.facts().tall - 0.5)) } else { f.middle() };
+            let off = (mid - at).length() - f.kind.facts().wide;
+            (off < reach && self.sees(at + Vec3::Y * 0.3, mid)).then(|| (f.id, 1.0 - 0.6 * (off / reach).clamp(0.0, 1.0), xz(f.at - at).normalize_or_zero(), mid))
         }).collect();
         for (foe, share, way, mid) in near {
             self.land(Hit { foe, harm: harm * share, shake: harm * share / 20.0 * shake, element, takes: true, push: way * 4.0 * share, head: false, at: mid, blade: false });
@@ -523,6 +525,8 @@ impl Game {
     fn land(&mut self, mut hit: Hit) -> bool {
         let Some(f) = self.foes.iter().find(|f| f.id == hit.foe) else { return false };
         if f.staggered() { hit.harm *= 1.0 + 0.5 * self.hero.perk(Perk::Executioner) }
+        // Horns are thin, and there is a lot behind them.
+        if hit.head { hit.harm *= f.kind.head_hurts() }
         // Plate, from the front.
         let facts = f.kind.facts();
         if facts.plate > 0.0 && f.plate > 0.0 && !hit.head {

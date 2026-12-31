@@ -79,7 +79,9 @@ fn the_gasman_goes_up_after_a_while_and_takes_the_others_with_him() {
     for f in &mut g.foes { f.mind.calm = true }
     hit(&mut g, gas, 1.0e6, false, false);
     assert!(alive(&g, tick), "there is time to get away");
-    rest(&mut g, 110);
+    // (It stays where it is meanwhile, and does not stroll off.)
+    let stood = at + Vec3::Z * 1.5;
+    for _ in 0..110 { if let Some(f) = g.foes.iter_mut().find(|f| f.id == tick) { f.at = Vec3::new(stood.x, f.at.y, stood.z) } rest(&mut g, 1) }
     assert!(!alive(&g, tick));
 }
 
@@ -109,7 +111,8 @@ fn one_comes_only_unseen_and_one_only_seen() {
 fn a_piggy_bank_runs_and_a_magician_is_behind_you() {
     let mut g = field();
     let at = g.hero.at + Vec3::new(0.0, 0.0, -9.0);
-    let pig = g.spawn(Kind::PiggyBank, 4, at).id;
+    // It has seen who is there.
+    let pig = { let f = g.spawn(Kind::PiggyBank, 4, at); f.mood = Mood::Hunt; f.id };
     rest(&mut g, 240);
     assert!(g.foes.iter().find(|f| f.id == pig).is_none_or(|f| f.at.distance(g.hero.at) > 12.0), "it stayed");
     let mut g = field();

@@ -16,7 +16,7 @@ Making things to look at, all of them from code:
 * [`sculpt`] - soft bodies, cloth, blades and rope, shaped rather than put together.
 * [`rig`], [`skeleton`] - creatures in six pieces, given two dozen springy joints and poses.
 * [`surfaces`] - one material for every kind of ground, wall and metal.
-* [`canvas`], [`typeface`] - words, bars and maps drawn in real pixels.
+* [`canvas`], [`typeface`] - words, bars and maps drawn in real pixels; [`omens`] - what says that somebody is about to strike.
 
 Showing them, quickly:
 * [`eye`] - a camera that looks after its own size and detail.
@@ -734,6 +734,64 @@ pub fn beside(line: &[Vec2], p: Vec2) -> f32
 ```
 
 How far a place is from an outline; below zero inside of it.
+
+
+## `oz_engine::omens`
+
+The mark over somebody's head who is about to strike: its shape says how the blow comes, and so what answers it;
+what closes on it says when.
+
+```rust
+pub enum Omen {
+    /// A straight blow: a shield stops it.
+    Ring,
+    /// A grab or a thrust: through any shield. Dodge.
+    Diamond,
+    /// It hits everything round it. Get out, or dodge.
+    Triangle,
+    /// Something will leave it and fly.
+    Dart,
+}
+```
+
+How a blow comes.
+
+* `pub fn ink(self) -> Ink` - The colour it has until it is about to land.
+
+```rust
+pub const NOW: f32 = 0.17;
+```
+
+Seconds before a blow lands from which its mark is white: this is when to answer it.
+
+```rust
+pub fn mark(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    omen: Omen,
+    along: f32,
+    left: f32,
+    size: f32,
+)
+```
+
+Draws one with its middle there: `along` from 0 to 1 is how far the blow is, `left` how many seconds there are.
+`size` is 1 where a dot is a dot, 2 where everything is drawn twice as large.
+
+```rust
+pub fn aside(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    way: (f32, f32),
+    omen: Omen,
+    left: f32,
+    size: f32,
+)
+```
+
+The same for one that cannot be seen: an arrow there, that points that way (up is -1).
 
 
 ## `oz_engine::pace`

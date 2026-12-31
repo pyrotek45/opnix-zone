@@ -36,9 +36,10 @@ const FROM_ABOVE: f32 = 26.0;
 /// Seconds one that jumps out of something takes to unfold, and how small it begins.
 const UNFOLDS: f32 = 0.4;
 const FOLDED: f32 = 0.3;
+/// The fog has to end before the land that is drawn does (`client::scene::DRAWS`), or what comes into the picture is seen coming.
 /// Metres one sees at curfew, and how many more in full grey: beyond them the fog has everything.
-const SEES_AT_NIGHT: f32 = 62.0;
-const SEES_BY_DAY: f32 = 78.0;
+const SEES_AT_NIGHT: f32 = 54.0;
+const SEES_BY_DAY: f32 = 36.0;
 /// What counts as in front of somebody: the cosine of half of what they see, and a little more for
 /// a head that turns.
 const IN_FRONT: f32 = 0.3;
@@ -47,6 +48,8 @@ const AT_ONES_BACK: f32 = 7.0;
 /// A place is looked at this high; and of one that is taller, this far below the top of it as well.
 const LOOKED_AT: f32 = 1.2;
 const BELOW_TOP: f32 = 0.2;
+/// Of the way to where nothing is seen any more, how much is far enough for a dark thing in the dark.
+const FOG_HIDES: f32 = 0.85;
 /// How often another place near by is tried before one climbs out of the ground after all.
 const TRIES: usize = 10;
 
@@ -117,6 +120,12 @@ impl Game {
             long < far && (long < back || xz(look(yaw, pitch)).normalize_or_zero().dot(xz(d) / long) > IN_FRONT) && self.places.sees(eye, at + Vec3::Y * LOOKED_AT)
         };
         sees(self.hero.eye(), self.hero.yaw, 0.0) || self.mates.iter().any(|m| sees(m.at + Vec3::Y * 1.6, m.pose.yaw, 0.0))
+    }
+
+    /// Whether anybody would see it, whichever way they turned: nothing is in between, and it is not lost in the fog.
+    pub fn could_see(&self, at: Vec3) -> bool {
+        let far = self.sight() * FOG_HIDES;
+        self.everybody().any(|p| xz(p - at).length() < far && self.places.sees(p + Vec3::Y * 1.6, at + Vec3::Y * LOOKED_AT))
     }
 
     /// A place on open ground near this one that nobody is looking at.

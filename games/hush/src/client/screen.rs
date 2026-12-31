@@ -464,49 +464,9 @@ fn beside(s: &mut Sheet, game: &Game, at: Vec2, (h, ink): (i32, Ink), words: &st
     }
 }
 
-/// The shape says how it comes; what closes on it says when.
+/// The mark of a blow that is on its way.
 pub(super) fn omen_mark(c: &mut Canvas, x: f32, y: f32, omen: Omen, along: f32, left: f32) {
-    let now = left < 0.17;
-    let own = match omen {
-        Omen::Ring => PALE,
-        Omen::Diamond => RED,
-        Omen::Triangle => AMBER,
-        Omen::Dart => BLUE,
-    };
-    let ink = if now { [255, 255, 255, 255] } else { own };
-    let inner = 5.0;
-    let outer = inner + 13.0 * (1.0 - along).max(0.0);
-    let (xi, yi) = (x as i32, y as i32);
-    match omen {
-        Omen::Ring => {
-            c.ring(x, y, inner + 1.0, 4.0, fade(BLACK, 0.7));
-            c.ring(x, y, inner, 1.8, ink);
-            c.ring(x, y, outer, 1.2, fade(ink, 0.8));
-        }
-        _ => {
-            let shape = |r: f32| -> Vec<(i32, i32)> {
-                match omen {
-                    Omen::Diamond => vec![(0.0, -r), (r, 0.0), (0.0, r), (-r, 0.0)],
-                    Omen::Triangle => vec![(0.0, -r), (r, r * 0.8), (-r, r * 0.8)],
-                    _ => vec![(r, 0.0), (-r * 0.8, -r * 0.7), (-r * 0.3, 0.0), (-r * 0.8, r * 0.7)],
-                }.into_iter().map(|(a, b)| (xi + a as i32, yi + b as i32)).collect()
-            };
-            let mut path = |r: f32, ink: Ink| {
-                let p = shape(r);
-                for i in 0..p.len() {
-                    c.line(p[i], p[(i + 1) % p.len()], ink);
-                }
-            };
-            path(inner + 3.0, fade(BLACK, 0.7));
-            path(inner, fade(BLACK, 0.7));
-            path(inner + 2.0, ink);
-            path(inner + 1.0, ink);
-            path(outer + 3.0, fade(ink, 0.8));
-        }
-    }
-    if now {
-        c.disc(xi, yi, 3, ink);
-    }
+    oz_engine::omens::mark(c, x, y, omen, along, left, 1.0);
 }
 
 fn aside(s: &mut Sheet, game: &Game, at: Vec2, left: f32, omen: Omen) {
@@ -514,13 +474,7 @@ fn aside(s: &mut Sheet, game: &Game, at: Vec2, left: f32, omen: Omen) {
     let (cx, cy) = (s.c.w as f32 / 2.0, s.c.h as f32 / 2.0);
     let way = Vec2::new(-turn.sin(), -turn.cos());
     let p = Vec2::new(cx, cy) + way * Vec2::new(cx * 0.62, cy * 0.62);
-    let ink = if left < 0.17 { [255, 255, 255, 255] } else if omen == Omen::Ring { PALE } else { RED };
-    let side = way.perp();
-    for i in 0..8 {
-        let k = i as f32;
-        let (a, b) = (p - way * k + side * k * 0.8, p - way * k - side * k * 0.8);
-        s.c.line((a.x as i32, a.y as i32), (b.x as i32, b.y as i32), ink);
-    }
+    oz_engine::omens::aside(&mut s.c, p.x, p.y, (way.x, way.y), omen, left, 1.0);
 }
 
 /// Seconds the words of an art stand there.

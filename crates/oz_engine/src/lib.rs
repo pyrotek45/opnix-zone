@@ -10,7 +10,7 @@
 //! * [`sculpt`] - soft bodies, cloth, blades and rope, shaped rather than put together.
 //! * [`rig`], [`skeleton`] - creatures in six pieces, given two dozen springy joints and poses.
 //! * [`surfaces`] - one material for every kind of ground, wall and metal.
-//! * [`canvas`], [`typeface`] - words, bars and maps drawn in real pixels.
+//! * [`canvas`], [`typeface`] - words, bars and maps drawn in real pixels; [`omens`] - what says that somebody is about to strike.
 //!
 //! Showing them, quickly:
 //! * [`eye`] - a camera that looks after its own size and detail.
@@ -40,6 +40,7 @@ pub mod gauge;
 pub mod lean;
 pub mod lod;
 pub mod net;
+pub mod omens;
 pub mod pace;
 pub mod present;
 pub mod retro;

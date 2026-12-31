@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 /// How many lives there is room for.
 pub const LIVES: usize = 5;
 /// Raised whenever what is written changes.
-const VERSION: u32 = 6;
-/// The first of which the land is made as it is now, with the places to come across in it.
-const SAME_LAND: u32 = 6;
+const VERSION: u32 = 7;
+/// The first of which the land is made as it is now, with larger rooms, and garages beside houses.
+const SAME_LAND: u32 = 7;
 /// Those before it are the same, without what a world has at its end since: read with nothing in it.
-const BEFORE: [u32; 5] = [1, 2, 3, 4, 5];
+const BEFORE: [u32; 6] = [1, 2, 3, 4, 5, 6];
 /// More than enough nothing for all of that.
 const NOTHING: usize = 128;
 const MARK: &[u8; 4] = b"COLD";
@@ -191,8 +191,8 @@ mod tests {
         // 2 + 1 + 2 + 4 bytes, the length of an empty list and 8 more: what is new in version 2. And in
         // version 3 two empty lists and the 12 bytes of a day.
         const NEW: [usize; 2] = [25, 8 + 12 + 8 + LAST];
-        // And since then three more empty lists; and what is kept of what hands were laid on: five more.
-        const LAST: usize = 8 + 8 + 8 + 5 * 8;
+        // And since then three more empty lists; what is kept of what hands were laid on: five more; and no bed.
+        const LAST: usize = 8 + 8 + 8 + 5 * 8 + 1;
         old.extend(&whole[..whole.len() - NEW[0] - NEW[1]]);
         std::fs::write(path(&dir, 2), old).unwrap();
         assert_eq!(read(&dir, 2).map(|k| (k.life.level, k.world.embers, k.world.seed)), Some((7, 0, 5)));

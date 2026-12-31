@@ -3,8 +3,8 @@
 
 use super::chunk::{Chunk, Gate, Hold, Holds, Home, Lamp, Layer, Station};
 use crate::data::stuff::Rare;
-use glam::{Vec2, Vec3};
-use oz_core::{model::{BlockModel, Paint}, rng::Rng};
+use glam::{Quat, Vec2, Vec3};
+use oz_core::{model::{Anim, BlockModel, Paint, Part, Shape}, rng::Rng};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -42,7 +42,7 @@ pub struct Plan {
 const WALL: f32 = 0.24;
 const INNER: f32 = 0.14;
 /// How wide the part of a floor with the stairs in it is, and one flight of them.
-const HALL: f32 = 3.1;
+const HALL: f32 = 3.4;
 const FLIGHT: f32 = 1.5;
 /// How far along one flight goes.
 pub const RUN: f32 = 5.4;
@@ -60,6 +60,22 @@ const PANE_FREE: f32 = 0.12;
 const WAY_FREE: f32 = 1.3;
 /// Metres a stair reaches down past the one under it.
 const TREAD: f32 = 0.06;
+/// How thick the board of a tread is, how wide the side of a stair, and how far that reaches over and under the treads.
+const BOARD: f32 = 0.05;
+const RAIL: f32 = 0.06;
+const SIDE_TALL: f32 = 0.82;
+const SIDE_BELOW: f32 = 0.14;
+/// What each part of a stair is painted with.
+struct StairPaints { tread: Paint, riser: Paint, edge: Paint, panel: Paint, rail: Paint }
+impl StairPaints {
+    fn of(sort: Sort) -> Self {
+        match sort {
+            Sort::House | Sort::Home | Sort::Cabin | Sort::Barn => Self { tread: Paint::Oak, riser: Paint::Cream, edge: Paint::Wood, panel: Paint::Ivory, rail: Paint::Walnut },
+            Sort::Hotel => Self { tread: Paint::Carpet, riser: Paint::Walnut, edge: Paint::Copper, panel: Paint::Walnut, rail: Paint::Copper },
+            _ => Self { tread: Paint::Concrete, riser: Paint::Slate, edge: Paint::Mustard, panel: Paint::Steel, rail: Paint::Dark },
+        }
+    }
+}
 /// In how many steps a gable goes up under its roof.
 const GABLE_STEPS: usize = 12;
 /// How far a pitched roof reaches over its walls, and how high its steps are at most.
@@ -100,7 +116,7 @@ impl Frame {
 impl Thing {
     /// A room has one of it, however large the room is.
     fn single(self) -> bool {
-        matches!(self, Thing::Fridge | Thing::Stove | Thing::Till | Thing::Television | Thing::Tub | Thing::Piano | Thing::Toolbox | Thing::Safe | Thing::Rack | Thing::Bench)
+        matches!(self, Thing::Fridge | Thing::Stove | Thing::Till | Thing::Television | Thing::Tub | Thing::Piano | Thing::Toolbox | Thing::Safe | Thing::Rack | Thing::Bench | Thing::GunSafe | Thing::PartsRack | Thing::Engine | Thing::Vending | Thing::Suitcase)
     }
 }
 
@@ -112,7 +128,7 @@ pub enum Room { Kitchen, Bedsit, Canteen, Bedroom, Living, Bath, Office, Shop, D
 /// What stands in rooms.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[rustfmt::skip]
-enum Thing { Fridge, Stove, Counter, Table, Bed, Wardrobe, Drawers, Sofa, Television, Shelf, Tub, Cabinet, Desk, Locker, Till, Crate, Bench, Toolbox, Safe, Piano, Plant, Hay, Rack, Bin, Guitar, Radio }
+enum Thing { Fridge, Stove, Counter, Table, Bed, Wardrobe, Drawers, Sofa, Television, Shelf, Tub, Cabinet, Desk, Locker, Till, Crate, Bench, Toolbox, Safe, Piano, Plant, Hay, Rack, Bin, Guitar, Radio, GunSafe, PartsRack, Engine, Tyres, Vending, Suitcase }
 
 struct Facts {
     /// Wide, high and deep.
@@ -128,8 +144,9 @@ impl Thing {
         match self {
             Thing::Fridge => Some(T::Fridge), Thing::Wardrobe | Thing::Locker | Thing::Rack => Some(T::Wardrobe), Thing::Drawers | Thing::Desk => Some(T::Drawers), Thing::Cabinet => Some(T::Cabinet), Thing::Counter => Some(T::Counter), Thing::Table => Some(T::Table), Thing::Sofa => Some(T::Sofa), Thing::Television => Some(T::Television),
             Thing::Shelf => Some(T::Shelf), Thing::Tub => Some(T::Tub), Thing::Crate | Thing::Toolbox => Some(T::Box), Thing::Till => Some(T::Till), Thing::Plant => Some(T::Plant), Thing::Hay => Some(T::Hay), Thing::Bin => Some(T::Basket),
+            Thing::PartsRack => Some(T::Shelf), Thing::Suitcase => Some(T::Box),
             // Cooked on, slept in, worked at, played or cracked: they have a button of their own.
-            Thing::Stove | Thing::Bed | Thing::Bench | Thing::Safe | Thing::Piano | Thing::Guitar | Thing::Radio => None,
+            Thing::Stove | Thing::Bed | Thing::Bench | Thing::Safe | Thing::Piano | Thing::Guitar | Thing::Radio | Thing::GunSafe | Thing::Engine | Thing::Tyres | Thing::Vending => None,
         }
     }
     fn facts(self) -> Facts {
@@ -163,6 +180,12 @@ impl Thing {
             Thing::Bin => holds(Holds::Bin, f(0.6, 0.9, 0.6)),
             Thing::Guitar => does(Station::Guitar, f(0.5, 1.1, 0.4)),
             Thing::Radio => does(Station::Radio, f(0.7, 1.1, 0.4)),
+            Thing::GunSafe => holds(Holds::GunSafe, f(0.9, 1.65, 0.65)),
+            Thing::PartsRack => holds(Holds::PartsRack, f(1.6, 1.8, 0.5)),
+            Thing::Engine => holds(Holds::Engine, f(0.8, 0.95, 0.7)),
+            Thing::Tyres => f(0.74, 0.96, 0.74),
+            Thing::Vending => holds(Holds::Vending, f(1.0, 1.9, 0.75)),
+            Thing::Suitcase => holds(Holds::Suitcase, f(0.75, 0.3, 0.5)),
         }
     }
 
@@ -202,6 +225,41 @@ impl Thing {
                 }
                 m
             }
+            // A tall steel box with a dial and a wheel, and feet it is bolted down with.
+            Thing::GunSafe => (0..5).fold(m.cube(Paint::Gunmetal, [0.0, h / 2.0 + 0.03, 0.0], [w, h - 0.06, d]).cube(Paint::Dark, [0.0, 0.03, 0.0], [w * 0.9, 0.06, d * 0.9]).cube(Paint::Slate, [0.0, h / 2.0 + 0.03, d / 2.0 + 0.01], [w * 0.86, h * 0.88, 0.05])
+                .cylinder(Paint::Gold, [0.16, h * 0.62, d / 2.0 + 0.05], [0.13, 0.04, 0.13]).rotated([90.0, 0.0, 0.0]).cylinder(Paint::Dark, [0.16, h * 0.62, d / 2.0 + 0.075], [0.05, 0.03, 0.05]).rotated([90.0, 0.0, 0.0]).cube(Paint::Gold, [0.0, h * 0.86, d / 2.0 + 0.045], [0.34, 0.07, 0.03]), |m, i| {
+                // The wheel has five spokes.
+                let a = i as f32 * std::f32::consts::TAU / 5.0;
+                m.segment(Paint::Steel, [0.0, h * 0.46, d / 2.0 + 0.07], [a.cos() * 0.13, h * 0.46 + a.sin() * 0.13, d / 2.0 + 0.07], 0.022)
+            }),
+            Thing::PartsRack => {
+                let mut m = m;
+                for (x, z) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] { m = m.cube(Paint::Coral, [x * (w / 2.0 - 0.03), h / 2.0, z * (d / 2.0 - 0.03)], [0.06, h, 0.06]) }
+                for y in [0.15, 0.72, 1.3] { m = m.cube(Paint::Gunmetal, [0.0, y, 0.0], [w - 0.13, 0.04, d - 0.02]) }
+                // From below: canisters and a battery; springs, pistons and a wheel; exhausts and boxes.
+                for (x, paint) in [(-0.55, Paint::Red), (-0.25, Paint::Red), (0.05, Paint::Teal)] { m = m.cube(paint, [x, 0.35, 0.02], [0.24, 0.36, 0.3]).cylinder(Paint::Dark, [x + 0.06, 0.56, 0.02], [0.07, 0.06, 0.07]) }
+                m = m.cube(Paint::Dark, [0.48, 0.28, 0.02], [0.38, 0.22, 0.26]).cube(Paint::Copper, [0.36, 0.41, 0.02], [0.05, 0.05, 0.05]).cube(Paint::Steel, [0.6, 0.41, 0.02], [0.05, 0.05, 0.05]);
+                for i in 0..3 { let x = -0.6 + i as f32 * 0.2; m = m.cylinder(Paint::Steel, [x, 0.83, 0.05], [0.13, 0.18, 0.13]).cylinder(Paint::Iron, [x, 0.97, 0.05], [0.05, 0.12, 0.05]) }
+                m = m.cylinder(Paint::Rubber, [0.35, 0.99, 0.0], [0.5, 0.2, 0.5]).rotated([90.0, 0.0, 0.0]).cylinder(Paint::Steel, [0.35, 0.99, 0.02], [0.28, 0.2, 0.28]).rotated([90.0, 0.0, 0.0]);
+                m = m.segment(Paint::Metal, [-0.68, 1.38, -0.08], [0.02, 1.38, -0.08], 0.09).segment(Paint::Rust, [-0.68, 1.37, 0.10], [0.1, 1.37, 0.10], 0.07);
+                boxes(m, Paint::Mustard, 1, 1.33, rng).cube(Paint::Cream, [0.5, 1.45, 0.0], [0.3, 0.24, 0.28])
+            }
+            // An engine on a stand.
+            Thing::Engine => (0..4).fold([-1.0_f32, 1.0].into_iter().fold(m.cube(Paint::Iron, [0.0, 0.66, 0.0], [0.5, 0.36, 0.52]).cube(Paint::Rust, [0.0, 0.87, 0.0], [0.6, 0.13, 0.58]).cylinder(Paint::Dark, [0.0, 0.62, d / 2.0 - 0.05], [0.26, 0.08, 0.26]).rotated([90.0, 0.0, 0.0]).cylinder(Paint::Steel, [0.0, 0.62, d / 2.0], [0.12, 0.05, 0.12]).rotated([90.0, 0.0, 0.0]),
+                |m, s| m.cube(Paint::Coral, [s * 0.33, 0.04, 0.0], [0.07, 0.08, d]).segment(Paint::Coral, [s * 0.33, 0.06, 0.0], [s * 0.22, 0.6, 0.0], 0.06)),
+                |m, i| m.segment(Paint::Copper, [0.24, 0.78, -0.2 + i as f32 * 0.13], [0.36, 0.56, -0.2 + i as f32 * 0.13], 0.05)),
+            // Four on top of each other, none quite over the one below.
+            Thing::Tyres => (0..4).fold(m, |m, i| {
+                let (x, z) = (rng.range(-0.04, 0.04), rng.range(-0.04, 0.04));
+                let y = 0.12 + i as f32 * 0.24;
+                m.cylinder(Paint::Rubber, [x, y, z], [0.66, 0.225, 0.66]).cylinder(Paint::Dark, [x, y, z], [0.38, 0.235, 0.38])
+            }),
+            // It still glows, a little.
+            Thing::Vending => (0..9).fold(m.cube(Paint::Red, [0.0, h / 2.0, 0.0], [w, h, d]).cube(Paint::Dark, [-0.12, 1.12, d / 2.0], [0.62, 1.1, 0.03]).cube(if rng.chance(0.4) { Paint::Glow } else { Paint::Cream }, [0.0, 1.78, d / 2.0], [w * 0.9, 0.14, 0.04]).cube(Paint::Steel, [0.35, 1.15, d / 2.0], [0.16, 0.34, 0.03]).cube(Paint::Dark, [0.35, 1.18, d / 2.0 + 0.02], [0.03, 0.07, 0.01]).cube(Paint::Dark, [-0.12, 0.33, d / 2.0], [0.6, 0.2, 0.03]), |m, i| {
+                let paint = [Paint::Teal, Paint::Mustard, Paint::Coral, Paint::Cream][i % 4];
+                m.cylinder(paint, [-0.32 + (i % 3) as f32 * 0.2, 0.8 + (i / 3) as f32 * 0.32, d / 2.0 + 0.02], [0.09, 0.18, 0.06])
+            }),
+            Thing::Suitcase => m.cube(cloth, [0.0, h / 2.0, 0.0], [w, h, d]).cube(Paint::Walnut, [-0.22, h / 2.0, 0.0], [0.06, h + 0.02, d + 0.02]).cube(Paint::Walnut, [0.22, h / 2.0, 0.0], [0.06, h + 0.02, d + 0.02]).cube(Paint::Dark, [0.0, h * 0.55, d / 2.0 + 0.03], [0.18, 0.035, 0.03]),
             Thing::Tub => m.cube(Paint::Porcelain, [0.0, 0.3, 0.0], [w, 0.6, d]).cube(Paint::Slate, [0.0, 0.59, 0.0], [w * 0.78, 0.04, d * 0.86]).cube(Paint::Metal, [0.0, 0.72, -d * 0.44], [0.06, 0.2, 0.06]),
             Thing::Cabinet => m.cube(Paint::Porcelain, [0.0, h / 2.0, 0.0], [w, h, d]).cube(Paint::Red, [0.0, 1.3, d / 2.0 + 0.01], [0.22, 0.06, 0.02]).cube(Paint::Red, [0.0, 1.3, d / 2.0 + 0.01], [0.06, 0.22, 0.02]),
             Thing::Desk => m.cube(wood, [0.0, h - 0.03, 0.0], [w, 0.06, d]).cube(wood, [w * 0.33, h / 2.0, 0.0], [0.4, h - 0.05, d * 0.9]).cube(wood, [-w * 0.47, h / 2.0, 0.0], [0.06, h - 0.05, d * 0.9]).cube(Paint::Polymer, [-0.1, h + 0.2, -0.12], [0.5, 0.36, 0.05]).cube(Paint::Glass, [-0.1, h + 0.2, -0.09], [0.44, 0.3, 0.02]).cube(Paint::Bone, [0.4, h + 0.03, 0.1], [0.22, 0.05, 0.3]),
@@ -225,6 +283,11 @@ impl Thing {
 /// A rectangle on a floor.
 type Rect = (Vec2, Vec2);
 
+/// How wide a room is at the least (m), and how large one has to be to be made two (m²): there is furniture in it, and people
+/// who fight.
+const ROOM_LEAST: f32 = 4.2;
+const ROOM_CUT: f32 = 46.0;
+
 /// Cuts a floor into rooms: the walls between them, each with one way through, and the rooms.
 fn rooms(rng: &mut Rng, all: Rect, ways: &mut Vec<Way>) -> (Vec<(Vec2, Vec2, f32)>, Vec<Rect>) {
     let (mut walls, mut done, mut left) = (Vec::new(), Vec::new(), vec![all]);
@@ -232,13 +295,13 @@ fn rooms(rng: &mut Rng, all: Rect, ways: &mut Vec<Way>) -> (Vec<(Vec2, Vec2, f32
         let s = b - a;
         let along_u = s.x > s.y;
         let long = s.max_element();
-        if long < 6.4 || s.x * s.y < 26.0 || (long < 9.0 && rng.chance(0.2)) {
+        if long < ROOM_LEAST * 2.0 || s.x * s.y < ROOM_CUT || (long < 11.0 && rng.chance(0.35)) {
             done.push((a, b));
             continue;
         }
         let mut cut = None;
         for _ in 0..8 {
-            let at = rng.range(2.9, long - 2.9);
+            let at = rng.range(ROOM_LEAST, long - ROOM_LEAST);
             let (p, q) = if along_u { (Vec2::new(a.x + at, a.y), Vec2::new(a.x + at, b.y)) } else { (Vec2::new(a.x, a.y + at), Vec2::new(b.x, a.y + at)) };
             // Its ends may not close a way through another wall, nor a window.
             if ways.iter().all(|(w, _)| w.distance(p) > 1.25 && w.distance(q) > 1.25) {
@@ -310,17 +373,17 @@ fn things(room: Room) -> &'static [Thing] {
     match room {
         Room::Kitchen => &[Stove, Fridge, Counter, Table, Counter, Bin],
         Room::Bedsit => &[Bed, Stove, Table, Counter, Drawers, Shelf, Sofa],
-        Room::Canteen => &[Till, Stove, Table, Fridge, Table, Counter, Table],
-        Room::Bedroom => &[Bed, Wardrobe, Drawers, Television, Plant],
+        Room::Canteen => &[Till, Stove, Table, Fridge, Table, Counter, Table, Vending],
+        Room::Bedroom => &[Bed, Wardrobe, Drawers, Television, Suitcase, Plant],
         Room::Living => &[Sofa, Television, Shelf, Table, Plant, Drawers],
         Room::Bath => &[Tub, Cabinet],
         Room::Office => &[Desk, Desk, Shelf, Desk, Plant, Drawers, Desk],
-        Room::Shop => &[Till, Shelf, Shelf, Shelf, Shelf, Crate, Shelf, Bin],
+        Room::Shop => &[Till, Shelf, Shelf, Shelf, Vending, Shelf, Crate, Shelf, Bin],
         Room::Diner => &[Till, Table, Table, Table, Fridge, Piano],
         Room::Store => &[Crate, Shelf, Crate, Locker, Crate, Shelf, Toolbox, Crate],
-        Room::Workshop => &[Bench, Toolbox, Locker, Shelf, Crate, Crate, Bin],
+        Room::Workshop => &[Bench, PartsRack, Toolbox, Engine, Tyres, Locker, Shelf, Crate, Bin, Tyres],
         Room::Ward => &[Bed, Cabinet, Bed, Bed, Drawers],
-        Room::Lobby => &[Till, Sofa, Plant, Sofa, Piano, Plant, Bin],
+        Room::Lobby => &[Till, Sofa, Vending, Sofa, Plant, Suitcase, Piano, Plant, Bin],
         Room::Hay => &[Hay, Hay, Crate, Hay, Toolbox, Hay, Bench],
     }
 }
@@ -491,12 +554,44 @@ pub fn raise(c: &mut Chunk, plan: Plan, rng: &mut Rng) -> usize {
         // Stairs up from here.
         if stairs && (n + 1 < floors || roof_way) {
             let blocked = if flights.len() > 1 && rng.chance(0.55) { Some(rng.below(2)) } else { None };
+            let paints = StairPaints::of(sort);
             for (i, a) in flights.iter().enumerate() {
                 let steps = (tall / 0.32).round() as usize;
                 for s in 0..steps {
                     let (rise, run) = (tall / steps as f32, RUN / steps as f32);
                     let top = y + rise * (s + 1) as f32;
-                    block(c, inside, Paint::Slate, Vec2::new(WALL, a + run * s as f32), Vec2::new(FLIGHT - 0.06, a + run * (s + 1) as f32 + if s + 1 < steps { 0.02 } else { 0.0 }), top - rise - TREAD, top);
+                    let (from, to, last) = (a + run * s as f32, a + run * (s + 1) as f32, s + 1 == steps);
+                    let (lo, hi) = f.rect(Vec2::new(WALL, from), Vec2::new(FLIGHT - RAIL, to + if last { 0.0 } else { 0.02 }));
+                    c.solid(Vec3::new(lo.x, top - rise - TREAD, lo.y) + corner, Vec3::new(hi.x, top, hi.y) + corner, 0);
+                    // A riser that stands back, a tread that reaches over it, and an edge one can see in the dark.
+                    let look = |c: &mut Chunk, paint: Paint, v: (f32, f32), y: (f32, f32), side: f32| {
+                        let (lo, hi) = f.rect(Vec2::new(WALL, v.0), Vec2::new(FLIGHT - RAIL - side, v.1));
+                        c.seen(inside, paint, Vec3::new(lo.x, y.0, lo.y), Vec3::new(hi.x, y.1, hi.y));
+                    };
+                    look(c, paints.riser, (from + 0.03, to + if last { -0.01 } else { 0.05 }), (top - rise - TREAD, top - BOARD / 2.0), 0.01);
+                    look(c, paints.tread, (from - 0.02, to + if last { 0.0 } else { 0.04 }), (top - BOARD, top), 0.0);
+                    look(c, paints.edge, (from - 0.028, from + 0.022), (top - BOARD * 0.8, top + 0.006), 0.006);
+                    // The side of it is as hard as it looks.
+                    let (lo, hi) = f.rect(Vec2::new(FLIGHT - RAIL, from), Vec2::new(FLIGHT, to));
+                    if s > 0 { c.solid(Vec3::new(lo.x, top - rise, lo.y) + corner, Vec3::new(hi.x, top + SIDE_TALL - rise / 2.0, hi.y) + corner, 0) }
+                }
+                // A panel along the open side with a rail on it, a rail along the wall, and a post at either end.
+                let place = |u: f32, v: f32, up: f32| { let q = f.at(Vec2::new(u, v)); Vec3::new(q.x, y + tall * ((v - a) / RUN).clamp(0.0, 1.0) + up, q.y) };
+                let along = |c: &mut Chunk, paint: Paint, u: f32, cut: f32, up: f32, wide: f32, high: f32| {
+                    let (p, q) = (place(u, a + cut, up), place(u, a + RUN - cut, up));
+                    let (side, way) = (f.dir(Vec2::X), (q - p).normalize());
+                    let side = Vec3::new(side.x, 0.0, side.y);
+                    let rot = Quat::from_mat3(&glam::Mat3::from_cols(side, way.cross(side), way));
+                    c.layers[inside].model.parts.push(Part { shape: Shape::Cube, paint, pos: (p + q) / 2.0, size: Vec3::new(wide, high, p.distance(q)), rot, anim: Anim::None });
+                };
+                let mid = FLIGHT - RAIL / 2.0;
+                let level = (tall / RUN).atan().cos();
+                along(c, paints.panel, mid, 0.22, (SIDE_TALL - SIDE_BELOW) / 2.0, RAIL - 0.01, (SIDE_TALL + SIDE_BELOW) * level);
+                along(c, paints.rail, mid, 0.04, SIDE_TALL + 0.02, RAIL + 0.05, 0.06);
+                along(c, paints.rail, WALL + 0.07, 0.3, SIDE_TALL + 0.02, 0.045, 0.05);
+                for v in [a + 0.04, a + RUN - 0.06] {
+                    let q = place(mid, v, 0.0);
+                    c.seen(inside, paints.rail, q - Vec3::new(0.055, 0.1, 0.055), q + Vec3::new(0.055, SIDE_TALL + 0.14, 0.055));
                 }
                 if blocked == Some(i) {
                     // Somebody did not want to be followed.
@@ -520,7 +615,7 @@ pub fn raise(c: &mut Chunk, plan: Plan, rng: &mut Rng) -> usize {
         for (i, (a, b)) in list.iter().enumerate() {
             let area = (b.x - a.x) * (b.y - a.y);
             let room = rooms[i];
-            let extra = if safe == i && !lived_in { Some(if rng.chance(0.5) || matches!(room, Room::Ward | Room::Bath | Room::Lobby | Room::Diner | Room::Canteen) { Thing::Safe } else { Thing::Rack }) } else if lived_in && i == 0 { Some(Thing::Bench) } else if rng.chance(0.06) { Some(if rng.chance(0.5) { Thing::Guitar } else { Thing::Radio }) } else { None };
+            let extra = if safe == i && !lived_in { Some(if rng.chance(0.4) || matches!(room, Room::Ward | Room::Bath | Room::Lobby | Room::Diner | Room::Canteen) { Thing::Safe } else if rng.chance(0.55) { Thing::GunSafe } else { Thing::Rack }) } else if lived_in && i == 0 { Some(Thing::Bench) } else if rng.chance(0.06) { Some(if rng.chance(0.5) { Thing::Guitar } else { Thing::Radio }) } else { None };
             let many = ((area / 4.2) as usize).clamp(2, 9);
             let mut taken: Vec<Stood> = Vec::new();
             let first = usize::from(extra.is_some());
@@ -765,11 +860,23 @@ fn stand(c: &mut Chunk, rng: &mut Rng, f: &Frame, layer: usize, thing: Thing, (a
         taken.push(Stood { at, half, reach, front: at + face * (d / 2.0 + BODY + 0.1) });
         if !passes((a, b), ways, taken) { taken.pop(); continue }
         let (q, toward) = (f.at(at), f.dir(face));
+        put_down(c, rng, layer, thing, Vec3::new(q.x, y, q.y), toward, along, sort != Sort::Home);
+        return true;
+    }
+    false
+}
+
+/// Puts a thing down there, looking that way (or lying along the wall behind it), with all that it is for: what it stops, what is in it and what it does.
+#[allow(clippy::too_many_arguments)]
+fn put_down(c: &mut Chunk, rng: &mut Rng, layer: usize, thing: Thing, at: Vec3, toward: Vec2, along: bool, holds: bool) {
+        let facts = thing.facts();
+        let (q, y) = (Vec2::new(at.x, at.z), at.y);
+        let (w, d) = if along { (facts.size.z, facts.size.x) } else { (facts.size.x, facts.size.z) };
         let yaw = toward.x.atan2(toward.y) + if along { FRAC_PI_2 } else { 0.0 };
         let model = thing.model(rng);
         c.put(layer, &model, Vec3::new(q.x, y, q.y), yaw);
         let corner = c.corner();
-        let turned = f.dir(half).abs();
+        let turned = if toward.x.abs() > toward.y.abs() { Vec2::new(d, w) } else { Vec2::new(w, d) } / 2.0;
         if facts.size.y > 0.1 {
             c.solid(Vec3::new(q.x - turned.x, y, q.y - turned.y) + corner, Vec3::new(q.x + turned.x, y + facts.size.y, q.y + turned.y) + corner, 0);
         }
@@ -784,16 +891,73 @@ fn stand(c: &mut Chunk, rng: &mut Rng, f: &Frame, layer: usize, thing: Thing, (a
         }
         let front = Vec3::new(q.x, y + facts.size.y.min(1.1), q.y) + corner + Vec3::new(toward.x, 0.0, toward.y) * (d * 0.4);
         if let Some(kind) = facts.holds
-            && sort != Sort::Home {
-                c.holds.push(Hold { at: front, kind, locked: kind == Holds::Safe || (kind == Holds::Rack && rng.chance(0.6)) || (kind == Holds::Locker && rng.chance(0.25)), least: if kind == Holds::Safe { Rare::Good } else { Rare::Plain } });
+            && holds {
+                c.holds.push(Hold { at: front, kind, locked: matches!(kind, Holds::Safe | Holds::GunSafe) || (kind == Holds::Rack && rng.chance(0.6)) || (kind == Holds::Locker && rng.chance(0.25)), least: if matches!(kind, Holds::Safe | Holds::GunSafe) { Rare::Good } else { Rare::Plain } });
             }
         if let Some(does) = facts.station {
             c.stations.push((does, front));
         }
-        return true;
-    }
-    false
 }
+
+/// How wide and deep a garage beside a house is, from outside (m), how high to its roof, and how wide the posts beside the gate are.
+pub(super) const GARAGE: Vec2 = Vec2::new(6.0, 7.4);
+const GARAGE_TALL: f32 = 2.9;
+const GARAGE_POST: f32 = 0.55;
+/// How often there is a safe with guns in one.
+const GARAGE_SAFE: f32 = 0.35;
+
+/// A garage: open to the street, room for a car in the middle, and round it what somebody mended cars with. `mid` is the middle of
+/// its gate, and it goes back from there toward `back`, 1 or -1 along z.
+pub(super) fn garage(c: &mut Chunk, rng: &mut Rng, mid: Vec2, back: f32) {
+    let paint = *rng.pick(&[Paint::Cream, Paint::Brick, Paint::Metal, Paint::Wood]).unwrap_or(&Paint::Cream);
+    let (half, deep) = (GARAGE.x / 2.0, GARAGE.y);
+    let wall = |c: &mut Chunk, paint: Paint, a: (f32, f32, f32), b: (f32, f32, f32), solid: bool| {
+        let (p, q) = (Vec3::new(mid.x + a.0, a.1, mid.y + back * a.2), Vec3::new(mid.x + b.0, b.1, mid.y + back * b.2));
+        if solid { c.block(0, paint, p.min(q), p.max(q)) } else { c.seen(0, paint, p.min(q), p.max(q)) }
+    };
+    // The floor lies a finger over the ground.
+    wall(c, Paint::Concrete, (-half + 0.03, -0.3, -0.25), (half - 0.03, 0.05, deep - 0.03), true);
+    wall(c, paint, (-half, -0.2, 0.0), (-half + WALL, GARAGE_TALL, deep), true);
+    wall(c, paint, (half - WALL, -0.2, 0.0), (half, GARAGE_TALL, deep), true);
+    wall(c, paint, (-half + WALL, -0.2, deep - WALL), (half - WALL, GARAGE_TALL, deep), true);
+    for s in [-1.0_f32, 1.0] { wall(c, paint, (s * (half - WALL), -0.2, 0.02), (s * (half - GARAGE_POST), GARAGE_TALL, 0.02 + WALL), true) }
+    wall(c, paint, (-half + GARAGE_POST, 2.45, 0.02), (half - GARAGE_POST, GARAGE_TALL, 0.02 + WALL), true);
+    wall(c, Paint::Slate, (-half - 0.2, GARAGE_TALL, -0.35), (half + 0.2, GARAGE_TALL + 0.16, deep + 0.2), true);
+    // The gate is rolled up under the roof; its last slats still hang down.
+    let roll = BlockModel::new().cylinder(Paint::Metal, [0.0, 0.0, 0.0], [0.34, GARAGE.x - GARAGE_POST * 2.0, 0.34]).rotated([0.0, 0.0, 90.0]);
+    c.put(0, &roll, Vec3::new(mid.x, 2.66, mid.y + back * (WALL + 0.22)), 0.0);
+    for i in 0..3 { wall(c, Paint::Metal, (-half + GARAGE_POST, 2.36 - i as f32 * 0.1, 0.1), (half - GARAGE_POST, 2.44 - i as f32 * 0.1, 0.14), false) }
+    // Oil on the floor, where the car stood.
+    wall(c, Paint::Dark, (-0.45, 0.04, 3.1), (0.5, 0.062, 3.9), false);
+    let corner = c.corner();
+    let to = |x: f32, z: f32| Vec3::new(mid.x + x, 0.05, mid.y + back * z);
+    // One end wall and two sides, and what stands there.
+    let (rear, side) = (deep - WALL - 0.03, half - WALL - 0.03);
+    let s = if rng.chance(0.5) { 1.0 } else { -1.0 };
+    let mut put = |c: &mut Chunk, thing: Thing, on_side: Option<f32>, along: f32| {
+        let d = thing.facts().size.z / 2.0;
+        match on_side {
+            None => put_down(c, rng, 0, thing, to(along, rear - d), Vec2::new(0.0, -back), false, true),
+            Some(k) => put_down(c, rng, 0, thing, to(k * (side - d), along), Vec2::new(-k, 0.0), false, true),
+        }
+    };
+    put(c, Thing::Bench, None, -s * 1.35);
+    put(c, Thing::PartsRack, None, s * 0.75);
+    put(c, Thing::Tyres, None, s * 2.15);
+    let odd = |n: u32| (mid.x * 7.3 + mid.y * 3.1 + n as f32 * 0.37).rem_euclid(1.0);
+    put(c, if odd(1) < GARAGE_SAFE { Thing::GunSafe } else { Thing::Toolbox }, Some(-s), 4.9);
+    put(c, if odd(2) < 0.5 { Thing::Engine } else { Thing::Crate }, Some(-s), 1.4);
+    if odd(3) < 0.6 { put(c, if odd(1) < GARAGE_SAFE { Thing::Toolbox } else { Thing::Shelf }, Some(s), 1.7) }
+    c.lairs.push(to(0.0, 1.0) + corner);
+    if odd(4) < 0.4 {
+        c.lamps.push(Lamp { at: to(-s * 1.3, 2.3) + corner + Vec3::Y * 2.2, rgb: [1.0, 0.72, 0.4], power: 0.07, reach: 8.0, flickers: odd(5) < 0.5 });
+        let lamp = BlockModel::new().cylinder(Paint::Dark, [0.0, 2.66, 0.0], [0.03, 0.38, 0.03]).cone(Paint::Mustard, [0.0, 2.44, 0.0], [0.4, 0.18, 0.4]).cylinder(Paint::Glow, [0.0, 2.33, 0.0], [0.12, 0.08, 0.12]);
+        c.put(0, &lamp, to(-s * 1.3, 2.3), 0.0);
+    }
+}
+
+/// One of those machines on a pavement, its back to a wall.
+pub(super) fn vending(c: &mut Chunk, rng: &mut Rng, at: Vec3, toward: Vec2) { put_down(c, rng, 0, Thing::Vending, at, toward, false, true) }
 
 #[cfg(test)]
 mod tests {

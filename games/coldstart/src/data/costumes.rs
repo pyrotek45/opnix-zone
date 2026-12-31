@@ -191,6 +191,52 @@ pub fn of(kind: Kind, look: u32) -> Option<Body> {
             add(&mut n, FORE_L, b().cube(P::Walnut, [0.0, -0.56, 0.0], [0.13, 0.36, 0.52]).cube(P::Gold, [0.0, -0.38, 0.0], [0.04, 0.05, 0.16]));
             n
         }
+        Kind::Crier => {
+            // A mast that got up: black against the sky, thin as wire for its height, and two eyes that burn under what it
+            // shouts with. `look` is how many of its three sirens are broken.
+            let mut n = frame(&suit(P::Dark, P::Iron, P::Gunmetal, P::White, 0.74, 0.5), size);
+            n.limbs[HIPS].model = b().cube(P::Dark, [0.0, 0.02, 0.0], [0.15, 0.045, 0.075]).cylinder(P::Gunmetal, [0.0, 0.08, 0.0], [0.045, 0.10, 0.045]).segment(P::Dark, [-0.05, 0.03, 0.04], [-0.04, -0.20, 0.06], 0.007).segment(P::Dark, [0.03, 0.03, 0.04], [0.045, -0.13, 0.055], 0.006);
+            // The trunk is the lattice of the mast, drawn in at the waist: one looks through it, and there is only a spine.
+            let mut chest = b().cube(P::Gunmetal, [0.0, 0.385, 0.0], [0.34, 0.024, 0.05]).segment(P::Dark, [0.0, 0.0, 0.02], [0.0, 0.40, 0.03], 0.026);
+            let corner = |i: usize, up: f32| { let (x, z) = ([-1.0_f32, 1.0, 1.0, -1.0][i % 4], [-1.0_f32, -1.0, 1.0, 1.0][i % 4]); let k = up / 0.37; [x * (0.026 + 0.085 * k), up, z * (0.022 + 0.028 * k)] };
+            for i in 0..4 {
+                chest = chest.segment(P::Dark, corner(i, 0.01), corner(i, 0.37), 0.011);
+                for (lo, hi) in [(0.03, 0.12), (0.12, 0.21), (0.21, 0.29), (0.29, 0.36)] { chest = chest.segment(P::Iron, corner(i, lo), corner(i + 1, hi), 0.005) }
+            }
+            // Ribs of bent pipe over it, and cables that hang out of it.
+            for (up, wide) in [(0.33_f32, 0.115_f32), (0.27, 0.10), (0.21, 0.083), (0.15, 0.064)] { for x in [-1.0_f32, 1.0] { chest = chest.segment(P::Gunmetal, [0.0, up + 0.012, 0.045], [wide * x, up, 0.0], 0.010).segment(P::Gunmetal, [wide * x, up, 0.0], [0.018 * x, up - 0.022, -0.062], 0.009) } }
+            chest = chest.segment(P::Dark, [-0.07, 0.36, 0.04], [-0.05, 0.02, 0.09], 0.007).segment(P::Dark, [0.08, 0.36, 0.04], [0.07, -0.08, 0.08], 0.006).segment(P::Dark, [0.02, 0.20, 0.05], [0.00, -0.14, 0.09], 0.005);
+            n.limbs[CHEST].model = chest;
+            // It holds its head before it, on a long neck.
+            n.limbs[HEAD].at = Vec3::new(0.0, 0.43, -0.03);
+            let mut head = b().segment(P::Gunmetal, [0.0, -0.03, 0.03], [0.0, 0.10, -0.03], 0.024).segment(P::Dark, [0.018, -0.04, 0.05], [0.014, 0.10, -0.01], 0.007).segment(P::Dark, [-0.018, -0.04, 0.05], [-0.016, 0.10, -0.01], 0.006)
+                // A long narrow face without a mouth. The eyes lie deep.
+                .cube(P::Dark, [0.0, 0.125, -0.050], [0.072, 0.135, 0.060]).cube(P::Dark, [0.0, 0.045, -0.052], [0.046, 0.060, 0.044]).cube(P::Gunmetal, [0.0, 0.176, -0.086], [0.086, 0.014, 0.018])
+                .cylinder(P::White, [-0.0195, 0.147, -0.083], [0.021, 0.010, 0.021]).rotated([90.0, 0.0, 0.0]).cylinder(P::White, [0.0195, 0.147, -0.083], [0.021, 0.010, 0.021]).rotated([90.0, 0.0, 0.0])
+                .cylinder(P::Gunmetal, [0.0, 0.225, -0.02], [0.018, 0.10, 0.018]);
+            // The sirens stand out over it to both sides like ears, and one more behind.
+            for (i, (yaw, up, wide)) in [(52.0_f32, 0.222_f32, 0.165_f32), (-52.0, 0.236, 0.165), (180.0, 0.206, 0.13)].into_iter().enumerate() {
+                let way = glam::Quat::from_rotation_y(yaw.to_radians());
+                let p = |k: f32| { let v = way * Vec3::new(0.0, 0.0, -k); [v.x, up, v.z - 0.02] };
+                // What is broken off leaves its bracket and a few wires.
+                if i >= 3 - (look as usize).min(3) { head = head.segment(P::Iron, p(0.0), p(0.06), 0.016).segment(P::Copper, p(0.06), { let e = p(0.09); [e[0], e[1] - 0.07, e[2]] }, 0.005); continue }
+                head = head.cylinder(P::Gunmetal, p(0.050), [0.040, 0.075, 0.040]).rotated([90.0, yaw, 0.0]).cone(P::Dark, p(0.135), [wide, 0.16, wide]).rotated([90.0, yaw, 0.0])
+                    .cylinder(P::Rust, p(0.217), [wide * 1.06, 0.010, wide * 1.06]).rotated([90.0, yaw, 0.0]).cylinder(P::Dark, p(0.224), [wide * 0.90, 0.010, wide * 0.90]).rotated([90.0, yaw, 0.0]).cylinder(P::Iron, p(0.231), [wide * 0.26, 0.012, wide * 0.26]).rotated([90.0, yaw, 0.0]);
+            }
+            n.limbs[HEAD].model = head;
+            // Arms and legs of pipe, longer than they have any right to be; the fingers hang at its knees.
+            for (a, x) in [(ARM_L, -1.0_f32), (ARM_R, 1.0)] { n.limbs[a].at.x = 0.165 * x; n.limbs[a].model = b().shard(P::Gunmetal, [0.0; 3], [0.052, 0.052, 0.052]).segment(P::Dark, [0.0; 3], [0.0, -0.39, 0.0], 0.021).segment(P::Iron, [0.015 * x, 0.0, 0.0], [0.013 * x, -0.36, 0.008], 0.006) }
+            for a in [FORE_L, FORE_R] {
+                n.limbs[a].at.y = -0.39;
+                let mut fore = b().shard(P::Gunmetal, [0.0; 3], [0.040, 0.040, 0.040]).segment(P::Dark, [0.0; 3], [0.0, -0.36, 0.0], 0.016).cube(P::Dark, [0.0, -0.375, 0.0], [0.036, 0.045, 0.018]);
+                for f in [-1.5_f32, -0.5, 0.5, 1.5] { let l = 1.0 - 0.06 * f.abs(); fore = fore.segment(P::Gunmetal, [0.010 * f, -0.39, 0.0], [0.020 * f, -0.39 - 0.11 * l, -0.012], 0.006).segment(P::Dark, [0.020 * f, -0.39 - 0.11 * l, -0.012], [0.017 * f, -0.39 - 0.23 * l, -0.040], 0.005) }
+                n.limbs[a].model = fore;
+            }
+            for l in [LEG_L, LEG_R] { n.limbs[l].model = b().shard(P::Gunmetal, [0.0; 3], [0.050, 0.050, 0.050]).segment(P::Dark, [0.0; 3], [0.0, -0.44, 0.0], 0.027).segment(P::Iron, [0.0, -0.03, 0.018], [0.0, -0.41, 0.014], 0.007) }
+            for l in [SHIN_L, SHIN_R] { n.limbs[l].model = b().shard(P::Gunmetal, [0.0; 3], [0.046, 0.046, 0.046]).segment(P::Dark, [0.0; 3], [0.0, -0.40, 0.0], 0.020).segment(P::Iron, [0.0, -0.03, -0.012], [0.0, -0.25, -0.010], 0.009) }
+            for l in [FOOT_L, FOOT_R] { let mut foot = b().cube(P::Dark, [0.0, -0.030, 0.0], [0.045, 0.040, 0.060]); for x in [-1.0_f32, 0.0, 1.0] { foot = foot.segment(P::Gunmetal, [0.010 * x, -0.035, -0.02], [0.034 * x, -0.058, -0.105], 0.012) } n.limbs[l].model = foot.segment(P::Gunmetal, [0.0, -0.035, 0.02], [0.0, -0.058, 0.07], 0.012) }
+            n
+        }
         Kind::StiltWalker => {
             // The man is of ordinary size. The legs are not.
             let mut n = frame(&suit(P::Mustard, P::Carpet, P::Oak, P::Glow, 0.92, 0.8), 1.1);

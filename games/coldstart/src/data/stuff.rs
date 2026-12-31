@@ -71,7 +71,7 @@ use Sort::*;
 
 static FACTS: [Facts; KINDS] = [
     of("SCRAP", "PLATE AND BOLTS. HALF OF EVERYTHING IS MADE OF IT.", Material, 0.2, 1, Paint::Rust),
-    of("BOARDS", "FOR WINDOWS, WALLS AND FIRES. YOU WILL WANT MORE.", Material, 0.4, 1, Paint::Wood),
+    of("BOARDS", "FOR WINDOWS, WALLS AND FIRES. ANY TREE HAS MORE: HIT IT.", Material, 0.4, 1, Paint::Wood),
     of("CLOTH", "CURTAINS, COATS, SEAT COVERS.", Material, 0.1, 1, Paint::Linen),
     of("WIRE", "PULLED OUT OF WALLS.", Material, 0.1, 2, Paint::Copper),
     of("CHEMICALS", "WHATEVER WAS UNDER THE SINK.", Material, 0.2, 2, Paint::Teal),
@@ -81,16 +81,16 @@ static FACTS: [Facts; KINDS] = [
     of("LIGHT ROUNDS", "PISTOLS AND SMALL GUNS.", Ammo, 0.01, 1, Paint::Gold),
     of("HEAVY ROUNDS", "RIFLES AND WHAT IS LARGER.", Ammo, 0.02, 2, Paint::Copper),
     of("SHELLS", "SHOTGUNS.", Ammo, 0.03, 3, Paint::Red),
-    of("CELLS", "WHAT MERIDIAN GUNS DRINK.", Ammo, 0.02, 2, Paint::Aether),
+    of("ENERGY CELLS", "WHAT MERIDIAN GUNS DRINK.", Ammo, 0.02, 2, Paint::Aether),
     of("ROCKETS", "ONE EACH. THINK FIRST.", Ammo, 0.6, 14, Paint::Olive),
-    food("TIN", "NO LABEL. THAT IS HALF THE FUN.", Raw, 3, Paint::Metal, Eaten { charge: 12.0, ..NOTHING }),
-    food("PALE CAPS", "THEY LIKE IT WITHOUT A SUN.", Raw, 2, Paint::Bone, Eaten { charge: 6.0, ..NOTHING }),
-    food("GRAIN", "FROM THE LAST HARVEST ANYBODY HAD.", Raw, 2, Paint::Sand, Eaten { charge: 4.0, ..NOTHING }),
-    food("SYRUP", "SWEET, BLACK, AND IT NEVER WENT OFF.", Raw, 3, Paint::Walnut, Eaten { charge: 8.0, ..NOTHING }),
+    food("CANNED FOOD", "NO LABEL. THAT IS HALF THE FUN. GOOD COLD, BETTER IN A STEW.", Raw, 3, Paint::Metal, Eaten { charge: 24.0, health: 4.0, ..NOTHING }),
+    food("MUSHROOMS", "THEY LIKE IT WITHOUT A SUN.", Raw, 2, Paint::Bone, Eaten { charge: 6.0, ..NOTHING }),
+    food("FLOUR", "FROM THE LAST HARVEST ANYBODY HAD.", Raw, 2, Paint::Sand, Eaten { charge: 4.0, ..NOTHING }),
+    food("CHOCOLATE", "SWEET, BLACK, AND IT NEVER WENT OFF.", Raw, 3, Paint::Walnut, Eaten { charge: 16.0, ..NOTHING }),
     food("STEW", "NOBODY KNOWS WHY THEY LEFT YOU A TONGUE. THIS IS WHY.", Meal, 12, Paint::Rust, Eaten { charge: 45.0, warmth: 40.0, health: 20.0, cheer_seconds: 240.0 }),
     food("BREAD", "THE SMELL ALONE.", Meal, 9, Paint::Ochre, Eaten { charge: 40.0, warmth: 15.0, health: 8.0, cheer_seconds: 180.0 }),
-    food("HOT CUP", "HOLD IT IN BOTH HANDS FIRST.", Meal, 7, Paint::Oak, Eaten { charge: 12.0, warmth: 65.0, health: 5.0, cheer_seconds: 200.0 }),
-    food("SKEWER", "BURNED ON ONE SIDE, AS IT SHOULD BE.", Meal, 6, Paint::Coral, Eaten { charge: 28.0, warmth: 22.0, health: 8.0, cheer_seconds: 90.0 }),
+    food("HOT CHOCOLATE", "HOLD IT IN BOTH HANDS FIRST.", Meal, 7, Paint::Oak, Eaten { charge: 12.0, warmth: 65.0, health: 5.0, cheer_seconds: 200.0 }),
+    food("MUSHROOM SKEWER", "BURNED ON ONE SIDE, AS IT SHOULD BE.", Meal, 6, Paint::Coral, Eaten { charge: 28.0, warmth: 22.0, health: 8.0, cheer_seconds: 90.0 }),
     of("PATCH KIT", "TAPE, SOLDER, A STEADY HAND. MENDS YOU SLOWLY.", Aid, 0.3, 8, Paint::White),
     of("SURGE", "STRAIGHT INTO THE COLLAR. MENDS YOU AT ONCE.", Aid, 0.2, 18, Paint::Coral),
     of("FLARE", "LIGHT, AND EVERYTHING LOOKS AT IT INSTEAD OF YOU.", Thrown, 0.2, 5, Paint::Red),
@@ -120,7 +120,7 @@ impl Stuff {
     }
     /// What the item button can be set to: everything used straight from the belt.
     pub fn handy(self) -> bool {
-        matches!(self.facts().sort, Sort::Aid | Sort::Thrown | Sort::Meal)
+        matches!(self.facts().sort, Sort::Aid | Sort::Thrown | Sort::Meal) || matches!(self, Self::Tin | Self::Syrup)
     }
 }
 

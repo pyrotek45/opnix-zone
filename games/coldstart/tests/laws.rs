@@ -259,7 +259,7 @@ fn a_broken_law_is_seen() {
     g.move_to(OUT_THERE);
     g.step(&Input::default());
     let at = g.hero.at;
-    g.wave(at, 2, 12.0, 20.0);
+    for side in [-1.0, 1.0] { g.spawn(coldstart::data::foes::Kind::Husk, 2, at + glam::Vec3::X * side * 6.0); }
     let see = |g: &mut Game, law: Law| { let mut w = Watch::default(); for _ in 0..60 { w.looks(g, 0.1) } w.broken.iter().any(|b| b.law == law) };
     assert!(g.foes.len() > 1 && !see(&mut g, Law::NobodyIsInsideAnother));
     let to = g.foes[0].at;

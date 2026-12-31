@@ -8,13 +8,18 @@ use crate::{
     sim::{Game, body::{Hand, flat}, director::Stage, foe::Mood, game::{EMOTES, News, Phase, SHOUTS}, loot::Loot, together::Known},
 };
 use bevy::prelude::*;
-use oz_engine::canvas::{self, AMBER, BLACK, DIM, Ink, LINE, PALE, SHADE, fade, mix, wrap};
+use oz_engine::{canvas::{self, AMBER, BLACK, DIM, Ink, LINE, PALE, SHADE, fade, mix, wrap}, omens};
 use oz_input::hands::Devices;
 
 /// Dots the cross in the middle opens for a kick of one.
 const OPENS_BY: f32 = 5.0;
 /// Rows from the top that the compass and the clock take up.
 const UNDER_CLOCK: i32 = 46;
+/// Metres from which one is told that somebody is about to strike; from which that is told through a wall and larger; and how
+/// far from the middle, of the whole picture, an arrow stands for one that is not in it.
+const MARKS_TO: f32 = 26.0;
+const MARKS_NEAR: f32 = 7.0;
+const MARKS_OUT: (f32, f32) = (0.24, 0.32);
 const BAD: Ink = [226, 72, 56, 255];
 /// The share of health below which a friend's bar turns red.
 const LOW: f32 = 0.3;
@@ -114,7 +119,7 @@ const LESSONS: [&str; 24] = [
     "{reload} RELOADS.",
     "{lamp} IS YOUR LAMP. IT SHOWS YOU THINGS, AND THEM YOU.",
     "{throw} USES WHAT IS READY; {item_next} CHANGES WHAT THAT IS. PRESS IT TWICE TO CHOOSE.",
-    "THE BLACK IS A MINUTE AWAY. GET INSIDE AND BOARD THE DOORS AND WINDOWS ({other} AT ONE), OR GET IN A CAR AND DRIVE SOUTH.",
+    "THE BLACK IS A MINUTE AWAY. GET INSIDE AND BOARD THE DOORS AND WINDOWS ({other} AT ONE; A BLADE CUTS BOARDS OUT OF TREES), OR GET IN A CAR AND DRIVE SOUTH.",
     "THE BLACK. EVERY LAMP CAN BE SEEN FROM OUTSIDE. PUT THEM OUT, KEEP LOW, KEEP QUIET. OR FIGHT.",
     "{build} BUILDS: A FIRE, A BENCH, A COT, WALLS. WHAT YOU PUT UP STAYS.",
     "YOU ARE GETTING COLD. A FIRE, A ROOF, A HOT MEAL.",
@@ -154,7 +159,7 @@ fn lesson(g: &Game, o: &Options) -> Option<usize> {
 fn caption(c: Cue) -> Option<&'static str> {
     Some(match c {
         Cue::Groan => "GROANING", Cue::Growl => "GROWLING", Cue::Shriek | Cue::Scream => "A SCREAM", Cue::FoeStep => "HEAVY STEPS", Cue::Servo => "SERVOS TURNING", Cue::WindUp => "SOMETHING DRAWS BACK", Cue::Beep => "BEEPING", Cue::Horn => "A DEEP HORN", Cue::Bark => "BARKING", Cue::Caw => "A BIRD LAUGHS", Cue::Hatch => "SOMETHING HATCHES", Cue::Lob => "A PARCEL IS SENT", Cue::Flash => "A SHUTTER CLICKS", Cue::Heal => "SOMETHING IS MENDED", Cue::Blast => "A BLAST", Cue::Glass => "GLASS BREAKS",
-        Cue::WoodHit => "SOMETHING BEATS ON WOOD", Cue::WoodBreak => "BOARDS GIVE WAY", Cue::DoorOpen => "A DOOR OPENS", Cue::SirenFar => "A SIREN, FAR OFF", Cue::Phone => "A PHONE RINGS", Cue::Bell => "A BELL", Cue::Whistle => "A WHISTLE", Cue::Cheer => "PEOPLE CHEER", Cue::Rocket => "FIREWORKS", Cue::Vault => "SOMETHING HEAVY ROLLS ASIDE", Cue::Knock => "KNOCKING", Cue::TrainHorn => "THE TRAIN", Cue::CarHorn => "A CAR HORN", Cue::Crash => "A CRASH", Cue::Pluck => "A GUITAR",
+        Cue::WoodHit => "SOMETHING BEATS ON WOOD", Cue::WoodBreak => "BOARDS GIVE WAY", Cue::DoorOpen => "A DOOR OPENS", Cue::SirenFar => "A SIREN, FAR OFF", Cue::Crier => "THE CRIER SOUNDS ITS SIRENS", Cue::CrierFar => "SOMETHING TALL WAILS, FAR OFF", Cue::CrierTalk => "A VOICE FROM HIGH UP, WITHOUT WORDS", Cue::Phone => "A PHONE RINGS", Cue::Bell => "A BELL", Cue::Whistle => "A WHISTLE", Cue::Cheer => "PEOPLE CHEER", Cue::Rocket => "FIREWORKS", Cue::Vault => "SOMETHING HEAVY ROLLS ASIDE", Cue::Knock => "KNOCKING", Cue::TrainHorn => "THE TRAIN", Cue::CarHorn => "A CAR HORN", Cue::Crash => "A CRASH", Cue::Pluck => "A GUITAR",
         Cue::Pistol | Cue::Revolver | Cue::Smg | Cue::Rifle | Cue::Long | Cue::Shotgun | Cue::Heavy => "SHOTS", _ => return None,
     })
 }
@@ -441,6 +446,27 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
         c.bar(mx - wide / 2, y + 11, wide, 3, f.health / f.most, [214, 70, 52, 255]);
         if facts.plate > 0.0 && f.plate > 0.0 { c.bar(mx - wide / 2, y + 17, wide, 1, f.plate, PLATE) }
         c.bar(mx - wide / 2, y + 16 + if f.plate > 0.0 { 5 } else { 0 }, wide, 1, f.mind.shake / facts.poise.max(1.0), [255, 214, 90, 255]);
+    }
+    if o.on(Set::Marks) {
+        // Who is about to strike, how, and when: over their head, or at the edge of what one sees.
+        for f in g.foes.iter().filter(|f| f.alive() && f.wild() && f.mood == Mood::Wind) {
+            let Some(a) = f.attack() else { continue };
+            let (Some(omen), far) = (a.how.omen(), f.at.distance(hero.at)) else { continue };
+            let head = f.head().0;
+            if far > if a.how.far_off() { a.from.max(MARKS_TO) + f.kind.facts().tall } else { MARKS_TO } || far > MARKS_NEAR && !g.places.sees(eye.at, head) { continue }
+            let (along, left) = ((f.t / a.wind).clamp(0.0, 1.0), a.wind - f.t);
+            let size = if far < MARKS_NEAR { 2.0 } else { 1.5 };
+            match look.at(head + Vec3::Y * (0.32 * (f.kind.facts().tall / 1.8).clamp(0.6, 3.0))).filter(|(x, _)| *x > 6 && *x < w - 6) {
+                Some((x, y)) => omens::mark(c, x as f32, (y as f32).clamp(50.0, h as f32 - 60.0), omen, along, left, size),
+                None => {
+                    let to = head - eye.at;
+                    let across = eye.turn.mul_vec3(Vec3::X);
+                    let a = (to.x * across.x + to.z * across.z).atan2(to.x * flat(eye.yaw).x + to.z * flat(eye.yaw).y);
+                    let way = (a.sin(), -a.cos());
+                    omens::aside(c, mx as f32 + way.0 * MARKS_OUT.0 * w as f32, my as f32 + way.1 * MARKS_OUT.1 * h as f32, way, omen, left, size);
+                }
+            }
+        }
     }
     for n in &hud.numbers { if let Some((x, y)) = look.at(n.at) {
         // Large and white for a moment, then as large as it is; it jumps, and falls as it goes.
@@ -869,6 +895,15 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
         let (px, py) = if hero.seat.is_some() { (mx, my + PROMPT_LOW) } else { look.at(p.section.at - Vec3::Y * p.section.half.y * 0.5).unwrap_or((mx, my)) };
         let (px, py) = (px.clamp(mx - PROMPT_ASIDE, mx + PROMPT_ASIDE), (py + 10).clamp(my + PROMPT_LOW, my + PROMPT_LOWEST));
         let y = py + ((1.0 - (hud.prompt.0 * 9.0).min(1.0)).powi(2) * 6.0) as i32;
+        // How a door or a window is now stands over what can be done with it.
+        if let crate::sim::deeds::Thing::Gate(chunk, n) = p.what && hero.seat.is_none() {
+            let s = g.places.shut(chunk, n);
+            let through = if g.window_ahead().is_some_and(|w| (w.0, w.1) == (chunk, n)) { name_buttons(".  {jump} GOES THROUGH", o, d) } else { String::new() };
+            let words = format!("{}{through}", g.gate_state(chunk, n));
+            let wide = canvas::width(&words);
+            c.rect(px - wide / 2 - 5, y - 20, wide + 10, 14, fade(BLACK, 0.62));
+            c.centred(px, y - 17, 1, if s.shut() { GOOD } else { BAD }, &words);
+        }
         let said = [(Do::Use, Some(&p.tap)), (Do::Other, p.other.as_ref())];
         for (row, (name, words)) in said.iter().filter_map(|(a, w)| w.filter(|w| !w.is_empty()).map(|w| (o.binds.prompt(d, *a), w))).enumerate() {
             let (key, ink) = (canvas::width(&name), if row == 0 { PALE } else { DIM });
@@ -890,7 +925,7 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
             let t = hud.met_for;
             let k2 = (t * 5.0).min(1.0).min((MET_SECONDS - t) * 2.0).max(0.0);
             let (know, all) = g.acquaintances();
-            let lines = wrap(k.facts().about, 280);
+            let lines = wrap(&format!("{} {}", k.facts().about, k.notices()), 280);
             let wide = lines.iter().map(|l| canvas::width(l)).max().unwrap_or(0).max(canvas::width(k.facts().name) * 2 + 50) + 16;
             let y = h - 92 - lines.len() as i32 * 11;
             c.rect(mx - wide / 2, y - 6, wide, lines.len() as i32 * 11 + 26, fade(BLACK, 0.72 * k2));

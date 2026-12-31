@@ -6,19 +6,7 @@ pub use oz_core::body::Body;
 use super::arms::Element;
 use serde::{Deserialize, Serialize};
 
-/// The mark over a head: how the blow comes, and so what answers it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Omen {
-    /// A straight blow: a shield stops it.
-    #[default]
-    Ring,
-    /// A grab or a thrust: through any shield. Dodge.
-    Diamond,
-    /// It hits everything round it. Get out, or dodge.
-    Triangle,
-    /// Something will leave it and fly.
-    Dart,
-}
+pub use oz_engine::omens::Omen;
 
 /// One thing a foe does from one wind-up. The order never changes, so it can be learned.
 #[derive(Clone, Copy, Debug, PartialEq)]

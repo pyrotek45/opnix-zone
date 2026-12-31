@@ -181,9 +181,21 @@ impl Paint2 {
     pub fn paint(self) -> Paint {
         [Paint::Rust, Paint::Mustard, Paint::Teal, Paint::Shell, Paint::Purple, Paint::Olive, Paint::Coral][usize::from(self.0) % 7]
     }
+    /// The color in a word.
+    pub fn name(self) -> &'static str {
+        ["BROWN", "YELLOW", "TEAL", "WHITE", "PURPLE", "GREEN", "RED"][usize::from(self.0) % 7]
+    }
 }
 
 impl Car {
+    /// Which one it is, for whoever sees several: its color and its kind.
+    pub fn called(&self) -> String {
+        format!("{} {}", self.paint.name(), self.kind.facts().name)
+    }
+    /// How full its tank is, in hundredths.
+    pub fn percent(&self) -> u32 {
+        (self.fuel / self.kind.facts().tank * 100.0).clamp(0.0, 100.0) as u32
+    }
     pub fn new(id: u32, kind: CarKind, at: Vec3, yaw: f32, state: f32) -> Self {
         let n = (at.x * 3.1 + at.z * 7.7) as i32;
         let r = |k: i32| oz_core::noise::hash3(n, k, id as i32);

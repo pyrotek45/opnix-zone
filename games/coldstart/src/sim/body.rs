@@ -39,6 +39,31 @@ pub const EYE: f32 = 1.68;
 pub(super) const EYE_LOW: f32 = 1.05;
 pub const TALL: f32 = 1.78;
 const TALL_LOW: f32 = 1.2;
+/// On the way through a window: from where to where, how high its sill is, and which share of it is done.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Vault { from: Vec3, to: Vec3, sill: f32, t: f32 }
+/// How near a window has to be, how far past it one comes down, how high its sill may be over the feet, and how deep it may go
+/// down behind it (m); how straight one has to look at it; how long it takes (s); and how far over the sill the feet go (m).
+const VAULT_REACH: f32 = 1.25;
+const VAULT_PAST: f32 = 0.8;
+const VAULT_LOW: f32 = 0.4;
+const VAULT_HIGH: f32 = 1.5;
+const VAULT_DROP: f32 = 4.5;
+const VAULT_LOOKS: f32 = 0.55;
+const VAULT_SECONDS: f32 = 0.55;
+const VAULT_CLEARS: f32 = 0.04;
+/// The shares of the way at which the feet are up on the sill, and leave it again.
+const VAULT_UP: f32 = 0.4;
+const VAULT_DOWN: f32 = 0.62;
+/// How soon the eye is as high as the floor is on the whole; how far off that may be before it is no stair (m); how long
+/// a tread is (m), and where round about the floor is felt, in treads; how wide a place that is (m); and how near feet are to
+/// the land when they stand on it (m).
+const SOFTENS: f32 = 13.2;
+const SOFT_MOST: f32 = 0.75;
+const TREAD_LONG: f32 = 0.5;
+const ROUND_ABOUT: [(f32, f32); 9] = [(0.0, 0.0), (0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5), (0.25, 0.25), (-0.25, 0.25), (0.25, -0.25), (-0.25, -0.25)];
+const THIN: f32 = 0.02;
+const OF_LAND: f32 = 0.05;
 /// How high somebody is who lies there.
 const LIES_TALL: f32 = 0.6;
 pub const WIDE: f32 = 0.3;
@@ -172,7 +197,7 @@ pub const WAKES_UNSEEN: f32 = 25.0;
 impl Life {
     pub fn new(name: &str) -> Self {
         let mut bag = Bag::new();
-        for h in [heap(Stuff::Light, 60), heap(Stuff::Wood, 8), heap(Stuff::Scrap, 8), heap(Stuff::Cloth, 3), heap(Stuff::Patch, 2), heap(Stuff::Tin, 2), heap(Stuff::Flare, 2), heap(Stuff::Token, 40)] {
+        for h in [heap(Stuff::Light, 60), heap(Stuff::Wood, 20), heap(Stuff::Scrap, 8), heap(Stuff::Cloth, 3), heap(Stuff::Patch, 2), heap(Stuff::Tin, 2), heap(Stuff::Flare, 2), heap(Stuff::Token, 40)] {
             bag.put(h);
         }
         let gun = GunSeed { seed: 0x1a57, maker: Maker::Junction, kind: GunKind::Pistol, rare: Rare::Plain, level: 1, worked: crate::data::fits::Worked::NOT };
@@ -241,6 +266,10 @@ pub struct Hero {
     pub yaw: f32,
     pub pitch: f32,
     pub on_ground: bool,
+    /// Metres the eye is over or under where the feet have it, so that it goes up a stair as up a slope.
+    pub soft: f32,
+    /// On the way through a window.
+    pub(super) vaults: Option<Vault>,
     pub crouch: bool,
     pub run: bool,
     pub now: Do,
@@ -333,7 +362,7 @@ impl Hero {
     pub fn new(life: Life, at: Vec3) -> Self {
         let blade = BladeSeed { seed: 7, kind: BladeKind::Pipe, rare: Rare::Plain, level: 1 }.build();
         let mut h = Self {
-            life, at, vel: Vec3::ZERO, yaw: 0.0, pitch: 0.0, on_ground: true, crouch: false, run: false, now: Do::Stand, t: 0.0, asked: [9.0; 5], next: 0, idle: 9.0, answer: 0.0, block: None, light_for: 0.0, arms: Arms::default(), built: [None, None], blade, plate: None, core: None,
+            life, at, vel: Vec3::ZERO, yaw: 0.0, pitch: 0.0, on_ground: true, soft: 0.0, vaults: None, crouch: false, run: false, now: Do::Stand, t: 0.0, asked: [9.0; 5], next: 0, idle: 9.0, answer: 0.0, block: None, light_for: 0.0, arms: Arms::default(), built: [None, None], blade, plate: None, core: None,
             guard: 0.0, guard_waits: 0.0, breath: 100.0, breath_waits: 0.0, down: None, getting_up: 0.0, wind_left: true, lamp: true, seat: None, board: None, starts: false, leaves: false, opens: None, perch: None, borne: Vec2::ZERO, rides: None, rope: [Vec3::ZERO; 2], emote: None, resting: false, noise: 0.0, seen: 0.3, shelter: 0.0, roofed: false, lit: 0.0, fire_near: false, power_near: false, kick: Vec2::ZERO, shake: 0.0, hitstop: 0.0, mercy: 1.0, stride: 0.0,
             mending: 0.0, ills: [0.0; 5], needles: true, since_hurt: 9.0, unseen: 0.0, thrown_wait: 0.0, used: None, blind: 0.0, floats: 0.0, heat: 0.0, hot: 0.0, since_warm: 9.0, hearth: 0.0, swing_heavy_after: false, quick: 1.0,
         };
@@ -383,7 +412,7 @@ impl Hero {
     }
     pub fn eye(&self) -> Vec3 {
         let up = if self.down.is_some() { 0.5 } else if self.crouch { EYE_LOW } else { EYE } - if self.perch.is_some() { super::touch::SITS_LOW } else { 0.0 };
-        self.at + Vec3::Y * up
+        self.at + Vec3::Y * (up + self.soft)
     }
     /// How high one is as one stands now, in metres.
     pub fn tall(&self) -> f32 {
@@ -549,6 +578,7 @@ impl Game {
     }
 
     fn walk(&mut self, input: &Input, dt: f32) {
+        if self.vault_step(dt) { return }
         // A door that shut on somebody, a crate put down where they stood, the edge of a ledge they slid
         // off: whoever is inside something is let out of it.
         let (at, tall) = (self.hero.at, self.hero.tall());
@@ -608,6 +638,8 @@ impl Game {
         }
         if h.on_ground && !matches!(h.now, Do::Dodge { .. } | Do::Stagger { .. }) && h.asked[Asked::Jump as usize] < REMEMBER {
             h.asked[Asked::Jump as usize] = 9.0;
+            if self.vaults() { return }
+            let h = &mut self.hero;
             if !laden {
                 h.vel.y = JUMP;
                 h.on_ground = false;
@@ -652,6 +684,8 @@ impl Game {
         } else if at.y > floor + 0.02 {
             h.on_ground = false;
         }
+        self.softens(was, at, dt);
+        let h = &mut self.hero;
         let went = xz(at - was).length();
         // What carried somebody carries them on for as long as they are in the air over it.
         if let Some((_, by)) = carried { h.borne = by } else if h.on_ground { h.borne = Vec2::ZERO }
@@ -680,6 +714,81 @@ impl Game {
                 self.footstep();
             }
         }
+    }
+
+    /// The window right ahead one could go through, and where that would lead: none that has boards, none with a drop
+    /// that would kill, and none with something behind it.
+    pub fn window_ahead(&self) -> Option<(glam::IVec2, u16, Vec3, f32)> {
+        let h = &self.hero;
+        let ahead = flat(h.yaw);
+        let near = |c: glam::IVec2, k: &super::chunk::Chunk| k.gates.iter().enumerate().filter(|(_, g)| !g.door && g.out != Vec3::ZERO).filter_map(|(n, g)| {
+            let out = xz(g.out);
+            let off = xz(h.at - g.mid);
+            let far = off.dot(out);
+            let side = Vec2::new(-out.y, out.x);
+            let aside = off.dot(side);
+            let half = g.half.x.max(g.half.z) - WIDE;
+            let sill = g.mid.y - g.half.y - h.at.y;
+            let way = -out * far.signum();
+            if far.abs() > VAULT_REACH || aside.abs() > half + WIDE || way.dot(ahead) < VAULT_LOOKS || !(VAULT_LOW..=VAULT_HIGH).contains(&sill) || self.places.shut(c, n as u16).boards > 0 { return None }
+            let to = xz(g.mid) + side * aside.clamp(-half.max(0.0), half.max(0.0)) + way * VAULT_PAST;
+            let from = h.at.y + UP;
+            let floor = self.places.support(Vec3::new(to.x, from, to.y), WIDE * FEET, 0.1);
+            let to = Vec3::new(to.x, floor.max(h.at.y - VAULT_HIGH), to.y);
+            (h.at.y - floor < VAULT_DROP && self.places.blocked(to + Vec3::Y * 0.05, WIDE, TALL_LOW).is_none()).then_some((c, n as u16, to, g.mid.y - g.half.y))
+        }).next();
+        let c = super::world::chunk_of(h.at);
+        (-1..=1).flat_map(|x| (-1..=1).map(move |z| c + glam::IVec2::new(x, z))).find_map(|c| self.places.made.get(&c).and_then(|k| near(c, k)))
+    }
+    /// Goes through the window ahead, if there is one. A shut pane goes to pieces, and that is heard.
+    fn vaults(&mut self) -> bool {
+        let Some((chunk, gate, to, sill)) = self.window_ahead() else { return false };
+        if self.places.shut(chunk, gate).shut() { self.ask(super::game::Ask::Batter { chunk, gate, harm: super::places::PANE_HEALTH * 2.0 }) }
+        let h = &mut self.hero;
+        h.vaults = Some(Vault { from: h.at, to, sill, t: 0.0 });
+        h.crouch = true;
+        h.on_ground = false;
+        h.vel = Vec3::ZERO;
+        self.cue(Cue::Jump);
+        true
+    }
+    /// Over the sill and down on the other side. Whether one is on the way through.
+    fn vault_step(&mut self, dt: f32) -> bool {
+        let Some(mut v) = self.hero.vaults.take() else { return false };
+        v.t += dt / VAULT_SECONDS;
+        let k = v.t.min(1.0);
+        let on = k * k * (3.0 - 2.0 * k);
+        let mut at = v.from.lerp(v.to, on);
+        // The feet are over the sill for all of the time that they are near it.
+        let up = |k: f32| k * k * (3.0 - 2.0 * k);
+        let over = v.sill + VAULT_CLEARS;
+        at.y = if k < VAULT_UP { v.from.y + (over - v.from.y) * up(k / VAULT_UP) } else if k < VAULT_DOWN { over } else { over + (v.to.y - over) * up((k - VAULT_DOWN) / (1.0 - VAULT_DOWN)) };
+        let h = &mut self.hero;
+        h.soft *= 1.0 - k;
+        h.at = at;
+        if k < 1.0 { h.vaults = Some(v); return true }
+        let way = xz(v.to - v.from).normalize_or_zero() * WALK;
+        h.vel = Vec3::new(way.x, 0.0, way.y);
+        h.shake = h.shake.max(0.06);
+        self.cue(Cue::Land);
+        self.learn(Skill::Body, 0.6);
+        true
+    }
+
+    /// Feet go up a stair by treads, a head does not: it goes by how high the floor is on the whole, a tread's
+    /// length round about, and a little after that.
+    fn softens(&mut self, was: Vec3, at: Vec3, dt: f32) {
+        let h = &self.hero;
+        let share = 1.0 - (-SOFTENS * dt).exp();
+        let soft = if h.on_ground {
+            // On something that is no part of the land, a car or a train, there is no stair.
+            let of_land = (self.places.support(at, WIDE * FEET, UP) - at.y).abs() < OF_LAND;
+            let under = |(x, z): &(f32, f32)| self.places.support(at + Vec3::new(*x, 0.0, *z) * TREAD_LONG, THIN, UP).max(at.y - UP);
+            let mean = if of_land { ROUND_ABOUT.iter().map(under).sum::<f32>() / ROUND_ABOUT.len() as f32 } else { at.y };
+            let eye = was.y + h.soft;
+            eye + (mean - eye) * share - at.y
+        } else { h.soft * (1.0 - share) };
+        self.hero.soft = if soft.abs() > SOFT_MOST { 0.0 } else { soft };
     }
 
     fn footstep(&mut self) {
@@ -973,7 +1082,6 @@ pub(super) fn push_from(c: &Car, at: &mut Vec3, tall: f32, wide: f32) -> Option<
 mod tests {
     use super::*;
     use crate::sim::{chunk::{CarKind, Chunk}, world::{Land, train}};
-    use glam::IVec2;
 
     const DT: f32 = 1.0 / 60.0;
 
@@ -981,7 +1089,7 @@ mod tests {
     fn plain() -> Game {
         let mut g = Game::open(crate::sim::game::WorldSave::default(), Life::new("X"));
         g.places.made.clear();
-        for x in 0..=8 { for z in -3..=3 { let at = IVec2::new(x, z); let mut k = Chunk::new(at, Land::Farms, 1); k.sort(); g.places.made.insert(at, std::sync::Arc::new(k)); } }
+        for x in 0..=8 { for z in -3..=3 { let at = glam::IVec2::new(x, z); let mut k = Chunk::new(at, Land::Farms, 1); k.sort(); g.places.made.insert(at, std::sync::Arc::new(k)); } }
         g.cars.clear();
         g
     }
@@ -1006,10 +1114,10 @@ mod tests {
     #[test]
     fn a_car_pushes_nobody_into_a_wall() {
         let mut g = plain();
-        let mut k = Chunk::new(IVec2::new(1, 0), Land::Farms, 1);
+        let mut k = Chunk::new(glam::IVec2::new(1, 0), Land::Farms, 1);
         k.solid(Vec3::new(100.0, 0.0, 10.0), Vec3::new(100.24, 3.0, 50.0), 0);
         k.sort();
-        g.places.made.insert(IVec2::new(1, 0), std::sync::Arc::new(k));
+        g.places.made.insert(glam::IVec2::new(1, 0), std::sync::Arc::new(k));
         let wide = CarKind::Van.facts().half.x;
         g.hero.at = Vec3::new(99.65, 0.0, 30.0);
         g.cars = vec![Car::new(7, CarKind::Van, Vec3::new(97.0, 0.0, 30.0), 0.0, 1.0)];
@@ -1035,5 +1143,32 @@ mod tests {
         // Ahead, over the gap.
         for _ in 0..60 * 3 { g.walk(&Input { go: Vec2::Y, ..Input::default() }, DT); g.clock += f64::from(DT) }
         assert!(g.hero.at.y > top - 0.1 && (g.hero.at.z - wagon(&g, 0).z).abs() < train::WAGON.z + 0.4, "not over: {} {}", g.hero.at, wagon(&g, 0));
+    }
+
+    /// Up a stair and down again the eye goes as on a slope: no tread is felt in it, and it never is far from where it belongs.
+    #[test]
+    fn a_stair_is_walked_as_a_slope() {
+        let mut g = Game::open(crate::sim::game::WorldSave { seed: 44, ..Default::default() }, Life::new("X"));
+        // THE KITCHEN in Kindling has two floors, and its front is to the south.
+        let house = g.places.chunk(glam::IVec2::ZERO).homes.iter().find(|h| h.name == "THE KITCHEN").expect("it stands there").clone();
+        let (x, floor, front) = (house.max.x - 0.85, house.min.y + 0.45, house.max.z);
+        let (foot, top) = (Vec3::new(x, floor, front - 1.2), Vec3::new(x, floor + 3.2, front - 2.0 - super::super::build::RUN - 0.6));
+        for (from, to) in [(foot, top), (top, foot)] {
+            g.move_to(from);
+            let yaw = if to.z < from.z { 0.0 } else { std::f32::consts::PI };
+            let (mut was, mut worst) = (g.hero.eye().y, 0.0_f32);
+            for n in 0..400 {
+                if (g.hero.at.z - to.z).abs() < 0.2 { break }
+                g.foes.clear();
+                g.step(&Input { go: Vec2::Y, yaw, run: true, ..Input::default() });
+                let eye = g.hero.eye().y;
+                if n > 2 { worst = worst.max((eye - was).abs()) }
+                assert!((eye - g.hero.at.y - EYE).abs() < 0.65, "{} from where it belongs", eye - g.hero.at.y - EYE);
+                was = eye;
+            }
+            assert!((g.hero.at.y - to.y).abs() < 0.3, "from {from} to {to}: only to {}", g.hero.at);
+            println!("the eye goes {worst} m in a step at the most");
+            assert!(worst < 0.09, "the eye jumps {worst} m in a step");
+        }
     }
 }

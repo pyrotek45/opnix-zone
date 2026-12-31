@@ -563,7 +563,8 @@ fn a_round_nobody_could_come_to_is_not_won() {
     assert!(g.bout.is_some());
     // The place is full of others, and they are all awake.
     for n in 0..MOST_FOES { let at = pit::MIDDLE + Vec3::new(60.0 + n as f32 * 0.5, 0.0, 0.0); let f = g.spawn(Kind::Husk, 1, at); (f.mood, f.mind.hunter) = (Mood::Look, true) }
-    for _ in 0..200 { goes_on(&mut g, 0.1); fit(&mut g) }
+    // (And stay awake: whoever finds nobody goes home after a while, and makes room.)
+    for _ in 0..200 { for f in &mut g.foes { f.mood = Mood::Look } goes_on(&mut g, 0.1); fit(&mut g) }
     assert_eq!((g.best_round, g.drops.len()), (0, 0));
     assert!(g.bout.is_some_and(|b| b.round == 0));
     // And it goes on as soon as there is room.

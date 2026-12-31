@@ -59,7 +59,7 @@ pub fn make(world: &World, at: IVec2) -> Chunk {
     c.sort();
     super::contact::settle(&mut c);
     // Nobody is found standing inside of something.
-    let stand = |c: &Chunk, p: &Vec3| !c.near(Vec2::new(p.x - 0.4, p.z - 0.4), Vec2::new(p.x + 0.4, p.z + 0.4)).any(|s| s.min.y < p.y + 1.6 && s.max.y > p.y + 0.4 && s.min.x < p.x + 0.4 && s.max.x > p.x - 0.4 && s.min.z < p.z + 0.4 && s.max.z > p.z - 0.4);
+    let stand = |c: &Chunk, p: &Vec3| !c.near(*p + Vec3::new(-0.4, 0.4, -0.4), *p + Vec3::new(0.4, 1.6, 0.4)).any(|s| s.min.y < p.y + 1.6 && s.max.y > p.y + 0.4 && s.min.x < p.x + 0.4 && s.max.x > p.x - 0.4 && s.min.z < p.z + 0.4 && s.max.z > p.z - 0.4);
     let keep = |list: &[Vec3]| -> Vec<Vec3> { list.iter().filter(|p| stand(&c, p)).copied().collect() };
     let (lairs, open) = (keep(&c.lairs), keep(&c.open));
     (c.lairs, c.open) = (lairs, open);
@@ -497,6 +497,8 @@ fn city_lot(world: &World, c: &mut Chunk, rng: &mut Rng, (min, max): (Vec2, Vec2
         let name = match sort { Sort::Shop => names::business(nth, 0), Sort::Diner => names::business(nth, 1), Sort::Clinic => names::business(nth, 2), Sort::Garage => names::business(nth, 3), _ => "FLATS".into() };
         let shrink = Vec2::new(rng.range(0.8, 3.0), rng.range(0.6, 5.0));
         raise(c, Plan { min: min + 0.4, max: max - shrink, base: 0.0, floors, sort, front, name }, rng);
+        // A machine on the other side of the house, where there is room beside it.
+        if shrink.x > 1.9 && rng.chance(0.35) { super::build::vending(c, rng, Vec3::new(max.x - shrink.x + 0.5, 0.0, (min.y + max.y) / 2.0 - 5.0), Vec2::X) }
         if rng.chance(0.5) {
             // Bins along the side of the house, where there is never a door.
             let at = Vec3::new(max.x - 0.25, 0.0, (min.y + max.y) / 2.0);
@@ -506,6 +508,21 @@ fn city_lot(world: &World, c: &mut Chunk, rng: &mut Rng, (min, max): (Vec2, Vec2
             c.solid(mid - half, mid + half + Vec3::Y * 1.28, 0);
         }
     }
+}
+
+/// How many of the houses have a garage, and in how many of those the car is still there.
+const GARAGES: f32 = 0.55;
+const GARAGE_CARS: f32 = 0.45;
+
+/// A mailbox on a post, its flap to the street.
+fn mailbox(c: &mut Chunk, at: Vec2, north: bool) {
+    let s = if north { -1.0 } else { 1.0 };
+    let m = BlockModel::new().cube(Paint::Oak, [0.0, 0.5, 0.0], [0.09, 1.0, 0.09]).cube(Paint::Teal, [0.0, 1.13, 0.0], [0.26, 0.26, 0.44]).cube(Paint::Red, [0.145, 1.2, -0.08], [0.02, 0.16, 0.05]).cube(Paint::Cream, [0.0, 1.13, 0.225], [0.2, 0.2, 0.01]);
+    let p = Vec3::new(at.x, 0.0, at.y);
+    c.put(0, &m, p, if north { PI } else { 0.0 });
+    let w = c.corner() + p;
+    c.solid(w - Vec3::new(0.13, 0.0, 0.22), w + Vec3::new(0.13, 1.26, 0.22), 0);
+    c.holds.push(Hold { at: w + Vec3::new(0.0, 1.1, s * 0.17), kind: Holds::Mailbox, locked: false, least: Rare::Plain });
 }
 
 fn homes_lot(c: &mut Chunk, rng: &mut Rng, min: Vec2, max: Vec2, front: u8, lot: usize) {
@@ -518,12 +535,22 @@ fn homes_lot(c: &mut Chunk, rng: &mut Rng, min: Vec2, max: Vec2, front: u8, lot:
         }
         return;
     }
-    let (sort, floors) = match chance { x if x < 0.22 => (Sort::Shop, 1), x if x < 0.28 => (Sort::Diner, 1), x if x < 0.35 => (Sort::Garage, 1), x if x < 0.45 => (Sort::Flats, 3), _ => (Sort::House, 1 + rng.below(2) as u8) };
+    let (sort, floors) = match chance { x if x < 0.22 => (Sort::Shop, 1), x if x < 0.28 => (Sort::Diner, 1), x if x < 0.36 => (Sort::Garage, 1), x if x < 0.45 => (Sort::Flats, 3), _ => (Sort::House, 1 + rng.below(2) as u8) };
     let size = Vec2::new(rng.range(10.0, 13.0), rng.range(10.5, 13.5));
     let slack = max - min - size;
-    let at = min + Vec2::new(slack.x * rng.range(0.2, 0.8), if front == 0 { 3.5 } else { slack.y - 3.5 });
+    // Beside every other house is a garage; then the house stands on the one side of the lot and that on the other.
+    let garage = (sort == Sort::House && rng.chance(GARAGES)).then(|| rng.chance(0.5));
+    let share = match garage { Some(true) => 0.03, Some(false) => 0.97, None => rng.range(0.2, 0.8) };
+    let at = min + Vec2::new(slack.x * share, if front == 0 { 3.5 } else { slack.y - 3.5 });
     let name = match sort { Sort::Shop => names::business(nth, 0), Sort::Diner => names::business(nth, 1), Sort::Garage => names::business(nth, 3), Sort::Flats => "FLATS".into(), _ => "HOUSE".into() };
     raise(c, Plan { min: at, max: at + size, base: 0.0, floors, sort, front, name }, rng);
+    if let Some(right) = garage {
+        let half = super::build::GARAGE.x / 2.0 + 0.45;
+        let gate = Vec2::new(if right { max.x - half } else { min.x + half }, if front == 0 { at.y } else { at.y + size.y });
+        super::build::garage(c, rng, gate, if front == 0 { 1.0 } else { -1.0 });
+        if rng.chance(GARAGE_CARS) { let yaw = if rng.chance(0.5) { 0.0 } else { PI }; car(c, rng, Vec3::new(gate.x, 0.05, gate.y + if front == 0 { 3.5 } else { -3.5 }), yaw) }
+    }
+    if matches!(sort, Sort::House | Sort::Flats) && rng.chance(0.6) { mailbox(c, Vec2::new((min.x + max.x) / 2.0, if front == 0 { min.y + 0.5 } else { max.y - 0.5 }), front == 0) }
     if sort == Sort::House {
         let paint = if rng.chance(0.5) { Paint::Cream } else { Paint::Wood };
         let back = if front == 0 { max.y } else { min.y };
@@ -534,7 +561,7 @@ fn homes_lot(c: &mut Chunk, rng: &mut Rng, min: Vec2, max: Vec2, front: u8, lot:
     let yard = if front == 0 { max.y - 2.5 } else { min.y + 2.5 };
     let x = min.x + rng.range(2.0, 6.0);
     if rng.chance(0.8) { tree(c, rng, Scenery::DeadTree, x, yard) }
-    if rng.chance(0.22) {
+    if garage.is_none() && rng.chance(0.22) {
         let x = if at.x - min.x > 3.6 { min.x + 1.7 } else if max.x - at.x - size.x > 3.6 { max.x - 1.7 } else { return };
         car(c, rng, Vec3::new(x, 0.0, (min.y + max.y) / 2.0), 0.0);
     }
@@ -1222,6 +1249,49 @@ mod tests {
             let mut p = Vec3::new(mid.x, side, mid.z) + across;
             for _ in 0..40 { p = places.walk(p, -Vec2::new(across.x, across.z) / 30.0, WIDE, TALL, crate::sim::places::STEP).0; }
             assert!(p.y > ridge - 0.5, "front {front}: only up to {p}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod garages {
+    use super::*;
+    use crate::sim::chunk::Station;
+
+    /// Beside houses there are garages, with parts and a bench in them and now and then guns, and nothing stands in the way of getting in.
+    #[test]
+    fn there_are_garages_and_one_gets_into_them() {
+        let (mut parts, mut guns, mut mail, mut machines, mut benches) = (0, 0, 0, 0, 0);
+        let world = World::new(44);
+        let mut places = super::super::places::Places::new(44);
+        for (x, z) in (-6..6).flat_map(|x| (-6..6).map(move |z| (x, z))) {
+            let at = IVec2::new(x, z);
+            if !make(&world, at).land.urban() { continue }
+            let c = places.chunk(at).clone();
+            for h in &c.holds {
+                match h.kind {
+                    Holds::PartsRack => {
+                        parts += 1;
+                        assert!(places.free_near(h.at - Vec3::Y * 1.0, 0.3, 1.78, 1.6).is_some(), "nobody can stand before {}", h.at);
+                        benches += usize::from(c.stations.iter().any(|(s, p)| *s == Station::Bench && p.distance(h.at) < 6.0));
+                    }
+                    Holds::GunSafe => { guns += 1; assert!(h.locked && h.least >= Rare::Good) }
+                    Holds::Mailbox => mail += 1,
+                    Holds::Vending => machines += 1,
+                    _ => {}
+                }
+            }
+        }
+        println!("{parts} racks of parts, {guns} gun safes, {mail} mailboxes, {machines} machines");
+        assert!(parts > 12 && guns > 5 && mail > 12 && machines > 5 && benches * 2 > parts, "{parts} {guns} {mail} {machines} {benches}");
+    }
+
+    /// Rooms are wide enough to fight in.
+    #[test]
+    fn rooms_are_not_cramped() {
+        let world = World::new(44);
+        for (x, z) in (-3..5).flat_map(|x| (-3..5).map(move |z| (x, z))) {
+            for s in make(&world, IVec2::new(x, z)).spaces { let d = s.max - s.min; assert!(d.x.min(d.z) > 3.0, "{:?} is {} by {}", s.room, d.x, d.z) }
         }
     }
 }

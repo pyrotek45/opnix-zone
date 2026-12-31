@@ -10,7 +10,7 @@ use super::{
     trade::{Offer, Says},
     world::{CHUNK, chunk_of},
 };
-use crate::data::{recipes::board_price, stuff::{Rare, Stuff, heap}};
+use crate::data::{recipes::BOARD_PRICE, stuff::{Rare, Stuff, heap}};
 use glam::{IVec2, Vec3};
 
 /// Metres somebody can reach, with something in the hand or thrown a little, and with a line that lags.
@@ -51,7 +51,7 @@ fn short(mut s: String) -> String {
 }
 
 /// What somebody has let go of with that: it is theirs again when nothing comes of it.
-pub(super) fn held_out(g: &Game, ask: &Ask) -> Vec<Loot> {
+pub(super) fn held_out(ask: &Ask) -> Vec<Loot> {
     let tokens = |many| vec![Loot::Heap(heap(Stuff::Token, many))];
     match ask {
         Ask::Leave { heaps, .. } => heaps.iter().map(|h| Loot::Heap(*h)).collect(),
@@ -61,7 +61,7 @@ pub(super) fn held_out(g: &Game, ask: &Ask) -> Vec<Loot> {
         Ask::Place { what, .. } => what.facts().takes.iter().map(|h| Loot::Heap(*h)).collect(),
         Ask::Refuel { litres, .. } => vec![Loot::Heap(heap(Stuff::Fuel, litres.clamp(0.0, POURED) as u16))],
         Ask::Fix { part, .. } => vec![Loot::Heap(super::car::fix_price(usize::from(*part)))],
-        Ask::Board { chunk, gate, .. } => vec![Loot::Heap(board_price(!g.places.made.get(chunk).and_then(|k| k.gates.get(usize::from(*gate))).is_some_and(|x| x.door)))],
+        Ask::Board { .. } => vec![Loot::Heap(BOARD_PRICE)],
         Ask::Meet { paid, .. } => paid.map(Loot::Heap).into_iter().collect(),
         Ask::Hire { .. } => tokens(super::deeds::HIRE),
         Ask::Dice { .. } => tokens(super::pastime::STAKE),

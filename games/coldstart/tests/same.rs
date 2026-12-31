@@ -312,10 +312,9 @@ fn what_is_not_the_same_is_noticed() {
     for how in 0..5 {
         let mut t = Table::new(5, 1);
         let at = t.host.hero.at;
-        t.host.spawn(Kind::Husk, 1, at + Vec3::new(9.0, 0.2, 0.0)).mind.wait = 99.0;
+        let id = { let f = t.host.spawn(Kind::Husk, 1, at + Vec3::new(9.0, 0.2, 0.0)); f.mind.wait = 99.0; f.id };
         t.goes(1.0);
         t.right();
-        let id = t.host.foes[0].id;
         t.looks = false;
         for _ in 0..60 {
             t.step();

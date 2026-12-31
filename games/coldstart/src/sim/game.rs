@@ -536,6 +536,8 @@ pub struct WorldSave {
     pub owed: Vec<super::encounters::Owed>,
     /// Secrets, writing on walls, records, and what has given what it had.
     pub kept: super::touch::Kept,
+    /// Beside which bed whoever plays here wakes up: the last they lay in.
+    pub wakes: Option<Vec3>,
 }
 
 impl WorldSave {
@@ -609,6 +611,13 @@ pub struct Game {
     pub work: Option<super::deeds::Work>,
     /// What the middle of the view was on a moment ago: it is not let go of for something as good.
     pub(super) looked: Option<super::deeds::Thing>,
+    /// The car a pump fills, where several stand: the one last sat in, until another is chosen.
+    pub(super) fuels: Option<u32>,
+    /// How many boards each tree has given already, and how often each opening has taught one something.
+    pub(super) chopped: HashMap<super::touch::Spot, u16>,
+    pub(super) nailed: HashMap<(IVec2, u16), u8>,
+    /// Seconds one has stood at a pump at the wheel; less than nothing when that has been seen to.
+    pub(super) at_pump: f32,
     /// What this machine wants from the one that keeps the world, when it is not itself.
     pub asked: Vec<Ask>,
     /// What is to be told, and to whom: nobody in particular means everybody.
@@ -693,6 +702,8 @@ pub struct Game {
     /// Which chunks somebody has seen, and the places worth a name among them.
     pub seen: HashSet<IVec2>,
     pub known: Vec<Known>,
+    /// By which bed the hero wakes: the last they lay in.
+    pub wakes: Option<Vec3>,
 }
 
 /// Where everybody begins, looking north at the great fire, and where they wake when there is no bed for them.
@@ -715,7 +726,7 @@ impl Game {
         places.changed = save.changed.into_iter().collect();
         let mut g = Self {
             me: 0, keeps: true, places, hero: Hero::new({ let mut life = life; life.put_right(); life }, Vec3::new(32.0, 0.5, 48.0)), mates: Vec::new(), helps: Vec::new(), helping: None, lines: super::far::Lines::default(), shared_to: 0, foes: Vec::new(), shown: super::shown::Shown::new(), cars: save.cars, drops: save.lying, shots: Vec::new(), patches: Vec::new(), events: Vec::new(), encounters: Vec::new(), meets_changed: false, pace: super::pace::Pace::default(), owed: save.owed, quests: save.quests, chapter: save.chapter, scene: None, calls: None, stash: save.stash, clock: save.clock,
-            news: Vec::new(), rng: Rng::new(save.seed ^ save.clock.to_bits()), task: None, work: None, looked: None, asked: Vec::new(), told: Vec::new(), director: Director::default(), seeking: None, ids: save.ids.max(1), shot_ids: 0, steps: 0, sleeping: false, bought: BTreeMap::new(), taught: 0, drank: 0, stove: None, trades: Vec::new(), touches: HashMap::new(), kept: save.kept, clues: super::secrets::Clues::default(), fiddle: None, fiddled: 0.0, train_struck: 0, lived: super::black::which(save.clock, Vec3::new(32.0, 0.0, 32.0)).max(0) as u32, strolls: std::collections::HashMap::new(), no_room: Vec::new(), brought: Vec::new(), met: save.met, embers: save.embers, first_fell: save.first_fell, owes_ember: false, bout: None, gave: false, wish: None, next_hand: None, best_round: save.best_round, pit_ember: save.pit_ember, pit_hurries: 0.0, honked: HashMap::new(), train_blew: 0, pastime: None, rings: Vec::new(), mast_held: true, mast_wave: 0.0, hoards: save.hoards, hoard_glint: 0.0, wheels: Vec::new(), pot: None, rolled: None, today: save.today, did: save.did, boarded: save.boarded, ball: super::ball::Ball::default(), touched: 0.0, reels: None, pings: Vec::new(), marks: Vec::new(), notes: save.notes, tables: Vec::new(), table: None, sat: false, seen: save.seen.into_iter().collect(), known: save.known,
+            news: Vec::new(), rng: Rng::new(save.seed ^ save.clock.to_bits()), task: None, work: None, looked: None, fuels: None, chopped: HashMap::new(), nailed: HashMap::new(), at_pump: 0.0, asked: Vec::new(), told: Vec::new(), director: Director::default(), seeking: None, ids: save.ids.max(1), shot_ids: 0, steps: 0, sleeping: false, bought: BTreeMap::new(), taught: 0, drank: 0, stove: None, trades: Vec::new(), touches: HashMap::new(), kept: save.kept, clues: super::secrets::Clues::default(), fiddle: None, fiddled: 0.0, train_struck: 0, lived: super::black::which(save.clock, Vec3::new(32.0, 0.0, 32.0)).max(0) as u32, strolls: std::collections::HashMap::new(), no_room: Vec::new(), brought: Vec::new(), met: save.met, embers: save.embers, first_fell: save.first_fell, owes_ember: false, bout: None, gave: false, wish: None, next_hand: None, best_round: save.best_round, pit_ember: save.pit_ember, pit_hurries: 0.0, honked: HashMap::new(), train_blew: 0, pastime: None, rings: Vec::new(), mast_held: true, mast_wave: 0.0, hoards: save.hoards, hoard_glint: 0.0, wheels: Vec::new(), pot: None, rolled: None, today: save.today, did: save.did, boarded: save.boarded, ball: super::ball::Ball::default(), touched: 0.0, reels: None, pings: Vec::new(), marks: Vec::new(), notes: save.notes, tables: Vec::new(), table: None, sat: false, seen: save.seen.into_iter().collect(), known: save.known, wakes: save.wakes,
         };
         // Before anything is held against the most there can be.
         g.hero.hearth = g.hearth_health();
@@ -780,7 +791,7 @@ impl Game {
 
     pub fn save(&self) -> WorldSave {
         WorldSave {
-            hoards: self.hoards.clone(), today: self.today, did: self.did.clone(), lying: self.drops.iter().filter(|d| d.is_there()).copied().collect(), boarded: self.boarded.clone(), owed: self.all_owed(), kept: self.kept.clone(),
+            hoards: self.hoards.clone(), today: self.today, did: self.did.clone(), lying: self.drops.iter().filter(|d| d.is_there()).copied().collect(), boarded: self.boarded.clone(), owed: self.all_owed(), kept: self.kept.clone(), wakes: self.wakes,
             embers: self.embers, // One still on its way down has to come again.
             first_fell: self.first_fell && !self.owes_ember, best_round: self.best_round, pit_ember: self.pit_ember, trades: self.dealt(), met: self.met,
             seed: self.places.world.seed, clock: self.clock, changed: self.places.changed.iter().filter(|(_, c)| **c != Changed::default()).map(|(c, k)| (*c, k.clone())).collect(), cars: self.cars.iter().filter(|c| c.used).cloned().map(|mut c| { c.seats = [None; 4]; c }).collect(),
@@ -842,9 +853,14 @@ impl Game {
         super::world::level_at(xz(self.hero.at))
     }
 
-    /// Where the hero wakes: the nearest cot somebody put up, or home.
+    /// Where the hero wakes: by the last bed they lay in, wherever that is; or the nearest cot somebody put up, or home.
     pub fn bed(&mut self) -> Vec3 {
         let at = self.hero.at;
+        if let Some(own) = self.wakes {
+            self.need_land(own);
+            // Boards over every door are taken down from the inside: it need only have room.
+            if let Some(p) = self.places.free_near(own - Vec3::Y * 0.3, WIDE, TALL, 3.0) { return p }
+        }
         let cot = self.places.changed.values().flat_map(|c| &c.placed).filter(|p| p.what == Works::Cot).map(|p| p.at).filter(|p| p.distance(at) < 900.0).min_by(|a, b| a.distance(at).total_cmp(&b.distance(at)));
         if let Some(c) = cot {
             return c + Vec3::Y * 0.6;

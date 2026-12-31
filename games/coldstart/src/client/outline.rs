@@ -112,6 +112,8 @@ fn find(g: &Game, p: &Prompt, eye: Vec3) -> Of {
             } else { Of::Shown(vec![who]) }
         }
         Thing::Car(..) | Thing::Hood(_) | Thing::Boot(_) | Thing::Cap(_) => framed(&p.section, eye),
+        // At a pump the car it would fill has the line, for that is what one has to know.
+        Thing::Hold(c, n) if let Some(car) = g.pump_at(c, n).and_then(|at| g.thirsty_by(at)) => framed(&car.whole(), eye),
         Thing::Hold(c, n) => of_land(g, c, g.lies_there(c, |l| l.holds.get(usize::from(n))), p.what, p, eye),
         Thing::Lamp(c, n) => of_land(g, c, g.lies_there(c, |l| l.lamps.get(usize::from(n))), p.what, p, eye),
         Thing::Station(_, at) => {

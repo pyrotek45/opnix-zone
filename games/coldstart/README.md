@@ -32,10 +32,20 @@ cargo run --release -p coldstart
   barrels, grips, magazines, stocks and special rounds), and there are twenty paints and a dozen charms that
   come with levels. GUNSMITH in the pack shows the gun as it would be, and every number that would change,
   before anything is done. Parts are found, bought, made at a bench and traded, and none is ever used up.
-* **Sixty of them, and each has its way.** Every one is introduced when you first see it, with a
+* **Sixty-one of them, and each has its way.** Every one is introduced when you first see it, with a
   hint. The nesting doll has two more in it. The janitor gets up again unless it was steel or the
   head. Wallflowers come only while you look; others only while nobody does. Shoot the gasman while
   he stands among his friends.
+* **They live there.** Each sees and hears in its own way (most see nothing behind them, a boiler is nearly
+  deaf, an owl looks all round), a wall takes half of a noise, and whoever is after you gives up once you have
+  got away, and goes back to what they did. Clear a place, and nobody moves in again.
+* **Every blow is announced**, by a mark over the head of whoever strikes: a ring can be blocked, a diamond not,
+  a triangle hits all round, a dart flies. It lands when the mark turns white. (MARKS BEFORE A BLOW in the settings.)
+* **The Crier.** Now and then something as tall as a house walks by, black and thin, with two eyes and three
+  sirens for a head. It sounds them when it has seen you. They can be shot off, and what it leaves is worth it.
+* **Your bed is where you slept last.** Any bed will do, or a cot. You wake up there when you have fallen.
+* **Garages, gun safes, machines, suitcases, mailboxes**: more to look into, and each has in it what one would
+  expect. Rounds are made anywhere out of scrap, and benches are marked on the map.
 * **Nobody appears out of nothing.** They are there before you look, or they claw their way out of the
   ground, come down out of the dark or jump out of something, and have to finish that before they can touch you.
 * **Keep at it and you run hot:** close kills, clean shots and parries fill the bar, and for some
@@ -90,7 +100,14 @@ fills; walking off or pressing again stops it. Nothing asks for a button to be h
 
 A car has its doors, its back, its fuel cap, and its bonnet when something is broken. Each door leads to its own seat;
 inside, the second button changes seats. One press on the fuel cap pours in all that you carry and
-that fits, and a pump with a car beside it fills that car.
+that fits, and says which car that is. **At a pump, stop the car beside it and stay at the wheel: it
+is filled by itself.** On foot, the pump names the car it would fill, with its color and how full it is, and that car has
+the line of light round it: first the one you sat in last; the second button takes the next one.
+
+**Boards keep them out.** Each door and window takes up to three, one board each, and one press puts up all three. A board has
+to be beaten through before anything gets in, which takes time and is heard; from the second on no light shows outside. The prompt says how the
+door or window is now (OPEN, SHUT, 2 OF 3 BOARDS), an open window is pushed up and one sees the hole, and after boarding one up you are told
+how many ways in are left. Any blade cuts boards out of a tree, two at a blow; a fire axe four.
 
 When something is locked a needle runs over a dial: press while it is on the mark. A miss costs a moment and never the
 thing. STEADY HAND GAMES in the settings turns it off.

@@ -11,13 +11,12 @@ use crate::{
         bag::Item,
         body::{Hand, Life, flat, toward},
         car::Car,
-        chunk::{CarKind, Station},
+        chunk::{CarKind, Holds, Station},
         arrive::Comes, ember, fairground,
         foe::Mood,
         game::{Ask, Blow, DANCES, EMOTES_FROM, FIVES, Mate, News, Page, Pose, WorldSave},
         loot::{self, Loot},
         pastime::{Sport, VAULT},
-        pit,
         trade::{Offer, Says},
         world::{CHUNK, HIGHWAY, chunk_of},
     },
@@ -96,15 +95,15 @@ pub struct View {
 }
 
 /// How long each shot is, in seconds, and where it begins: across, down, the way one looks, and when.
-const SHOTS: [(&str, f32, [f32; 3], f64); 41] = [
+const SHOTS: [(&str, f32, [f32; 3], f64); 40] = [
     ("sun", 4.0, [262.0, -120.0, 0.0], GREY), ("street", 4.0, [256.0, -96.0, 0.0], GREY), ("face", 4.0, [64.0, -30.0, 0.0], NIGHT), ("siren", 4.0, [64.0, 20.0, 0.0], DUSK),
     ("title", 2.0, [32.0, 48.0, 0.0], NIGHT), ("fight", 4.0, [256.0, -96.0, 0.0], GREY), ("blade", 2.0, [256.0, -100.0, 0.0], GREY), ("loot", 2.0, [64.0, 30.0, 0.0], NIGHT),
     ("shells", 2.0, [64.0, -30.0, 0.0], GREY), ("strider", 2.0, [256.0, -100.0, 0.0], GREY), ("train", 2.0, [64.0, 40.0, 0.0], NIGHT),
-    ("drive", 4.0, [0.0, -352.0, 0.0], GREY), ("bike", 2.0, [-610.0, 60.0, 1.2], GREY), ("glass", 2.0, [-120.0, -1190.0, 0.4], GREY), ("ash", 2.0, [-600.0, 1840.0, 0.0], GREY),
+    ("drive", 4.0, [0.0, -352.0, 0.0], GREY), ("bike", 2.0, [-610.0, 60.0, 1.2], GREY), ("garage", 2.0, [64.0, 40.0, 0.0], GREY), ("ram", 2.0, [0.0, -352.0, 0.0], GREY),
     ("hotel", 2.0, [-352.0, -70.0, 0.0], GREY), ("vault", 2.0, [-356.0, 166.0, 0.0], NIGHT), ("mast", 2.0, [-214.0, 110.0, 0.7], NIGHT),
     ("camp", 4.0, [150.0, 235.0, 0.0], NIGHT), ("build", 4.0, [80.6, 46.0, 0.0], NIGHT), ("gear", 2.0, [32.0, 52.0, 0.0], NIGHT), ("trade", 2.0, [32.0, 52.0, 0.0], NIGHT), ("map", 2.0, [64.0, 40.0, 0.0], NIGHT), ("revive", 2.0, [256.0, -100.0, 0.0], NIGHT), ("wheel", 4.0, [34.0, 172.0, 0.0], GREY), ("dance", 2.0, [41.0, 176.0, 0.0], NIGHT), ("goal", 2.0, [41.0, 171.0, 0.0], GREY),
     ("race", 2.0, [256.0, -70.0, 0.0], GREY), ("range", 2.0, [45.0, 157.4, 0.0], GREY), ("five", 2.0, [32.0, 172.0, 0.0], NIGHT), ("fireworks", 2.0, [32.0, 178.0, 0.5], NIGHT),
-    ("horde", 2.0, [256.0, -100.0, 0.0], NIGHT), ("stand", 2.0, [256.0, -100.0, 0.0], NIGHT), ("pit", 2.0, [0.0, 0.0, 0.0], NIGHT), ("great1", 1.0, [64.0, 40.0, 0.0], NIGHT), ("great2", 1.0, [64.0, -30.0, 0.0], NIGHT),
+    ("horde", 2.0, [256.0, -100.0, 0.0], NIGHT), ("crier", 4.0, [256.0, -96.0, 0.0], GREY), ("great1", 1.0, [64.0, 40.0, 0.0], NIGHT), ("great2", 1.0, [64.0, -30.0, 0.0], NIGHT),
     ("great3", 1.0, [262.0, -120.0, 0.0], NIGHT), ("great4", 1.0, [64.0, 20.0, 0.0], NIGHT), ("blast", 2.0, [64.0, 40.0, 0.0], NIGHT), ("fire", 4.0, [32.0, 43.0, 0.0], GREY), ("end", 8.0, [32.0, 50.0, 0.0], GREY),
 ];
 
@@ -225,17 +224,39 @@ fn set_up(name: &str) -> (Game, View) {
         "shells" => { v.camera = None; g.hero.life.hand = Hand::Gun(1); for (k, a, r) in [(Kind::Usher, 3.4, 0.0), (Kind::Husk, 4.4, 1.4), (Kind::Husk, 4.0, -1.5)] { let id = foe(&mut g, k, a, r, Mood::Idle); if let Some(f) = g.foes.iter_mut().find(|f| f.id == id) { f.health *= 0.3; f.plate = 0.0 } } }
         "strider" => { foe(&mut g, Kind::Strider, 13.0, 0.4, Mood::Walk); friends(&mut g, &[(4.0, -2.6), (5.5, 3.2), (3.4, 2.0)], 0); }
         "train" => { foe(&mut g, Kind::Locomotive, 34.0, 0.0, Mood::Walk); friends(&mut g, &[(8.0, -1.2), (7.0, 1.4)], 0); v.words = vec![(0.1, 2.0, 3, "SIXTY KINDS OF THEM.")]; }
-        "drive" | "ash" => {
+        "drive" | "ram" => {
             let (x, z) = (road(&g, place[0], place[1]), place[1]);
             stands(&mut g, [x, z, 0.0]);
-            let id = drives(&mut g, if name == "ash" { CarKind::Truck } else { CarKind::Pickup }, 21.0);
+            let id = drives(&mut g, if name == "ram" { CarKind::Truck } else { CarKind::Pickup }, 21.0);
             if name == "drive" { v.words = vec![(0.5, 3.8, 3, "A WORLD WITHOUT AN END.")] }
             friends(&mut g, &[(0.0, 1.0), (0.0, 2.0), (0.0, 3.0)], 0);
             for (n, m) in g.mates.iter_mut().enumerate() { m.pose.seat = Some((id, n as u8 + 1)) }
             if let Some(c) = g.cars.iter_mut().find(|c| c.id == id) { for n in 1..4 { c.seats[n] = Some(n as u8) } }
+            if name == "ram" {
+                // They stand in the way.
+                v.words = vec![(0.1, 2.0, 3, "DO NOT BRAKE.")];
+                let mut rng = Rng::new(8);
+                for n in 0..12 { let a = 26.0 + n as f32 * 2.6; let r = 1.6 + rng.range(-1.5, 1.5); let p = g.hero.at - Vec3::Z * a; let off = road(&g, p.x, p.z) - g.hero.at.x; let i = foe(&mut g, [Kind::Husk, Kind::Husk, Kind::Lamphead][n % 3], a, off + r, Mood::Walk); if let Some(f) = g.foes.iter_mut().find(|f| f.id == i) { f.mind.goal = Some(f.at) } }
+            }
             v.shows_me = true;
         }
-        "bike" | "glass" => { drives(&mut g, CarKind::Bike, 17.0); v.shows_me = true }
+        "garage" => {
+            v.words = vec![(0.1, 2.0, 3, "LOOT EVERY GARAGE.")];
+            // The nearest one with a safe in it: one stands in its gate and looks in.
+            let found = (0..28).flat_map(|r| (-r..=r).flat_map(move |x| [IVec2::new(x, r), IVec2::new(x, -r), IVec2::new(r, x), IVec2::new(-r, x)])).find_map(|c| {
+                let k = g.places.chunk(c);
+                k.holds.iter().filter(|h| h.kind == Holds::GunSafe).find_map(|h| k.holds.iter().find(|o| o.kind == Holds::PartsRack && o.at.distance(h.at) < 6.0).map(|o| (h.at, o.at)))
+            });
+            if let Some((safe, rack)) = found {
+                let back = (rack.z - safe.z).signum();
+                stands(&mut g, [(safe.x + rack.x) * 0.5, rack.z - back * 6.4, if back < 0.0 { 0.0 } else { PI }]);
+                // On its floor, and not on its roof.
+                let at = Vec3::new(g.hero.at.x, g.places.ground(g.hero.at.x, g.hero.at.z) + 0.1, g.hero.at.z);
+                g.move_to(at);
+            }
+        }
+        "crier" => { v.words = vec![(0.3, 3.8, 3, "DO NOT LET IT SEE YOU.")]; foe(&mut g, Kind::Crier, 34.0, 1.0, Mood::Walk); friends(&mut g, &[(5.0, -1.9), (6.4, 1.6)], 0); for m in &mut g.mates { (m.pose.lamp, m.pose.crouch) = (true, true) } }
+        "bike" => { drives(&mut g, CarKind::Bike, 17.0); v.shows_me = true }
         "hotel" => v.words = vec![(0.1, 2.0, 3, "THE BEST OF IT IS ON THE ROOF.")],
         "vault" => { v.words = vec![(0.1, 2.0, 3, "LOOT EVERYTHING.")]; friends(&mut g, &[(3.0, -3.4), (3.0, 3.6), (0.5, 0.6)], 0); }
         "mast" => { let p = g.places.chunk(chunk_of(g.hero.at)).stations.iter().find(|s| s.0 == Station::Mast).map_or(free, |s| s.1); g.begins(Sport::Mast, p); if let Some(p) = &mut g.pastime { p.t = 70.0 } friends(&mut g, &[(3.0, -2.0), (4.0, 2.0)], 0); for (a, r) in [(16.0, -4.0), (18.0, 2.0), (21.0, 6.0), (15.0, 7.0)] { foe(&mut g, Kind::Runner, a, r, Mood::Walk); } }
@@ -254,8 +275,6 @@ fn set_up(name: &str) -> (Game, View) {
         "five" => { friends(&mut g, &[(3.0, -0.62), (3.0, 0.62)], EMOTES_FROM + FIVES); for (m, y) in g.mates.iter_mut().zip([-PI / 2.0, PI / 2.0]) { m.pose.yaw = y } }
         "fireworks" => friends(&mut g, &[(6.0, -1.6), (6.4, 0.0), (6.0, 1.6)], EMOTES_FROM + 7),
         "horde" => { v.words = vec![(0.1, 2.0, 3, "SURVIVE THE NIGHT.")]; let mut rng = Rng::new(3); for n in 0..26 { let k = [Kind::Husk, Kind::Runner, Kind::Husk, Kind::Lamphead, Kind::Hound, Kind::Usher][n % 6]; foe(&mut g, k, 9.5 + n as f32 * 0.6, rng.range(-3.8, 3.8), Mood::Walk); } }
-        "stand" => { friends(&mut g, &[(1.6, -2.0), (2.2, 0.2), (1.4, 2.2)], 0); let mut rng = Rng::new(5); for n in 0..14 { let k = [Kind::Runner, Kind::Husk, Kind::Hound][n % 3]; let id = foe(&mut g, k, 9.0 + n as f32 * 0.9, rng.range(-4.0, 4.0), Mood::Walk); if let Some(f) = g.foes.iter_mut().find(|f| f.id == id) { f.plate = 0.0 } } }
-        "pit" => { stands(&mut g, [pit::MIDDLE.x, pit::MIDDLE.z + 8.0, 0.0]); v.camera = None; (g.hero.heat, g.hero.hot) = (100.0, ember::HOT_SECONDS); g.bout = Some(pit::Bout { round: 5, left: 0, wait: 99.0 }); foe(&mut g, Kind::Champion, 6.0, 0.0, Mood::Idle); for (a, r) in [(5.6, -2.6), (6.0, 2.8)] { let id = foe(&mut g, Kind::Runner, a, r, Mood::Idle); if let Some(f) = g.foes.iter_mut().find(|f| f.id == id) { f.health *= 0.2 } } }
         "build" => { v.words = vec![(0.5, 2.6, 3, "BOARD IT UP.")]; friends(&mut g, &[(3.4, 1.1), (2.6, -1.8)], 0); for m in &mut g.mates { m.pose.gun = None } for (n, r) in [0.6, -2.2, 3.4].into_iter().enumerate() { foe(&mut g, [Kind::Husk, Kind::Lamphead, Kind::Runner][n], 9.5 + n as f32, r, Mood::Walk); } }
         "gear" | "trade" | "map" => {
             for n in 0..7 { let i = gun(30 + n * 11, [Rare::Good, Rare::Fine, Rare::Great, Rare::Storied][n as usize % 4], |_| true); g.hero.life.bag.items.push(i) }
@@ -305,7 +324,8 @@ fn lamps(name: &str) -> &'static [(f32, f32, f32, [f32; 3], f32)] {
         "revive" => &[(2.0, -2.6, 2.6, WARM, 0.8), (9.0, 3.0, 3.0, EMBER, 1.2)],
         "build" => &[(1.0, 0.6, 1.9, WARM, 0.4), (8.0, 0.0, 2.6, COOL, 1.3)],
         "horde" => &[(4.0, -3.4, 3.4, COOL, 0.8), (15.0, 2.0, 3.4, EMBER, 2.2)],
-        "stand" => &[(3.4, 4.6, 3.0, WARM, 2.4), (9.0, 4.0, 3.4, EMBER, 3.0)],
+        "crier" => &[(8.0, -4.0, 3.0, WARM, 0.8)],
+        "garage" => &[(4.0, 0.0, 2.4, WARM, 0.8), (-2.0, 2.0, 2.6, COOL, 0.6)],
         "blast" => &[(0.6, 0.0, 3.0, COOL, 0.6), (13.0, 0.0, 4.0, EMBER, 1.6)],
         "great4" => &[(2.0, -3.0, 3.6, WARM, 1.0), (10.0, 4.0, 4.0, COOL, 1.6)],
         "range" => &[(7.0, 0.0, 3.0, WARM, 1.2)],
@@ -372,7 +392,7 @@ fn plays(name: &str, play: &mut Play, dt: f32) {
             if once(0.24) { blasts(g, me + ahead * 12.0 - right * 6.0, 5.0, Element::Fire) }
             if once(0.4) { blasts(g, me + ahead * 12.0 + right * 6.5, 5.0, Element::Fire) }
         }
-        "fight" | "shells" | "pit" | "range" => {
+        "fight" | "shells" | "range" => {
             if once(-0.25) && name != "range" { wakes(g) }
             let eye = g.hero.eye();
             let to = if name == "range" {
@@ -430,9 +450,9 @@ fn plays(name: &str, play: &mut Play, dt: f32) {
             if each(-0.1, 0.12) { g.hero.shake = 0.3 + 0.5 * k; g.news.push(News::Flash { at: p + up * 2.0 + ahead * -2.0, blinds: false }) }
             view.camera = film(me + right * 2.6 + up * 0.6 - ahead * 1.0, me + ahead * 9.0 + up * 1.7, 66.0);
         }
-        "drive" | "ash" | "bike" | "glass" | "race" => {
+        "drive" | "ram" | "bike" | "race" => {
             hands.gas = if name == "race" { 0.8 } else { 1.0 };
-            let wet = matches!(name, "bike" | "glass");
+            let wet = name == "bike";
             if let Some(c) = g.cars.iter_mut().find(|c| c.used) {
                 // Held by the road, or by where it was pointed.
                 let z = c.at.z - 13.0;
@@ -445,7 +465,7 @@ fn plays(name: &str, play: &mut Play, dt: f32) {
                 view.camera = match name {
                     "drive" if t > 2.0 => film(c.at + r * 3.6 + f * (6.0 - 1.5 * (t - 2.0)) + up * (0.7 + bob), c.at + up * 1.0, 60.0),
                     "drive" => film(c.at - f * (7.5 - t) + r * (1.8 - t) + up * (2.6 + bob), c.at + f * 7.0 + up * 1.2, 66.0),
-                    "ash" => film(c.at + f * (8.0 - 1.5 * k) - r * 3.4 + up * (0.8 + bob), c.at + up * 1.3, 58.0),
+                    "ram" => film(c.at + f * (7.0 - 5.0 * k) - r * 5.2 + up * (1.3 + bob), c.at + f * (2.6 + 1.5 * k) + up * 1.2, 70.0),
                     "race" => film(c.at - f * 5.2 + r * 0.9 + up * (1.6 + bob), c.at + f * 8.0 + up * 1.5, 74.0),
                     _ => film(c.at - f * (3.4 + 2.0 * k) + r * (3.4 - 2.4 * k) + up * (0.9 + 0.8 * k + bob), c.at + f * 3.0 + up * 0.9, 64.0),
                 };
@@ -505,17 +525,43 @@ fn plays(name: &str, play: &mut Play, dt: f32) {
             view.camera = film(me + right * (1.0 - 1.4 * k) + up * 1.35, me + ahead * 3.0 + up * 1.35, 52.0 - 8.0 * k);
         }
         "fireworks" => { if each(-0.9, 0.2) { let n = ((t + 2.0) * 5.0) as i32; let r = |s: i32| oz_core::noise::hash3(n, s, 3) - 0.5; let at = fairground::HUB + Vec3::new(r(1) * 34.0, 9.0 + r(2) * 9.0, r(3) * 16.0); g.news.push(News::Firework(at)) } view.camera = film(me + right * (1.0 - 1.0 * k) + up * 0.9, fairground::HUB + up * (3.5 + k), 74.0) }
+        "crier" => if let Some(f) = g.foes.first_mut() {
+            // It comes up the street, and then it has heard something.
+            let wakes = 1.9;
+            f.at -= Vec3::new(ahead.x, 0.0, ahead.z) * if t < wakes { 3.0 } else { 0.0 } * dt;
+            f.mind.goal = Some(f.at - ahead * 30.0);
+            f.mood = if t < wakes { Mood::Walk } else { Mood::Hunt };
+            (f.mind.calm, f.mind.wait) = (t < wakes, 1000.0);
+            let (at, h) = (f.at, f.head().0);
+            if once(wakes) { g.news.push(News::CueAt(crate::data::cues::Cue::Crier, h)); g.hero.shake = 1.0 }
+            if t > wakes + 0.4 { g.hero.shake = 0.35; for (m, s) in g.mates.iter_mut().zip([-1.0_f32, 1.0]) { m.pose.crouch = false; walks(m, yaw + PI + s * 0.2, 5.6, dt) } }
+            view.camera = film(me + right * (0.8 - 0.6 * k) + up * (0.7 + 0.2 * k), at.lerp(h, 0.42 + 0.22 * ease(t - wakes + 0.4)), 66.0);
+        },
+        "garage" => {
+            let c = chunk_of(me + ahead * 3.0);
+            let holds: Vec<(usize, Vec3)> = g.places.chunk(c).holds.iter().enumerate().filter(|(_, h)| h.at.distance(me) < 9.0).map(|(n, h)| (n, h.at)).collect();
+            for (i, (n, at)) in holds.into_iter().enumerate() {
+                if !once(0.25 + 0.3 * i as f32) { continue }
+                let day = g.day();
+                g.places.changed.entry(c).or_default().opened.insert(n as u16, day);
+                let mut rng = Rng::new(20 + i as u64);
+                g.news.push(News::CueAt(crate::data::cues::Cue::Chest, at));
+                let out = (me + ahead * 3.2 - at).with_y(0.0).normalize_or_zero();
+                for k in 0..3_u8 { let i = loot::thing(&mut rng, 14, 1.0, [Rare::Fine, Rare::Great, Rare::Storied][usize::from(k)], if k == 1 { None } else { Some(0) }); g.throw(Loot::Item(i), at + out * 0.5 + up * 0.3, 1.2) }
+            }
+            view.camera = film(me - ahead * (3.6 - 3.0 * ease(k)) + right * (0.9 - 0.7 * k) + up * 1.6, me + ahead * 6.0 + up * 1.0, 64.0);
+        }
         "horde" => {
             if once(-1.1) { wakes(g) }
             for f in &mut g.foes { f.mind.wait = 5.0; f.at -= Vec3::new(ahead.x, 0.0, ahead.z) * 1.6 * dt }
             view.camera = film(me - ahead * 8.5 * k + up * (0.7 + 0.4 * k), me + ahead * 12.0 + up * 1.9, 52.0);
             g.hero.shake = 0.25;
         }
-        "stand" | "blast" => {
+        "blast" => {
             if once(-0.9) { wakes(g) }
-            if each(-0.1, 0.075) { shoots(g, (t * 13.0 + 3.0) as usize % 3, if name == "stand" { 0.45 } else { 0.02 }) }
-            if name == "blast" { for (n, (w, a, r)) in [(0.3, 11.0, -2.0), (0.62, 13.0, 2.4), (0.95, 15.0, 0.0)].into_iter().enumerate() { if once(w) { let p = me + ahead * a + right * r; blasts(g, p + up * 0.4, 5.0 + n as f32, [Element::Fire, Element::Shock, Element::Fire][n]); let all: Vec<u32> = g.foes.iter().filter(|f| f.at.distance(p) < 5.5).map(|f| f.id).collect(); for i in all { falls(g, i, 9.0, flat(yaw) * 8.0) } g.hero.shake = 1.2 } } }
-            view.camera = if name == "stand" { film(me + ahead * (3.0 + k) + right * 4.9 + up * 1.0, me + ahead * (4.6 + 0.6 * k) + up * 1.3, 74.0) } else { film(me - ahead * (1.0 + k) + up * 1.1, me + ahead * 10.0 + up * 1.8, 60.0) };
+            if each(-0.1, 0.075) { shoots(g, (t * 13.0 + 3.0) as usize % 3, 0.02) }
+            for (n, (w, a, r)) in [(0.3, 11.0, -2.0), (0.62, 13.0, 2.4), (0.95, 15.0, 0.0)].into_iter().enumerate() { if once(w) { let p = me + ahead * a + right * r; blasts(g, p + up * 0.4, 5.0 + n as f32, [Element::Fire, Element::Shock, Element::Fire][n]); let all: Vec<u32> = g.foes.iter().filter(|f| f.at.distance(p) < 5.5).map(|f| f.id).collect(); for i in all { falls(g, i, 9.0, flat(yaw) * 8.0) } g.hero.shake = 1.2 } }
+            view.camera = film(me - ahead * (1.0 + k) + up * 1.1, me + ahead * 10.0 + up * 1.8, 60.0);
         }
         // Down out of the dark, and it stops over your head.
         "great3" if t < 0.0 => for f in &mut g.foes { f.age = 0.85 },

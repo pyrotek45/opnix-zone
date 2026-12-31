@@ -335,7 +335,7 @@ impl Game {
         let spot = |g: &mut Self, n: usize, reached: bool| {
             let (a, r) = (n as f32 * 2.4, ASIDE * n as f32 / PLACES as f32);
             let p = g.free_ground(e.at + Vec3::new(a.sin() * r, 0.0, a.cos() * r), 3.0)?;
-            (g.stands_free(p, OPEN) && (!reached || ones.is_none_or(|o| g.can_walk(p, o)))).then_some(p)
+            (!g.places.roofed(p) && g.stands_free(p, OPEN) && (!reached || ones.is_none_or(|o| g.can_walk(p, o)))).then_some(p)
         };
         // Whoever stands where no way leads from still gets it on the ground, and not on a roof.
         let found = (0..PLACES).find_map(|n| spot(self, n, true)).or_else(|| (0..PLACES).find_map(|n| spot(self, n, false)));

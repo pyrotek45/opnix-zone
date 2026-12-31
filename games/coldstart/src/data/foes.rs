@@ -1,5 +1,6 @@
 //! What is out there. Every one of them was built to do a job, and most are still at it.
 
+use oz_engine::omens::Omen;
 use super::stuff::Element;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,7 @@ pub enum Kind {
     Magpie, Nurse, Postmaster, Doorman, Vendor, Photographer, Plough, Matron, Champion,
     Bellhop, Doll, LittleDoll, PiggyBank, Tuner, Moth, Gasman, Lamplighter, DrumMajor, Angel, Undertaker, Ballerina, Angler, Magician, LostProperty, Janitor,
     Gardener, Fireman, Barber, Cook, Wallflower, Commuter, StiltWalker, Scarecrow, Carousel, Teddy, Owl, Wasp, Conductor, Locomotive, Chandelier,
+    Crier,
 }
 
 /// How one is put together: which joints it has, and how it goes.
@@ -76,6 +78,20 @@ impl How {
     pub fn far_off(self) -> bool {
         matches!(self, How::Shot(_) | How::Beam | How::Lob(_) | How::Volley(..))
     }
+    /// It is a blow of the body: what stands between the two of them stops it.
+    pub fn by_hand(self) -> bool {
+        matches!(self, How::Swipe | How::Lunge(_) | How::Slam(_) | How::Snatch(_) | How::Pull(_))
+    }
+    /// The mark that says how it comes. What hurts nobody has none.
+    pub fn omen(self) -> Option<Omen> {
+        Some(match self {
+            How::Swipe | How::Lunge(_) | How::Snatch(_) => Omen::Ring,
+            How::Pull(_) | How::Flash(_) => Omen::Diamond,
+            How::Slam(_) | How::Blast(_) | How::LastBreath(_) => Omen::Triangle,
+            How::Shot(_) | How::Beam | How::Lob(_) | How::Volley(..) => Omen::Dart,
+            How::Scream | How::Mend(_) | How::Brood(_) | How::Blink(_) | How::Rally(_) => return None,
+        })
+    }
 }
 
 /// What is peculiar about a kind, besides what it can do to you. Every one of these is a thing to find
@@ -135,9 +151,26 @@ pub struct Attack {
     pub element: Element,
 }
 
+/// Seconds anybody has at the least between the mark of a blow and the blow.
+const WIND_LEAST: f32 = 0.55;
+
 const fn a(how: How, harm: f32, wind: f32, rest: f32, from: f32) -> Attack {
+    let wind = if wind < WIND_LEAST { WIND_LEAST } else { wind };
     Attack { how, harm, wind, rest, from, element: Element::None }
 }
+
+/// How one of them notices somebody. How far it sees is in its [`Facts`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Senses {
+    /// How far to either side of where it looks it sees (degrees): 180 is all the way round.
+    pub to_the_side: f32,
+    /// Metres within which it notices somebody anywhere round it, by a draught or a smell.
+    pub near: f32,
+    /// How much further than others a noise reaches it.
+    pub ears: f32,
+}
+
+const fn s(to_the_side: f32, near: f32, ears: f32) -> Senses { Senses { to_the_side, near, ears } }
 
 /// All there is to know of a kind.
 pub struct Facts {
@@ -230,19 +263,72 @@ static FACTS: [Facts; Kind::MANY] = [
     Facts { name: "THE CONDUCTOR", about: "NINE YEARS OF THE SAME PIECE. YOU CAME IN LATE.", tall: 2.7, wide: 0.5, health: 1150.0, poise: 22.0, walk: 1.5, run: 4.6, sees: 54.0, threat: 11.0, from_level: 8, great: true, habits: &[Habit::Pack(1)], attacks: &[a(How::Rally(26.0), 0.0, 1.2, 1.5, 30.0), a(How::Blink(3.6), 0.0, 0.8, 0.1, 26.0), Attack { element: Element::Shock, ..a(How::Volley(7, 14.0), 20.0, 0.9, 1.0, 26.0) }, a(How::Swipe, 34.0, 0.5, 0.5, 3.4)], ..HUSK },
     Facts { name: "THE LAST TRAIN", about: "IT LEFT THE RAILS TO LOOK FOR PASSENGERS. STAND BEFORE A WALL.", build: Build::Beast, tall: 2.9, wide: 1.15, health: 1700.0, poise: 38.0, plate: 0.55, walk: 1.8, run: 6.0, sees: 56.0, threat: 14.0, from_level: 10, great: true, habits: &[Habit::LeavesFire], attacks: &[a(How::Lunge(26.0), 60.0, 1.3, 1.6, 28.0), Attack { element: Element::Fire, ..a(How::Volley(5, 15.0), 22.0, 0.9, 1.1, 26.0) }, a(How::Slam(5.4), 44.0, 1.0, 1.0, 4.4)] },
     Facts { name: "THE CHANDELIER", about: "THE BALL IS OVER. IT HAS COME DOWN TO SAY SO.", build: Build::Flyer, tall: 2.6, wide: 1.0, health: 980.0, poise: 18.0, walk: 1.4, run: 3.8, sees: 50.0, threat: 11.0, from_level: 9, great: true, habits: &[Habit::Shelters(14.0)], attacks: &[Attack { element: Element::Fire, ..a(How::Volley(9, 12.0), 20.0, 0.9, 1.2, 26.0) }, a(How::Slam(5.0), 44.0, 1.1, 1.3, 4.5), Attack { element: Element::Frost, ..a(How::Lob(3.6), 34.0, 0.9, 1.0, 34.0) }], ..HUSK },
+    Facts { name: "THE CRIER", about: "IT STOOD OVER THE TOWN HALL AND TOLD EVERYBODY WHEN TO HIDE. NOW IT WALKS, AND IT IS WHY. SHOOT THE SIRENS.", tall: 14.0, wide: 1.3, health: 2600.0, poise: 60.0, plate: 0.45, walk: 2.6, run: 5.4, sees: 95.0, threat: 34.0, from_level: 3, great: true, attacks: &[a(How::Slam(6.5), 58.0, 1.35, 1.2, 5.5), Attack { element: Element::Shock, ..a(How::Volley(5, 24.0), 24.0, 1.3, 1.6, 60.0) }, a(How::Lob(4.2), 46.0, 1.4, 1.6, 48.0), a(How::Scream, 0.0, 2.6, 1.5, 70.0)], ..HUSK },
 ];
 
 impl Kind {
-    pub const MANY: usize = 61;
+    pub const MANY: usize = 62;
     #[rustfmt::skip]
     pub const ALL: [Kind; Kind::MANY] = [
         Self::Husk, Self::Runner, Self::Crawler, Self::Boiler, Self::Screamer, Self::Warden, Self::Lineman, Self::Hound, Self::Tick, Self::Hauler, Self::Mannequin, Self::Lamphead,
         Self::Strider, Self::Usher, Self::Kite, Self::Rustler, Self::Collector, Self::Choir, Self::Concierge, Self::Foreman, Self::Dummy,
         Self::Magpie, Self::Nurse, Self::Postmaster, Self::Doorman, Self::Vendor, Self::Photographer, Self::Plough, Self::Matron, Self::Champion,
-        Self::Bellhop, Self::Doll, Self::LittleDoll, Self::PiggyBank, Self::Tuner, Self::Moth, Self::Gasman, Self::Lamplighter, Self::DrumMajor, Self::Angel, Self::Undertaker, Self::Ballerina, Self::Angler, Self::Magician, Self::LostProperty, Self::Janitor, Self::Gardener, Self::Fireman, Self::Barber, Self::Cook, Self::Wallflower, Self::Commuter, Self::StiltWalker, Self::Scarecrow, Self::Carousel, Self::Teddy, Self::Owl, Self::Wasp, Self::Conductor, Self::Locomotive, Self::Chandelier,
+        Self::Bellhop, Self::Doll, Self::LittleDoll, Self::PiggyBank, Self::Tuner, Self::Moth, Self::Gasman, Self::Lamplighter, Self::DrumMajor, Self::Angel, Self::Undertaker, Self::Ballerina, Self::Angler, Self::Magician, Self::LostProperty, Self::Janitor, Self::Gardener, Self::Fireman, Self::Barber, Self::Cook, Self::Wallflower, Self::Commuter, Self::StiltWalker, Self::Scarecrow, Self::Carousel, Self::Teddy, Self::Owl, Self::Wasp, Self::Conductor, Self::Locomotive, Self::Chandelier, Self::Crier,
     ];
     pub fn facts(self) -> &'static Facts {
         &FACTS[self as usize]
+    }
+    /// How it sees and hears.
+    pub fn senses(self) -> Senses {
+        use Kind::*;
+        match self {
+            // Built to stand about: they look ahead, and not very well.
+            Husk | Commuter | Mannequin | Wallflower | Scarecrow | Usher | Doorman | Bellhop => s(72.0, 2.6, 0.9),
+            Runner | Rustler | Janitor | Barber | Cook => s(80.0, 3.2, 1.15),
+            // Its face is close to the floor.
+            Crawler => s(58.0, 3.5, 1.4),
+            // It hisses, and hardly hears anything else. The large ones are no better, and turn slowly.
+            Boiler | Gasman | Hauler | Plough | Fireman | Locomotive => s(55.0, 2.2, 0.45),
+            // They have a nose, and ears.
+            Hound | Carousel | Teddy => s(105.0, 7.0, 2.0),
+            Tick | Wasp | Moth => s(140.0, 5.0, 1.3),
+            // Machines that look for a living, and are deaf.
+            Kite | Lamphead | Photographer | Lamplighter | Angler => s(62.0, 1.5, 0.35),
+            // Its head goes all the way round.
+            Owl => s(180.0, 4.0, 1.9),
+            // Whoever sings or tunes hears a pin fall.
+            Choir | Tuner | DrumMajor | Conductor | Ballerina => s(50.0, 2.5, 2.2),
+            // It sees from up there over everything, and not what is at its feet.
+            Strider | StiltWalker => s(110.0, 0.0, 0.7),
+            Crier => s(100.0, 0.0, 1.5),
+            // The great ones are not come up behind that easily.
+            Concierge | Foreman | Matron | Champion | Chandelier => s(120.0, 5.0, 1.3),
+            Dummy => s(0.0, 0.0, 0.0),
+            _ => s(80.0, 3.0, 1.0),
+        }
+    }
+    /// The same for whoever reads about it.
+    pub fn notices(self) -> String {
+        let (f, s) = (self.facts(), self.senses());
+        let eyes = if self.has(Habit::Blind) { "BLIND." } else if self.has(Habit::LovesLight) { "SEES ONLY WHO IS LIT." } else if self.has(Habit::SeesInTheDark) { "SEES IN THE DARK." } else if s.to_the_side > 130.0 { "SEES ALL ROUND." } else if f.sees > 42.0 { "SEES FAR." } else if s.to_the_side < 65.0 { "SEES ONLY AHEAD." } else { "SEES AS YOU DO." };
+        let ears = if self.has(Habit::Blind) || s.ears > 1.7 { "HEARS EVERYTHING." } else if s.ears > 1.1 { "HEARS WELL." } else if s.ears < 0.6 { "NEARLY DEAF." } else { "HEARS AS YOU DO." };
+        format!("{eyes} {ears}")
+    }
+    /// It is so tall that it steps over cars and fences, and the others go about between its legs.
+    pub fn strides(self) -> bool {
+        self == Kind::Crier || self.facts().build == Build::Tripod
+    }
+    /// How many sirens it has to be rid of.
+    pub fn sirens(self) -> u8 {
+        if self == Kind::Crier { 3 } else { 0 }
+    }
+    /// How much more a hit in its head does than one in anybody else's.
+    pub fn head_hurts(self) -> f32 {
+        if self.sirens() > 0 { 1.6 } else { 1.0 }
+    }
+    /// It is after somebody for as long as those are no further off than this, in metres. One can get away from all of them.
+    pub fn follows_to(self) -> f32 {
+        if self == Kind::Crier { 120.0 } else { (self.facts().sees * 1.15).clamp(26.0, 55.0) }
     }
     /// Where the head is, from the feet, and how large.
     pub fn head(self) -> (f32, f32) {
@@ -344,6 +430,6 @@ mod tests {
         assert!((0..100).all(|i| who_walks(1, false, i as f32 / 100.0).facts().from_level <= 1));
         assert!((0..400).any(|i| who_walks(12, true, i as f32 / 400.0) == Kind::Choir));
         // Everything with a share is met somewhere.
-        for k in Kind::ALL.into_iter().filter(|k| !matches!(k, Kind::Dummy | Kind::Strider | Kind::Usher | Kind::Rustler | Kind::Concierge | Kind::Foreman | Kind::Champion | Kind::LittleDoll)) { assert!((0..4000).any(|i| who_walks(12, false, i as f32 / 4000.0) == k), "{k:?}") }
+        for k in Kind::ALL.into_iter().filter(|k| !matches!(k, Kind::Dummy | Kind::Strider | Kind::Usher | Kind::Rustler | Kind::Concierge | Kind::Foreman | Kind::Champion | Kind::LittleDoll | Kind::Crier)) { assert!((0..4000).any(|i| who_walks(12, false, i as f32 / 4000.0) == k), "{k:?}") }
     }
 }

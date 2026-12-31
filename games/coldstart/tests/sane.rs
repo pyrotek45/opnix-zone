@@ -215,7 +215,7 @@ fn look(f: &mut Found, places: &mut Places, at: IVec2, walks: bool) {
         let mut hit = None;
         for i in 0..5 { for j in 0..9 {
             let p = k.at + turn * Vec3::new((i as f32 / 2.0 - 1.0) * half.x * 0.9, 0.0, (j as f32 / 4.0 - 1.0) * half.z * 0.95);
-            for (_, o) in &around { if let Some(s) = o.near(Vec2::new(p.x, p.z), Vec2::new(p.x, p.z)).find(|s| s.min.x < p.x && s.max.x > p.x && s.min.z < p.z && s.max.z > p.z && s.max.y > p.y + 0.45 && s.min.y < p.y + 1.2) { hit = Some(*s) } }
+            for (_, o) in &around { if let Some(s) = o.near(p.with_y(f32::MIN), p.with_y(f32::MAX)).find(|s| s.min.x < p.x && s.max.x > p.x && s.min.z < p.z && s.max.z > p.z && s.max.y > p.y + 0.45 && s.min.y < p.y + 1.2) { hit = Some(*s) } }
         } }
         f.look("a car is in something", hit.is_some(), || say(&format!("{:?} in {:.1?}", k.kind, hit.map(|s| (s.max - s.min).to_array())), k.at));
         f.look("a car is in another", c.cars[..n].iter().any(|o| o.at.distance(k.at) < half.x + half_of(o.kind).x + 0.1), || say(&format!("{:?}", k.kind), k.at));

@@ -99,6 +99,16 @@ pub struct Mind {
     lit_by: Option<Who>,
     /// It came out of the gates of the Pit.
     pub pit: bool,
+    /// Where it was before it noticed anybody, and that it is on its way back there.
+    pub home: Option<Vec3>,
+    pub returns: bool,
+    /// Seconds it has been after somebody without getting near them, and for how many of these they were too far off.
+    chases: f32,
+    apart: f32,
+    /// Seconds for which it has had enough of running after what is far off.
+    pub tired: f32,
+    /// What its sirens have taken.
+    horns: f32,
 }
 
 /// The last thing that hit somebody, as everybody is to see it: how they flinch, and how they go down.
@@ -142,6 +152,8 @@ pub struct Foe {
     pub ills: [f32; 5],
     pub name: Option<String>,
     pub quest: Option<u32>,
+    /// How many of its sirens are broken.
+    pub broken: u8,
     #[serde(skip)]
     pub mind: Mind,
     /// How it came into the world, and seconds since.
@@ -201,6 +213,40 @@ const TURNS: f32 = 2.6;
 const AIMS_FOR: f32 = 0.75;
 /// How far one that has lost you still looks, in seconds.
 const FORGETS: f32 = 9.0;
+/// How much of a noise comes through a wall, and how much better those hear who see nothing.
+const THROUGH_WALLS: f32 = 0.5;
+const BLIND_HEARS: f32 = 1.8;
+/// How much further than others a noise reaches one of these.
+fn ears(k: Kind) -> f32 { if k.has(Habit::Blind) { BLIND_HEARS } else { k.senses().ears } }
+/// Metres from which it matters whether a wall is between two of them.
+const HANDS_REACH: f32 = 12.0;
+/// How wide and tall the large ones are where there is room (m); those are never met in a house. After so many seconds without
+/// getting on they squeeze through.
+const BROAD: f32 = 1.0;
+const HIGH: f32 = 3.0;
+const SQUEEZES_AFTER: f32 = 1.2;
+/// How near somebody has to be for it to mind them whatever happened before (m).
+const STILL_MINDS: f32 = 12.0;
+/// Seconds one that is too far off is still run after; seconds without getting near them until it is enough; how far from
+/// where it lives it lets itself be led, of how far it follows; and seconds until it runs after anybody far off again.
+const GIVES_UP_AFTER: f32 = 1.8;
+const CHASES_FOR: f32 = 22.0;
+const STRAYS: f32 = 2.2;
+const TIRED_FOR: f32 = 12.0;
+/// How much further and longer those go who came out of the black for somebody, and from how far off (m) they do not guess any more.
+const HUNTERS_FURTHER: f32 = 1.5;
+const HUNTS_TO: f32 = 75.0;
+/// How fast one goes home, of how fast it runs; seconds after which a stroll is over, wherever it has got; how often one
+/// outside goes further than round the corner.
+const BACK_AT: f32 = 0.4;
+const STROLLS_FOR: f32 = 60.0;
+const ROAMS: f32 = 0.4;
+/// Seconds it only sounds its sirens at whom it has found, before it does anything else.
+const CRIER_STANDS: f32 = 2.5;
+/// Metres the Crier goes at a time.
+const CRIER_STROLLS: (f32, f32) = (45.0, 100.0);
+/// What one siren takes until it breaks, of all the health it has.
+const SIREN_TAKES: f32 = 0.16;
 /// Share of its health the least hurt of them has when a nurse still bothers, and what she gives back.
 const HURT_ENOUGH: f32 = 0.75;
 const MENDS: f32 = 0.35;
@@ -239,7 +285,7 @@ const NEAR: f32 = 60.0;
 impl Foe {
     pub fn new(id: u32, kind: Kind, level: u8, at: Vec3) -> Self {
         let most = kind.facts().health * 1.15_f32.powi(i32::from(level.max(1)) - 1);
-        Self { id, kind, twist: None, level: level.max(1), side: if kind == Kind::Rustler { Side::Rustler } else { Side::Wild }, at, yaw: 0.0, health: most, most, plate: 1.0, mood: Mood::Idle, t: 0.0, comes: Comes::Before, age: 0.0, felt: Felt::default(), attack: 0, aim: at, ills: [0.0; 5], name: None, quest: None, mind: Mind::default(), spurred: 0.0, heel: Heel::default(), rides: None }
+        Self { id, kind, twist: None, level: level.max(1), side: if kind == Kind::Rustler { Side::Rustler } else { Side::Wild }, at, yaw: 0.0, health: most, most, plate: 1.0, mood: Mood::Idle, t: 0.0, comes: Comes::Before, age: 0.0, felt: Felt::default(), attack: 0, aim: at, ills: [0.0; 5], name: None, quest: None, broken: 0, mind: Mind::default(), spurred: 0.0, heel: Heel::default(), rides: None }
     }
     pub fn twisted(mut self, twist: Option<Twist>) -> Self {
         self.twist = twist;
@@ -396,9 +442,13 @@ impl Game {
 
     /// A noise: whatever hears it comes to look.
     pub fn heard(&mut self, at: Vec3, metres: f32) {
+        let places = &self.places;
         for f in self.foes.iter_mut().filter(|f| f.alive() && f.wild() && !f.kind.poses() && !f.mind.calm && !f.mind.flees) {
             let far = f.at.distance(at);
-            if far < metres && f.mind.target.is_none() {
+            // Whoever has just given up does not start again for something far away.
+            if f.mind.tired > 0.0 && far > STILL_MINDS { continue }
+            if far < metres * ears(f.kind) && f.mind.target.is_none() && (far < metres * ears(f.kind) * THROUGH_WALLS || places.sees(f.at + Vec3::Y * 1.2, at + Vec3::Y)) {
+                f.mind.returns = false;
                 f.mind.goal = Some(at + Vec3::new((f.id as f32 * 1.7).sin(), 0.0, (f.id as f32 * 2.3).cos()) * (far * 0.12).min(5.0));
                 f.mind.lost = 0.0;
                 if !f.awake() { (f.mood, f.t) = (Mood::Look, 0.0) }
@@ -408,7 +458,8 @@ impl Game {
 
     fn prey(&self) -> Vec<Prey> {
         let h = &self.hero;
-        let mut all = vec![Prey { who: Target::Hero(self.me), side: Side::Friend, at: h.at, eye: h.eye(), vel: h.vel, wide: 0.3, seen: h.seen, noise: h.noise, look: h.dir(), down: h.down.is_some(), safe: h.unseen > 0.0 || Self::in_sanctuary(h.at) }];
+        let mut all = Vec::with_capacity(1 + self.mates.len() + self.foes.len());
+        all.push(Prey { who: Target::Hero(self.me), side: Side::Friend, at: h.at, eye: h.eye(), vel: h.vel, wide: 0.3, seen: h.seen, noise: h.noise, look: h.dir(), down: h.down.is_some(), safe: h.unseen > 0.0 || Self::in_sanctuary(h.at) });
         for m in &self.mates {
             let p = &m.pose;
             all.push(Prey { who: Target::Hero(m.id), side: Side::Friend, at: m.at, eye: m.at + Vec3::Y * if m.down { 0.5 } else if p.crouch { super::body::EYE_LOW } else { super::body::EYE }, vel: p.vel, wide: 0.3, seen: p.seen, noise: p.noise, look: super::body::look(p.yaw, p.pitch), down: m.down, safe: Self::in_sanctuary(m.at) });
@@ -559,12 +610,23 @@ impl Game {
             match b.element { Element::Acid => f.plate = 0.0, Element::Shock => f.mind.shake += facts.poise * 0.5, _ => {} }
         }
         f.mind.shake += b.shake;
+        let mut broke = None;
+        if b.head && f.kind.sirens() > 0 {
+            f.mind.horns += harm;
+            if f.broken < f.kind.sirens() && f.mind.horns > f.most * SIREN_TAKES * f32::from(f.broken + 1) {
+                f.broken += 1;
+                (f.mood, f.t, f.mind.shake) = (Mood::Stagger, -1.2, 0.0);
+                broke = Some((f.head().0, f.kind.sirens() - f.broken));
+            }
+        }
         if f.mind.shake > facts.poise && f.mood != Mood::Stagger {
             f.mind.shake = 0.0;
             (f.mood, f.t) = (Mood::Stagger, 0.0);
         }
         if let Some((who, at)) = from {
             if f.mind.target.is_none() || matches!(who, Target::Hero(_)) && f.mind.lost > 1.0 { f.mind.target = Some(who); f.mind.goal = Some(at); f.mind.lost = 0.0 }
+            // Being shot at from afar is another matter than hearing somebody drive off.
+            (f.mind.tired, f.mind.chases, f.mind.returns) = (0.0, 0.0, false);
             if !f.awake() { (f.mood, f.t) = (Mood::Hunt, 0.0) }
         }
         if aside && f.mood != Mood::Stagger && let Some((_, from)) = from {
@@ -572,6 +634,10 @@ impl Game {
             f.mind.push = Vec2::new(-to.y, to.x) * if f.id.is_multiple_of(2) == (f.t.fract() > 0.5) { ASIDE } else { -ASIDE };
         }
         if f.mind.calm { let at = f.at; self.wake_all(at) }
+        if let Some((at, left)) = broke {
+            self.tell(Tell::Blast { at, reach: 2.4, element: Element::Shock });
+            self.tell(Tell::Toast(match left { 0 => "ITS LAST SIREN IS BROKEN. IT HAS NO VOICE LEFT.".into(), 1 => "A SIREN BREAKS. ONE IS LEFT.".to_string(), n => format!("A SIREN BREAKS. {n} ARE LEFT.") }));
+        }
         let Some(f) = self.foes.iter_mut().find(|f| f.id == b.foe) else { return };
         if f.health > 0.0 { return }
         if f.kind.has(Habit::GetsUp) && !f.mind.rose && !b.blade && !b.head {
@@ -593,6 +659,7 @@ impl Game {
         if !f.mind.again { self.did_deed(super::pastime::Deed::Fell, 1) }
         if !f.mind.raised {
             self.leaves(&f);
+            self.one_less(f.id);
             if facts_great(f.kind) { self.great_fell(at, by) }
         }
         self.quest_kill(&f);
@@ -687,6 +754,7 @@ impl Game {
         m.wait = (m.wait - dt).max(0.0);
         m.way_age += dt;
         m.lost += dt;
+        m.tired = (m.tired - dt).max(0.0);
         m.think -= dt;
         if m.calm && all.iter().any(|p| matches!(p.who, Target::Hero(_)) && !p.down && p.at.distance(f.at) < facts.wide + BUMPED) { out.woken.push(f.at) }
         let m = &mut f.mind;
@@ -707,6 +775,9 @@ impl Game {
         if matches!(f.mood, Mood::Look | Mood::Hunt) && behind > if seen && prey.is_some() { LETS_GO } else { FOLLOWS_ON } {
             (f.mood, f.t, f.mind.target, f.mind.goal) = (Mood::Idle, 0.0, None, None);
         }
+        // What it was doing, for when this is over.
+        if !f.awake() && !f.mind.returns { f.mind.home = Some(f.at) }
+        if f.mood == Mood::Hunt && f.wild() && !f.mind.pit && let Some(p) = prey && self.has_enough(f, p, dt) { goes_home(f) }
         let mut go = Vec2::ZERO;
         let mut face: Option<f32> = None;
         // Those who only come while nobody looks.
@@ -733,27 +804,40 @@ impl Game {
                         // It goes on for as long as anybody looks after it.
                         if self.witnessed(f.at) { let on = f.facing() * GOES_ON; let p = xz(f.at) + on; f.mind.goal = Some(Vec3::new(p.x, self.places.ground(p.x, p.y), p.y)) } else { out.gone.push(f.id) }
                         return;
-                    } f.mind.goal = None; f.mood = Mood::Idle; f.mind.wait = 2.0 + self.rng.unit() * 6.0 }
-                    go *= facts.walk;
+                    } f.mind.goal = None; f.mind.returns = false; f.mood = Mood::Idle; f.mind.wait = 2.0 + self.rng.unit() * 6.0 }
+                    go *= if f.mind.returns { facts.walk.max(facts.run * BACK_AT) } else { facts.walk };
+                    // There is no getting there: it is as well off here.
+                    if f.t > STROLLS_FOR { f.mind.goal = None; f.mind.returns = false; f.mood = Mood::Idle }
+                } else if f.kind == Kind::Crier && f.mind.wait <= 0.0 {
+                    // It has the whole land to go about in.
+                    let a = f.yaw + self.rng.range(-1.2, 1.2) + if f.mind.stuck > 0.3 { PI } else { 0.0 };
+                    let way = flat(a) * self.rng.range(CRIER_STROLLS.0, CRIER_STROLLS.1);
+                    let to = f.at + Vec3::new(way.x, 0.0, way.y);
+                    let to = to.with_y(self.places.ground(to.x, to.z));
+                    f.mind.wait = 1.0;
+                    if !Self::in_sanctuary(to) { f.mind.goal = Some(to); (f.mood, f.t) = (Mood::Walk, 0.0) } else { f.yaw += 1.0 }
                 } else if facts.walk > 0.0 && f.mind.wait <= 0.0 {
                     // A turn round the room, or the street.
                     let a = self.rng.range(0.0, TAU);
-                    let far = self.rng.range(2.0, 7.0);
+                    // Those outside now and then have somewhere to be.
+                    let outside = f.kind.aloft() == 0.0 && self.places.at(f.at).is_some_and(|k| k.home(f.at + Vec3::Y * 0.5).is_none());
+                    let far = if outside && self.rng.chance(ROAMS) { self.rng.range(10.0, 28.0) } else { self.rng.range(2.0, 7.0) };
                     let to = f.at + Vec3::new(a.cos() * far, 0.0, a.sin() * far);
+                    let to = if outside { to.with_y(self.places.ground(to.x, to.z)) } else { to };
                     f.mind.wait = self.rng.range(3.0, 9.0);
                     if self.places.sees(f.at + Vec3::Y * 0.6, to + Vec3::Y * 0.6) && !(f.wild() && Self::in_sanctuary(to)) { f.mind.goal = Some(to); (f.mood, f.t) = (Mood::Walk, 0.0) }
                 }
             }
             Mood::Look => {
                 // Something was heard over there.
-                if f.mind.target.is_some() && seen { (f.mood, f.t) = (Mood::Hunt, 0.0); out.tells.push(Tell::Cue { cue: call(f.kind), at: f.at }) }
+                if f.mind.target.is_some() && seen { (f.mood, f.t) = (Mood::Hunt, 0.0); out.tells.push(Tell::Cue { cue: call(f.kind), at: f.at }); if f.kind == Kind::Crier { f.mind.wait = CRIER_STANDS; out.tells.push(Tell::Toast("THE CRIER HAS SEEN YOU. SHOOT ITS SIRENS, OR GET INSIDE.".into())) } }
                 else if let Some(goal) = f.mind.goal {
                     if f.t > 0.5 && self.goes(f, goal, &mut go, looks, dt) { f.mind.goal = None }
                     go *= facts.walk.max(0.6) + (facts.run - facts.walk) * if f.mind.hunter { 0.55 } else { 0.3 };
                 } else {
                     f.mind.turns += dt;
                     face = Some(f.yaw + (f.mind.turns * 1.3).sin() * dt * 60.0 * 0.03);
-                    if f.mind.hunter && f.t > 3.0 { self.hunts_on(f, all) } else if f.t > FORGETS { (f.mood, f.t) = (Mood::Idle, 0.0) }
+                    if f.mind.hunter && f.t > 3.0 { self.hunts_on(f, all) } else if f.t > FORGETS { goes_home(f); f.mind.tired = 0.0 }
                 }
             }
             Mood::Hunt => self.chase(f, prey, seen, &mut go, &mut face, out, looks, dt),
@@ -805,7 +889,12 @@ impl Game {
 
     fn moves(&mut self, f: &mut Foe, vel: Vec2, dt: f32) {
         let facts = f.kind.facts();
-        let (wide, tall) = (facts.wide.min(0.45), facts.tall.min(1.95));
+        let (mut wide, mut tall) = (facts.wide.min(0.45), facts.tall.min(1.95));
+        // What is as broad as a wardrobe does not walk with half of it in a wall.
+        if (facts.wide > wide || f.kind.strides()) && f.mind.stuck < SQUEEZES_AFTER && f.kind.aloft() == 0.0 {
+            let (w, t) = (facts.wide.min(BROAD), if f.kind.strides() { HIGH } else { tall });
+            if self.places.blocked(f.at + Vec3::Y * 0.6, w, t - 0.6).is_none() { (wide, tall) = (w, t) }
+        }
         let aloft = f.kind.aloft();
         if aloft > 0.0 {
             let tall = facts.tall.min(FLIES_TALL);
@@ -819,9 +908,9 @@ impl Game {
             return;
         }
         let was = f.at;
-        let (mut at, _) = if vel.length_squared() > 1e-4 { self.places.walk(f.at, vel * dt, wide, tall, if facts.build == Build::Tripod { 1.6 } else { 0.5 }) } else { (f.at, None) };
+        let (mut at, _) = if vel.length_squared() > 1e-4 { self.places.walk(f.at, vel * dt, wide, tall, if f.kind.strides() { 1.6 } else { 0.5 }) } else { (f.at, None) };
         // Round a car, not through it, though they do lean in. One that is driven stops at the heaviest instead.
-        for c in self.cars.iter().filter(|c| facts.build != Build::Tripod && !(f.stands_fast() && c.seats[0].is_some())) {
+        for c in self.cars.iter().filter(|c| !f.kind.strides() && !(f.stands_fast() && c.seats[0].is_some())) {
             let mut to = at;
             super::body::push_from(c, &mut to, tall, wide - LEANS_IN);
             if to != at && self.places.blocked(to, wide, tall).is_none() { at = to }
@@ -853,15 +942,20 @@ impl Game {
             if !foe_of || p.down || (p.safe && !friend) || p.who == Target::Foe(f.id) { continue }
             let d = p.at - f.at;
             let far = d.length();
+            if f.mind.tired > 0.0 && far > STILL_MINDS { continue }
             if matches!(p.who, Target::Foe(_)) && !friend && far > 14.0 { continue }
             let blind = f.kind.has(Habit::Blind);
             let shows = if f.kind.has(Habit::SeesInTheDark) { 1.0 } else if f.kind.has(Habit::LovesLight) { p.seen * p.seen * 1.6 } else { p.seen };
             let mut sees = facts.sees.max(if friend { 22.0 } else { 0.0 }) * (0.3 + 0.95 * shows) * self.omen().map_or(1.0, |n| n.facts().sees);
             if hunting && f.mind.target == Some(p.who) { sees *= 1.6 }
+            // Somebody beside it or behind it is not seen until it is after them: only felt, close by.
+            let own = f.kind.senses();
             let ahead = f.facing().dot(xz(d).normalize_or_zero());
-            if !hunting && ahead < -0.1 { sees *= 0.4 }
+            if !hunting && ahead < own.to_the_side.to_radians().cos() { sees = sees.min(own.near) }
             if blind { sees = SMELLS }
-            let heard = p.noise > 0.0 && far < p.noise * if blind { 1.8 } else { 1.0 } && !friend;
+            // A wall between them takes half of a noise.
+            let reach = p.noise * ears(f.kind);
+            let heard = p.noise > 0.0 && far < reach && !friend && (far < reach * THROUGH_WALLS || self.places.sees(eye, p.eye));
             // What it hears it knows as well as others know what they see.
             if blind && heard && matches!(p.who, Target::Hero(_)) { sees = facts.sees }
             if far < sees && self.sees(eye, p.eye) && !(f.wild() && !blind && f.mind.target != Some(p.who) && self.is_hidden(eye, p)) {
@@ -877,6 +971,7 @@ impl Game {
             f.mind.target = Some(p.who);
             f.mind.goal = Some(p.at);
             f.mind.lost = 0.0;
+            f.mind.returns = false;
             if f.kind.has(Habit::Runs) { f.mind.flees = true }
             if !f.awake() { (f.mood, f.t) = (if friend { Mood::Hunt } else { Mood::Look }, 0.0) }
         }
@@ -893,11 +988,25 @@ impl Game {
         }
     }
 
+    /// Whether it has run after somebody for long enough: they are too far off, or it simply does not get any nearer.
+    fn has_enough(&self, f: &mut Foe, p: Prey, dt: f32) -> bool {
+        let far = xz(p.at - f.at).length();
+        let m = &mut f.mind;
+        if far < STILL_MINDS || m.lost < 0.6 && f.kind.facts().attacks.iter().any(|a| a.how.far_off() && far < a.from) { (m.chases, m.apart) = (0.0, 0.0); return false }
+        let to = f.kind.follows_to() * if m.hunter { HUNTERS_FURTHER } else { 1.0 };
+        m.chases += dt;
+        m.apart = if far > to { m.apart + dt } else { 0.0 };
+        let strayed = m.home.is_some_and(|h| xz(h - f.at).length() > to * STRAYS);
+        m.apart > GIVES_UP_AFTER || m.chases > if m.hunter { CHASES_FOR * HUNTERS_FURTHER } else { CHASES_FOR } || strayed
+    }
+
     /// One that came for you, and lost you: it guesses again. The darker and the quieter you are the
     /// worse it guesses.
     fn hunts_on(&mut self, f: &mut Foe, all: &[Prey]) {
         let near = all.iter().filter(|p| matches!(p.who, Target::Hero(_)) && !p.down && !p.safe).min_by(|a, b| a.at.distance(f.at).total_cmp(&b.at.distance(f.at)));
         let Some(p) = near else { (f.mood, f.t) = (Mood::Idle, 0.0); return };
+        // They have gone, and it is one of those who walk about here now.
+        if p.at.distance(f.at) > HUNTS_TO { goes_home(f); return }
         f.mind.goal = Some(self.guess(p.at, p.seen));
         (f.mood, f.t) = (Mood::Look, 0.0);
     }
@@ -933,7 +1042,7 @@ impl Game {
         if flat_far < 0.9 && d.y.abs() < 1.6 { return true }
         let facts = f.kind.facts();
         let direct = flat_far < 40.0 && d.y.abs() < 1.2 && f.mind.stuck < 0.3 && self.places.sees(f.at + Vec3::Y * 0.55, to + Vec3::Y * 0.55);
-        if direct || f.kind.aloft() > 0.0 || facts.build == Build::Tripod {
+        if direct || f.kind.aloft() > 0.0 || f.kind.strides() {
             f.mind.way = Way::default();
             *go = xz(d).normalize_or_zero();
             if f.mind.stuck > 0.6 {
@@ -1014,7 +1123,13 @@ impl Game {
             // Everything it could do from here.
             // But no blow at what it cannot turn round to in time: it would run past, turn, and miss again for ever.
             let off = turn(f.yaw, toward(xz(d))).abs();
-            let can: Vec<u8> = facts.attacks.iter().enumerate().filter(|(_, a)| !matches!(a.how, How::Swipe | How::Lunge(_)) || off < a.wind * AIMS_FOR * TURNS).filter(|(_, a)| match a.how {
+            // Nor with the hand at somebody behind a wall. A pane or a board is something else: that breaks.
+            let chest = f.at + Vec3::Y * (facts.tall * 0.6).min(1.2);
+            let walled = || self.places.ray(chest, (p.at + Vec3::Y - chest).normalize_or(Vec3::Y), chest.distance(p.at + Vec3::Y)).is_some_and(|w| !matches!(w.what, What::Gate(..) | What::Placed(..)));
+            let walled = far < HANDS_REACH && walled();
+            let can: Vec<u8> = facts.attacks.iter().enumerate().filter(|(_, a)| !(walled && a.how.by_hand())).filter(|(_, a)| !matches!(a.how, How::Swipe | How::Lunge(_)) || off < a.wind * AIMS_FOR * TURNS).filter(|(_, a)| match a.how {
+                // Without a siren it has nothing to call with.
+                How::Scream | How::Volley(..) if f.kind.sirens() > 0 && f.broken >= f.kind.sirens() => false,
                 How::Swipe => far < a.from && level,
                 How::Lunge(_) => far < a.from && far > 1.5 && level && d.y.abs() < 1.2,
                 How::Snatch(_) => far < a.from && matches!(p.who, Target::Hero(_)),
@@ -1184,7 +1299,7 @@ impl Game {
                 over(f);
             }
             How::Scream => {
-                out.tells.push(Tell::Cue { cue: Cue::Scream, at: f.at });
+                out.tells.push(Tell::Cue { cue: if f.kind == Kind::Crier { Cue::Crier } else { Cue::Scream }, at: f.at });
                 out.noises.push((prey.map_or(f.at, |p| p.at), 70.0));
                 let at = f.at;
                 if self.foes.len() < super::director::MOST_FOES { self.director.owed.push((at, 2 + usize::from(self.phase_at(at) == Phase::Curfew) * 2)) }
@@ -1233,11 +1348,20 @@ pub fn turn(from: f32, to: f32) -> f32 {
     (to - from + PI).rem_euclid(TAU) - PI
 }
 
+/// It leaves off, and goes back to where it was and what it did there.
+fn goes_home(f: &mut Foe) {
+    let m = &mut f.mind;
+    (m.target, m.goal, m.lost, m.hunter) = (None, m.home, 0.0, false);
+    (m.returns, m.chases, m.apart, m.tired) = (m.home.is_some(), 0.0, 0.0, TIRED_FOR);
+    m.way = Way::default();
+    (f.mood, f.t) = (if m.home.is_some() { Mood::Walk } else { Mood::Idle }, 0.0);
+}
+
 fn facts_great(k: Kind) -> bool {
     k.facts().great
 }
 
 /// What it says when it sees you.
 fn call(kind: Kind) -> Cue {
-    match kind { Kind::Hound => Cue::Bark, Kind::Screamer | Kind::Runner => Cue::Shriek, Kind::Hauler | Kind::Foreman | Kind::Collector | Kind::Boiler => Cue::Growl, Kind::Strider => Cue::Horn, Kind::Tick | Kind::Kite | Kind::Photographer => Cue::Beep, Kind::Magpie => Cue::Caw, Kind::Matron => Cue::Hatch, Kind::Vendor | Kind::Champion => Cue::Bell, Kind::Plough | Kind::Teddy | Kind::Undertaker => Cue::Growl, Kind::Commuter | Kind::Scarecrow | Kind::Barber => Cue::Shriek, Kind::Moth | Kind::Wasp | Kind::Angel | Kind::Owl => Cue::Beep, Kind::DrumMajor | Kind::Locomotive | Kind::Conductor => Cue::Horn, Kind::Chandelier | Kind::Ballerina | Kind::Carousel | Kind::LostProperty => Cue::Bell, Kind::PiggyBank => Cue::Bark, _ => Cue::Groan }
+    match kind { Kind::Crier => Cue::Crier, Kind::Hound => Cue::Bark, Kind::Screamer | Kind::Runner => Cue::Shriek, Kind::Hauler | Kind::Foreman | Kind::Collector | Kind::Boiler => Cue::Growl, Kind::Strider => Cue::Horn, Kind::Tick | Kind::Kite | Kind::Photographer => Cue::Beep, Kind::Magpie => Cue::Caw, Kind::Matron => Cue::Hatch, Kind::Vendor | Kind::Champion => Cue::Bell, Kind::Plough | Kind::Teddy | Kind::Undertaker => Cue::Growl, Kind::Commuter | Kind::Scarecrow | Kind::Barber => Cue::Shriek, Kind::Moth | Kind::Wasp | Kind::Angel | Kind::Owl => Cue::Beep, Kind::DrumMajor | Kind::Locomotive | Kind::Conductor => Cue::Horn, Kind::Chandelier | Kind::Ballerina | Kind::Carousel | Kind::LostProperty => Cue::Bell, Kind::PiggyBank => Cue::Bark, _ => Cue::Groan }
 }

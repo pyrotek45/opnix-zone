@@ -75,8 +75,8 @@ fn every_line_is_used_with_the_button() {
         });
         if left.is_empty() { break }
     }
-    // Those that only secrets are made of are used in tests/secrets.rs.
-    left.retain(|w| !matches!(w, Touchy::Hollow | Touchy::RedBook | Touchy::KeyBox | Touchy::Combination | Touchy::PaintedDoor | Touchy::OldLamp | Touchy::HandBell | Touchy::Lift | Touchy::LastStep | Touchy::NumberRadio | Touchy::Organ | Touchy::Plaque | Touchy::GraveLight | Touchy::Shard | Touchy::Handle));
+    // Those that only secrets are made of are used in tests/secrets.rs, and at a counter one talks: see below.
+    left.retain(|w| !matches!(w, Touchy::Hollow | Touchy::RedBook | Touchy::KeyBox | Touchy::Combination | Touchy::PaintedDoor | Touchy::OldLamp | Touchy::HandBell | Touchy::Lift | Touchy::LastStep | Touchy::NumberRadio | Touchy::Organ | Touchy::Plaque | Touchy::GraveLight | Touchy::Shard | Touchy::Handle | Touchy::Stall));
     for w in &left { says_why(*w) }
     assert!(left.is_empty(), "nobody could use {left:?}");
 }
@@ -282,6 +282,35 @@ fn it_is_written_and_kept() {
     assert!(stands_before(&mut again, spot));
     let heard = said(&presses(&mut again, false));
     assert!(heard.iter().any(|w| w.contains("GO NORTH THE GNOME") && w.contains("TEST")), "{heard:?}");
+}
+
+/// Wherever on a counter one looks, and at whoever is behind it, one button talks to them and the other rings.
+#[test]
+fn who_stands_behind_a_counter_is_who_one_talks_to() {
+    use coldstart::sim::deeds::Thing;
+    let mut g = game(44);
+    let counters: Vec<_> = all_near(&mut g, IVec2::ZERO, 1).into_iter().filter(|(s, t)| s.0 == IVec2::ZERO && t.what == Touchy::Stall).collect();
+    assert_eq!(counters.len(), 3);
+    for (spot, t) in counters {
+        // Close to it and a step back, and to the left and right of the middle.
+        for (back, side) in [(0.8, 0.0), (1.2, 0.0), (1.5, 0.0), (1.0, 0.8), (1.0, -0.8)] {
+            let from = t.out(Vec3::new(side, 0.0, back));
+            g.move_to(from);
+            for high in [0.6, 1.0, 1.3, 1.6, 1.9] {
+                for ahead in [0.4, 0.0, -1.1] {
+                    let at = t.out(Vec3::new(0.0, high, ahead));
+                    let i = looks_at(&g, at);
+                    for _ in 0..4 { g.step(&i); }
+                    let p = g.prompt();
+                    assert!(p.as_ref().is_some_and(|p| matches!(p.what, Thing::Person(..)) && p.other.is_some()), "{back} back, {side} beside, looking {high} high: {p:?}");
+                }
+            }
+        }
+        let was = g.touch_state(spot);
+        presses(&mut g, true);
+        assert_ne!(format!("{was:?}"), format!("{:?}", g.touch_state(spot)), "the bell is not heard");
+        presses(&mut g, false);
+    }
 }
 
 /// Tells of one that nobody got to where it is and what was offered instead.

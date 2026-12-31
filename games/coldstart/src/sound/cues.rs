@@ -242,6 +242,47 @@ fn cue(c: Cue, take: u32, seed: u32, d: &mut Dice) -> Vec<i16> {
             t.low(if c == Cue::SirenFar { 900.0 } else { 2600.0 }).drive(1.5).room(3.0, 0.45);
             t.done(0.8)
         }
+        // The same machine, grown into something with a throat: two horns that never agree, up fast and slowly down past where
+        // any siren stops, and something that breathes in it.
+        Cue::Crier => {
+            let mut t = tape(6.4);
+            for (off, pan) in [(1.0_f32, 1.0_f32), (1.047, 0.8), (0.503, 0.7)] {
+                let mut p = 0.0_f32;
+                t.put(0.0, 6.0, move |s, _| {
+                    let up = (s / 0.9).min(1.0);
+                    let down = ((s - 3.4) / 2.6).clamp(0.0, 1.0);
+                    let hz = off * (120.0 + 470.0 * up * up * (1.0 - 0.86 * down)) * (1.0 + 0.02 * (s * 34.0).sin() * (0.3 + down));
+                    p = (p + hz / RATE as f32).fract();
+                    let throat = 0.72 + 0.28 * (s * std::f32::consts::TAU * (23.0 - 15.0 * down)).sin();
+                    (saw(p, hz / RATE as f32) * 0.6 + (p * std::f32::consts::TAU).sin() * 0.5) * throat * pan * swell(s, 6.0, 0.12, 1.2)
+                });
+            }
+            t.air(0.0, 5.0, (900.0, 420.0), 1.4, 0.8, 1.6, 0.35).low(3200.0).drive(2.6).room(3.4, 0.5);
+            t.done(0.95)
+        }
+        // From far off, to nobody: one long note that sinks.
+        Cue::CrierFar => {
+            let mut t = tape(7.4);
+            let from = d.range(230.0, 290.0);
+            for off in [1.0_f32, 1.012, 1.498] {
+                let mut p = 0.0_f32;
+                t.put(0.0, 7.0, move |s, _| { let hz = off * from * (1.0 - 0.42 * (s / 7.0).powi(2)) * (1.0 + 0.012 * (s * 4.1).sin()); p = (p + hz / RATE as f32).fract(); (p * std::f32::consts::TAU).sin() * swell(s, 7.0, 1.8, 3.0) * 0.45 });
+            }
+            t.low(800.0).drive(1.4).room(4.0, 0.6);
+            t.done(0.7)
+        }
+        // It still reads something out. The words went long ago; how one says them did not.
+        Cue::CrierTalk => {
+            let mut t = tape(3.6);
+            let mut at = 0.05;
+            while at < 2.9 {
+                let (long, hz, mouth) = (d.range(0.09, 0.26), d.range(78.0, 124.0), d.range(420.0, 1150.0));
+                t.put(at, long, move |s, dice| { let voice = saw((s * hz).fract(), hz / RATE as f32); let open = (s * mouth * std::f32::consts::TAU).sin(); (voice * open + dice.both() * 0.12) * swell(s, long, 0.02, 0.05) });
+                at += long + if d.unit() < 0.25 { d.range(0.18, 0.4) } else { d.range(0.01, 0.06) };
+            }
+            t.air(0.0, 3.3, (2600.0, 2200.0), 0.8, 0.05, 1.8, 0.10).high(320.0).low(2300.0).drive(2.8).room(2.6, 0.4);
+            t.done(0.6)
+        }
         Cue::Phone => { let mut t = tape(2.2); for at in [0.0, 1.0] { t.put(at, 0.75, |s, _| if (s * 22.0).fract() < 0.55 { (s * 1180.0 * std::f32::consts::TAU).sin() * 0.6 + (s * 1430.0 * std::f32::consts::TAU).sin() * 0.5 } else { 0.0 } * swell(s, 0.75, 0.01, 0.1)); } t.high(500.0).room(0.4, 0.15); t.done(0.55) }
         Cue::Bell => { let mut t = tape(4.0); t.ring(0.0, 196.0, &[(1.0, 1.0, 1.2), (2.0, 0.7, 0.8), (2.4, 0.5, 0.6), (3.0, 0.4, 0.4), (5.3, 0.2, 0.15)], 1.0).air(0.0, 0.05, (3000.0, 1500.0), 0.8, 0.0005, 0.01, 0.4).room(2.2, 0.3); t.done(0.75) }
         Cue::TrainHorn => { let mut t = tape(3.2); for hz in [233.0, 277.0, 349.0, 415.0] { for (at, long) in [(0.0, 0.8), (1.0, 1.7)] { t.put(at, long, move |s, _| saw((s * hz).fract(), hz / RATE as f32) * swell(s, long, 0.06, 0.35) * 0.4); } } t.low(2300.0).drive(1.6).room(2.6, 0.4); t.done(0.85) }
@@ -405,7 +446,7 @@ mod tests {
         use Cue::*;
         let mut all: Vec<Sound> = [
             Pistol, Revolver, Smg, Rifle, Long, Shotgun, Heavy, Launcher, Zap, Hush, Dry, MagOut, MagIn, Rack, Shell, Swap, Aim, Jam, Whoosh, WhooshBig, Clang, Thud, Crunch, Ring, Block, Parry, Dodge, StepHard, StepSoft, StepWood, StepMetal, StepSnow, Land, Jump,
-            Groan, Growl, Shriek, Scream, FoeStep, Servo, WindUp, Break, Fall, Beep, Horn, Bark, Caw, Hot, Hatch, Lob, Flash, Blast, Burn, Glass, WoodHit, WoodBreak, Hammer, DoorOpen, DoorShut, Chest, Locked, Click, Siren, SirenFar, Phone, Bell, Knock, TrainHorn, Splash, Shock, Acid, Frost,
+            Groan, Growl, Shriek, Scream, FoeStep, Servo, WindUp, Break, Fall, Beep, Horn, Bark, Caw, Hot, Hatch, Lob, Flash, Crier, CrierFar, CrierTalk, Blast, Burn, Glass, WoodHit, WoodBreak, Hammer, DoorOpen, DoorShut, Chest, Locked, Click, Siren, SirenFar, Phone, Bell, Knock, TrainHorn, Splash, Shock, Acid, Frost,
             Hurt, Down, Up, Heal, Eat, Pick, Coin, Rare, Storied, LevelUp, Perk, Skill, Quest, QuestDone, Page, Lamp, Ping, Craft, Good, Miss, Sleep, Sizzle, Start, Stall, Crash, CarHorn, Tyre, CarDoor, Move, Accept, Back, Deny, Pluck,
         ].map(Sound::Cue).into();
         all.extend([Bed::Wind, Bed::Trees, Bed::Snow, Bed::Room, Bed::Fire, Bed::Rain, Bed::Engine, Bed::Heart, Bed::Train].map(Sound::Bed));
