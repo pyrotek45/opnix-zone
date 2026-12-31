@@ -75,7 +75,7 @@ pub fn meant(reach: &Reach, from: Vec3, dir: Vec3, look: Option<(f32, Hit)>, far
     best.map(|b| b.1)
 }
 
-fn find<'a>(reach: &'a Reach, id: Id, back: bool, spot: Spot) -> Option<(&'a Panel, &'static Place)> {
+fn find(reach: &Reach, id: Id, back: bool, spot: Spot) -> Option<(&Panel, &'static Place)> {
     let p = reach.panels.iter().find(|p| p.id == id && p.back == back)?;
     Some((p, p.face().places.iter().find(|q| q.spot == spot)?))
 }
