@@ -103,6 +103,7 @@ What the player does this frame. Nothing while a menu is open or something is ty
 * `pub fn off(&self, action: Do) -> bool` - Let go this frame.
 * `pub fn press(&mut self, action: Do)` - For tests and bots.
 * `pub fn hold(&mut self, action: Do)`
+* `pub fn lift(&mut self, action: Do)` - It comes up again this frame.
 
 ```rust
 pub struct Menu {

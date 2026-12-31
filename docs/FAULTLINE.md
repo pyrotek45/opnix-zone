@@ -52,6 +52,7 @@ in practice and it is shown step by step while you play. The bots play the same 
 | Right button | go there, strike, gather, mend: what fits. Drag: stand in a line |
 | Q W E R T, A S D F G, Z X C V B | the fifteen places of the order card, as they lie on the keyboard |
 | A, S, D, F | attack on the way, stop, hold, patrol (with units chosen) |
+| Ctrl with an attack | also on one's own and friends; without it, a click beside them means the place |
 | Shift with an order | afterwards, not now; with a building chosen: the next place it sends its people through |
 | 1 to 9 | groups: Ctrl sets, Shift adds, twice goes there |
 | F1, F2, Tab, Backspace, Space | an idle worker (or one from the ore), whole army, next kind, next base, where the alarm was |

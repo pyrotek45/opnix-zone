@@ -119,6 +119,11 @@ impl Play {
     pub fn hold(&mut self, action: Do) {
         self.held |= 1u64 << action.0;
     }
+    /// It comes up again this frame.
+    pub fn lift(&mut self, action: Do) {
+        self.held &= !(1u64 << action.0);
+        self.off |= 1u64 << action.0;
+    }
 }
 
 /// Menu input this frame, and how to talk about buttons.

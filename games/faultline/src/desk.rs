@@ -170,6 +170,8 @@ pub struct Desk {
     line_far: bool,
     /// Where the pointer was when it began.
     line_from: Vec2,
+    /// Attacks on friends are meant.
+    forced: bool,
     /// What was under it then.
     line_on: Option<u32>,
     pub aim: Option<Aiming>,
@@ -240,6 +242,7 @@ impl Default for Desk {
             line: None,
             line_far: false,
             line_from: Vec2::ZERO,
+            forced: false,
             line_on: None,
             aim: None,
             building: false,
@@ -459,12 +462,7 @@ pub fn run(
         easel.eye = v.eye(stage.at(v.at).y);
     }
     let Some(w) = r.world.take() else { return };
-    // What is under the pointer.
-    let area = hud.area;
-    d.under = panel::under(&hud, d, &w, d.pointer * area);
-    let (eye, way) = ray(&easel, area, d.pointer);
-    d.on_ground = stage.hit(eye, way).clamp(Vec2::ONE, Vec2::new(w.lay.wide as f32 - 1.0, w.lay.tall as f32 - 1.0));
-    d.over = if d.under.is_some() || d.bare { None } else { nearest(&w, &stage, &hud, &easel, d.pointer, team, r.part) };
+    feel(d, &w, team, &stage, &hud, &easel, r.part);
     d.card = if me.is_none() { onlooker(&w, d, &r) } else { card(&w, d, me) };
     r.world = Some(w);
     if busy {
@@ -476,6 +474,14 @@ pub fn run(
         (Some(from), Some(w)) if !tiny(d, &hud, from) => caught(d, w, &stage, &hud, &easel, from, me, r.part),
         _ => Vec::new(),
     };
+}
+
+/// What is under the pointer.
+fn feel(d: &mut Desk, w: &Battle, team: Option<u8>, stage: &Stage, hud: &Hud, easel: &Easel, part: f32) {
+    d.under = panel::under(hud, d, w, d.pointer * hud.area);
+    let (eye, way) = ray(easel, hud.area, d.pointer);
+    d.on_ground = stage.hit(eye, way).clamp(Vec2::ONE, Vec2::new(w.lay.wide as f32 - 1.0, w.lay.tall as f32 - 1.0));
+    d.over = if d.under.is_some() || d.bare { None } else { nearest(w, stage, hud, easel, d.pointer, team, part) };
 }
 
 /// Seconds the view stays at one fight before it may leave for a bigger one.
@@ -622,11 +628,15 @@ pub fn look(d: &mut Desk, easel: &mut Easel, stage: &Stage, hud: &Hud, play: &Pl
     d.aspect = easel.aspect;
     d.focus += (d.goal - d.focus) * (dt * 18.0).min(1.0);
     d.far += (d.goal_far - d.far) * (dt * 9.0).min(1.0);
+    easel.eye = eye(d);
+    easel.wider = WIDE - settings.get("fov");
+}
+
+/// Where one looks from.
+fn eye(d: &Desk) -> Transform {
     let tilt = pitch(d.far);
     let mid = Vec3::new(d.focus.x, 3.0, d.focus.y);
-    let eye = mid + Vec3::new(0.0, tilt.sin(), tilt.cos()) * d.far;
-    easel.eye = Transform::from_translation(eye).looking_at(mid, Vec3::Y);
-    easel.wider = WIDE - settings.get("fov");
+    Transform::from_translation(mid + Vec3::new(0.0, tilt.sin(), tilt.cos()) * d.far).looking_at(mid, Vec3::Y)
 }
 
 /// Trouble and pings, as they are told.
@@ -963,6 +973,7 @@ pub fn settled(kind: Kind, w: &Battle, me: u8, at: Vec2) -> Spot {
 fn pointer(d: &mut Desk, r: &mut Round, w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, play: &Play, me: Option<u8>, part: f32, queue: bool, todo: &mut Vec<Press>) {
     let on_map = if let Some(Under::Map(p)) = d.under { Some(p) } else { None };
     let ground = on_map.unwrap_or(d.on_ground);
+    d.forced = play.held(GROUPS);
     if play.hit(CHOOSE) {
         match (d.aim, d.under.clone()) {
             (Some(a), None | Some(Under::Map(_))) if !(a == Aiming::Fight && on_map.is_none()) => aimed(d, r, w, a, ground, me, queue),
@@ -1095,7 +1106,8 @@ fn aimed(d: &mut Desk, r: &mut Round, w: &Battle, a: Aiming, at: Vec2, me: Optio
     match a {
         Aiming::Fight => {
             let want = match over.and_then(|i| w.get(i)) {
-                Some(b) if b.owner != NOBODY && !d.chosen.contains(&b.id) => Want::Strike(b.id),
+                // (Friends only with Ctrl held: beside one's own people a click is meant for the place.)
+                Some(b) if b.owner != NOBODY && !d.chosen.contains(&b.id) && (d.forced || target(w, me, Some(b.id)).is_some()) => Want::Strike(b.id),
                 _ => Want::Fight(at),
             };
             d.mark(at, BAD);
@@ -1586,3 +1598,7 @@ fn power(easel: &mut Easel, w: &Battle, stage: &Stage, me: Option<u8>) {
         easel.put_light("mark", Transform::from_translation(stage.at(*at) + Vec3::Y * 0.12).with_scale(Vec3::new(crate::world::NODE_REACH, 1.0, crate::world::NODE_REACH)), Paint::Light(Vec3::new(0.3, 0.8, 1.0) * 0.6));
     }
 }
+
+#[cfg(test)]
+#[path = "person.rs"]
+mod person;

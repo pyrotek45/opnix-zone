@@ -116,7 +116,8 @@ dropped), and keeps its files in a folder of its own under
    Take pictures of what changed and look at them: is it lit, readable, inside its box? Read
    the log for `ERROR`. Slipstone plays scripts (`SLIPSTONE_SCRIPT`, see `shots.rs`), the
    shooters take pictures with the variables in `oz_client::devshots`.
-3. Go through it once with only a controller in mind and once with only a mouse.
+3. **Bots in tests use the player's controls** (pointer, buttons, keys, menus), not a way of their own into the rules: only so do they find
+   what a player would (`games/faultline/src/person.rs`). Go through it once with only a controller in mind and once with only a mouse.
 4. Update the README and `docs/` for what changed for players or for the next contributor.
 5. Go through **What to check** in [docs/LESSONS.md](docs/LESSONS.md), edge cases included.
 6. **Leave the guide better than you found it.** Put what you learned about making or testing games into

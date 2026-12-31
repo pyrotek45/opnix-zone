@@ -19,6 +19,7 @@ Pick what applies; each line has caught something real.
 - [ ] Is it possible to lose track of what is yours, what is chosen, who is hitting whom?
 
 **Input**
+- [ ] A bot can play it through the player's own controls, and gets as far as one that need not.
 - [ ] All of it with a pad only. All of it with mouse and keyboard only.
 - [ ] The pad is unplugged in the middle; the window loses focus with keys held; both come back.
 - [ ] A click where two things lie on each other (a building on its vent), and one with a hand that slips while pressing.
@@ -103,6 +104,12 @@ nothing below zero, nothing paid for nothing, no order left about somebody who i
 
 ## Testing
 
+- **Bots must play with the player's hands.** A bot that hands its orders to the rules proves the rules, not the game. Ours played thousands of
+  battles while a click on a smelter meant the vent below it, and no player could draw flux. In `games/faultline/src/person.rs` a bot carries out
+  everything it thinks of with the view, the pointer, both buttons, keys and the card, through the same code as a player, and it is checked that
+  *what came out is what was meant*, that it was heard, and that it gets as far. Fifteen whole games take four seconds: keep what reads the
+  hands apart from what draws, so that it runs without a window. It found an attack on one's own people on its first day.
+- **Put the old bug back in** once the test is written. If the test stays green it tests something else.
 - **Rest before you test.** All tests of orders gave them to people who had only just been put there. In the game they had stood about, a
   clock had gone on running meanwhile (*how long has this one been treading on the spot?*), and after 15 s everyone ignored the first order
   they got. No test saw it, the first real player did. *Whatever measures how long, must begin again when there is nothing to measure.*

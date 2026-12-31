@@ -147,6 +147,12 @@ impl Stage {
     }
 }
 
+/// The ground as it is seen, with nothing drawn: to point at in tests.
+#[cfg(test)]
+pub fn plain(land: &Land, lay: &Lay) -> Stage {
+    Stage { heights: surface(land, lay, &look(land.mood)).0, lay: lay.clone(), ..Default::default() }
+}
+
 /// Heights and colors of the drawn ground.
 fn surface(land: &Land, lay: &Lay, look: &Look) -> (Vec<f32>, Vec<Vec3>, Vec<bool>) {
     let (across, down) = (lay.wide * FINE + 1, lay.tall * FINE + 1);
