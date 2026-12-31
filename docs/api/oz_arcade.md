@@ -160,15 +160,13 @@ An action, by number.
 * `pub const fn first(n: u8) -> Do` - The game's nth own action.
 
 ```rust
-pub const COMMON: [Deed; 7];
-```
-
-```rust
 pub struct Play {
     /// Right, forward: as long as the stick is pushed, at most 1.
     pub step: Vec2,
     /// Radians this frame: right, up.
     pub look: Vec2,
+    /// The left and the right stick as they are pushed, for games that point with them.
+    pub sticks: [Vec2; 2],
     // and private fields
 }
 ```
@@ -181,6 +179,7 @@ What the player does this frame. Nothing while a menu is open or something is ty
 * `pub fn off(&self, action: Do) -> bool` - Let go this frame.
 * `pub fn press(&mut self, action: Do)` - For tests and bots.
 * `pub fn hold(&mut self, action: Do)`
+* `pub fn lift(&mut self, action: Do)` - It comes up again this frame.
 
 ```rust
 pub struct Menu {
@@ -272,6 +271,7 @@ pub struct Sculpt {
 A shape put together from simple ones, each with a color, a surface, or its own light.
 
 * `pub fn new() -> Self`
+* `pub fn coarse() -> Self` - For games that look on from far above: small round things get only as many corners as can be told apart from there, which is a fraction of the work.
 * `pub fn of(&mut self, surface: Surface) -> &mut Self` - What follows is made of this.
 * `pub fn metal(&mut self, surface: Surface) -> &mut Self` - What follows is made of this, and polished: it takes its color from what is around it.
 * `pub fn wet(&mut self, surface: Surface) -> &mut Self` - The same, but wet, or polished: lamps are mirrored in it.
@@ -296,6 +296,8 @@ A shape put together from simple ones, each with a color, a surface, or its own 
 * `pub fn parts<'a>(&mut self, parts: impl IntoIterator<Item = &'a oz_core::model::Part>) -> &mut Self` - Parts painted the way Opnix Zone's other games paint them.
 * `pub fn plate(&mut self, corners: &[Vec3], tint: Vec3) -> &mut Self` - A flat plate in the plane of these corners, seen from both sides.
 * `pub fn both(&mut self, make: impl Fn(&mut Sculpt)) -> &mut Self` - The same shape on the other side of the YZ plane too.
+* `pub fn portrait(&self, size: usize, turn: f32) -> Image` - A small picture of it with nothing behind, for buttons and lists: seen from in front, above and one side, `turn` radians round. Drawn without the graphics chip.
+* `pub fn pieces(&self) -> Vec<(Mesh, bool)>` - What it is made of so far as plain meshes, and which of them shine: to put it into another.
 
 ```rust
 pub type Holders = Arc<dyn Fn(Vec3) -> [(u16, f32); 4] + Send + Sync>;
@@ -389,6 +391,10 @@ pub struct Easel {
     pub gloom: f32,
     /// What is put down from now on throws no shadow: what somebody holds before their own eyes.
     pub airy: bool,
+    /// How many times as wide as tall the window is.
+    pub aspect: f32,
+    /// The eye is far from everything: no shadows are kept finer for what is right before it.
+    pub aloof: bool,
     // and private fields
 }
 ```
@@ -405,7 +411,14 @@ pub struct Easel {
 * `pub fn clear(&mut self)` - Takes down what was built before.
 * `pub fn build(&mut self, sculpt: Sculpt)` - Puts something up to stay.
 * `pub fn sweep(&mut self) -> usize` - Throws away what waits to be drawn and says how many things that were: for weighing a game where there is no screen.
+* `pub fn seen(&self, at: Vec3, size: f32) -> bool` - Whether something this large could be in the picture (or its shadow, with some room added).
 * `pub fn sky_ready(&self) -> bool`
+
+```rust
+pub fn apart(mesh: Mesh, piece: f32) -> Vec<Mesh>
+```
+
+Cuts a large mesh into squares as seen from above, so that what is out of sight costs nothing.
 
 ```rust
 pub fn still(
@@ -444,6 +457,25 @@ pub struct EaselPlugin;
 ```
 
 
+## `oz_arcade::film`
+
+Films a game from a script (see [`crate::script`]): `film name` writes every frame from then on
+to `name.rgb` and everything heard to `name.txt`, `cut` ends it, `caption WORDS` puts words over
+the picture. Frames are as many pixels as the window, three bytes each, thirty a second; a pipe
+of that name works too, so a film need not fit on the disk before it is made small.
+
+```rust
+pub struct Film { /* private fields */ }
+```
+
+What is being filmed, and the words over it.
+
+* `pub fn rolling(&self) -> bool`
+* `pub fn roll(&mut self, dir: &Path, name: &str)` - Starts a film in this folder.
+* `pub fn cut(&mut self)`
+* `pub fn say(&mut self, words: String, size: f32)` - Words over the picture from now on; none takes them away.
+
+
 ## `oz_arcade::face`
 
 The lettering of the arcade games: strokes on a small grid, thickened and leaned over in code.
@@ -465,25 +497,6 @@ How wide words are in one of the two faces, when they are this tall.
 ```rust
 pub fn install(app: &mut App)
 ```
-
-
-## `oz_arcade::film`
-
-Films a game from a script (see [`crate::script`]): `film name` writes every frame from then on
-to `name.rgb` and everything heard to `name.txt`, `cut` ends it, `caption WORDS` puts words over
-the picture. Frames are as many pixels as the window, three bytes each, thirty a second; a pipe
-of that name works too, so a film need not fit on the disk before it is made small.
-
-```rust
-pub struct Film { /* private fields */ }
-```
-
-What is being filmed, and the words over it.
-
-* `pub fn rolling(&self) -> bool`
-* `pub fn roll(&mut self, dir: &Path, name: &str)` - Starts a film in this folder.
-* `pub fn cut(&mut self)`
-* `pub fn say(&mut self, words: String, size: f32)` - Words over the picture from now on; none takes them away.
 
 
 ## `oz_arcade::game`
@@ -530,6 +543,10 @@ pub struct Game {
     /// Players in a room.
     pub most: usize,
     pub accent: Vec3,
+    /// Walking, pausing and talking: [`crate::controls::COMMON`], or the same seven on other keys.
+    pub common: &'static [Deed; 7],
+    /// The mouse stays a pointer while playing (a game seen from above) instead of turning the view.
+    pub pointer: bool,
     /// What the game does, beside the [`crate::controls`] every game has.
     pub deeds: &'static [Deed],
     /// Its own settings; tab 0 is theirs.
@@ -549,6 +566,8 @@ pub struct Game {
     pub own: fn(&World) -> Vec<Item<Act>>,
     /// Words about what is chosen.
     pub brief: fn(&World) -> Vec<Line>,
+    /// Who plays with whom, as columns of cards beside the list; none: a game without teams.
+    pub board: fn(&World) -> Vec<(crate::ui::Column, Vec<Item<Act>>)>,
     /// Pages of its own, by number.
     pub page: fn(&World, u8) -> View<Act>,
     /// More things on the title page.
@@ -637,6 +656,9 @@ pub struct Hud {
 * `pub fn diamond(&mut self, at: At, off: Vec2, radius: f32, ink: Vec3, alpha: f32)` - A square standing on its corner, by its middle.
 * `pub fn tick(&mut self, at: At, off: Vec2, size: Vec2, ink: Vec3, alpha: f32, turn: f32)` - A bar by its middle, turned.
 * `pub fn bar(&mut self, at: At, off: Vec2, size: Vec2, k: f32, ink: Vec3)`
+* `pub fn image(&mut self, at: At, off: Vec2, size: Vec2, image: &Handle<Image>, ink: Vec3, alpha: f32)` - A picture by its top left corner, its colors times `ink`.
+* `pub fn spot(&self, at: At, off: Vec2) -> Vec2` - Where on the screen (in the units of [`Hud::area`]) a thing hung there begins, for the mouse.
+* `pub fn grown(&self) -> f32` - How much larger than written everything is drawn: the player's setting.
 * `pub fn flash(&mut self, ink: Vec3, strength: f32)` - The whole screen lights up for a moment.
 * `pub fn toast(&mut self, text: impl Into<String>, ink: Vec3)` - A line that stays a few seconds in the middle of the screen.
 * `pub fn hush(&mut self)`
@@ -887,6 +909,7 @@ pub struct Room {
 * `pub fn dress(&mut self, settings: &Settings)`
 * `pub fn start(&mut self, wait: f64)` - The host: begin, so many seconds from now.
 * `pub fn finish(&mut self)` - The host: back to the room, everybody.
+* `pub fn send_away(&mut self, id: u8)` - The host: sends somebody out of the room.
 * `pub fn chat(&mut self, text: &str)`
 * `pub fn poll(&mut self, dt: f32, settings: &Settings)`
 * `pub fn settled(&self) -> bool` - The clock is right (a guest needs a moment to find out).
@@ -956,8 +979,9 @@ Numbers a game keeps: best times, what is open, what was met.
 ## `oz_arcade::script`
 
 Drives a game from a script, for pictures and for checking it without hands:
-`OZ_SCRIPT="wait 1; key Enter; shot title" OZ_SHOTS=dir game`. One frame is a thirtieth of
-a second here however long it takes to draw. A game adds words of its own with [`Words`].
+`OZ_SCRIPT="wait 1; key Enter; shot title" OZ_SHOTS=dir reflex`. One frame is a thirtieth of
+a second here however long it takes to draw; with `OZ_REAL=1` the clock on the wall counts (for
+playing over a real line, which does not hurry with us). A game adds words of its own with [`Words`].
 
 `film name` keeps every picture from then on until `cut`, and what was heard ([`crate::film`]).
 
@@ -1033,6 +1057,8 @@ pub enum Field {
     Name,
     Code,
     Chat,
+    /// Something the game asked for; it finds what was typed in [`Shell::written`].
+    Own(u8),
 }
 ```
 
@@ -1072,6 +1098,10 @@ pub enum Act {
 pub struct Shell {
     /// A page of the game's own that comes up when this round is over.
     pub results: Option<u8>,
+    /// What was typed for the game: which field, and the words. For it to take.
+    pub written: Option<(u8, String)>,
+    /// What a field of the game's own is called.
+    pub asks: String,
     pub accent: Vec3,
     /// A desk with buttons of its own is open: the pointer stays free, and no page comes up here.
     pub desk: bool,
@@ -1093,6 +1123,7 @@ pub struct Shell {
 * `pub fn say(&mut self, note: impl Into<String>)`
 * `pub fn sure(&mut self, question: impl Into<String>, about: impl Into<String>, act: Act)` - Asks before it does something that cannot be taken back: `act` is done after a yes.
 * `pub fn cursor(&self) -> usize` - Which thing on the page is under the cursor, so a page can say more about it.
+* `pub fn at(&self) -> usize` - Which choice of the page is marked: for pages that tell more about it.
 * `pub fn told(&self) -> String` - For scripts: where we are and what is on it.
 
 ```rust
@@ -1100,6 +1131,20 @@ pub const START_IN: f64 = 2.5;
 ```
 
 Everyone gets this long to look around before a round begins.
+
+```rust
+pub fn away(
+    mut focus: MessageReader<WindowFocused>,
+    mut pads: MessageReader<GamepadConnectionEvent>,
+    menu: Res<Menu>,
+    room: Res<Room>,
+    settings: Res<Settings>,
+    mut shell: ResMut<Shell>,
+)
+```
+
+Nobody loses a game because a message came up or a battery ran out: alone, it pauses.
+(With others it cannot: there the line goes on and so does the game.)
 
 ```rust
 pub fn run(world: &mut World)
@@ -1378,6 +1423,7 @@ pub struct Sparks {
 * `pub fn blast(&mut self, at: Vec3, color: Vec3, size: f32)` - Fire, smoke and pieces.
 * `pub fn hoop(&mut self, at: Vec3, axis: Vec3, color: Vec3, reach: f32, life: f32)` - A circle running outwards.
 * `pub fn line(&mut self, from: Vec3, to: Vec3, color: Vec3, width: f32)` - Only this frame: a soft line.
+* `pub fn mark(&mut self, at: Vec3, reach: f32, color: Vec3, strength: f32)` - Only this frame: a stain on level ground that fades towards its edge. `strength` 1 covers it.
 * `pub fn bolt(&mut self, from: Vec3, to: Vec3, color: Vec3, width: f32)` - Only this frame: a crooked one.
 * `pub fn clear(&mut self)`
 
@@ -1499,6 +1545,8 @@ pub struct Item<A> {
     /// A dot, or the swatch itself.
     pub color: Option<Vec3>,
     pub marked: bool,
+    /// A word in the corner of a card: YOU, READY.
+    pub tag: String,
     pub act: A,
 }
 ```
@@ -1509,7 +1557,20 @@ pub struct Item<A> {
 * `pub fn along(mut self, k: Option<f32>) -> Self`
 * `pub fn lock(mut self, locked: bool) -> Self`
 * `pub fn color(mut self, color: Vec3) -> Self`
+* `pub fn tag(mut self, tag: impl Into<String>) -> Self`
 * `pub fn mark(mut self, marked: bool) -> Self`
+
+```rust
+pub struct Column {
+    pub title: String,
+    pub note: String,
+    pub color: Vec3,
+    /// How many cards are in it.
+    pub cards: usize,
+}
+```
+
+One column of a board: cards that belong together, such as the places of a team.
 
 ```rust
 pub struct Line {
@@ -1521,6 +1582,8 @@ pub struct Line {
     pub loud: bool,
     /// 0..1: a bar instead of words.
     pub bar: Option<f32>,
+    /// A picture instead of words, as tall as `size`.
+    pub image: Option<Handle<Image>>,
 }
 ```
 
@@ -1548,6 +1611,12 @@ pub fn bar(k: f32, color: Vec3) -> Line
 ```
 
 ```rust
+pub fn image(picture: Handle<Image>, size: f32) -> Line
+```
+
+A square picture among the words.
+
+```rust
 pub struct View<A> {
     pub title: String,
     pub sub: String,
@@ -1556,6 +1625,8 @@ pub struct View<A> {
     pub turners: (String, String),
     pub shape: Shape,
     pub items: Vec<Item<A>>,
+    /// Beside a list: its last items as cards in columns, with the words below them.
+    pub board: Vec<Column>,
     pub side: Vec<Line>,
     /// (button, what it does)
     pub foot: Vec<(String, String)>,
@@ -1574,6 +1645,9 @@ pub struct View<A> {
 ```
 
 * `pub fn new(title: impl Into<String>, accent: Vec3) -> Self`
+* `pub fn listed(&self) -> usize` - How many of the items are in the list; the others are on the board.
+* `pub fn mine(&self) -> usize` - The card that is mine, or the first.
+* `pub fn walk(&self, cursor: usize, x: i32, y: i32) -> usize` - Where the cursor goes from here.
 
 ```rust
 pub struct Sheet;

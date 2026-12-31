@@ -116,8 +116,8 @@ of them until one answers.
 * `pub fn carried(&self) -> u64` - Bytes sent so far, as the line counts them.
 * `pub fn silent_for(&self) -> Duration` - How long since the host last sent anything.
 * `pub fn is_connected(&self) -> bool`
-* `pub fn has_candidates(&self) -> bool` - The host answered and the connection is up. Some address to try is known.
-* `pub fn is_established(&self) -> bool`
+* `pub fn has_candidates(&self) -> bool` - Some address to try is known.
+* `pub fn is_established(&self) -> bool` - The host answered and the connection is up.
 * `pub fn host_addr(&self) -> Option<SocketAddr>` - Where the host answered from.
 
 ```rust
