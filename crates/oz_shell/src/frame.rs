@@ -111,6 +111,8 @@ pub fn window(title: &str) -> Window {
         resolution: (1280, 720).into(),
         mode: mode(shared.fullscreen),
         present_mode: if shared.vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync },
+        // No frames wait in line to be shown: what the hand does is on the screen one frame sooner.
+        desired_maximum_frame_latency: std::num::NonZero::new(1),
         ..default()
     }
 }

@@ -51,6 +51,8 @@ pub static GAME: Game = Game {
     endless: true,
     most: 8,
     accent: Vec3::new(1.0, 0.42, 0.16),
+    common: &oz_arcade::controls::COMMON,
+    pointer: false,
     deeds: &[
         Deed { id: "dash", title: "DASH, JUMP", about: "AT THE START: PULL THE CORD WHEN THE NEEDLE IS IN THE GOLD. THEN: RAM THEM. THE HARDER THE LOOSER THEIR LOCK", keys: [Some(Bind::Key(KeyCode::Space)), Some(Bind::Mouse(MouseButton::Left))], pad: Some(G::South) },
         Deed { id: "guard", title: "GUARD, RUN", about: "TAKES THE EDGE OFF A BLOW. RAISED JUST BEFORE A DASH LANDS IT TURNS IT BACK AND DAZES THEM", keys: [Some(Bind::Key(KeyCode::ShiftLeft)), Some(Bind::Mouse(MouseButton::Right))], pad: Some(G::East) },
@@ -80,6 +82,7 @@ pub static GAME: Game = Game {
     brief: pages::brief,
     page: pages::page,
     extras: &[],
+    board: |_| Vec::new(),
     act: pages::act,
     pack: |_| Vec::new(),
     unpack: |_, _| {},

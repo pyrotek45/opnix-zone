@@ -21,6 +21,7 @@ games/
   slipstone    a marble racing game of its own on oz_core, oz_net, oz_input, oz_shell and oz_arcade
   nightpatch   a shared music studio on oz_rack (its synthesizer), oz_core, oz_net, oz_input and oz_shell
   reflex, ledge, starbreak, ripcord   each: rules without a screen, a round that ties them to a room, a scene, a board, sounds
+  faultline    real-time strategy on oz_arcade: an exact simulation run alike on every machine, bots, a map maker
   hush         a first-person co-op roguelike on oz_core, oz_sound, oz_input, oz_net, oz_shell and oz_engine
   coldstart    an endless co-op survival RPG on oz_core, oz_sound, oz_input, oz_net, oz_shell and oz_engine
   gapworks     build a machine and drive it over the gap, on oz_brick, oz_net, oz_input and oz_shell
@@ -141,6 +142,8 @@ leave and packets get lost, so an address is left again until a node confirms it
 stays listed is handed out again (they may be on their second try).
 Beside the address lies a sealed, signed note (BEP 44) with every other address of that side: at home, IPv6, a port
 that was opened. `tools/nat_test.sh` tries it with routers in between.
+What went wrong before is in [LESSONS.md](LESSONS.md#playing-together). When only one side has a router that changes ports, `Wire::search_wide`
+opens many sockets and knocks at many ports until the two meet.
 In one house `oz_net::house` finds the other side without any of that, and `oz_net::doorway`
 watches the ways in for whoever holds the socket (Sluice does, QUIC and all). It asks the DHT's IPv6 half too, and its `reach` says
 whether friends elsewhere would really find us. Beside the DHT, `oz_net::rendezvous`

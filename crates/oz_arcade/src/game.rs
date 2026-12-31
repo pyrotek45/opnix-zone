@@ -45,6 +45,10 @@ pub struct Game {
     /// Players in a room.
     pub most: usize,
     pub accent: Vec3,
+    /// Walking, pausing and talking: [`crate::controls::COMMON`], or the same seven on other keys.
+    pub common: &'static [Deed; 7],
+    /// The mouse stays a pointer while playing (a game seen from above) instead of turning the view.
+    pub pointer: bool,
     /// What the game does, beside the [`crate::controls`] every game has.
     pub deeds: &'static [Deed],
     /// Its own settings; tab 0 is theirs.
@@ -64,6 +68,8 @@ pub struct Game {
     pub own: fn(&World) -> Vec<Item<Act>>,
     /// Words about what is chosen.
     pub brief: fn(&World) -> Vec<Line>,
+    /// Who plays with whom, as columns of cards beside the list; none: a game without teams.
+    pub board: fn(&World) -> Vec<(crate::ui::Column, Vec<Item<Act>>)>,
     /// Pages of its own, by number.
     pub page: fn(&World, u8) -> View<Act>,
     /// More things on the title page.
@@ -97,6 +103,8 @@ const EMPTY: Game = Game {
     endless: false,
     most: 4,
     accent: Vec3::new(1.0, 0.7, 0.2),
+    common: &crate::controls::COMMON,
+    pointer: false,
     deeds: &[],
     options: &[],
     songs: &[],
@@ -107,6 +115,7 @@ const EMPTY: Game = Game {
     setup: |_| Vec::new(),
     own: |_| Vec::new(),
     brief: |_| Vec::new(),
+    board: |_| Vec::new(),
     page: |_, _| View::new("", Vec3::ONE),
     extras: &[],
     act: |_, _, _| {},
@@ -116,7 +125,7 @@ const EMPTY: Game = Game {
 
 pub fn deed(action: Do) -> Option<&'static Deed> {
     let i = action.0 as usize;
-    crate::controls::COMMON.get(i).or_else(|| game().deeds.get(i.checked_sub(crate::controls::COMMON.len())?))
+    game().common.get(i).or_else(|| game().deeds.get(i.checked_sub(crate::controls::COMMON.len())?))
 }
 
 #[cfg(test)]

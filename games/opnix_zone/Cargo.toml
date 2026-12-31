@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 default = ["audio"]
-audio = ["iron_town/audio", "slipstone/audio", "nightpatch/audio", "reflex/audio", "ledge/audio", "starbreak/audio", "ripcord/audio", "hush/audio", "coldstart/audio", "gapworks/audio", "sluice/audio", "gos-engine/audio", "oz_client/audio"]
+audio = ["iron_town/audio", "slipstone/audio", "nightpatch/audio", "reflex/audio", "ledge/audio", "starbreak/audio", "faultline/audio", "ripcord/audio", "hush/audio", "coldstart/audio", "gapworks/audio", "sluice/audio", "gos-engine/audio", "oz_client/audio"]
 
 # `OPNIX_PROFILE=secs`: where a frame goes, in every game.
 profile = ["oz_shell/profile"]
@@ -20,6 +20,7 @@ reflex = { path = "../reflex", default-features = false }
 ledge = { path = "../ledge", default-features = false }
 starbreak = { path = "../starbreak", default-features = false }
 coldstart = { path = "../coldstart", default-features = false }
+faultline = { path = "../faultline", default-features = false }
 ripcord = { path = "../ripcord", default-features = false }
 hush = { path = "../hush", default-features = false }
 gos-engine = { path = "../../gos-engine/editor", default-features = false }

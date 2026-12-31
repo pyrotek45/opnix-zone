@@ -13,9 +13,10 @@ use crate::{
     ui::{self, Choice, DIM, INK, Item, Overlay, Press, Shape, Sheet, View, big, gap, line, pair},
 };
 use bevy::{
-    input::{ButtonState, keyboard::{Key, KeyboardInput}, mouse::AccumulatedMouseScroll},
+    input::{ButtonState, gamepad::{GamepadConnection, GamepadConnectionEvent}, keyboard::{Key, KeyboardInput}, mouse::AccumulatedMouseScroll},
     prelude::*,
     ui::RelativeCursorPosition,
+    window::WindowFocused,
 };
 use oz_input::{actions::Action, bind::{Bind, KEYS}, pad};
 
@@ -41,6 +42,8 @@ pub enum Field {
     Name,
     Code,
     Chat,
+    /// Something the game asked for; it finds what was typed in [`Shell::written`].
+    Own(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +89,10 @@ pub struct Shell {
     first: usize,
     loose: bool,
     typed: String,
+    /// What was typed for the game: which field, and the words. For it to take.
+    pub written: Option<(u8, String)>,
+    /// What a field of the game's own is called.
+    pub asks: String,
     /// The action waiting for a new key (second slot?) or button.
     waiting: Option<(u8, bool, bool)>,
     note: Option<(String, f32)>,
@@ -94,6 +101,9 @@ pub struct Shell {
     drawn: Option<(View<Act>, usize, usize)>,
     page_drawn: Option<Page>,
     mouse: Vec2,
+    /// How many are in the room, and whether somebody came just now.
+    here: usize,
+    came: bool,
     round: u32,
     playing: bool,
     joining: bool,
@@ -108,7 +118,7 @@ pub struct Shell {
 
 impl Default for Shell {
     fn default() -> Self {
-        Self { results: None, pages: vec![Page::Title], cursors: vec![0], first: 0, loose: false, typed: String::new(), waiting: None, note: None, doubt: None, drawn: None, page_drawn: None, mouse: Vec2::ZERO, round: 0, playing: false, joining: false, accent: game().accent, desk: false, free: false, claims: false }
+        Self { results: None, pages: vec![Page::Title], cursors: vec![0], first: 0, loose: false, typed: String::new(), written: None, asks: String::new(), waiting: None, note: None, doubt: None, drawn: None, page_drawn: None, mouse: Vec2::ZERO, here: 0, came: false, round: 0, playing: false, joining: false, accent: game().accent, desk: false, free: false, claims: false }
     }
 }
 
@@ -144,7 +154,11 @@ impl Shell {
         self.waiting = None;
     }
     pub fn say(&mut self, note: impl Into<String>) {
-        self.note = Some((note.into(), 6.0));
+        // (Long enough to be read, however long it is.)
+        const LETTERS_A_SECOND: f32 = 8.0;
+        let note = note.into();
+        let seconds = (note.chars().count() as f32 / LETTERS_A_SECOND).max(6.0);
+        self.note = Some((note, seconds));
     }
     /// Asks before it does something that cannot be taken back: `act` is done after a yes.
     pub fn sure(&mut self, question: impl Into<String>, about: impl Into<String>, act: Act) {
@@ -154,6 +168,10 @@ impl Shell {
     /// Which thing on the page is under the cursor, so a page can say more about it.
     pub fn cursor(&self) -> usize {
         self.cursors.last().copied().unwrap_or(0)
+    }
+    /// Which choice of the page is marked: for pages that tell more about it.
+    pub fn at(&self) -> usize {
+        self.cursor()
     }
     fn put(&mut self, cursor: usize) {
         if let Some(c) = self.cursors.last_mut() {
@@ -202,39 +220,55 @@ fn compose(world: &World, page: Page) -> View<Act> {
         Page::Setup => {
             v.title = if room.online() { "THE ROOM" } else { "PLAY" }.into();
             let mine = room.hosting();
+            let board = (g.board)(world);
+            let teams = !board.is_empty();
             if let Some(code) = room.code() {
                 v.sub = format!("CODE  {code}");
+                v.big_sub = teams;
                 foot.push((menu.extra(), "COPY THE CODE".into()));
             } else if room.online() {
                 v.sub = room.port().map_or("GETTING A CODE...".into(), |p| format!("GETTING A CODE... (ON THIS NETWORK: PORT {p})"));
             }
             if mine {
-                let waiting = !room.all_ready();
-                v.items.push(it(if waiting { "START ANYWAY" } else { "START" }, Act::Begin).value(if waiting { "SOME ARE NOT READY" } else { "" }));
+                let late: Vec<&str> = room.seats().iter().filter(|s| s.here && s.id != room.me && !s.ready).map(|s| s.name.as_str()).collect();
+                let why = match late[..] { [] => String::new(), [one] => format!("{one} IS NOT READY"), _ => format!("{} ARE NOT READY", late.len()) };
+                v.items.push(it(if late.is_empty() { "START" } else { "START ANYWAY" }, Act::Begin).value(why));
             } else {
                 v.items.push(it(if room.am_ready() { "READY!" } else { "I AM READY" }, Act::Ready).mark(room.am_ready()).value(if room.playing() { "THEY ARE PLAYING" } else { "" }));
             }
-            v.items.extend((g.setup)(world).into_iter().map(|i| if mine { i } else { Item { turns: false, locked: true, act: Act::None, ..i } }));
+            // (With teams to look at, what only the host may change stands in words beside them.)
+            v.items.extend((g.setup)(world).into_iter().filter(|_| mine || !teams).map(|i| if mine { i } else { Item { turns: false, locked: true, act: Act::None, ..i } }));
             v.items.extend((g.own)(world));
             if room.online() {
-                v.items.push(it("YOUR COLOR", Act::Color).turns(format!("{}", settings.color + 1)).color(room.color(room.me)));
+                if !teams {
+                    v.items.push(it("YOUR COLOR", Act::Color).turns(format!("{}", settings.color + 1)).color(room.color(room.me)));
+                }
                 v.items.push(it("SAY SOMETHING", Act::Go(Page::Typing(Field::Chat))));
                 v.items.push(it("LEAVE THE ROOM", Act::Leave));
             }
             v.side = (g.brief)(world);
             if room.online() {
+                if !teams {
                 v.side.extend([gap(), big(format!("HERE: {} OF {}", room.seats().len(), g.most), 20.0, v.accent)]);
                 for s in room.seats() {
                     let state = if !s.here { "LINE BROKEN".into() } else if s.id == 0 { "HOST".into() } else if s.ready { "READY".into() } else { format!("{} MS", s.ping) };
                     v.side.push(pair(s.name.clone(), state).color(room.color(s.id)));
                 }
+                }
                 v.side.push(gap());
                 let from = room.talk.len().saturating_sub(5);
                 v.side.extend(room.talk[from..].iter().map(|(who, what, _)| line(format!("{who}: {what}")).size(14.0)));
             }
+            for (column, cards) in board {
+                v.board.push(ui::Column { cards: cards.len(), ..column });
+                v.items.extend(cards);
+            }
+            if teams {
+                foot.push((menu.turners().1, "TO THE TEAMS".into()));
+            }
         }
         Page::Typing(field) => {
-            (v.title, v.big_sub) = (match field { Field::Name => "YOUR NAME", Field::Code => "CODE OR ADDRESS OF THE ROOM", Field::Chat => "SAY SOMETHING" }.into(), true);
+            (v.title, v.big_sub) = (match field { Field::Name => "YOUR NAME", Field::Code => "CODE OR ADDRESS OF THE ROOM", Field::Chat => "SAY SOMETHING", Field::Own(_) => &shell.asks }.into(), true);
             v.sub = format!("{}_", shell.typed);
             v.shape = Shape::Keys(10);
             v.items = "1234567890QWERTYUIOPASDFGHJKL-ZXCVBNM.:!".chars().map(|c| it(&c.to_string(), Act::Key(c))).collect();
@@ -293,8 +327,10 @@ fn compose(world: &World, page: Page) -> View<Act> {
             v.title = "HOW TO PLAY".into();
             v.sub = g.tagline.into();
             let walk = if menu.device.is_pad() { "LEFT STICK".into() } else { [Do::FORWARD, Do::LEFT, Do::BACK, Do::RIGHT].map(|d| menu.prompt(settings, d)).join(" ") };
-            v.caps.push((walk, "MOVE".into(), "".into()));
-            v.caps.push((if menu.device.is_pad() { "RIGHT STICK" } else { "MOUSE" }.into(), "LOOK".into(), "".into()));
+            if !g.pointer {
+                v.caps.push((walk, "MOVE".into(), "".into()));
+                v.caps.push((if menu.device.is_pad() { "RIGHT STICK" } else { "MOUSE" }.into(), "LOOK".into(), "".into()));
+            }
             v.caps.extend(g.deeds.iter().enumerate().filter(|(_, d)| !d.about.is_empty()).map(|(i, d)| (menu.prompt(settings, Do::first(i as u8)), d.title.to_string(), d.about.to_string())));
             foot.remove(0);
         }
@@ -434,6 +470,7 @@ fn act(world: &mut World, what: Act, by: i32) {
                             Field::Code if !text.trim().is_empty() => room.join(&text, settings),
                             Field::Code => {}
                             Field::Chat => room.chat(&text),
+                            Field::Own(n) => shell.written = Some((n, text)),
                         }
                     }
                     Act::Quit if once => {
@@ -507,6 +544,9 @@ fn follow(world: &mut World) {
             } else if room.online() && !room.joining() {
                 unpack = Some(room.setup().to_vec());
             }
+            let here = room.seats().iter().filter(|s| s.here).count();
+            shell.came = !room.playing() && room.online() && shell.here > 0 && here > shell.here;
+            shell.here = here;
             let arrived = shell.joining && !room.joining() && room.online();
             shell.joining = room.joining();
             if let Some(note) = room.note.take() {
@@ -526,10 +566,36 @@ fn follow(world: &mut World) {
             (shell.playing, shell.round) = (room.playing(), room.round());
             room.paused = shell.busy() && room.playing();
         });
+        if std::mem::take(&mut shell.came) {
+            // (Whoever waits for friends may be looking elsewhere.)
+            click(world, 1);
+        }
         if let Some(bytes) = unpack {
             (game().unpack)(world, &bytes);
         }
     });
+}
+
+/// Why a game that is played alone should wait, though nobody pressed anything.
+fn called_away(alone: bool, open: bool, waits: bool, window_left: bool, pad_lost: bool) -> Option<&'static str> {
+    if !alone || open {
+        None
+    } else if pad_lost {
+        Some("THE CONTROLLER IS GONE. PLUG IT IN, OR GO ON WITH THE KEYBOARD")
+    } else {
+        (waits && window_left).then_some("WAITED FOR YOU")
+    }
+}
+
+/// Nobody loses a game because a message came up or a battery ran out: alone, it pauses.
+/// (With others it cannot: there the line goes on and so does the game.)
+pub fn away(mut focus: MessageReader<WindowFocused>, mut pads: MessageReader<GamepadConnectionEvent>, menu: Res<Menu>, room: Res<Room>, settings: Res<Settings>, mut shell: ResMut<Shell>) {
+    let window_left = focus.read().any(|e| !e.focused);
+    let pad_lost = pads.read().any(|e| matches!(e.connection, GamepadConnection::Disconnected)) && menu.device.is_pad();
+    if let Some(why) = called_away(room.playing() && !room.online(), shell.busy(), settings.on("pause_away"), window_left, pad_lost) {
+        shell.go(Page::Pause);
+        shell.say(why);
+    }
 }
 
 /// All of it, once a frame.
@@ -604,7 +670,7 @@ fn steer(world: &mut World, page: Page, typed: &[KeyboardInput]) {
     let (x, y) = (nav.right as i32 - nav.left as i32, nav.down as i32 - nav.up as i32);
     let turned = view.items.get(cursor).filter(|i| i.turns && x != 0).map(|i| i.act);
     if y != 0 || (x != 0 && turned.is_none()) {
-        cursor = ui::walk(view.shape, count, cursor, if view.shape == Shape::List { 0 } else { x }, y);
+        cursor = view.walk(cursor, x, y);
         shell.loose = false;
     }
     shell.put(cursor);
@@ -656,7 +722,7 @@ fn steer(world: &mut World, page: Page, typed: &[KeyboardInput]) {
                     }
                     Press::Foot(n) => if let Some((b, _)) = view.foot.get(n) {
                         let menu = world.resource::<Menu>();
-                        if *b == menu.back() { nav.back = true } else if *b == menu.extra() { extra = true } else if *b == menu.other() { other = true } else if *b == menu.accept() && let Some(i) = view.items.get(cursor) { todo.push((i.act, 0)) }
+                        if *b == menu.back() { nav.back = true } else if *b == menu.extra() { extra = true } else if *b == menu.other() { other = true } else if *b == menu.turners().1 { nav.tab_next = true } else if *b == menu.accept() && let Some(i) = view.items.get(cursor) { todo.push((i.act, 0)) }
                     },
                     Press::More(by) => {
                         let mut shell = world.resource_mut::<Shell>();
@@ -687,6 +753,13 @@ fn steer(world: &mut World, page: Page, typed: &[KeyboardInput]) {
             if extra && tab == KEYS_TAB && let Some(Act::Bind(a, _)) = view.items.get(cursor).map(|i| i.act) {
                 todo.push((Act::Bind(a, true), 0));
             }
+        }
+        // From the list to the teams and back.
+        Page::Setup if !view.board.is_empty() && (nav.tab_next || nav.tab_prev) => {
+            cursor = if cursor < view.listed() { view.mine() } else { 0 };
+            let mut shell = world.resource_mut::<Shell>();
+            shell.put(cursor);
+            shell.loose = false;
         }
         Page::Setup if extra => todo.push((Act::Copy, 0)),
         Page::Typing(_) => {
@@ -763,7 +836,8 @@ fn show(world: &mut World) {
             let n = v.items.len();
             let cursor = shell.cursor().min(n.saturating_sub(1));
             shell.put(cursor);
-            shell.first = ui::first(shell.first, cursor, n, shell.loose);
+            let listed = v.listed();
+            shell.first = ui::first(shell.first, cursor.min(listed.saturating_sub(1)), listed, shell.loose);
             (v, cursor, shell.first)
         });
         if want == shell.drawn {
@@ -783,4 +857,18 @@ fn show(world: &mut World) {
         shell.page_drawn = page;
         shell.drawn = want;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_game_waits_only_for_who_plays_alone() {
+        assert!(called_away(true, false, true, true, false).is_some());
+        assert!(called_away(true, false, false, true, false).is_none(), "turned off");
+        assert!(called_away(true, false, false, false, true).is_some(), "without its pad always");
+        assert!(called_away(true, true, true, true, true).is_none(), "something is open already");
+        assert!(called_away(false, false, true, true, true).is_none(), "others are playing");
+    }
 }

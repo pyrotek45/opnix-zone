@@ -26,7 +26,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 pub use oz_core::texture::Surface;
-use oz_engine::{frugal::FrugalPlugin, small::{Pixels, Share, Small, SmallPlugin, keep_pace}, swift::{SwiftPlugin, glow}};
+use oz_engine::{frugal::FrugalPlugin, small::{Pixels, Share, Small, SmallPlugin, keep_pace}, swift::{Light, SwiftPlugin, glow}};
 use std::{
     collections::{HashMap, HashSet},
     f32::consts::{PI, TAU},
@@ -84,6 +84,8 @@ pub struct Sculpt {
     metal: bool,
     wet: bool,
     glow: f32,
+    /// Seen from far away: what is small gets few corners.
+    coarse: bool,
     /// Everything added is placed in here first.
     pub at: Transform,
     /// Which bones each place goes along with, if it bends.
@@ -95,13 +97,18 @@ pub type Holders = Arc<dyn Fn(Vec3) -> [(u16, f32); 4] + Send + Sync>;
 
 impl Default for Sculpt {
     fn default() -> Self {
-        Self { solid: HashMap::new(), shine: Skin::default(), mist: Skin::default(), shown: Vec::new(), walls: Vec::new(), surface: Surface::Plain, metal: false, wet: false, glow: 0.0, at: Transform::IDENTITY, bones: None }
+        Self { solid: HashMap::new(), shine: Skin::default(), mist: Skin::default(), shown: Vec::new(), walls: Vec::new(), surface: Surface::Plain, metal: false, wet: false, glow: 0.0, coarse: false, at: Transform::IDENTITY, bones: None }
     }
 }
 
 impl Sculpt {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// For games that look on from far above: small round things get only as many corners as can be
+    /// told apart from there, which is a fraction of the work.
+    pub fn coarse() -> Self {
+        Self { coarse: true, ..Self::default() }
     }
 
     fn stuff(&self) -> Stuff {
@@ -199,8 +206,17 @@ impl Sculpt {
         let first = skin.positions.len() as u32;
         skin.positions.extend(p.iter().map(|v| m.transform_point3(Vec3::from(*v)).to_array()));
         skin.normals.extend(n.iter().map(|v| (turn * Vec3::from(*v)).normalize_or(Vec3::Y).to_array()));
-        let c = if self.glow > 0.0 { deep(tint * self.glow) } else { tint };
-        skin.colors.resize(skin.positions.len(), [c.x, c.y, c.z, 1.0]);
+        // A mesh with colors of its own (ground, say) keeps them under the tint.
+        let own = match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+            Some(VertexAttributeValues::Float32x4(c)) => c.as_slice(),
+            _ => &[],
+        };
+        let glow = self.glow;
+        skin.colors.extend((0..p.len()).map(|i| {
+            let c = own.get(i).map_or(tint, |o| tint * Vec3::new(o[0], o[1], o[2]));
+            let c = if glow > 0.0 { deep(c * glow) } else { c };
+            [c.x, c.y, c.z, 1.0]
+        }));
         let start = skin.indices.len();
         match mesh.indices() {
             Some(i) => skin.indices.extend(i.iter().map(|i| i as u32 + first)),
@@ -264,7 +280,13 @@ impl Sculpt {
         self.add(Cuboid::from_size(size).into(), at, tint)
     }
     pub fn ball(&mut self, centre: Vec3, radii: Vec3, tint: Vec3) -> &mut Self {
-        self.add(Sphere::new(1.0).mesh().uv(20, 12), Transform::from_translation(centre).with_scale(radii), tint)
+        let (around, down) = match radii.max_element() {
+            r if self.coarse && r < 0.07 => (6, 4),
+            r if self.coarse && r < 0.16 => (9, 6),
+            r if self.coarse && r < 0.4 => (13, 8),
+            _ => (20, 12),
+        };
+        self.add(Sphere::new(1.0).mesh().uv(around, down), Transform::from_translation(centre).with_scale(radii), tint)
     }
     /// Few corners, for things that are small or far.
     pub fn gem(&mut self, centre: Vec3, radii: Vec3, tint: Vec3) -> &mut Self {
@@ -288,11 +310,18 @@ impl Sculpt {
     pub fn rod(&mut self, from: Vec3, to: Vec3, r0: f32, r1: f32, tint: Vec3) -> &mut Self {
         let along = to - from;
         let at = Transform::from_translation((from + to) * 0.5).with_rotation(Quat::from_rotation_arc(Vec3::Y, along.normalize_or(Vec3::Y)));
-        let mesh = ConicalFrustum { radius_top: r1.max(1e-3), radius_bottom: r0.max(1e-3), height: along.length() }.mesh().resolution(if r0.max(r1) > 3.0 { 48 } else if r0.max(r1) > 0.45 { 36 } else { 16 }).build();
+        let mesh = ConicalFrustum { radius_top: r1.max(1e-3), radius_bottom: r0.max(1e-3), height: along.length() }.mesh().resolution(match r0.max(r1) {
+            r if r > 3.0 => 48,
+            r if r > 0.45 => if self.coarse { 24 } else { 36 },
+            r if self.coarse && r < 0.05 => 5,
+            r if self.coarse && r < 0.12 => 8,
+            r if self.coarse && r < 0.25 => 12,
+            _ => 16,
+        }).build();
         self.add(mesh, at, tint)
     }
     pub fn ring(&mut self, centre: Vec3, axis: Vec3, radius: f32, thick: f32, tint: Vec3) -> &mut Self {
-        let mesh = Torus { minor_radius: thick, major_radius: radius }.mesh().minor_resolution(8).major_resolution(if radius > 3.0 { 72 } else if radius > 0.7 { 56 } else { 28 }).build();
+        let mesh = Torus { minor_radius: thick, major_radius: radius }.mesh().minor_resolution(if self.coarse && thick < 0.06 { 5 } else { 8 }).major_resolution(if radius > 3.0 { 72 } else if radius > 0.7 { if self.coarse { 36 } else { 56 } } else if self.coarse { 18 } else { 28 }).build();
         self.add(mesh, Transform::from_translation(centre).with_rotation(Quat::from_rotation_arc(Vec3::Y, axis.normalize_or(Vec3::Y))), tint)
     }
     /// Parts painted the way Opnix Zone's other games paint them.
@@ -341,13 +370,95 @@ impl Sculpt {
         self
     }
 
-    fn meshes(self, pictures: &mut Pictures, masonry: &mut Masonry, images: &mut Assets<Image>) -> Vec<(Stuff, Mesh)> {
-        let mut out: Vec<_> = self.solid.into_iter().map(|(layer, (s, skin))| (layer, skin.mesh(s))).collect();
-        for (layer, skin) in [(SHINES, self.shine), (MIST, self.mist)] {
+    /// A small picture of it with nothing behind, for buttons and lists: seen from in front, above
+    /// and one side, `turn` radians round. Drawn without the graphics chip.
+    pub fn portrait(&self, size: usize, turn: f32) -> Image {
+        /// Drawn larger and made smaller, for smooth edges.
+        const FINE: usize = 2;
+        let n = size * FINE;
+        let look = Quat::from_rotation_x(0.52) * Quat::from_rotation_y(turn);
+        let skins: Vec<(&Skin, bool)> = self.solid.values().map(|s| (&s.1, false)).chain([(&self.shine, true)]).collect();
+        let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        for p in skins.iter().flat_map(|s| &s.0.positions) {
+            let p = look * Vec3::from(*p);
+            (lo, hi) = (lo.min(p), hi.max(p));
+        }
+        let (middle, half) = ((lo + hi) * 0.5, ((hi - lo).truncate().max_element() * 0.53).max(1e-3));
+        let mut depth = vec![f32::NEG_INFINITY; n * n];
+        let mut ink = vec![[0.0f32; 4]; n * n];
+        let (key, rim) = (Vec3::new(-0.45, 0.7, 0.55).normalize(), Vec3::new(0.8, 0.2, -0.45).normalize());
+        for (skin, shines) in skins {
+            for t in skin.indices.as_chunks::<3>().0 {
+                let at = t.map(|i| {
+                    let p = (look * Vec3::from(skin.positions[i as usize]) - middle) / half;
+                    Vec3::new((p.x * 0.5 + 0.5) * n as f32, (0.5 - p.y * 0.5) * n as f32, p.z)
+                });
+                let area = (at[1] - at[0]).truncate().perp_dot((at[2] - at[0]).truncate());
+                if area.abs() < 1e-6 {
+                    continue;
+                }
+                let (from, to) = (at[0].min(at[1]).min(at[2]), at[0].max(at[1]).max(at[2]));
+                for y in from.y.max(0.0) as usize..=(to.y.max(0.0) as usize).min(n - 1) {
+                    for x in from.x.max(0.0) as usize..=(to.x.max(0.0) as usize).min(n - 1) {
+                        let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                        let side = |a: usize, b: usize| (at[b].truncate() - at[a].truncate()).perp_dot(p - at[a].truncate()) / area;
+                        let w = [side(1, 2), side(2, 0), side(0, 1)];
+                        if w.iter().any(|w| *w < 0.0) {
+                            continue;
+                        }
+                        let z = w[0] * at[0].z + w[1] * at[1].z + w[2] * at[2].z;
+                        if z <= depth[y * n + x] {
+                            continue;
+                        }
+                        depth[y * n + x] = z;
+                        let mix = |v: &[[f32; 3]]| (0..3).map(|k| Vec3::from(v[t[k] as usize]) * w[k]).sum::<Vec3>();
+                        let c = (0..3).map(|k| Vec4::from(skin.colors[t[k] as usize]).truncate() * w[k]).sum::<Vec3>();
+                        let c = if shines {
+                            c * 1.2
+                        } else {
+                            let normal = look * mix(&skin.normals).normalize_or(Vec3::Y);
+                            c * (0.32 + 1.5 * normal.dot(key).max(0.0)) + 0.35 * normal.dot(rim).max(0.0).powi(2) * Vec3::new(0.5, 0.7, 1.0)
+                        };
+                        ink[y * n + x] = [c.x, c.y, c.z, 1.0];
+                    }
+                }
+            }
+        }
+        let mut data = Vec::with_capacity(size * size * 4);
+        for y in 0..size {
+            for x in 0..size {
+                let mut sum = Vec4::ZERO;
+                for dy in 0..FINE {
+                    for dx in 0..FINE {
+                        sum += Vec4::from(ink[(y * FINE + dy) * n + x * FINE + dx]);
+                    }
+                }
+                let c = sum.truncate() / sum.w.max(1.0);
+                let tone = |v: f32| ((v / (1.0 + v * 0.35)).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
+                data.extend([tone(c.x), tone(c.y), tone(c.z), (sum.w / (FINE * FINE) as f32 * 255.0) as u8]);
+            }
+        }
+        Image::new(Extent3d { width: size as u32, height: size as u32, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD)
+    }
+
+    /// What it is made of so far as plain meshes, and which of them shine: to put it into another.
+    pub fn pieces(&self) -> Vec<(Mesh, bool)> {
+        self.clone().skins().into_iter().map(|(s, m)| (m, airy(s))).collect()
+    }
+
+    /// All but its pictures and walls.
+    fn skins(&mut self) -> Vec<(Stuff, Mesh)> {
+        let mut out: Vec<_> = std::mem::take(&mut self.solid).into_iter().map(|(layer, (s, skin))| (layer, skin.mesh(s))).collect();
+        for (layer, skin) in [(SHINES, std::mem::take(&mut self.shine)), (MIST, std::mem::take(&mut self.mist))] {
             if !skin.positions.is_empty() {
                 out.push((layer, skin.mesh(Surface::Plain)));
             }
         }
+        out
+    }
+
+    fn meshes(mut self, pictures: &mut Pictures, masonry: &mut Masonry, images: &mut Assets<Image>) -> Vec<(Stuff, Mesh)> {
+        let mut out = self.skins();
         for (picture, shown) in self.shown {
             let mut mesh = shown.skin.mesh(Surface::Plain);
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, shown.uv);
@@ -628,6 +739,10 @@ pub struct Easel {
     pub gloom: f32,
     /// What is put down from now on throws no shadow: what somebody holds before their own eyes.
     pub airy: bool,
+    /// How many times as wide as tall the window is.
+    pub aspect: f32,
+    /// The eye is far from everything: no shadows are kept finer for what is right before it.
+    pub aloof: bool,
 }
 
 impl Easel {
@@ -699,6 +814,15 @@ impl Easel {
         self.bent.clear();
         many
     }
+    /// Whether something this large could be in the picture (or its shadow, with some room added).
+    pub fn seen(&self, at: Vec3, size: f32) -> bool {
+        let p = self.eye.rotation.inverse() * (at - self.eye.translation);
+        let up = (self.fov * 0.5).tan();
+        // (Slanted edges come nearer than their distance along the picture says.)
+        let room = |k: f32| size * (1.0 + k * k).sqrt();
+        let deep = -p.z;
+        deep > -size && p.y.abs() < deep * up + room(up) && p.x.abs() < deep * up * self.aspect + room(up * self.aspect)
+    }
     pub fn sky_ready(&self) -> bool {
         self.air.as_ref().is_none_or(|a| self.wearing.as_ref() == Some(&a.name))
     }
@@ -748,6 +872,38 @@ impl Easel {
     }
 }
 
+/// Metres across one piece of what stands for good, and corners up to which it stays in one.
+const PIECE: f32 = 24.0;
+const WHOLE: usize = 6_000;
+
+/// Cuts a large mesh into squares as seen from above, so that what is out of sight costs nothing.
+pub fn apart(mesh: Mesh, piece: f32) -> Vec<Mesh> {
+    let Some(VertexAttributeValues::Float32x3(places)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { return vec![mesh] };
+    let Some(indices) = mesh.indices().filter(|_| places.len() > WHOLE) else { return vec![mesh] };
+    let all: Vec<u32> = indices.iter().map(|i| i as u32).collect();
+    let mut squares: std::collections::BTreeMap<(i32, i32), Vec<u32>> = default();
+    for t in all.as_chunks::<3>().0 {
+        let mid = t.iter().map(|i| Vec3::from(places[*i as usize])).sum::<Vec3>() / 3.0 / piece;
+        squares.entry((mid.x.floor() as i32, mid.z.floor() as i32)).or_default().extend(t);
+    }
+    squares.into_values().map(|old| {
+        let mut new: HashMap<u32, u32> = HashMap::new();
+        let mut from: Vec<usize> = Vec::new();
+        let indices = old.iter().map(|i| *new.entry(*i).or_insert_with(|| { from.push(*i as usize); from.len() as u32 - 1 })).collect();
+        let mut part = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default()).with_inserted_indices(Indices::U32(indices));
+        for (what, values) in mesh.attributes() {
+            use VertexAttributeValues as V;
+            part.insert_attribute(*what, match values {
+                V::Float32x2(v) => V::Float32x2(from.iter().map(|i| v[*i]).collect()),
+                V::Float32x3(v) => V::Float32x3(from.iter().map(|i| v[*i]).collect()),
+                V::Float32x4(v) => V::Float32x4(from.iter().map(|i| v[*i]).collect()),
+                other => other.clone(),
+            });
+        }
+        part
+    }).collect()
+}
+
 fn hang(commands: &mut Commands, easel: &mut Easel, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>, old: &Query<Entity, With<Built>>) {
     if std::mem::take(&mut easel.clearing) {
         for e in old {
@@ -757,9 +913,11 @@ fn hang(commands: &mut Commands, easel: &mut Easel, meshes: &mut Assets<Mesh>, m
     for sculpt in std::mem::take(&mut easel.building) {
         for (surface, mesh) in sculpt.meshes(&mut easel.pictures, &mut easel.masonry, images) {
             let material = easel.material(Paint::Own.key(surface), materials, images);
-            let mut e = commands.spawn((Built, Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), Transform::default()));
-            if airy(surface) {
-                e.insert((NotShadowCaster, NotShadowReceiver));
+            for piece in apart(mesh, PIECE) {
+                let mut e = commands.spawn((Built, Mesh3d(meshes.add(piece)), MeshMaterial3d(material.clone()), Transform::default()));
+                if airy(surface) {
+                    e.insert((NotShadowCaster, NotShadowReceiver));
+                }
             }
         }
     }
@@ -786,6 +944,7 @@ fn dimmed(how: Paint, light: f32, surface: Stuff) -> Paint {
 }
 
 /// Turns what was asked for this frame into things on the screen.
+#[allow(clippy::too_many_arguments)]
 fn paint(
     mut commands: Commands,
     mut easel: ResMut<Easel>,
@@ -894,7 +1053,7 @@ fn paint(
     let mut lit = std::mem::take(&mut easel.lamps);
     let worth = |l: &Lit| l.power * l.color.max_element() / (4.0 + l.at.distance_squared(eye.translation + eye.forward() * 4.0));
     lit.sort_by(|a, b| worth(b).total_cmp(&worth(a)));
-    let mut lit = lit.into_iter();
+    let mut lit = lit.into_iter().take(LAMPS_AT[settings.pick("quality").min(3)]);
     for (mut light, mut at, mut seen) in &mut lamps {
         match lit.next() {
             Some(l) => {
@@ -927,6 +1086,8 @@ fn paint(
 const LAMPS: usize = 14;
 /// Where a flat view begins, in shares of its height.
 const FLAT_NEAR: f32 = 1.1;
+/// And how many of them burn, by QUALITY: every point near one pays for it.
+const LAMPS_AT: [usize; 4] = [4, 7, 10, LAMPS];
 /// Lights that throw shadows, besides the sun.
 const BEAMERS: usize = 2;
 
@@ -972,7 +1133,7 @@ pub fn still(draw: impl FnOnce(&mut Easel), root: Entity, commands: &mut Command
 }
 
 fn set_up(mut commands: Commands, mut easel: ResMut<Easel>) {
-    easel.dim = 1.0;
+    (easel.dim, easel.aspect) = (1.0, 16.0 / 9.0);
     easel.eye = Transform::from_xyz(0.0, 2.0, 8.0);
     basics(&mut easel);
     commands.spawn((
@@ -1006,7 +1167,7 @@ fn breathe(
     settings: Res<Settings>,
     eyes: Query<Entity, With<Eye>>,
     mut suns: Query<(Entity, &mut DirectionalLight, &mut Transform), With<Sun>>,
-    mut had: Local<Option<(String, [f32; 13], bool)>>,
+    mut had: Local<Option<(String, [f32; 13], bool, bool)>>,
 ) {
     let done = easel.making.as_ref().and_then(|d| d.try_lock().ok()?.take());
     if let Some((name, maps)) = done {
@@ -1036,7 +1197,7 @@ fn breathe(
         }
     };
     let shadows = settings.on("shadows") && settings.pick("quality") > 0;
-    let now = (worn.clone(), air.numbers(), shadows);
+    let now = (worn.clone(), air.numbers(), shadows, settings.pick("quality") > 2);
     if had.as_ref() == Some(&now) {
         return;
     }
@@ -1054,6 +1215,11 @@ fn breathe(
         (light.color, light.illuminance, light.shadow_maps_enabled) = (color(air.sun), air.lux, shadows && air.lux > 50.0);
         *at = Transform::default().looking_to(-air.sun_from, if air.sun_from.y.abs() > 0.99 { Vec3::X } else { Vec3::Y });
         let fine = settings.pick("quality") > 2;
+        if easel.aloof {
+            let far = air.shadow_far * if fine { 1.0 } else { 0.75 };
+            commands.entity(e).insert(CascadeShadowConfigBuilder { num_cascades: if fine { 2 } else { 1 }, minimum_distance: 4.0, maximum_distance: far, first_cascade_far_bound: if fine { far * 0.5 } else { far }, overlap_proportion: 0.15 }.build());
+            continue;
+        }
         commands.entity(e).insert(CascadeShadowConfigBuilder { num_cascades: if fine { 3 } else { 1 }, minimum_distance: 0.1, maximum_distance: if fine { air.shadow_far } else { air.shadow_far * 0.4 }, first_cascade_far_bound: if fine { air.shadow_far * 0.12 } else { air.shadow_far * 0.4 }, overlap_proportion: 0.2 }.build());
     }
 }
@@ -1067,9 +1233,11 @@ fn develop(
     mut eyes: Query<(Entity, &mut Projection, &mut ColorGrading, &mut Camera), With<Eye>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut map: ResMut<DirectionalLightShadowMap>,
+    mut light_by: ResMut<Light>,
     mut had: Local<Option<bool>>,
 ) {
     let Ok(window) = windows.single() else { return };
+    easel.aspect = easel.frame.map_or(1.0, |f| f.width() / f.height().max(1e-3)) * window.width() / window.height().max(1.0);
     for (e, mut projection, mut grade, mut camera) in &mut eyes {
         // (A smaller picture has its part in the same place.)
         let whole = if pixels.0.min_element() > 0 { pixels.0 } else { window.physical_size() }.as_vec2();
@@ -1125,14 +1293,18 @@ fn develop(
             if corners {
                 commands.entity(e).insert(ScreenSpaceAmbientOcclusion { quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Medium, ..default() });
             } else {
-                commands.entity(e).remove::<(ScreenSpaceAmbientOcclusion, DepthPrepass, NormalPrepass)>();
+                commands.entity(e).remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>();
             }
+            // (The depth stays: what is hidden is then not lit, a tenth of the frame.)
+            commands.entity(e).insert(DepthPrepass);
             if q > 0 && settings.get("bloom") > 0.0 {
                 commands.entity(e).insert(glow(0.17 * settings.get("bloom")));
             } else {
                 commands.entity(e).remove::<Bloom>();
             }
             map.size = if q == 3 { 2048 } else { 1024 };
+            // (Without shadows there is little for the better light to do.)
+            light_by.set_if_neq(if q == 0 { Light::Short } else { Light::Swift });
         }
     }
 }
@@ -1140,6 +1312,27 @@ fn develop(
 /// How many pixels the world gets: SHARPNESS as it is set, and fewer while there is no time for them.
 fn pixels(settings: Res<Settings>, mut share: ResMut<Share>) {
     share.set_if_neq(Share { chosen: settings.get("sharpness"), auto: settings.on("smooth") });
+}
+
+/// Says how much is drawn right now, and which shapes cost the most triangles: for `bench` in scripts.
+pub(crate) fn tally(world: &mut World) {
+    let names: HashMap<AssetId<Mesh>, String> = world.resource::<Easel>().shapes.iter().flat_map(|(n, s)| s.iter().map(move |(_, m)| (m.id(), n.clone()))).collect();
+    let mut costs: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut materials = std::collections::HashSet::new();
+    let seen: Vec<_> = world.query::<(&Mesh3d, &ViewVisibility, Option<&MeshMaterial3d<StandardMaterial>>)>().iter(world).filter(|x| x.1.get()).map(|(m, _, k)| (m.0.id(), k.map(|k| k.0.id()))).collect();
+    let meshes = world.resource::<Assets<Mesh>>();
+    for (mesh, material) in &seen {
+        materials.extend(*material);
+        let triangles = meshes.get(*mesh).map_or(0, |m| m.indices().map_or(m.count_vertices(), |i| i.len()) / 3);
+        let cost = costs.entry(names.get(mesh).cloned().unwrap_or_else(|| format!("(standing) {triangles} each"))).or_default();
+        *cost = (cost.0 + 1, cost.1 + triangles);
+    }
+    let mut costs: Vec<_> = costs.into_iter().collect();
+    costs.sort_by_key(|c| std::cmp::Reverse(c.1.1));
+    eprintln!("DRAWN: {} things, {} materials, {} triangles", seen.len(), materials.len(), costs.iter().map(|c| c.1.1).sum::<usize>());
+    for (name, (n, triangles)) in costs.iter().take(24) {
+        eprintln!("  {triangles:8} in {n:4} x {name}");
+    }
 }
 
 /// Points around a circle, for building round things.
@@ -1171,5 +1364,24 @@ impl Plugin for EaselPlugin {
             .add_plugins((SwiftPlugin, SmallPlugin, FrugalPlugin))
             .add_systems(PreUpdate, (pixels, keep_pace.run_if(playing)))
             .add_systems(PostUpdate, (breathe, develop, paint).before(TransformSystems::Propagate).before(bevy::asset::AssetEventSystems));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cut_apart_a_mesh_keeps_every_triangle() {
+        let mut s = Sculpt::new();
+        for i in 0..400 {
+            s.block(Vec3::new((i % 20) as f32 * 5.0, 0.0, (i / 20) as f32 * 5.0), Vec3::ONE, Vec3::ONE);
+        }
+        let (mesh, _) = s.pieces().remove(0);
+        let count = |m: &Mesh| m.indices().map_or(0, |i| i.len());
+        let parts = apart(mesh.clone(), 24.0);
+        assert!(parts.len() > 9);
+        assert_eq!(parts.iter().map(count).sum::<usize>(), count(&mesh));
+        assert!(parts.iter().all(|p| p.attributes().count() == mesh.attributes().count()));
     }
 }

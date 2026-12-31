@@ -65,7 +65,7 @@ pub fn run(game: &'static Game, plugin: impl FnOnce(&mut App)) {
         .configure_sets(Update, GameSet.after(shell::run))
         .add_systems(Startup, ui::overlay)
         .add_systems(PreUpdate, (room::poll, controls::read).chain().after(oz_shell::Deaf))
-        .add_systems(Update, (shell::run, around.after(GameSet), window, ui::scale, ui::slide))
+        .add_systems(Update, (shell::away.before(shell::run), shell::run, around.after(GameSet), window, ui::scale, ui::slide))
         .add_systems(PostUpdate, controls::shake)
         .add_systems(Last, keep.run_if(on_message::<AppExit>.or_else(on_message::<oz_shell::Leave>)));
     plugin(&mut app);
@@ -97,8 +97,10 @@ fn window(settings: Res<Settings>, shell: Res<Shell>, menu: Res<controls::Menu>,
             w.present_mode = p;
         }
     }
-    let hold = !shell.busy() && !shell.desk && !shell.free && w.focused;
-    let grab = if hold { CursorGrabMode::Locked } else { CursorGrabMode::None };
+    let play = !shell.busy() && !shell.desk && !shell.free && w.focused;
+    let hold = play && !game().pointer;
+    // (A pointer that is played with stays inside, so that the edges can be pushed against.)
+    let grab = if hold { CursorGrabMode::Locked } else if play { CursorGrabMode::Confined } else { CursorGrabMode::None };
     let seen = !hold && !menu.device.is_pad();
     if pointer.grab_mode != grab {
         pointer.grab_mode = grab;
@@ -126,7 +128,9 @@ fn around(mut hud: ResMut<Hud>, room: Res<Room>, settings: Res<Settings>, play: 
         }
     }
     if settings.on("show_song") && song.1 > 0.0 && let Some(s) = game().songs.get(song.0) {
-        hud.write(At::BottomRight, Vec2::new(-24.0, -24.0), 15.0, Vec3::splat(0.8), song.1.min(1.0), s.name, false);
+        // (Games with a pointer keep what is pressed down there.)
+        let (at, by) = if game().pointer { (At::TopRight, Vec2::new(-14.0, 44.0)) } else { (At::BottomRight, Vec2::splat(-24.0)) };
+        hud.write(at, by, 15.0, Vec3::splat(0.8), song.1.min(1.0), s.name, false);
     }
     if settings.on("show_fps") {
         let ping = room.seat(room.me).map_or(0, |s| s.ping);

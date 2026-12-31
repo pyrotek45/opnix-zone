@@ -31,7 +31,8 @@ const fn key(k: KeyCode) -> Option<Bind> {
     Some(Bind::Key(k))
 }
 
-pub const COMMON: [Deed; 7] = [
+/// What every game has, on the keys most of them use.
+pub static COMMON: [Deed; 7] = [
     Deed { id: "forward", title: "FORWARD", about: "", keys: [key(KeyCode::KeyW), key(KeyCode::ArrowUp)], pad: None },
     Deed { id: "back", title: "BACK", about: "", keys: [key(KeyCode::KeyS), key(KeyCode::ArrowDown)], pad: None },
     Deed { id: "left", title: "LEFT", about: "", keys: [key(KeyCode::KeyA), key(KeyCode::ArrowLeft)], pad: None },
@@ -56,7 +57,8 @@ impl Do {
     }
 }
 
-const MOST: usize = 24;
+/// (As many as fit in the masks below.)
+const MOST: usize = 64;
 static EVERY: [Do; MOST] = {
     let mut all = [Do(0); MOST];
     let mut i = 0;
@@ -90,9 +92,11 @@ pub struct Play {
     pub step: Vec2,
     /// Radians this frame: right, up.
     pub look: Vec2,
-    held: u32,
-    hit: u32,
-    off: u32,
+    /// The left and the right stick as they are pushed, for games that point with them.
+    pub sticks: [Vec2; 2],
+    held: u64,
+    hit: u64,
+    off: u64,
 }
 
 impl Play {
@@ -100,15 +104,16 @@ impl Play {
     /// frame ago, and `dt` how long that was.
     pub fn of(hands: Hands, settings: &Settings, before: &Play, dt: f32) -> Play {
         let map = &settings.controls;
-        let (mut held, mut hit) = (0, 0);
+        let (mut held, mut hit) = (0u64, 0u64);
         for action in Do::ALL.iter().filter(|a| deed(**a).is_some()) {
-            held |= (map.pressed(*action, hands) as u32) << action.0;
-            hit |= (map.just_pressed(*action, hands) as u32) << action.0;
+            held |= (map.pressed(*action, hands) as u64) << action.0;
+            hit |= (map.just_pressed(*action, hands) as u64) << action.0;
         }
         let walk = Vec2::new(map.axis(Do::LEFT, Do::RIGHT, hands), map.axis(Do::BACK, Do::FORWARD, hands)).normalize_or_zero();
         let stick = push(hands.pads, settings, false);
-        let look = push(hands.pads, settings, true) * Vec2::new(3.6 * settings.get("look_x"), 2.6 * settings.get("look_y") * if settings.on("look_flip") { -1.0 } else { 1.0 }) * dt;
-        Play { step: if walk.length() > stick.length() { walk } else { stick }, look, held, hit, off: before.held & !held }
+        let right = push(hands.pads, settings, true);
+        let look = right * Vec2::new(3.6 * settings.get("look_x"), 2.6 * settings.get("look_y") * if settings.on("look_flip") { -1.0 } else { 1.0 }) * dt;
+        Play { step: if walk.length() > stick.length() { walk } else { stick }, look, sticks: [stick, right], held, hit, off: before.held & !held }
     }
     pub fn held(&self, action: Do) -> bool {
         self.held >> action.0 & 1 == 1
@@ -123,11 +128,16 @@ impl Play {
     }
     /// For tests and bots.
     pub fn press(&mut self, action: Do) {
-        self.held |= 1 << action.0;
-        self.hit |= 1 << action.0;
+        self.held |= 1u64 << action.0;
+        self.hit |= 1u64 << action.0;
     }
     pub fn hold(&mut self, action: Do) {
-        self.held |= 1 << action.0;
+        self.held |= 1u64 << action.0;
+    }
+    /// It comes up again this frame.
+    pub fn lift(&mut self, action: Do) {
+        self.held &= !(1u64 << action.0);
+        self.off |= 1u64 << action.0;
     }
 }
 

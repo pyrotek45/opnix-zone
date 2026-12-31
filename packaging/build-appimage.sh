@@ -15,7 +15,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 packaging/latest.sh # stops when a game would be an old one
-GAMES=("${@:-opnix_zone iron_town slipstone nightpatch reflex ledge starbreak ripcord hush coldstart gapworks gos-engine sluice}")
+GAMES=("${@:-opnix_zone iron_town slipstone nightpatch reflex ledge starbreak faultline ripcord hush coldstart gapworks gos-engine sluice}")
 read -ra GAMES <<< "${GAMES[*]}"
 mkdir -p dist target/appimage
 BUILT=${CARGO_TARGET_DIR:-target} # where cargo puts what it builds
@@ -37,6 +37,7 @@ for game in "${GAMES[@]}"; do
     reflex)      title="REFLEX";      name=Reflex;     server="";           blurb="Turn their light back on eighteen keepers, first person, alone or together" ;;
     ledge)       title="LEDGE";       name=Ledge;      server="";           blurb="Late for work over the roofs, first person, up to eight players" ;;
     starbreak)   title="STARBREAK";   name=Starbreak;  server="";           blurb="Ten skies and ten bosses, third person, up to four pilots" ;;
+    faultline)   title="FAULTLINE";   name=Faultline;  server="";           blurb="Real-time strategy: five peoples, bots, build orders and a map maker" ;;
     # (No server: whoever opens a game is one of its players.)
     ripcord)     title="RIPCORD";     name=Ripcord;    server="";           blurb="A town that settles everything with spinning tops, up to eight players" ;;
     hush)        title="Hush";        name=Hush;       server="";           blurb="A dark first-person roguelike under a town that does not dream" ;;

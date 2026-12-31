@@ -3982,6 +3982,8 @@ pub enum Surface {
     Enamel,
     /// Papered or painted walls: a faint stripe.
     Paper,
+    /// Fine soil, trodden and stony in patches: quiet enough to be seen from high above.
+    Soil,
     /// Snow packed by the wind, with a crust.
     Snowpack,
     /// Lake ice: smooth, cracked, bubbles under it.
@@ -4017,7 +4019,7 @@ pub enum Surface {
 
 A kind of finish. Layer 0 ([`Surface::Plain`]) means "no texture".
 
-* `pub const ALL: [Surface; 39]`
+* `pub const ALL: [Surface; 40]`
 * `pub fn layer(self) -> u32` - Its layer in the texture array.
 * `pub fn tile(self) -> f32` - Metres one tile of the texture covers.
 * `pub fn loose(self) -> bool` - It has no courses, boards or seams: pieces of it may lie anywhere, so that no two places have the same stain. What is laid in rows has to stay in them.

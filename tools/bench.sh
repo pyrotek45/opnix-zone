@@ -3,7 +3,7 @@
 #
 #   cargo build --release -p opnix_zone --features profile
 #   tools/bench.sh OUT_DIR [game...]        shelf slipstone reflex ledge starbreak nightpatch
-#                                           gapworks hush iron_town zombies coldstart
+#                                           gapworks hush iron_town zombies coldstart faultline
 #
 # Prints milliseconds of work a frame (all processors together: with lavapipe that is the drawing
 # too) and keeps a picture and the whole profile of each in OUT_DIR. The scripts play the same scene
@@ -14,7 +14,7 @@
 # BENCH_BIN: another program. BENCH_SIZE: 1280x720. BENCH_LEVEL: another level.
 set -u
 out=${1:?where the results go}; shift
-games=("$@"); [ $# -gt 0 ] || games=(shelf slipstone reflex ledge starbreak nightpatch gapworks hush iron_town zombies coldstart)
+games=("$@"); [ $# -gt 0 ] || games=(shelf slipstone reflex ledge starbreak nightpatch gapworks hush iron_town zombies coldstart faultline)
 bin=${BENCH_BIN:-$(dirname "$0")/../target/release/opnix_zone}
 seconds=${BENCH_SECONDS:-24}
 display=${BENCH_DISPLAY:-:97}
@@ -38,6 +38,7 @@ play() {
         shelf) "$bin" --shelf ;;
         slipstone) SLIPSTONE_SCRIPT="wait 1; key Enter; wait 1; key Enter; wait $forever" "$bin" slipstone ;;
         reflex | ledge | starbreak) OZ_SCRIPT="bot; begin; sky; bench all $forever" "$bin" "$1" ;;
+        faultline) OZ_SCRIPT="wait 1; key Enter; wait .5; map 0; people 0 0; foe 1 3; seed 9; key Enter; wait 3; both; skip 500; wait 1; bench all $forever" "$bin" faultline ;;
         nightpatch) NIGHTPATCH_START=${BENCH_LEVEL:-1} NIGHTPATCH_SCRIPT="look -4.6 1.75 3.4 35 -4 80; wait $forever" "$bin" nightpatch ;;
         gapworks) GAPWORKS_SHOTS=$home GAPWORKS_STAY=1 "$bin" gapworks "${BENCH_LEVEL:-26}" ;;
         hush) HUSH_SHOW=walk:${BENCH_LEVEL:-3} "$bin" hush ;;

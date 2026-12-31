@@ -64,6 +64,8 @@ graphics card, before and after the first round of this:
 | Iron Town, horde | 910 | 760 | swift light, plainer occlusion, smaller bloom |
 | Iron Town, lobby | 720 | 570 | the same |
 | Hush | 220 | 220 | nothing changed: it was made for this |
+| Faultline, a base at eight minutes | 960 | 775 | depth first, the dark drawn only where it is dark |
+| Faultline, LOWEST | 415 | 335 | `Light::Short`, as there are no shadows |
 
 ## What was learned
 
@@ -76,7 +78,9 @@ do not put a clear coat on what covers the screen.
 **Depth first.** `DepthPrepass` on the camera means only what is seen gets lit. Bevy does not
 draw solid things from front to back, so without it walls behind walls are lit in full. Large gain
 where rooms are full; a loss where there are many triangles and little behind other things (the
-shelf goes without).
+shelf goes without). Seen from high above, with little behind anything, it still won a tenth in Faultline:
+measure, do not guess. And look whether it is really there: `oz_arcade` asked for it when it started and
+took it away with the occlusion a moment later, so for a while no game on it had any.
 
 **MSAA is the dearest setting there is.** Four samples with HDR doubled the main pass, in Nightpatch
 nearly tripled it. FXAA costs a tenth of that and looks the same on walls and roofs. Where it
@@ -102,6 +106,14 @@ third off, and no difference to be seen.
 part of it is there at any quality, so turning it off is still a saving.
 
 **Depth of field**: `Gaussian` for `Bokeh` is half, and in Gapworks nobody can tell.
+
+**A sheet over everything costs as much where it is clear.** Fog of war was one see-through sheet over
+the map: 47 of 260 ms, most of it to blend nothing with nothing. In pieces of 8 tiles, of which only those
+with something to show are visible, it is 15, and not a pixel is different. The same goes for tints, water
+and haze.
+
+**An image that is touched is sent again.** `Assets::get_mut` marks it as changed even if every
+byte is what it was. Work it out beside it, compare, and touch it only when it differs.
 
 **A picture for the world and one for the words.** The small picture has the format windows have
 (`Bgra8UnormSrgb`), or every pipeline is made again when it first turns small, and the screen is

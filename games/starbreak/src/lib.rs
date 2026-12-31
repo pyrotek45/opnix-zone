@@ -33,6 +33,8 @@ pub static GAME: Game = Game {
     endless: false,
     most: 4,
     accent: Vec3::new(0.35, 0.85, 1.0),
+    common: &oz_arcade::controls::COMMON,
+    pointer: false,
     deeds: &[
         Deed { id: "fire", title: "FIRE", about: "HOLD IT. SHOTS GO WHERE THE SIGHT IS", keys: [Some(Bind::Mouse(MouseButton::Left)), Some(Bind::Key(KeyCode::KeyJ))], pad: Some(G::RightTrigger2) },
         Deed { id: "roll", title: "ROLL", about: "NOTHING TOUCHES YOU WHILE IT LASTS. TO THE SIDE YOU ARE GOING", keys: [Some(Bind::Key(KeyCode::Space)), Some(Bind::Mouse(MouseButton::Right))], pad: Some(G::South) },
@@ -55,6 +57,7 @@ pub static GAME: Game = Game {
     brief: pages::brief,
     page: pages::page,
     extras: &[("THE HANGAR", Act::Go(Page::Game(pages::HANGAR))), ("WHO COMES", Act::Go(Page::Game(pages::BOOK)))],
+    board: |_| Vec::new(),
     act: pages::act,
     pack: pages::pack,
     unpack: pages::unpack,

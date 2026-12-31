@@ -30,6 +30,8 @@ pub static GAME: Game = Game {
     endless: false,
     most: 8,
     accent: Vec3::new(1.0, 0.76, 0.25),
+    common: &oz_arcade::controls::COMMON,
+    pointer: false,
     deeds: &[
         Deed { id: "jump", title: "JUMP", about: "TAP: A HOP. HOLD: A LEAP. IN THE LAST METRE AND A HALF OF A ROOF IT IS A LAST STEP", keys: [Some(Bind::Key(KeyCode::Space)), Some(Bind::Mouse(MouseButton::Left))], pad: Some(G::South) },
         Deed { id: "slide", title: "SLIDE", about: "UNDER A GIRDER. HELD WHILE YOU LAND FROM HIGH UP, YOU ROLL AND KEEP YOUR SPEED", keys: [Some(Bind::Key(KeyCode::ShiftLeft)), Some(Bind::Mouse(MouseButton::Right))], pad: Some(G::East) },
@@ -50,6 +52,7 @@ pub static GAME: Game = Game {
     brief: pages::brief,
     page: pages::page,
     extras: &[],
+    board: |_| Vec::new(),
     act: pages::act,
     pack: pages::pack,
     unpack: pages::unpack,

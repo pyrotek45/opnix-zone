@@ -12,11 +12,19 @@ use bevy::prelude::*;
 #[cfg(feature = "audio")]
 use std::sync::{Arc, Mutex};
 
-struct Ask {
-    sound: usize,
+pub(crate) struct Ask {
+    pub sound: usize,
     volume: f32,
-    pitch: f32,
-    at: Option<Vec3>,
+    pub pitch: f32,
+    pub at: Option<Vec3>,
+}
+
+impl Ask {
+    /// How much of it reaches an ear there.
+    pub fn volume_from(&self, ear: Vec3, carry: f32) -> f32 {
+        let far = self.at.map_or(0.0, |p| p.distance(ear));
+        self.volume / (1.0 + (far / carry.max(4.0)).powi(2))
+    }
 }
 
 /// Something tried out in an editor: a file as [`wav`] makes it.
@@ -115,6 +123,12 @@ pub fn clip(noise: &Noise) -> Vec<u8> {
 }
 
 fn made(noise: &Noise, looped: bool) -> Vec<u8> {
+    let (out, channels) = sounding(noise, looped);
+    wav(&out, channels)
+}
+
+/// The sound itself, and in how many channels: two, but one for those that never end.
+pub(crate) fn sounding(noise: &Noise, looped: bool) -> (Vec<f32>, u16) {
     let over = if looped { 1.25 } else { 1.0 };
     let mut m = Mix::new(noise.seconds * over);
     (noise.make)(&mut m);
@@ -123,9 +137,9 @@ fn made(noise: &Noise, looped: bool) -> Vec<u8> {
         let n = (noise.seconds * crate::song::RATE as f32) as usize;
         let over = m.out.len() - n;
         let out: Vec<f32> = (0..n).map(|i| if i < over { let k = i as f32 / over as f32; m.out[i] * k.sqrt() + m.out[n + i] * (1.0 - k).sqrt() } else { m.out[i] }).collect();
-        return wav(&out, 1);
+        return (out, 1);
     }
-    wav(&space(&m.out, noise.wet, noise.tail), 2)
+    (space(&m.out, noise.wet, noise.tail), 2)
 }
 
 #[cfg(feature = "audio")]
@@ -193,8 +207,7 @@ fn play(mut commands: Commands, mut bank: ResMut<Bank>, mut sources: ResMut<Asse
         bank.0.insert(n, sources.add(AudioSource { bytes: bytes.into() }));
     }
     for ask in std::mem::take(&mut speaker.queue) {
-        let far = ask.at.map_or(0.0, |p| p.distance(easel.eye.translation));
-        let volume = ask.volume * level / (1.0 + (far / carry).powi(2));
+        let volume = ask.volume_from(easel.eye.translation, carry) * level;
         let Some(clip) = bank.0.get(&ask.sound) else { continue };
         if volume < 0.01 {
             continue;

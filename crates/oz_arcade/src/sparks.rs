@@ -56,12 +56,14 @@ pub struct Sparks {
     hoops: Vec<Hoop>,
     /// Only for this frame: ends, color, width.
     lines: Vec<(Vec3, Vec3, Vec3, f32)>,
+    /// Only for this frame: middle, reach, color, how dark.
+    marks: Vec<(Vec3, f32, Vec3, f32)>,
     pub rng: Rng,
 }
 
 impl Default for Sparks {
     fn default() -> Self {
-        Self { live: Vec::new(), hoops: Vec::new(), lines: Vec::new(), rng: Rng::new(4) }
+        Self { live: Vec::new(), hoops: Vec::new(), lines: Vec::new(), marks: Vec::new(), rng: Rng::new(4) }
     }
 }
 
@@ -121,6 +123,10 @@ impl Sparks {
     /// Only this frame: a soft line.
     pub fn line(&mut self, from: Vec3, to: Vec3, color: Vec3, width: f32) {
         self.lines.push((from, to, color, width));
+    }
+    /// Only this frame: a stain on level ground that fades towards its edge. `strength` 1 covers it.
+    pub fn mark(&mut self, at: Vec3, reach: f32, color: Vec3, strength: f32) {
+        self.marks.push((at, reach, color, strength));
     }
     /// Only this frame: a crooked one.
     pub fn bolt(&mut self, from: Vec3, to: Vec3, color: Vec3, width: f32) {
@@ -197,6 +203,7 @@ fn drift(mut sparks: ResMut<Sparks>, easel: Res<Easel>, settings: Res<Settings>,
     let eye = easel.eye;
     let (right, up) = (eye.right().as_vec3(), eye.up().as_vec3());
     let lines = std::mem::take(&mut sparks.lines);
+    let marks = std::mem::take(&mut sparks.marks);
     for (cloud, mesh) in &clouds {
         let (mut p, mut uv, mut c, mut idx) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut quad = |at: [Vec3; 4], color: Vec3, a: f32| {
@@ -212,6 +219,11 @@ fn drift(mut sparks: ResMut<Sparks>, easel: Res<Easel>, settings: Res<Settings>,
             let side = way.cross((a + b) * 0.5 - eye.translation).normalize_or(right) * w;
             [a - side - way * w, a + side - way * w, b + side + way * w, b - side + way * w]
         };
+        // (The ones on the ground first: smoke is above them.)
+        for (at, reach, color, strength) in marks.iter().filter(|_| cloud.0) {
+            let (x, z) = (Vec3::X * *reach, Vec3::Z * *reach);
+            quad([*at - x - z, *at + x - z, *at + x + z, *at - x + z], *color, *strength);
+        }
         for l in sparks.live.iter().filter(|l| l.s.smoke == cloud.0).take(most) {
             let k = l.age / l.s.life;
             let size = l.s.size * (1.0 + l.s.grow * k);

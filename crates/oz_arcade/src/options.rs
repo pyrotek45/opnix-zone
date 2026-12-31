@@ -29,7 +29,7 @@ pub const fn switch(id: &'static str, tab: usize, title: &'static str, usual: bo
     Opt { id, tab, title, about, shape: Shape::Switch, usual: usual as u8 as f32 }
 }
 
-static SHARED: [Opt; 37] = [
+static SHARED: [Opt; 38] = [
     Opt { id: "quality", tab: 1, title: "QUALITY", about: "LOWEST: NO SHADOWS OR GLOW, FOR OLD COMPUTERS", shape: Shape::Pick(&["LOWEST", "LOW", "MEDIUM", "HIGH"]), usual: 3.0 },
     slide("sharpness", 1, "SHARPNESS", (0.4, 1.0, 0.1), 1.0, "LOWER DRAWS THE 3D PICTURE SMALLER: THE BIGGEST HELP FOR A WEAK GRAPHICS CHIP. TEXT STAYS SHARP"),
     switch("smooth", 1, "KEEP IT SMOOTH", true, "FEWER PIXELS WHILE THE COMPUTER CANNOT KEEP UP. EVERYTHING ELSE STAYS AS YOU SET IT"),
@@ -46,6 +46,7 @@ static SHARED: [Opt; 37] = [
     switch("show_talk", 2, "CHAT WHILE PLAYING", true, "WHAT THE OTHERS SAY, FOR A FEW SECONDS"),
     switch("show_tips", 2, "TIPS WHILE PLAYING", true, "WHICH BUTTON DOES WHAT, WHEN IT MATTERS"),
     switch("show_fps", 2, "FRAME RATE AND PING", false, "IN THE CORNER"),
+    switch("pause_away", 2, "PAUSE WHEN AWAY", true, "ALONE, THE GAME WAITS WHILE ANOTHER WINDOW IS IN FRONT"),
     slide("volume", 3, "VOLUME", (0.0, 1.0, 0.1), 0.8, "OVER EVERYTHING, AND THE SAME IN EVERY GAME"),
     slide("sound", 3, "SOUND EFFECTS", (0.0, 1.0, 0.05), 0.8, "EVERYTHING THAT HAPPENS"),
     slide("music", 3, "MUSIC", (0.0, 1.0, 0.05), 0.6, "THE DRUMS COME IN WHEN IT GETS HOT"),

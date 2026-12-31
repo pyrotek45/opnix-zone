@@ -61,6 +61,8 @@ struct Plate {
     layer: i32,
     /// A picture instead of a color, by its key.
     picture: Option<u64>,
+    /// The same, for one that somebody else keeps.
+    image: Option<Handle<Image>>,
 }
 
 /// Pixels of a picture, a row after another, from the top down.
@@ -149,7 +151,7 @@ impl Hud {
     }
     /// A filled shape by its top left corner.
     pub fn plate(&mut self, at: At, off: Vec2, size: Vec2, ink: Vec3, alpha: f32, round: f32) {
-        self.plates.push(Plate { at: self.place(at, off), size: size * self.grow, color: [ink.x, ink.y, ink.z, alpha * self.clear], round: round * self.grow, turn: 0.0, ring: 0.0, layer: self.layer, picture: None });
+        self.plates.push(Plate { at: self.place(at, off), size: size * self.grow, color: [ink.x, ink.y, ink.z, alpha * self.clear], round: round * self.grow, turn: 0.0, ring: 0.0, layer: self.layer, picture: None, image: None });
     }
     /// A picture of pixels by its top left corner. It is made only the first time its key is seen,
     /// so what is different needs another key: a hash of what is on it.
@@ -178,7 +180,7 @@ impl Hud {
     /// A circle by its middle: filled, or a ring this thick.
     pub fn disc(&mut self, at: At, off: Vec2, radius: f32, ink: Vec3, alpha: f32, ring: f32) {
         let r = radius * self.grow;
-        self.plates.push(Plate { at: self.place(at, off) - r, size: Vec2::splat(r * 2.0), color: [ink.x, ink.y, ink.z, alpha * self.clear], round: r, turn: 0.0, ring: ring * self.grow, layer: self.layer, picture: None });
+        self.plates.push(Plate { at: self.place(at, off) - r, size: Vec2::splat(r * 2.0), color: [ink.x, ink.y, ink.z, alpha * self.clear], round: r, turn: 0.0, ring: ring * self.grow, layer: self.layer, picture: None, image: None });
     }
     /// A square standing on its corner, by its middle.
     pub fn diamond(&mut self, at: At, off: Vec2, radius: f32, ink: Vec3, alpha: f32) {
@@ -187,12 +189,24 @@ impl Hud {
     /// A bar by its middle, turned.
     pub fn tick(&mut self, at: At, off: Vec2, size: Vec2, ink: Vec3, alpha: f32, turn: f32) {
         let s = size * self.grow;
-        self.plates.push(Plate { at: self.place(at, off) - s * 0.5, size: s, color: [ink.x, ink.y, ink.z, alpha * self.clear], round: 1.0, turn, ring: 0.0, layer: self.layer, picture: None });
+        self.plates.push(Plate { at: self.place(at, off) - s * 0.5, size: s, color: [ink.x, ink.y, ink.z, alpha * self.clear], round: 1.0, turn, ring: 0.0, layer: self.layer, picture: None, image: None });
     }
     pub fn bar(&mut self, at: At, off: Vec2, size: Vec2, k: f32, ink: Vec3) {
         self.plate(at, off - 2.0, size + 4.0, Vec3::splat(0.01), 0.6, 5.0);
         let k = if k.is_finite() { k.clamp(0.0, 1.0) } else { 0.0 };
         self.plate(at, off, Vec2::new(size.x * k, size.y), ink, 0.95, 3.0);
+    }
+    /// A picture by its top left corner, its colors times `ink`.
+    pub fn image(&mut self, at: At, off: Vec2, size: Vec2, image: &Handle<Image>, ink: Vec3, alpha: f32) {
+        self.plates.push(Plate { at: self.place(at, off), size: size * self.grow, color: [ink.x, ink.y, ink.z, alpha], round: 0.0, turn: 0.0, ring: 0.0, layer: self.layer, picture: None, image: Some(image.clone()) });
+    }
+    /// Where on the screen (in the units of [`Hud::area`]) a thing hung there begins, for the mouse.
+    pub fn spot(&self, at: At, off: Vec2) -> Vec2 {
+        self.place(at, off)
+    }
+    /// How much larger than written everything is drawn: the player's setting.
+    pub fn grown(&self) -> f32 {
+        self.grow
     }
     /// The whole screen lights up for a moment.
     pub fn flash(&mut self, ink: Vec3, strength: f32) {
@@ -293,7 +307,7 @@ fn show(
         let (ink, k) = h.flash;
         h.flash.1 = (k - dt * 2.2).max(0.0);
         let (area, corner) = (h.area, h.corner);
-        h.plates.insert(0, Plate { at: corner, size: area, color: [ink.x, ink.y, ink.z, (k * settings.get("flash")).min(0.8)], round: 0.0, turn: 0.0, ring: 0.0, layer: 0, picture: None });
+        h.plates.insert(0, Plate { at: corner, size: area, color: [ink.x, ink.y, ink.z, (k * settings.get("flash")).min(0.8)], round: 0.0, turn: 0.0, ring: 0.0, layer: 0, picture: None, image: None });
     }
     h.rise();
     for (i, (text, ink, left)) in h.toasts.clone().into_iter().enumerate() {
@@ -366,7 +380,7 @@ fn show(
         over.set_if_neq(ZIndex(p.layer * LAYER + shade.0 as i32));
         (node.left, node.top, node.width, node.height) = (Val::Px(p.at.x), Val::Px(p.at.y), Val::Px(p.size.x.max(0.0)), Val::Px(p.size.y.max(0.0)));
         node.border = UiRect::all(Val::Px(p.ring));
-        match p.picture.and_then(|key| h.pictures.get(&key)) {
+        match p.picture.and_then(|key| h.pictures.get(&key)).or(p.image.as_ref()) {
             Some(image) => {
                 *picture = ImageNode::new(image.clone()).with_mode(NodeImageMode::Stretch).with_color(ink(p.color));
                 (fill.0, *edge) = (Color::NONE, BorderColor::all(Color::NONE));

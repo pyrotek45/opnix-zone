@@ -45,7 +45,7 @@ impl Mix {
         for i in start..self.out.len() {
             let t = (i - start) as f32 / RATE as f32;
             let noise = self.rng.range(-1.0, 1.0);
-            let f = 2.0 * (std::f32::consts::PI * (centre(t) / RATE as f32).min(0.16)).sin();
+            let f = 2.0 * (std::f32::consts::PI * (centre(t).max(20.0) / RATE as f32).min(0.16)).sin();
             let high = noise - low - ring * band;
             band += f * high;
             low += f * band;

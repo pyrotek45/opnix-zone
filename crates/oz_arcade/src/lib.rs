@@ -24,8 +24,8 @@ pub mod bricks;
 pub mod clipboard;
 pub mod controls;
 pub mod easel;
-pub mod face;
 pub mod film;
+pub mod face;
 pub mod game;
 pub mod hud;
 pub mod options;
@@ -57,7 +57,7 @@ pub mod prelude {
         shell::{Act, Page, Shell},
         sparks::Sparks,
         speaker::Speaker,
-        ui::{Item, Line, View, bar, big, gap, line, pair},
+        ui::{Column, Item, Line, View, bar, big, gap, line, pair},
     };
     pub use bevy::prelude::*;
     pub use serde::{Deserialize, Serialize};

@@ -37,6 +37,8 @@ pub static GAME: Game = Game {
     endless: false,
     most: 4,
     accent: Vec3::new(1.0, 0.66, 0.2),
+    common: &oz_arcade::controls::COMMON,
+    pointer: false,
     deeds: &[
         Deed { id: "ward", title: "WARD AND PARRY", about: "TAP JUST AS A SHARD ARRIVES: IT GOES BACK, GOLD OR RED. HOLD: GOLD BOUNCES OFF, RED DOES NOT", keys: [Some(Bind::Mouse(MouseButton::Left)), Some(Bind::Key(KeyCode::KeyJ))], pad: Some(G::RightTrigger2) },
         Deed { id: "dash", title: "DASH", about: "NOTHING HURTS DURING ONE, AND IT CUTS WEBS", keys: [Some(Bind::Key(KeyCode::ShiftLeft)), Some(Bind::Key(KeyCode::KeyK))], pad: Some(G::East) },
@@ -57,6 +59,7 @@ pub static GAME: Game = Game {
     setup: pages::setup,
     own: |_| Vec::new(),
     brief: pages::brief,
+    board: |_| Vec::new(),
     page: pages::page,
     extras: &[("THE KEEPERS", Act::Go(Page::Game(pages::BOOK)))],
     act: pages::act,

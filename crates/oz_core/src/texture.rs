@@ -63,6 +63,8 @@ pub enum Surface {
     Enamel,
     /// Papered or painted walls: a faint stripe.
     Paper,
+    /// Fine soil, trodden and stony in patches: quiet enough to be seen from high above.
+    Soil,
     /// Snow packed by the wind, with a crust.
     Snowpack,
     /// Lake ice: smooth, cracked, bubbles under it.
@@ -96,11 +98,11 @@ pub enum Surface {
 }
 
 impl Surface {
-    pub const ALL: [Surface; 39] = [
+    pub const ALL: [Surface; 40] = [
         Surface::Plain, Surface::Brick, Surface::Concrete, Surface::Corroded, Surface::Sheet, Surface::Tread, Surface::Panel,
         Surface::Grime, Surface::Planks, Surface::Ground, Surface::Plaster, Surface::Chipped, Surface::Tiles, Surface::Fabric,
         Surface::Foliage, Surface::Stone, Surface::Sandstone, Surface::Glyphs, Surface::Asphalt, Surface::Sand, Surface::Lino,
-        Surface::Grain, Surface::Enamel, Surface::Paper, Surface::Snowpack, Surface::Ice, Surface::Basalt, Surface::Thatch, Surface::Logs,
+        Surface::Grain, Surface::Enamel, Surface::Soil, Surface::Paper, Surface::Snowpack, Surface::Ice, Surface::Basalt, Surface::Thatch, Surface::Logs,
         Surface::Cobble, Surface::Marble, Surface::Turf, Surface::Adobe, Surface::RedRock, Surface::Bamboo,
         Surface::Crag, Surface::Strand, Surface::Litter, Surface::Scree,
     ];
@@ -137,6 +139,7 @@ impl Surface {
             Surface::Grain => 1.6,
             Surface::Enamel => 2.0,
             Surface::Paper => 1.6,
+            Surface::Soil => 11.0,
             Surface::Snowpack | Surface::Ice => 7.0,
             Surface::Basalt | Surface::RedRock => 6.0,
             Surface::Thatch => 1.8,
@@ -172,6 +175,7 @@ impl Surface {
             Surface::Litter => 1.8,
             Surface::Snowpack => 1.4,
             Surface::Marble | Surface::Ice => 0.6,
+            Surface::Soil => 1.6,
             Surface::Foliage => 3.0,
             Surface::Enamel | Surface::Paper => 0.5,
             Surface::Grime | Surface::Asphalt => 1.2,
@@ -364,6 +368,15 @@ fn texel(surface: Surface, u: f32, v: f32) -> (Vec3, f32) {
             let pebble = smooth(0.68, 0.76, noise(u, v, 40, 92));
             let damp = smooth(0.55, 0.8, fbm(u, v, 3, 3, 93));
             (grey((0.8 + n * 0.35) * (1.0 + pebble * 0.15) * (1.0 - damp * 0.25)), n * 0.5 + pebble * 0.3)
+        }
+        Surface::Soil => {
+            let broad = fbm(u, v, 5, 5, 201);
+            let grit = noise(u, v, 90, 202);
+            // Stones lie in some places and not in others.
+            let stony = smooth(0.45, 0.7, fbm(u, v, 4, 3, 203));
+            let stone = smooth(0.74, 0.86, noise(u, v, 46, 204)) * stony;
+            let crack = cracks(u, v, 7, 205, 0.012) * (1.0 - stony) * 0.6;
+            (grey((0.84 + broad * 0.26 + (grit - 0.5) * 0.12) * (1.0 + stone * 0.28) * (1.0 - crack * 0.35)), broad * 0.35 + grit * 0.12 + stone * 0.45 - crack * 0.25)
         }
         Surface::Plaster => {
             let n = fbm(u, v, 6, 4, 101);
@@ -639,7 +652,7 @@ fn gloss(surface: Surface, u: f32, v: f32, height: f32) -> f32 {
         Surface::Grain => 0.32,
         Surface::Enamel => 0.75,
         Surface::Paper => 0.02,
-        Surface::Concrete | Surface::Plaster | Surface::Fabric | Surface::Brick | Surface::Stone | Surface::Sandstone | Surface::Glyphs | Surface::Sand => 0.03,
+        Surface::Concrete | Surface::Plaster | Surface::Fabric | Surface::Brick | Surface::Stone | Surface::Sandstone | Surface::Glyphs | Surface::Sand | Surface::Soil => 0.03,
     }
 }
 
