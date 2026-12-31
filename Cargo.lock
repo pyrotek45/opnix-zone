@@ -2813,6 +2813,7 @@ dependencies = [
  "oz_brick",
  "oz_client",
  "oz_core",
+ "oz_engine",
  "oz_input",
  "oz_net",
  "oz_shell",
@@ -3385,6 +3386,7 @@ name = "iron_town"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "bincode",
  "oz_client",
  "oz_core",
  "oz_net",
@@ -3989,6 +3991,7 @@ dependencies = [
  "cpal",
  "midir",
  "oz_core",
+ "oz_engine",
  "oz_input",
  "oz_net",
  "oz_rack",
@@ -4574,6 +4577,7 @@ dependencies = [
  "oz_shell",
  "oz_sim",
  "reflex",
+ "ripcord",
  "slipstone",
  "sluice",
  "starbreak",
@@ -4625,6 +4629,7 @@ dependencies = [
  "bevy",
  "bincode",
  "oz_core",
+ "oz_engine",
  "oz_input",
  "oz_net",
  "oz_shell",
@@ -4647,6 +4652,7 @@ dependencies = [
  "arboard",
  "bevy",
  "oz_core",
+ "oz_engine",
  "oz_input",
  "oz_net",
  "oz_shell",
@@ -5306,6 +5312,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ripcord"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "bincode",
+ "oz_arcade",
+ "oz_core",
+ "oz_input",
+ "serde",
+]
+
+[[package]]
 name = "robust"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5656,6 +5674,7 @@ dependencies = [
  "glam 0.33.12",
  "oz_arcade",
  "oz_core",
+ "oz_engine",
  "oz_input",
  "oz_net",
  "oz_shell",

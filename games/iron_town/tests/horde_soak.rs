@@ -234,3 +234,13 @@ fn horde_soak_hospital() {
 fn horde_soak_island() {
     check(Layout::Isle);
 }
+
+#[test]
+fn horde_soak_fair() {
+    check(Layout::HollowFair);
+}
+
+#[test]
+fn horde_soak_lodge() {
+    check(Layout::WhiteoutLodge);
+}

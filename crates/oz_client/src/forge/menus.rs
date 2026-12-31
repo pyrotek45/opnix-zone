@@ -441,7 +441,7 @@ pub fn build_props(mut commands: Commands, dirty: Res<UiDirty>, screen: Res<Scre
         title(root, "PROPS", format!("{} KINDS    BUDGET LEFT {left}", catalogue().len()));
         root.spawn(Node { position_type: PositionType::Absolute, top: Val::Px(76.0), left: Val::Px(24.0), right: Val::Px(24.0), column_gap: Val::Px(5.0), ..default() }).with_children(|tabs| {
             for (i, category) in Category::ALL.into_iter().enumerate() {
-                ui::slim_at(tabs, order, category.title(), Act::Forge(ForgeAct::Shelf(i as u8)), None, i == editor.shelf, Val::Percent(9.8), Some(IVec2::new(i as i32, 0)));
+                ui::slim_at(tabs, order, category.title(), Act::Forge(ForgeAct::Shelf(i as u8)), None, i == editor.shelf, Val::Percent(100.0 / Category::ALL.len() as f32 - 0.2), Some(IVec2::new(i as i32, 0)));
             }
         });
         box_at(root, 122.0, Some(24.0), None, 760.0, |list| {
@@ -449,7 +449,7 @@ pub fn build_props(mut commands: Commands, dirty: Res<UiDirty>, screen: Res<Scre
                 list.spawn(Node { column_gap: Val::Percent(1.6), ..default() }).with_children(|line| {
                     for (col, (kind, prop)) in pair.iter().enumerate() {
                         let text = format!("{}   ({})", prop.name, prop.cost);
-                        // (Tabs are ten wide, the list two: its cells sit under the outer tabs.)
+                        // (There are a dozen tabs, and the list is two wide: its cells sit under the outer tabs.)
                         ui::slim_at(line, order, text, Act::Forge(ForgeAct::Pick(*kind)), None, *kind == editor.brush.kind, HALF, Some(IVec2::new(col as i32 * 5, row as i32 + 1)));
                     }
                 });
@@ -553,8 +553,8 @@ pub fn build_site(
             value(list, "GRID", format!("{} M", SNAPS[editor.snap]), Act::Forge(ForgeAct::Snap(1)), Act::Forge(ForgeAct::Snap(-1)));
             value(list, "TURN BY", format!("{} DEGREES", TURN_STEPS[editor.turn_step] as u32 * 360 / TURNS as u32), Act::Forge(ForgeAct::TurnStep(1)), Act::Forge(ForgeAct::TurnStep(-1)));
             if host {
-                let time = oz_sim::versus::TIME_MODES[(state.time_mode as usize).min(3)];
-                let weather = oz_sim::versus::WEATHER_MODES[(state.weather_mode as usize).min(5)];
+                let time = state.time_mode.name();
+                let weather = state.weather_mode.name();
                 value(list, "TIME OF DAY", time.into(), Act::Lobby(LobbyAction::TimeOfDay(1)), Act::Lobby(LobbyAction::TimeOfDay(-1)));
                 value(list, "WEATHER", weather.into(), Act::Lobby(LobbyAction::Weather(1)), Act::Lobby(LobbyAction::Weather(-1)));
             }
@@ -572,6 +572,8 @@ pub fn build_site(
             for (text, role) in [("SPAWN POINTS", Role::Spawn), ("FLAG STANDS", Role::Flag), ("HILLS", Role::Hill), ("CORE STANDS", Role::Core), ("RACE GATES", Role::Checkpoint), ("BOMB SITES", Role::BombSite), ("WEAPON PADS", Role::Weapon)] {
                 ui::label(side, format!("{text:<16}{}", count(role)), 15.0, if count(role) > 0 { ui::TEXT } else { ui::DIM });
             }
+            let parked = forged.map.objects.iter().filter(|o| matches!(o.prop().map(|p| p.role), Some(Role::Vehicle(_)))).count();
+            ui::label(side, format!("{:<16}{parked}", "VEHICLES"), 15.0, if parked > 0 { ui::TEXT } else { ui::DIM });
             let advice = forged.map.advice();
             if !advice.is_empty() {
                 ui::label(side, "STILL TO DO", 14.0, ui::WARN);

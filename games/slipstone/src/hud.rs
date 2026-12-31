@@ -1,5 +1,6 @@
 //! What each player sees over their part of the screen: clock, speed, gems and shouts.
 
+use crate::race::Handling;
 use crate::{
     campaign::Medal,
     controls::{Do, Menu},
@@ -285,7 +286,7 @@ pub fn update(
                 }
                 (Source::Marathon { at, .. }, _) => (format!("LEVEL {} OF {}", at + 1, crate::campaign::LEVELS_PER_WORLD), DIM.lerp(INK, 0.5)),
                 // The next medal still within reach, so there is always something to chase.
-                (_, true) if run.handling == 2 => ("MY OWN HANDLING".into(), DIM.lerp(INK, 0.5)),
+                (_, true) if run.handling == Handling::Own => ("MY OWN HANDLING".into(), DIM.lerp(INK, 0.5)),
                 (_, true) if run.level.par > 0 && settings.show_medals => match Medal::ALL.into_iter().rev().find(|m| m.time(run.level.par) >= me.ms() && Medal::with(m.time(run.level.par), run.level.par, run.handling) == Some(*m)) {
                     Some(m) => (format!("{} {}", m.title(), clock(m.time(run.level.par))), medal_color(m)),
                     None => ("NO MEDAL".into(), DIM),

@@ -3,6 +3,7 @@
 //! * **Ground mist**: big, faint, slow particles breathed out low over open ground around you,
 //!   fading in and out so nothing ever pops. Never thick enough to block aim.
 //! * **Motes**: embers rising off the foundry, spores in the fen, dust over the dunes,
+//!   leaves and snow coming down,
 //!   floating through the light round the camera.
 //! * **Distant sounds**: every so often, far off in the dark, a husk moans, metal creaks or
 //!   something heavy drops. Quiet, spaced out, and never on top of you.
@@ -17,6 +18,7 @@ use oz_sim::prelude::*;
 /// Mist puffs breathed per second, and how far from the camera they may appear.
 const MIST_RATE: f32 = 14.0;
 const MIST_REACH: f32 = 30.0;
+/// How many motes there are round the camera, and how far off.
 const MOTES: usize = 140;
 const MOTE_REACH: f32 = 14.0;
 
@@ -35,20 +37,46 @@ impl Plugin for DreadPlugin {
     }
 }
 
-/// What each horde map's air carries: (mist tint, mist strength, mote paint, motes rise?).
-pub fn air(layout: Layout) -> (Vec3, f32, Paint, bool) {
+/// Which way the motes in the air go.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Drift {
+    /// Up, as sparks do.
+    Rise,
+    /// Nowhere in particular, as dust does.
+    Hang,
+    /// Down, out of the sky only: snow, leaves. How fast, in metres a second.
+    Fall { speed: f32 },
+}
+
+/// What a horde map's air carries.
+pub struct Air {
+    pub mist: Vec3,
+    pub mist_strength: f32,
+    pub mote: Paint,
+    /// How long and wide the largest is, and how thick, in metres.
+    pub mote_size: Vec2,
+    pub drift: Drift,
+}
+
+/// What each horde map's air carries.
+pub fn air(layout: Layout) -> Air {
+    /// Specks: dust, spores, sparks.
+    const SPECK: Vec2 = Vec2::splat(0.035);
+    let of = |mist: [f32; 3], mist_strength: f32, mote: Paint, drift: Drift| Air { mist: mist.into(), mist_strength, mote, mote_size: SPECK, drift };
     match layout {
-        Layout::Blackfen => (Vec3::new(0.55, 0.68, 0.6), 0.2, Paint::Aether, false),
-        Layout::Necropolis => (Vec3::new(0.78, 0.66, 0.5), 0.16, Paint::Bone, false),
-        Layout::Hospital => (Vec3::new(0.62, 0.68, 0.64), 0.2, Paint::Bone, false),
-        Layout::Isle => (Vec3::new(0.52, 0.66, 0.62), 0.22, Paint::Green, true),
-        _ => (Vec3::new(0.5, 0.44, 0.42), 0.15, Paint::Spark, true),
+        Layout::Blackfen => of([0.55, 0.68, 0.6], 0.2, Paint::Aether, Drift::Hang),
+        Layout::Necropolis => of([0.78, 0.66, 0.5], 0.16, Paint::Bone, Drift::Hang),
+        Layout::Hospital => of([0.62, 0.68, 0.64], 0.2, Paint::Bone, Drift::Hang),
+        Layout::HollowFair => Air { mote_size: Vec2::new(0.11, 0.012), ..of([0.58, 0.5, 0.62], 0.14, Paint::Amber, Drift::Fall { speed: 0.7 }) },
+        Layout::WhiteoutLodge => Air { mote_size: Vec2::splat(0.055), ..of([0.78, 0.86, 1.0], 0.24, Paint::White, Drift::Fall { speed: 1.6 }) },
+        Layout::Isle => of([0.52, 0.66, 0.62], 0.22, Paint::Green, Drift::Rise),
+        _ => of([0.5, 0.44, 0.42], 0.15, Paint::Spark, Drift::Rise),
     }
 }
 
 fn dress(mut commands: Commands, map: Res<Map>, rules: Res<Rules>, art: Res<Art>) {
     let Some(layout) = map.horde.as_deref() else { return };
-    let (_, _, mote_paint, _) = air(rules.recipe.layout);
+    let air = air(rules.recipe.layout);
     let mut rng = Rng::new(rules.recipe.seed ^ 0xd2ead);
     let spawn = map.spawn;
     for _ in 0..MOTES {
@@ -57,8 +85,9 @@ fn dress(mut commands: Commands, map: Res<Map>, rules: Res<Rules>, art: Res<Art>
             MatchEntity,
             Mote { velocity: Vec3::new(rng.range(-0.2, 0.2), rng.range(0.15, 0.5), rng.range(-0.2, 0.2)), phase: rng.range(0.0, 10.0) },
             Mesh3d(art.primitive(Shape::Cube)),
-            MeshMaterial3d(art.paint(mote_paint)),
-            Transform::from_translation(at).with_scale(Vec3::splat(rng.range(0.018, 0.035))),
+            MeshMaterial3d(art.paint(air.mote)),
+            Transform::from_translation(at).with_scale(air.mote_size.xyx() * rng.range(0.5, 1.0)),
+            Visibility::Inherited,
             NotShadowCaster,
         ));
     }
@@ -81,7 +110,7 @@ fn wrap(p: &mut Vec3, centre: Vec3, reach: f32) {
 fn breathe_mist(time: Res<Time>, map: Res<Map>, rules: Res<Rules>, camera: Query<&Transform, With<WorldCamera>>, mut sparks: ResMut<crate::particles::Sparks>, mut carry: Local<(f32, u32)>) {
     let Ok(camera) = camera.single() else { return };
     let Some(layout) = map.horde.as_deref() else { return };
-    let (tint, strength, _, _) = air(rules.recipe.layout);
+    let Air { mist: tint, mist_strength: strength, .. } = air(rules.recipe.layout);
     let mut emitter = oz_core::particles::preset::MIST;
     let alpha = strength * 0.85;
     emitter.color = ([tint.x, tint.y, tint.z, alpha], [tint.x, tint.y, tint.z, 0.0]);
@@ -111,16 +140,26 @@ fn breathe_mist(time: Res<Time>, map: Res<Map>, rules: Res<Rules>, camera: Query
     }
 }
 
-fn drift_motes(time: Res<Time>, rules: Res<Rules>, map: Res<Map>, camera: Query<&Transform, (With<WorldCamera>, Without<Mote>)>, mut motes: Query<(&mut Transform, &mut Mote)>) {
+fn drift_motes(time: Res<Time>, rules: Res<Rules>, map: Res<Map>, camera: Query<&Transform, (With<WorldCamera>, Without<Mote>)>, mut motes: Query<(&mut Transform, &mut Mote, &mut Visibility)>) {
     let Ok(camera) = camera.single() else { return };
     let Some(layout) = map.horde.as_deref() else { return };
-    let (_, _, _, rise) = air(rules.recipe.layout);
+    let drift = air(rules.recipe.layout).drift;
     let dt = time.delta_secs().min(0.05);
     let t = time.elapsed_secs();
-    for (mut transform, mut mote) in &mut motes {
+    for (mut transform, mut mote, mut visibility) in &mut motes {
         mote.phase += dt;
         let sway = Vec3::new((t * 0.7 + mote.phase).sin(), 0.0, (t * 0.5 + mote.phase * 1.3).cos()) * 0.25;
-        let climb = if rise { mote.velocity.y } else { mote.velocity.y * 0.15 * (t * 0.3 + mote.phase).sin() };
+        let climb = match drift {
+            Drift::Rise => mote.velocity.y,
+            Drift::Hang => mote.velocity.y * 0.15 * (t * 0.3 + mote.phase).sin(),
+            Drift::Fall { speed } => {
+                // (It turns over as it comes down, and none gets in under a roof.)
+                transform.rotation = Quat::from_euler(EulerRot::XYZ, (t * 1.3 + mote.phase).sin(), mote.phase, (t * 0.9 + mote.phase * 2.0).cos());
+                let p = transform.translation.xz();
+                visibility.set_if_neq(if layout.zones.iter().any(|z| z.roofed(p)) { Visibility::Hidden } else { Visibility::Inherited });
+                -speed * (0.7 + mote.velocity.y)
+            }
+        };
         transform.translation += (Vec3::new(mote.velocity.x, climb, mote.velocity.z) + sway) * dt;
         wrap(&mut transform.translation, camera.translation, MOTE_REACH);
         let (low, high) = (layout.ground + 0.1, camera.translation.y + 5.0);

@@ -37,6 +37,9 @@ pub const INK: u32 = 0xf3ead9;
 pub const DIM: u32 = 0x9a948a;
 pub const RED: u32 = 0xff5a4a;
 
+/// How much of the room behind it a menu keeps out.
+const SHEET: f32 = 0.93;
+
 pub fn color(c: u32, a: f32) -> Color {
     let v = hex(c);
     Color::linear_rgba(v.x, v.y, v.z, a)
@@ -129,7 +132,7 @@ pub fn draw(mut commands: Commands, mut menu: ResMut<Menu>, letters: Res<Letters
     commands.entity(shade).with_children(|p| {
         p.spawn((
             Node { border_radius: BorderRadius::all(px(14.0)), width: if page.wide { Val::Percent(88.0) } else { px(760.0) }, height: Val::Percent(88.0), flex_direction: FlexDirection::Row, border: UiRect::all(px(1.5)), ..default() },
-            BackgroundColor(glass(0.93)),
+            BackgroundColor(glass(SHEET)),
             BorderColor::all(color(ACCENT, 0.28)),
         ))
         .with_children(|p| {
@@ -272,6 +275,21 @@ pub fn feel(wheel: Res<AccumulatedMouseScroll>, booth: Res<Booth>, mut under: Qu
         if image.color == Color::NONE && let Some(h) = booth.get(p.0) {
             image.image = h;
             image.color = Color::WHITE;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oz_core::legible::{WRITING, contrast_on_glass};
+
+    #[test]
+    fn everything_written_can_be_read() {
+        let (sheet, of) = (glass(SHEET), |c: Color| c.to_srgba().to_vec3());
+        for ink in [ACCENT, COOL, INK, DIM, RED] {
+            let found = contrast_on_glass(of(color(ink, 1.0)), of(sheet), SHEET);
+            assert!(found >= WRITING, "{ink:06x}: {found:.1}");
         }
     }
 }

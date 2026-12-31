@@ -44,6 +44,46 @@ fn vnoise(p: vec3<f32>) -> f32 {
     return mix(a, b, u.z);
 }
 
+// One texture seen from the three axes: its colour (and gloss), and the bumps on each side.
+struct Cover {
+    detail: vec4<f32>,
+    tx: vec3<f32>,
+    ty: vec3<f32>,
+    tz: vec3<f32>,
+}
+
+fn cover_at(layer: i32, p: vec3<f32>, n: vec3<f32>, w: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> Cover {
+    // Each face reads its texture upright (walls: v runs down).
+    let uv_x = vec2<f32>(p.z * sign(n.x), -p.y);
+    let uv_y = vec2<f32>(p.x, p.z * sign(n.y));
+    let uv_z = vec2<f32>(-p.x * sign(n.z), -p.y);
+    var out: Cover;
+    out.detail = vec4<f32>(0.0);
+    out.tx = vec3<f32>(0.0, 0.0, 1.0);
+    out.ty = out.tx;
+    out.tz = out.tx;
+    // Most faces look along one axis: only the projections that show are sampled.
+    if (w.x > 0.0) {
+        out.detail += textureSampleGrad(detail_maps, detail_sampler, uv_x, layer, ddx.zy, ddy.zy) * w.x;
+        out.tx = unpack(textureSampleGrad(normal_maps, normal_sampler, uv_x, layer, ddx.zy, ddy.zy));
+    }
+    if (w.y > 0.0) {
+        out.detail += textureSampleGrad(detail_maps, detail_sampler, uv_y, layer, ddx.xz, ddy.xz) * w.y;
+        out.ty = unpack(textureSampleGrad(normal_maps, normal_sampler, uv_y, layer, ddx.xz, ddy.xz));
+    }
+    if (w.z > 0.0) {
+        out.detail += textureSampleGrad(detail_maps, detail_sampler, uv_z, layer, ddx.xy, ddy.xy) * w.z;
+        out.tz = unpack(textureSampleGrad(normal_maps, normal_sampler, uv_z, layer, ddx.xy, ddy.xy));
+    }
+    return out;
+}
+
+// The ground (see `oz_core::worldgen::cover`): where the codes start, what a layer counts for in
+// one, and how many times a texture goes into a metre.
+const CODED: f32 = 1000.0;
+const PER_LAYER: i32 = 64;
+const GROUND_TILES: f32 = 0.19;
+
 @fragment
 fn fragment(
     in: VertexOutput,
@@ -58,40 +98,42 @@ fn fragment(
         // Sharp blend: mostly one projection per face, a short seam on slopes.
         var w = pow(abs(n), vec3<f32>(6.0));
         w = w / max(w.x + w.y + w.z, 1e-4);
-        let p = in.world_position.xyz * in.uv.y;
-        // Each face reads its texture upright (walls: v runs down).
-        let uv_x = vec2<f32>(p.z * sign(n.x), -p.y);
-        let uv_y = vec2<f32>(p.x, p.z * sign(n.y));
-        let uv_z = vec2<f32>(-p.x * sign(n.z), -p.y);
+        let ground = in.uv.x >= CODED;
+        let p = in.world_position.xyz * select(in.uv.y, GROUND_TILES, ground);
 
-        // Most faces look along one axis: only the projections that show are sampled. (Skipping
-        // a sample needs its footprint worked out up front.)
+        // (Skipping a sample needs its footprint worked out up front.)
         let ddx = dpdx(p);
         let ddy = dpdy(p);
-        let seen = w > vec3<f32>(0.02);
-        w = w * vec3<f32>(seen);
+        w = w * vec3<f32>(w > vec3<f32>(0.02));
         w = w / max(w.x + w.y + w.z, 1e-4);
-        var dx = vec4<f32>(0.0);
-        var dy = vec4<f32>(0.0);
-        var dz = vec4<f32>(0.0);
-        var tx = vec3<f32>(0.0, 0.0, 1.0);
-        var ty = tx;
-        var tz = tx;
-        if (seen.x) {
-            dx = textureSampleGrad(detail_maps, detail_sampler, uv_x, layer, ddx.zy, ddy.zy);
-            tx = unpack(textureSampleGrad(normal_maps, normal_sampler, uv_x, layer, ddx.zy, ddy.zy));
+        var cover: Cover;
+        if (ground) {
+            // Two kinds of cover, the one's high spots coming up through the other.
+            let code = layer - i32(CODED);
+            let much = in.uv.y;
+            if (much < 0.02) {
+                cover = cover_at(code / PER_LAYER, p, n, w, ddx, ddy);
+            } else if (much > 0.98) {
+                cover = cover_at(code % PER_LAYER, p, n, w, ddx, ddy);
+            } else {
+                let one = cover_at(code / PER_LAYER, p, n, w, ddx, ddy);
+                let other = cover_at(code % PER_LAYER, p, n, w, ddx, ddy);
+                let ragged = vnoise(in.world_position.xyz * 1.7) - 0.5;
+                let lift = dot(other.detail.rgb - one.detail.rgb, vec3<f32>(0.8)) + ragged * 0.5;
+                let t = smoothstep(0.0, 1.0, clamp((much - 0.5) * 1.9 + 0.5 + lift * (1.0 - abs(2.0 * much - 1.0)), 0.0, 1.0));
+                cover.detail = mix(one.detail, other.detail, t);
+                cover.tx = mix(one.tx, other.tx, t);
+                cover.ty = mix(one.ty, other.ty, t);
+                cover.tz = mix(one.tz, other.tz, t);
+            }
+        } else {
+            cover = cover_at(layer, p, n, w, ddx, ddy);
         }
-        if (seen.y) {
-            dy = textureSampleGrad(detail_maps, detail_sampler, uv_y, layer, ddx.xz, ddy.xz);
-            ty = unpack(textureSampleGrad(normal_maps, normal_sampler, uv_y, layer, ddx.xz, ddy.xz));
-        }
-        if (seen.z) {
-            dz = textureSampleGrad(detail_maps, detail_sampler, uv_z, layer, ddx.xy, ddy.xy);
-            tz = unpack(textureSampleGrad(normal_maps, normal_sampler, uv_z, layer, ddx.xy, ddy.xy));
-        }
-        let mixed = dx * w.x + dy * w.y + dz * w.z;
-        let detail = mixed.rgb * 2.0;
-        let gloss = mixed.a;
+        var tx = cover.tx;
+        var ty = cover.ty;
+        var tz = cover.tz;
+        let detail = cover.detail.rgb * 2.0;
+        let gloss = cover.detail.a;
 
         // Far away the detail calms down, so distant walls do not shimmer.
         let distance = length(in.world_position.xyz - view.world_position);
@@ -103,7 +145,10 @@ fn fragment(
         let broad = vnoise(wp * 0.11) * 0.6 + vnoise(wp * 0.37 + vec3<f32>(17.0)) * 0.4;
         let tint = mix(vec3<f32>(0.86, 0.87, 0.9), vec3<f32>(1.08, 1.05, 1.0), broad);
         // Rain (strength.w): floors and ledges turn dark and glassy, walls a little.
-        let wet = strength.w * mix(0.25, 1.0, smoothstep(0.4, 0.9, n.y)) * smoothstep(0.25, 0.6, vnoise(wp * 0.23 + vec3<f32>(5.0)) + gloss * 0.6);
+        var wet = 0.0;
+        if (strength.w > 0.0) {
+            wet = strength.w * mix(0.25, 1.0, smoothstep(0.4, 0.9, n.y)) * smoothstep(0.25, 0.6, vnoise(wp * 0.23 + vec3<f32>(5.0)) + gloss * 0.6);
+        }
         let colour = pbr_input.material.base_color.rgb * mix(vec3<f32>(1.0), detail * tint, k) * (1.0 - wet * 0.3);
         pbr_input.material.base_color = vec4<f32>(colour, pbr_input.material.base_color.a);
 

@@ -6,7 +6,16 @@ use super::*;
 impl World {
     /// Dead flat, so what is built on it stands level, falling away into the sea at the edge.
     pub(super) fn canvas_height(&self, x: f32, z: f32) -> f32 {
-        let shore = ((self.recipe.main_radius - x.abs().max(z.abs())) / 8.0).clamp(-1.0, 1.0);
+        let reach = self.recipe.main_radius;
+        // (The meadow is an island like any other: round-cornered, with capes and coves. Fully flat
+        // as far as things can be built.)
+        let inside = if self.recipe.layout == Layout::Meadow {
+            let round = (x.powi(4) + z.powi(4)).powf(0.25);
+            reach + 3.0 - round + 7.0 * noise::fbm(self.recipe.seed, x * 0.028, z * 0.028, 3)
+        } else {
+            reach - x.abs().max(z.abs())
+        };
+        let shore = (inside / 8.0).clamp(-1.0, 1.0);
         (shore * 1.4).min(0.0)
     }
 

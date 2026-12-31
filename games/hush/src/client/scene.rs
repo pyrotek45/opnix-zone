@@ -3,7 +3,7 @@
 //! square again and not the whole floor.
 
 use super::{
-    Play, models, village, options::{Options, Set},
+    actors::{RIM, Rim}, Play, models, village, options::{Options, Set},
 };
 use crate::{
     data::regions::{Layout, REGIONS},
@@ -32,6 +32,8 @@ const DOOR_HIGH: f32 = 2.75;
 struct Relic {
     still: Baked,
     moving: Option<(Vec3, Baked)>,
+    /// The line round what stays, and round what moves, if it is something to be had.
+    rims: [Option<Handle<Mesh>>; 2],
     cast: bool,
 }
 
@@ -67,6 +69,8 @@ struct Stood {
     /// The part of it that moves, or the root again.
     handle: Entity,
     used: bool,
+    /// The line round it, for as long as there is something in it to be had.
+    rims: Vec<Entity>,
 }
 
 /// Which of those that stand already each prop of the floor is; none for what is new. Things come
@@ -1017,7 +1021,7 @@ pub fn build(
         }
     }
     let given = play.game.as_ref().is_some_and(|g| g.has_been_given());
-    for (Stood { handle: e, used, .. }, p) in stage.props.iter_mut().zip(&floor.props) {
+    for (Stood { handle: e, used, rims, .. }, p) in stage.props.iter_mut().zip(&floor.props) {
         if p.prop == Prop::Watcher && let Ok(mut h) = hinges.get_mut(*e) {
             // The short way round to where it is to look.
             let to = h.on + short_way(p.yaw - h.on);
@@ -1037,6 +1041,11 @@ pub fn build(
         *used = p.used;
         if goes(p.prop) && let Ok(mut v) = seen.get_mut(*e) {
             *v = Visibility::Hidden;
+        }
+        for rim in rims {
+            if let Ok(mut v) = seen.get_mut(*rim) {
+                *v = if p.used { Visibility::Hidden } else { Visibility::Inherited };
+            }
         }
         if let Ok(mut h) = hinges.get_mut(*e) {
             h.to = f32::from(u8::from(p.used));
@@ -1094,6 +1103,17 @@ fn put_doors(commands: &mut Commands, stage: &mut Stage, floor: &Floor, art: &Ar
     }
 }
 
+/// Whether there is anything to be had from it, and so a line round it; and of which colour.
+fn had(p: Prop) -> Option<Rim> {
+    Some(match p {
+        Prop::Key | Prop::Chest { rich: false } => Rim::Gold,
+        Prop::Chest { rich: true } => Rim::Rare(4),
+        Prop::Casket(_) => Rim::Rare(3),
+        Prop::Lever | Prop::Quest(_) | Prop::Leaf(_) => Rim::Wanted,
+        _ => return None,
+    })
+}
+
 /// What props are made with.
 struct Makes<'a> {
     art: &'a Art,
@@ -1148,6 +1168,7 @@ fn put_prop(commands: &mut Commands, stage: &mut Stage, floor: &Floor, st: &Styl
         Prop::Bell(_) | Prop::Heartbell => lamp(2.2, [1.0, 0.85, 0.5], 0.6, 8.0),
         Prop::Hand => lamp(1.1, [0.80, 0.78, 1.0], 0.5, 6.0),
         Prop::Mouth(_) => lamp(0.9, [0.62, 0.50, 1.0], 0.45, 6.0),
+        Prop::Key => lamp(1.0, [1.0, 0.66, 0.22], 0.35, 4.5),
         Prop::Leaf(_) => lamp(0.3, [0.85, 0.95, 0.75], 0.10, 2.6),
         Prop::Casket(_) => lamp(0.9, [0.62, 0.55, 1.0], 0.45, 6.0),
         Prop::Quest(_) => lamp(1.2, [1.0, 0.75, 0.35], 0.6, 6.0),
@@ -1162,18 +1183,24 @@ fn put_prop(commands: &mut Commands, stage: &mut Stage, floor: &Floor, st: &Styl
         let root = doll.root;
         commands.entity(root).insert((Transform::from_translation(at).with_rotation(turn).with_scale(Vec3::splat(scale)), Visibility::Inherited, Someone { prop: i, who, doll, asleep }));
         stage.all.push(root);
-        return Stood { prop: p.prop, at: p.at, root, handle: root, used: p.used };
+        return Stood { prop: p.prop, at: p.at, root, handle: root, used: p.used, rims: Vec::new() };
     }
     // Each kind of thing is sculpted once, however many of it there are.
     let relic = stage.relics.entry(format!("{:?}{}{:?}", kind_of(p.prop), st.town, st.trim)).or_insert_with(|| match super::relics::relic(p.prop, st.town, floor.region) {
-        Some((still, moving)) => Relic { still: still.bake(meshes), moving: moving.map(|(at, m)| (at, m.bake(meshes))), cast: true },
+        Some((still, moving)) => {
+            let rims = if had(p.prop).is_some() { [still.rim(RIM, meshes), moving.as_ref().and_then(|(_, m)| m.rim(RIM, meshes))] } else { [None, None] };
+            Relic { rims, still: still.bake(meshes), moving: moving.map(|(at, m)| (at, m.bake(meshes))), cast: true }
+        }
         None => {
             let thing = models::prop(p.prop, st.town);
-            Relic { still: art.bake(&thing.model, meshes), moving: thing.moving.as_ref().map(|(at, m)| (*at, art.bake(m, meshes))), cast: false }
+            Relic { rims: [None, None], still: art.bake(&thing.model, meshes), moving: thing.moving.as_ref().map(|(at, m)| (*at, art.bake(m, meshes))), cast: false }
         }
     }).clone();
-    let Relic { still, moving, cast } = relic;
-    let root = commands.spawn(Transform::from_translation(at).with_rotation(turn)).id();
+    let Relic { still, moving, cast, rims } = relic;
+    // A key is larger than a key is: it has to be found.
+    const FOUND: f32 = 1.5;
+    let (at, size) = if p.prop == Prop::Key { (at - Vec3::Y * 0.30, FOUND) } else { (at, 1.0) };
+    let root = commands.spawn(Transform::from_translation(at).with_rotation(turn).with_scale(Vec3::splat(size))).id();
     if cast { skin.spawn(commands, root, &still, art) } else { art.spawn(commands, root, &still) }
     stage.all.push(root);
     let mut handle = root;
@@ -1191,6 +1218,13 @@ fn put_prop(commands: &mut Commands, stage: &mut Stage, floor: &Floor, st: &Styl
         }
         handle = e;
     }
+    let [still, moving] = rims;
+    let rims: Vec<Entity> = had(p.prop).map_or(Vec::new(), |which| [(root, still), (handle, moving)].into_iter().filter_map(|(on, rim)| rim.map(|rim| skin.1.spawn(commands, on, &rim, which))).collect());
+    if p.used {
+        for rim in &rims {
+            commands.entity(*rim).insert(Visibility::Hidden);
+        }
+    }
     if matches!(p.prop, Prop::Key | Prop::Quest(_)) {
         commands.entity(root).insert(Spins);
     }
@@ -1200,7 +1234,7 @@ fn put_prop(commands: &mut Commands, stage: &mut Stage, floor: &Floor, st: &Styl
     if p.prop == Prop::Watcher {
         commands.entity(root).insert(Hinge { axis: Vec3::Y, turn: 1.0, slide: Vec3::ZERO, base: at, on: p.yaw, to: p.yaw, speed: 5.0 });
     }
-    Stood { prop: p.prop, at: p.at, root, handle, used: p.used }
+    Stood { prop: p.prop, at: p.at, root, handle, used: p.used, rims }
 }
 
 /// The dead, and what has been done with them, along the walls and overhead.

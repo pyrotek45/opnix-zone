@@ -73,64 +73,128 @@ impl Gun {
     }
 }
 
-/// How big the answer to a gun is, 0..=3 (see [`tail`]).
-pub fn size(kind: u8) -> u8 {
-    match kind {
-        0 | 1 | 7 | 13 => 0,
-        2 | 3 | 12 | 14 | 16 | 17 | 18 => 1,
-        5 | 8 | 9 | 10 | 15 | 19 => 2,
-        _ => 0,
+crate::named_bytes! {
+    /// What a gun sounds like. Several guns may share a voice.
+    pub enum Voice {
+        /// A flat snap and a slide.
+        Pistol,
+        /// A submachine gun: tight, dry and quick.
+        Smg,
+        /// A wide, deep slam, pumped by hand.
+        PumpShotgun,
+        /// A hard crack with a bark under it.
+        Carbine,
+        /// A charge let go, tearing down in pitch, spitting sparks.
+        ArcLance,
+        /// A slap out of the tube and the motor tearing off.
+        Launcher,
+        /// A short electric snap: a beam that ticks.
+        Spark,
+        /// A sentry gun: mean and mechanical.
+        Sentry,
+        /// The whole valley hears it.
+        BoltAction,
+        /// Slow, deep, a lot of iron moving.
+        HeavyMachineGun,
+        /// A bark with a clank behind it.
+        Autocannon,
+        /// Spat out of the tube, a beat, then the motor lights and it is gone.
+        Missile,
+        /// A rifle that does not mean to stop.
+        LightMachineGun,
+        /// A personal defence weapon: a stapler with a temper.
+        DefenceWeapon,
+        /// Battle and marksman's rifles: longer, and further down.
+        BattleRifle,
+        /// All of a big round out of a short barrel.
+        Magnum,
+        /// Lever and scout rifles: woody.
+        LeverAction,
+        /// Self-loading and double shotguns: shorter, harder.
+        AutoShotgun,
+        /// Each round is only a tooth of the saw.
+        RotaryGun,
+        /// A door slammed on the sky.
+        AntiMateriel,
     }
 }
 
-/// Does it go off at all (or hum, or whoosh)?
-pub fn powder(kind: u8) -> bool {
-    !matches!(kind, 4 | 5 | 6 | 11)
-}
+/// How big the answer of the surroundings to a gun is (see [`report`]).
+const SMALL: u8 = 0;
+const MIDDLE: u8 = 1;
+const BIG: u8 = 2;
 
-fn gun(kind: u8) -> Gun {
-    match kind {
-        // Pistol: a flat snap and a slide.
-        0 => Gun { width: 0.55, blast: 1.5, bright: 3400.0, tear: 0.017, body: (820.0, 0.024, 1.0), push: (118.0, 0.03, 0.8), crack: 0.8, metal: (0.85, 0.034, 0.32), drive: 1.7 },
-        // Submachine gun: tight, dry and quick.
-        1 => Gun { width: 0.5, blast: 1.3, bright: 3900.0, tear: 0.013, body: (940.0, 0.019, 1.0), push: (126.0, 0.024, 0.65), crack: 0.7, metal: (0.9, 0.027, 0.3), drive: 1.6 },
-        // Pump shotgun: a wide, deep slam.
-        2 => Gun { width: 1.9, blast: 2.0, bright: 1900.0, tear: 0.048, body: (390.0, 0.062, 1.3), push: (66.0, 0.085, 1.3), crack: 0.6, metal: (0.0, 0.0, 0.0), drive: 2.3 },
-        // Carbine: a hard crack with a bark under it.
-        3 => Gun { width: 0.8, blast: 1.8, bright: 3000.0, tear: 0.024, body: (610.0, 0.036, 1.15), push: (92.0, 0.046, 0.95), crack: 1.2, metal: (1.0, 0.036, 0.28), drive: 2.0 },
-        // Sentry: mean and mechanical.
-        7 => Gun { width: 0.6, blast: 1.3, bright: 3000.0, tear: 0.015, body: (720.0, 0.022, 1.0), push: (104.0, 0.028, 0.7), crack: 0.6, metal: (1.3, 0.03, 0.5), drive: 1.9 },
-        // Bolt-action: the whole valley hears it.
-        8 => Gun { width: 1.5, blast: 2.2, bright: 2500.0, tear: 0.05, body: (430.0, 0.066, 1.25), push: (64.0, 0.09, 1.3), crack: 1.6, metal: (0.0, 0.0, 0.0), drive: 2.5 },
-        // Heavy machine gun: slow, deep, a lot of iron moving.
-        9 => Gun { width: 1.3, blast: 1.9, bright: 2100.0, tear: 0.03, body: (400.0, 0.044, 1.3), push: (72.0, 0.06, 1.3), crack: 1.1, metal: (1.7, 0.044, 0.5), drive: 2.4 },
-        // Autocannon: a bark with a clank behind it.
-        10 => Gun { width: 2.2, blast: 2.2, bright: 1700.0, tear: 0.045, body: (300.0, 0.066, 1.35), push: (56.0, 0.09, 1.5), crack: 1.1, metal: (2.6, 0.06, 0.6), drive: 2.6 },
-        // Light machine gun: a rifle that does not mean to stop.
-        12 => Gun { width: 0.95, blast: 1.8, bright: 2600.0, tear: 0.022, body: (520.0, 0.034, 1.2), push: (84.0, 0.046, 1.1), crack: 1.0, metal: (1.35, 0.034, 0.42), drive: 2.1 },
-        // Personal defence weapon: a stapler with a temper.
-        13 => Gun { width: 0.42, blast: 1.2, bright: 4500.0, tear: 0.01, body: (1180.0, 0.015, 0.95), push: (142.0, 0.018, 0.55), crack: 0.9, metal: (0.75, 0.021, 0.32), drive: 1.6 },
-        // Battle rifle and marksman's rifle: longer, and further down.
-        14 => Gun { width: 1.1, blast: 2.0, bright: 2700.0, tear: 0.032, body: (500.0, 0.048, 1.2), push: (78.0, 0.064, 1.15), crack: 1.4, metal: (1.15, 0.045, 0.28), drive: 2.2 },
-        // Magnum: all of a big round out of a short barrel.
-        15 => Gun { width: 1.2, blast: 2.1, bright: 3000.0, tear: 0.036, body: (470.0, 0.05, 1.3), push: (76.0, 0.07, 1.2), crack: 1.3, metal: (0.0, 0.0, 0.0), drive: 2.4 },
-        // Lever and scout rifles: woody.
-        16 => Gun { width: 1.0, blast: 1.9, bright: 2300.0, tear: 0.034, body: (560.0, 0.046, 1.2), push: (82.0, 0.06, 1.0), crack: 1.2, metal: (0.0, 0.0, 0.0), drive: 2.1 },
-        // Self-loading and double shotguns: shorter, harder.
-        17 => Gun { width: 1.6, blast: 1.9, bright: 2200.0, tear: 0.034, body: (450.0, 0.046, 1.25), push: (74.0, 0.06, 1.15), crack: 0.6, metal: (1.4, 0.05, 0.36), drive: 2.2 },
-        // Rotary gun: each round is only a tooth of the saw.
-        18 => Gun { width: 0.7, blast: 1.5, bright: 2900.0, tear: 0.013, body: (640.0, 0.018, 1.1), push: (98.0, 0.024, 0.8), crack: 0.8, metal: (1.2, 0.016, 0.3), drive: 2.0 },
-        // Anti-materiel rifle: a door slammed on the sky.
-        _ => Gun { width: 2.4, blast: 2.4, bright: 2000.0, tear: 0.066, body: (310.0, 0.09, 1.4), push: (50.0, 0.13, 1.6), crack: 1.7, metal: (0.0, 0.0, 0.0), drive: 2.8 },
+impl Voice {
+    /// How big the answer of the surroundings is, 0..=3.
+    pub fn answer(self) -> u8 {
+        use Voice::*;
+        match self {
+            Pistol | Smg | ArcLance | Spark | Sentry | Missile | DefenceWeapon => SMALL,
+            PumpShotgun | Carbine | LightMachineGun | BattleRifle | LeverAction | AutoShotgun | RotaryGun => MIDDLE,
+            Launcher | BoltAction | HeavyMachineGun | Autocannon | Magnum | AntiMateriel => BIG,
+        }
+    }
+
+    /// Does it go off at all (or hum, or whoosh)? Only then has a suppressor anything to do.
+    pub fn powder(self) -> bool {
+        !matches!(self, Voice::ArcLance | Voice::Launcher | Voice::Spark | Voice::Missile)
+    }
+
+    /// How loud it is made, dB.
+    pub(super) fn level(self) -> f32 {
+        match self {
+            Voice::Pistol => -12.0,
+            Voice::Smg => -12.5,
+            Voice::PumpShotgun => -8.5,
+            Voice::Carbine => -10.0,
+            Voice::ArcLance => -12.0,
+            Voice::Launcher => -9.5,
+            Voice::Spark => -24.0,
+            Voice::Sentry => -14.0,
+            Voice::BoltAction => -8.0,
+            Voice::HeavyMachineGun => -9.5,
+            Voice::Autocannon => -8.5,
+            Voice::Missile => -10.5,
+            Voice::LightMachineGun => -10.0,
+            Voice::DefenceWeapon => -12.5,
+            Voice::BattleRifle => -9.2,
+            Voice::Magnum => -9.0,
+            Voice::LeverAction => -9.2,
+            Voice::AutoShotgun => -9.0,
+            Voice::RotaryGun => -11.5,
+            Voice::AntiMateriel => -7.0,
+        }
     }
 }
 
-/// A shot of gun `kind` as it is at the muzzle.
-pub fn shot(t: &mut Tape, kind: u8, hushed: bool) {
-    match kind {
-        // An arc lance: a charge let go, tearing down in pitch, spitting sparks.
-        4 | 6 => {
-            let (long, level) = if kind == 6 { (0.07, 0.5) } else { (0.3, 1.0) };
+fn gun(voice: Voice) -> Gun {
+    match voice {
+        Voice::Pistol => Gun { width: 0.55, blast: 1.5, bright: 3400.0, tear: 0.017, body: (820.0, 0.024, 1.0), push: (118.0, 0.03, 0.8), crack: 0.8, metal: (0.85, 0.034, 0.32), drive: 1.7 },
+        Voice::Smg => Gun { width: 0.5, blast: 1.3, bright: 3900.0, tear: 0.013, body: (940.0, 0.019, 1.0), push: (126.0, 0.024, 0.65), crack: 0.7, metal: (0.9, 0.027, 0.3), drive: 1.6 },
+        Voice::PumpShotgun => Gun { width: 1.9, blast: 2.0, bright: 1900.0, tear: 0.048, body: (390.0, 0.062, 1.3), push: (66.0, 0.085, 1.3), crack: 0.6, metal: (0.0, 0.0, 0.0), drive: 2.3 },
+        Voice::Carbine => Gun { width: 0.8, blast: 1.8, bright: 3000.0, tear: 0.024, body: (610.0, 0.036, 1.15), push: (92.0, 0.046, 0.95), crack: 1.2, metal: (1.0, 0.036, 0.28), drive: 2.0 },
+        Voice::Sentry => Gun { width: 0.6, blast: 1.3, bright: 3000.0, tear: 0.015, body: (720.0, 0.022, 1.0), push: (104.0, 0.028, 0.7), crack: 0.6, metal: (1.3, 0.03, 0.5), drive: 1.9 },
+        Voice::BoltAction => Gun { width: 1.5, blast: 2.2, bright: 2500.0, tear: 0.05, body: (430.0, 0.066, 1.25), push: (64.0, 0.09, 1.3), crack: 1.6, metal: (0.0, 0.0, 0.0), drive: 2.5 },
+        Voice::HeavyMachineGun => Gun { width: 1.3, blast: 1.9, bright: 2100.0, tear: 0.03, body: (400.0, 0.044, 1.3), push: (72.0, 0.06, 1.3), crack: 1.1, metal: (1.7, 0.044, 0.5), drive: 2.4 },
+        Voice::Autocannon => Gun { width: 2.2, blast: 2.2, bright: 1700.0, tear: 0.045, body: (300.0, 0.066, 1.35), push: (56.0, 0.09, 1.5), crack: 1.1, metal: (2.6, 0.06, 0.6), drive: 2.6 },
+        Voice::LightMachineGun => Gun { width: 0.95, blast: 1.8, bright: 2600.0, tear: 0.022, body: (520.0, 0.034, 1.2), push: (84.0, 0.046, 1.1), crack: 1.0, metal: (1.35, 0.034, 0.42), drive: 2.1 },
+        Voice::DefenceWeapon => Gun { width: 0.42, blast: 1.2, bright: 4500.0, tear: 0.01, body: (1180.0, 0.015, 0.95), push: (142.0, 0.018, 0.55), crack: 0.9, metal: (0.75, 0.021, 0.32), drive: 1.6 },
+        Voice::BattleRifle => Gun { width: 1.1, blast: 2.0, bright: 2700.0, tear: 0.032, body: (500.0, 0.048, 1.2), push: (78.0, 0.064, 1.15), crack: 1.4, metal: (1.15, 0.045, 0.28), drive: 2.2 },
+        Voice::Magnum => Gun { width: 1.2, blast: 2.1, bright: 3000.0, tear: 0.036, body: (470.0, 0.05, 1.3), push: (76.0, 0.07, 1.2), crack: 1.3, metal: (0.0, 0.0, 0.0), drive: 2.4 },
+        Voice::LeverAction => Gun { width: 1.0, blast: 1.9, bright: 2300.0, tear: 0.034, body: (560.0, 0.046, 1.2), push: (82.0, 0.06, 1.0), crack: 1.2, metal: (0.0, 0.0, 0.0), drive: 2.1 },
+        Voice::AutoShotgun => Gun { width: 1.6, blast: 1.9, bright: 2200.0, tear: 0.034, body: (450.0, 0.046, 1.25), push: (74.0, 0.06, 1.15), crack: 0.6, metal: (1.4, 0.05, 0.36), drive: 2.2 },
+        Voice::RotaryGun => Gun { width: 0.7, blast: 1.5, bright: 2900.0, tear: 0.013, body: (640.0, 0.018, 1.1), push: (98.0, 0.024, 0.8), crack: 0.8, metal: (1.2, 0.016, 0.3), drive: 2.0 },
+        // (Those without powder are made in `shot`; none of them comes here.)
+        Voice::AntiMateriel | Voice::ArcLance | Voice::Launcher | Voice::Spark | Voice::Missile => Gun { width: 2.4, blast: 2.4, bright: 2000.0, tear: 0.066, body: (310.0, 0.09, 1.4), push: (50.0, 0.13, 1.6), crack: 1.7, metal: (0.0, 0.0, 0.0), drive: 2.8 },
+    }
+}
+
+/// A shot of a gun as it is at the muzzle.
+pub fn shot(t: &mut Tape, voice: Voice, hushed: bool) {
+    match voice {
+        Voice::ArcLance | Voice::Spark => {
+            let short = voice == Voice::Spark;
+            let (long, level) = if short { (0.07, 0.5) } else { (0.3, 1.0) };
             let (mut a, mut b) = (0.0f32, 0.0f32);
             let tone = t.tone;
             t.add(0.0, long, |x| {
@@ -143,16 +207,15 @@ pub fn shot(t: &mut Tape, kind: u8, hushed: bool) {
                 y * (x * 900.0).min(1.0) * (1.0 - k).powi(2) * level
             });
             t.burst(0.0, 0.0004, long * 0.09, &[high(2500.0)], 0.9 * level);
-            t.grains(0.005, long * 0.8, if kind == 6 { 5 } else { 26 }, (2500.0, 9000.0), 0.5 * level);
-            if kind == 4 {
+            t.grains(0.005, long * 0.8, if short { 5 } else { 26 }, (2500.0, 9000.0), 0.5 * level);
+            if !short {
                 t.blast(0.0, 0.0011, 1.2);
                 t.burst(0.0, 0.002, 0.05, &[band(330.0, 0.8)], 0.7);
                 t.thump(0.0, 190.0, 62.0, 0.08, 1.0);
             }
             t.drive(1.6);
         }
-        // Launcher: a slap out of the tube and the motor tearing off.
-        5 => {
+        Voice::Launcher => {
             t.blast(0.0, 0.0028, 2.0);
             t.burst(0.0, 0.001, 0.045, &[low(1500.0), high(120.0)], 1.1);
             t.thump(0.0, 170.0, 58.0, 0.09, 1.2);
@@ -161,8 +224,7 @@ pub fn shot(t: &mut Tape, kind: u8, hushed: bool) {
             t.grains(0.04, 0.4, 30, (1800.0, 7000.0), 0.18);
             t.drive(1.9);
         }
-        // Spat out of the tube, a beat, then the motor lights and it is gone.
-        11 => {
+        Voice::Missile => {
             t.blast(0.0, 0.002, 1.5);
             t.thud(0.0, 120.0, 0.04, 1.0);
             t.burst(0.12, 0.004, 0.03, &[low(2600.0)], 1.2);
@@ -171,17 +233,17 @@ pub fn shot(t: &mut Tape, kind: u8, hushed: bool) {
             t.grains(0.14, 0.7, 50, (2000.0, 8000.0), 0.2);
             t.drive(1.9);
         }
-        _ if hushed => gun(kind).hush(t),
-        _ => gun(kind).fire(t),
+        _ if hushed => gun(voice).hush(t),
+        _ => gun(voice).fire(t),
     }
 }
 
 /// What a place is given to answer: the report without its metal, or it would rattle back.
 pub fn report(t: &mut Tape, size: u8) {
     let g = match size {
-        0 => Gun { metal: (0.0, 0.0, 0.0), ..gun(1) },
-        1 => Gun { metal: (0.0, 0.0, 0.0), ..gun(14) },
-        2 => gun(19),
+        0 => Gun { metal: (0.0, 0.0, 0.0), ..gun(Voice::Smg) },
+        1 => Gun { metal: (0.0, 0.0, 0.0), ..gun(Voice::BattleRifle) },
+        2 => gun(Voice::AntiMateriel),
         _ => {
             t.blast(0.0, 0.007, 2.4);
             t.burst(0.0, 0.002, 0.09, &[low(1300.0), high(60.0)], 1.4);

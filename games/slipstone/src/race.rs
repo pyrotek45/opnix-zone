@@ -97,13 +97,24 @@ pub struct Shout {
     pub full: f32,
 }
 
+oz_core::named_bytes! {
+    /// How marbles roll. (Its number is in the settings and in what records are kept under.)
+    pub enum Handling {
+        /// All alike, for times that compare and every medal.
+        Standard,
+        /// Each by its own nature: up to gold.
+        Powers,
+        /// As the player set it: no medals.
+        Own,
+    }
+}
+
 #[derive(Resource)]
 pub struct Run {
     pub source: Source,
     pub level: Level,
     pub key: String,
-    /// As in the settings: 0 standard, 1 marble powers, 2 the player's own.
-    pub handling: u8,
+    pub handling: Handling,
     pub phase: Phase,
     pub paused: bool,
     pub record: Record,
@@ -131,7 +142,7 @@ impl Default for Run {
             source: Source::Demo,
             level: Level::default(),
             key: String::new(),
-            handling: 0,
+            handling: Handling::Standard,
             phase: Phase::Ready,
             paused: false,
             record: Record::default(),
@@ -378,21 +389,22 @@ fn launch(
     }
     // Marathons and an author's own time are standard; a room decides for everyone in it.
     let handling = match order.source {
-        Source::Demo | Source::Marathon { .. } | Source::Test => 0,
-        Source::Online => club.room.powers as u8,
+        Source::Demo | Source::Marathon { .. } | Source::Test => Handling::Standard,
+        Source::Online if club.room.powers => Handling::Powers,
+        Source::Online => Handling::Standard,
         _ if order.players.len() == 1 => handling_of(&settings),
-        _ => settings.handling,
+        _ => settings.handling(),
     };
     let nature = |design: u8| match handling {
-        1 => crate::natures::nature(design),
-        2 => Nature::own_feel(&settings),
-        _ => PLAIN,
+        Handling::Standard => PLAIN,
+        Handling::Powers => crate::natures::nature(design),
+        Handling::Own => Nature::own_feel(&settings),
     };
     let mut key = save::key(&order.level, order.source.official());
     match handling {
-        1 => key = save::powered(&key),
-        2 => key = save::felt(&key),
-        _ => {}
+        Handling::Standard => {}
+        Handling::Powers => key = save::powered(&key),
+        Handling::Own => key = save::felt(&key),
     }
     let scores = if order.again { run.scores } else { [0; MAX_SEATS] };
     *run = Run { source: order.source.clone(), key, handling, scores, rounds: run.rounds, from: order.from, ..default() };
@@ -444,13 +456,13 @@ fn launch(
 }
 
 /// The handling a run alone counts as. A marble that rolls like the standard one is the standard one.
-pub fn handling_of(settings: &Settings) -> u8 {
-    let nature = match settings.handling {
-        1 => crate::natures::nature(settings.marbles[0]),
-        2 => Nature::own_feel(settings),
-        _ => return 0,
+pub fn handling_of(settings: &Settings) -> Handling {
+    let nature = match settings.handling() {
+        Handling::Standard => return Handling::Standard,
+        Handling::Powers => crate::natures::nature(settings.marbles[0]),
+        Handling::Own => Nature::own_feel(settings),
     };
-    if nature == (Nature { role: nature.role, about: nature.about, ..PLAIN }) { 0 } else { settings.handling }
+    if nature == (Nature { role: nature.role, about: nature.about, ..PLAIN }) { Handling::Standard } else { settings.handling() }
 }
 
 /// The run that set the platinum time; kept, so starting over does not work it out again.
@@ -1255,8 +1267,7 @@ fn seats(
     mut commands: Commands,
     racers: Query<&Racer>,
     mut rigs: Query<(Entity, &Rig, &mut Camera)>,
-    windows: Query<&Window>,
-    picture: Res<crate::picture::Picture>,
+    pixels: Res<oz_engine::small::Pixels>,
     scene: Res<Scene>,
 ) {
     let count = if *scene == Scene::Edit { 1 } else { racers.iter().filter_map(|r| r.seat).max().map_or(1, |m| m + 1) };
@@ -1271,10 +1282,7 @@ fn seats(
             spawn_camera(&mut commands, seat);
         }
     }
-    let Ok(window) = windows.single() else { return };
-    // (The cameras may be drawing something smaller than the window.)
-    let scale = if picture.scale < 0.99 { picture.scale } else { 1.0 };
-    let whole = (window.physical_size().as_vec2() * scale).as_uvec2();
+    let whole = pixels.0;
     if whole.x < 8 || whole.y < 8 {
         return;
     }
@@ -1302,6 +1310,7 @@ fn seats(
 
 fn spawn_camera(commands: &mut Commands, seat: usize) {
     commands.spawn((
+        oz_engine::small::Small,
         Camera3d::default(),
         Hdr,
         Camera { order: seat as isize, ..default() },

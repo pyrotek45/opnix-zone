@@ -2,9 +2,10 @@
 //! each other with drums that come in as it gets hot.
 
 #[cfg(feature = "audio")]
-use crate::{easel::Easel, game::{Noise, game}, save::Settings, sfx::{Mix, space}, song::{render, wav}};
+use crate::{game::{Noise, game}, sfx::{Mix, space}, song::{render, wav}};
 #[cfg(feature = "audio")]
 use bevy::audio::{AudioSinkPlayback, PlaybackMode, Volume};
+use crate::{easel::Easel, save::Settings};
 use bevy::prelude::*;
 #[cfg(feature = "audio")]
 use std::{collections::HashMap, sync::{Arc, Mutex}};
@@ -61,12 +62,6 @@ impl Speaker {
             self.hums.resize(n + 1, (0.0, 1.0));
         }
         self.hums[n] = (volume, pitch);
-    }
-    pub(crate) fn asked(&self) -> &[Ask] {
-        &self.queue
-    }
-    pub(crate) fn humming(&self) -> &[(f32, f32)] {
-        &self.hums
     }
     pub fn quiet(&mut self) {
         self.hums.iter_mut().for_each(|h| h.0 = 0.0);
@@ -132,6 +127,20 @@ fn load(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>) {
     for (i, n) in game().hums.iter().enumerate() {
         commands.spawn((Hum(i, 0.0), AudioPlayer::new(sources.add(AudioSource { bytes: made(n, true).into() })), PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0))));
     }
+}
+
+/// Writes down what is heard while a script films the game.
+fn note(speaker: Res<Speaker>, settings: Res<Settings>, easel: Res<Easel>, film: Option<ResMut<crate::film::Film>>) {
+    let Some(mut film) = film.filter(|f| f.rolling()) else { return };
+    for a in &speaker.queue {
+        let way = a.at.map_or(Vec3::ZERO, |p| p - easel.eye.translation);
+        let volume = a.volume * settings.get("sound") / (1.0 + (way.length() / speaker.carry.max(4.0)).powi(2));
+        film.heard(format_args!("sound {} {volume:.3} {:.3} {:.3}", a.sound, a.pitch, way.normalize_or_zero().dot(*easel.eye.right())));
+    }
+    for (n, h) in speaker.hums.iter().enumerate() {
+        film.heard(format_args!("hum {n} {:.3} {:.3}", h.0 * settings.get("ambience"), h.1));
+    }
+    film.heard(format_args!("song {} {:.3}", speaker.song, speaker.drive));
 }
 
 /// How loud everything is: silent while the player is elsewhere.
@@ -216,19 +225,20 @@ fn jukebox(
     }
 }
 
-/// When what was asked for is played, and forgotten.
-#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Played;
+/// When what was asked for is taken away.
+#[derive(SystemSet, Clone, PartialEq, Eq, Hash, Debug)]
+struct Emptied;
 
 pub struct SpeakerPlugin;
 
 impl Plugin for SpeakerPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Speaker>();
+        app.init_resource::<Speaker>().add_systems(PostUpdate, note.before(Emptied));
+        app.configure_sets(PostUpdate, Emptied);
         #[cfg(feature = "audio")]
-        app.init_resource::<Jukebox>().add_systems(Startup, load).add_systems(PostUpdate, (play.in_set(Played), hum, jukebox));
+        app.init_resource::<Jukebox>().add_systems(Startup, load).add_systems(PostUpdate, (play.in_set(Emptied), hum, jukebox));
         #[cfg(not(feature = "audio"))]
-        app.add_systems(PostUpdate, (|mut speaker: ResMut<Speaker>| speaker.queue.clear()).in_set(Played));
+        app.add_systems(PostUpdate, (|mut speaker: ResMut<Speaker>| speaker.queue.clear()).in_set(Emptied));
     }
 }
 
@@ -244,8 +254,17 @@ pub fn check(game: &crate::game::Game) {
         assert!(s.tune.iter().chain(s.other.iter().flat_map(|o| &o.1)).all(|t| t.len() == 8), "{}", s.name);
     }
     if let Some(dir) = std::env::var_os("SONGS") {
+        #[cfg(feature = "audio")]
+        for (kind, list, looped) in [("sound", game.sounds, false), ("hum", game.hums, true)] {
+            for (i, n) in list.iter().enumerate() {
+                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{}-{kind}-{i}.wav", game.id)), made(n, looped));
+            }
+        }
         for (i, s) in game.songs.iter().enumerate() {
             let [tune, drive] = crate::song::render(s);
+            for (layer, s) in [("tune", &tune), ("drums", &drive)] {
+                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{}-{layer}-{i}.wav", game.id)), crate::song::wav(s, 2));
+            }
             let both: Vec<f32> = tune.iter().zip(&drive).map(|(a, b)| (a + b) * 0.6).collect();
             let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{}-{i}.wav", game.id)), crate::song::wav(&both, 2));
         }

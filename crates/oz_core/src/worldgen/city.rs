@@ -106,7 +106,7 @@ impl World {
 
     /// A skyscraper: a plinth with a lit band, then two or three set-back tiers of glass
     /// between steel fins, neon up the corners, a few lit windows, and a mast on the roof.
-    fn skyscraper(&mut self, rng: &mut Rng, c: Vec2) {
+    pub(super) fn skyscraper(&mut self, rng: &mut Rng, c: Vec2) {
         let c = c + Vec2::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0));
         let half = Vec2::new(rng.range(7.6, 9.6), rng.range(7.6, 9.6));
         let g = self.lowest(c, half) - 0.2;
@@ -240,7 +240,7 @@ impl World {
             for row in [-4.5, 4.5] {
                 if rng.chance(0.5) {
                     let p = c + Vec2::new(-8.0 + i as f32 * 3.2, row);
-                    self.clutter.push(super::Clutter { kind: super::ClutterKind::Car, pos: Vec3::new(p.x, self.ground_at(p), p.y), turned: false });
+                    self.clutter.push(super::Clutter { kind: super::ClutterKind::Car, pos: Vec3::new(p.x, self.ground_at(p), p.y), turned: false, yaw: 0.0 });
                 }
             }
         }

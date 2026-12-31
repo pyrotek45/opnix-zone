@@ -102,10 +102,44 @@ pub enum Paint {
     Awning,
     /// Trodden, and wet.
     Mud,
+    /// Molten rock and embers (unlit).
+    Ember,
+    // What the great battlefields and the newer places are made of (lit).
+    /// Snow by day.
+    Frost,
+    /// Lake ice.
+    Ice,
+    /// Black volcanic rock.
+    Basalt,
+    /// Straw roofs.
+    Thatch,
+    /// Log walls.
+    Logs,
+    /// Grey paving stones.
+    Cobble,
+    /// White marble.
+    Marble,
+    /// Moss and lawn.
+    Moss,
+    /// Mud walls, sun-dried.
+    Adobe,
+    /// Red desert rock.
+    RedRock,
+    /// Yellow canes.
+    Bamboo,
+    // Leaves of more trees than the green ones (lit).
+    /// Dusty green, of a dry country.
+    Scrub,
+    /// Cherry blossom.
+    Blossom,
+    /// Maple in autumn.
+    Maple,
+    /// Birch in autumn.
+    Amber,
 }
 
 impl Paint {
-    pub const ALL: [Paint; 64] = [
+    pub const ALL: [Paint; 80] = [
         Paint::Dark, Paint::Metal, Paint::Gold, Paint::Wood, Paint::Teal, Paint::Coral, Paint::Purple,
         Paint::Shell, Paint::Bone, Paint::Steel, Paint::Rock, Paint::Leaf, Paint::LeafLight,
         Paint::Concrete, Paint::Rust, Paint::Sand, Paint::Iron, Paint::Copper,
@@ -115,7 +149,9 @@ impl Paint {
         Paint::Sage, Paint::Blush, Paint::Haze, Paint::Petrol, Paint::Ochre, Paint::Rose,
         Paint::Gunmetal, Paint::Polymer, Paint::Tan, Paint::Olive,
         Paint::Armour, Paint::ArmourSand, Paint::Burnt, Paint::Rubber, Paint::Canvas, Paint::Glass,
-        Paint::Snow, Paint::Flesh, Paint::Spines, Paint::Awning, Paint::Mud,
+        Paint::Snow, Paint::Flesh, Paint::Spines, Paint::Awning, Paint::Mud, Paint::Ember,
+        Paint::Frost, Paint::Ice, Paint::Basalt, Paint::Thatch, Paint::Logs, Paint::Cobble, Paint::Marble, Paint::Moss, Paint::Adobe, Paint::RedRock, Paint::Bamboo,
+        Paint::Scrub, Paint::Blossom, Paint::Maple, Paint::Amber,
     ];
 
     /// sRGB colour as `0xRRGGBB`.
@@ -138,7 +174,10 @@ impl Paint {
             Paint::Petrol => 0x2f6a70, Paint::Ochre => 0xc79443, Paint::Rose => 0xb8655c,
             Paint::Gunmetal => 0x4a515c, Paint::Polymer => 0x2b2e35, Paint::Tan => 0xa88f68, Paint::Olive => 0x5f6847,
             Paint::Armour => 0x6f7a50, Paint::ArmourSand => 0xb59a6c, Paint::Burnt => 0x35302d, Paint::Rubber => 0x2a2a2d, Paint::Canvas => 0x8b7e5e, Paint::Glass => 0x24424d,
-            Paint::Snow => 0x9fb2c6, Paint::Flesh => 0x7e3a38, Paint::Spines => 0x6a4634, Paint::Awning => 0x9a8468, Paint::Mud => 0x5c4e40,
+            Paint::Snow => 0x9fb2c6, Paint::Flesh => 0x7e3a38, Paint::Spines => 0x6a4634, Paint::Awning => 0x9a8468, Paint::Mud => 0x5c4e40, Paint::Ember => 0xff5a1c,
+            Paint::Frost => 0xe4eefa, Paint::Ice => 0x9ccbe2, Paint::Basalt => 0x3b3a40, Paint::Thatch => 0xbf9a55, Paint::Logs => 0x86593a,
+            Paint::Cobble => 0x8e8a82, Paint::Marble => 0xeae6de, Paint::Moss => 0x5f8040, Paint::Adobe => 0xd2a06a, Paint::RedRock => 0xb0583a, Paint::Bamboo => 0xc4ad62,
+            Paint::Scrub => 0x8b9650, Paint::Blossom => 0xe8a3b4, Paint::Maple => 0xb4452e, Paint::Amber => 0xdca03c,
         }
     }
 
@@ -171,7 +210,7 @@ impl Paint {
             Paint::Tile => S::Tiles,
             Paint::Lino => S::Lino,
             Paint::Carpet | Paint::Navy => S::Fabric,
-            Paint::Leaf | Paint::LeafLight => S::Foliage,
+            Paint::Leaf | Paint::LeafLight | Paint::Scrub | Paint::Blossom | Paint::Maple | Paint::Amber => S::Foliage,
             Paint::Rock | Paint::Slate => S::Stone,
             Paint::Sandstone => S::Sandstone,
             Paint::Glyph => S::Glyphs,
@@ -180,6 +219,17 @@ impl Paint {
             Paint::Porcelain => S::Enamel,
             Paint::Ivory | Paint::Sage | Paint::Blush | Paint::Haze => S::Paper,
             Paint::Snow => S::Sand,
+            Paint::Frost => S::Snowpack,
+            Paint::Ice => S::Ice,
+            Paint::Basalt => S::Basalt,
+            Paint::Thatch => S::Thatch,
+            Paint::Logs => S::Logs,
+            Paint::Cobble => S::Cobble,
+            Paint::Marble => S::Marble,
+            Paint::Moss => S::Turf,
+            Paint::Adobe => S::Adobe,
+            Paint::RedRock => S::RedRock,
+            Paint::Bamboo => S::Bamboo,
             Paint::Flesh => S::Corroded,
             Paint::Spines => S::Planks,
             Paint::Awning => S::Fabric,
@@ -189,7 +239,7 @@ impl Paint {
 
     /// Unlit paints ignore lighting and read as glowing, even at night.
     pub fn unlit(self) -> bool {
-        matches!(self, Paint::Glow | Paint::Spark | Paint::Red | Paint::Green | Paint::Blue | Paint::Violet | Paint::Aether | Paint::White | Paint::Screen)
+        matches!(self, Paint::Glow | Paint::Spark | Paint::Red | Paint::Green | Paint::Blue | Paint::Violet | Paint::Aether | Paint::White | Paint::Screen | Paint::Ember)
     }
 }
 

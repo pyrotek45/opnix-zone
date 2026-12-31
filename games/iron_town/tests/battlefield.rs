@@ -3,7 +3,7 @@
 
 use bevy::{prelude::*, state::app::StatesPlugin, time::TimeUpdateStrategy};
 use iron_town::{IronTownPlugin, battlefield_rules};
-use oz_core::content::ShotLook;
+use oz_core::{content::ShotLook, worldgen::Layout};
 use oz_sim::{
     breakables::Trace,
     combat::Burst,
@@ -417,10 +417,17 @@ fn wild_driving_again() {
     drive_wildly(22);
 }
 
+/// (This one used to slide down a steep bank and on into the river.)
+#[test]
+fn wild_driving_along_the_river() {
+    drive_wildly(521);
+}
+
 fn drive_wildly(seed: u64) {
     let mut f = Field::new();
     let mut rng = Rng::new(std::env::var("WILD").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) * 100 + seed);
-    let vehicles: Vec<u16> = f.war().vehicles.iter().filter(|v| !v.kind.flies()).map(|v| v.id).collect();
+    // (Those at an objective are nobody's yet.)
+    let vehicles: Vec<u16> = f.war().vehicles.iter().filter(|v| !v.kind.flies() && v.post.is_none()).map(|v| v.id).collect();
     for (k, id) in vehicles.iter().enumerate() {
         let who = 60 + k as u8;
         f.add(who, f.v(*id).team);
@@ -456,7 +463,9 @@ fn drive_wildly(seed: u64) {
         for (k, id) in vehicles.iter().enumerate() {
             travelled += f.v(*id).pos.distance(before[k]);
             // Stuck fast: a minute of every which way without getting two metres off.
-            if f.v(*id).pos.distance(stuck[k].1) > 2.0 {
+            // (One that was wrecked and replaced stands there with nobody in it.)
+            let empty = f.v(*id).seats.iter().all(|s| *s == u8::MAX);
+            if empty || f.v(*id).pos.distance(stuck[k].1) > 2.0 {
                 stuck[k] = (0.0, f.v(*id).pos);
             } else {
                 stuck[k].0 += 1.0;
@@ -1345,36 +1354,70 @@ fn wrecks_do_not_hang_on_walls() {
 
 /// Whoever comes down in the sea can swim, never gets away over the edge, and is ashore again
 /// before long even if they do nothing.
-#[test]
-fn nobody_is_lost_at_sea() {
-    for layout in oz_core::worldgen::Layout::WAR {
-        let mut rules = battlefield_rules(7);
-        rules.recipe = oz_core::worldgen::WorldRecipe::war(layout, rules.recipe.biome, rules.recipe.weather);
-        let mut f = Field::with(rules, true);
-        let edge = f.map.recipe.half_extent - 7.0;
-        for k in 0..9 {
-            let round = Vec2::from_angle(k as f32 * TAU / 9.0 + 0.2);
-            let at = round / round.abs().max_element() * edge;
-            f.put(ME, Vec3::new(at.x, f.map.water + 1.0, at.y));
-            // Straight out to sea as hard as they can...
-            f.input(ME, |i| {
-                i.yaw = (-round.x).atan2(-round.y);
-                i.movement = Vec2::Y;
-            });
-            f.step(6.0);
-            let here = f.at(ME);
-            assert!(f.map.in_bounds(here.x, here.z) && here.y > f.map.water - 1.3, "out of the world at {here}");
-            assert!(here.xz().length() < at.length() + 3.0, "swam away: {at} to {here}");
-            // ...and then not at all.
-            f.input(ME, |i| i.movement = Vec2::ZERO);
-            let ashore = (0..100).any(|_| {
-                f.step(2.0);
-                let p = f.at(ME);
-                f.map.height(p.x, p.z) > f.map.water - 0.7
-            });
-            assert!(ashore, "still at sea at {} from {at}", f.at(ME));
-        }
+fn nobody_is_lost_at_sea(layout: Layout) {
+    let mut rules = battlefield_rules(7);
+    rules.recipe = oz_core::worldgen::WorldRecipe::war(layout, rules.recipe.biome, rules.recipe.weather);
+    let mut f = Field::with(rules, true);
+    let edge = f.map.recipe.half_extent - 7.0;
+    for k in 0..9 {
+        let round = Vec2::from_angle(k as f32 * TAU / 9.0 + 0.2);
+        let at = round / round.abs().max_element() * edge;
+        f.put(ME, Vec3::new(at.x, f.map.water + 1.0, at.y));
+        // Straight out to sea as hard as they can...
+        f.input(ME, |i| {
+            i.yaw = (-round.x).atan2(-round.y);
+            i.movement = Vec2::Y;
+        });
+        f.step(6.0);
+        let here = f.at(ME);
+        assert!(f.map.in_bounds(here.x, here.z) && here.y > f.map.water - 1.3, "out of the world at {here}");
+        assert!(here.xz().length() < at.length() + 3.0, "swam away: {at} to {here}");
+        // ...and then not at all.
+        f.input(ME, |i| i.movement = Vec2::ZERO);
+        let ashore = (0..100).any(|_| {
+            f.step(2.0);
+            let p = f.at(ME);
+            // (On their feet, with their head above water.)
+            f.map.height(p.x, p.z) > f.map.water - 1.2
+        });
+        let p = f.at(ME);
+        assert!(ashore, "still at sea at {p} from {at}, {} m out, over {}, pulled {}", f.map.offshore(p.xz()), f.map.height(p.x, p.z), f.map.ashore(p.xz()));
     }
+}
+
+#[test]
+fn nobody_is_lost_in_the_valley() {
+    nobody_is_lost_at_sea(Layout::Battlefield);
+}
+
+#[test]
+fn nobody_is_lost_off_the_coast() {
+    nobody_is_lost_at_sea(Layout::BrokenCoast);
+}
+
+#[test]
+fn nobody_is_lost_in_the_ice() {
+    nobody_is_lost_at_sea(Layout::WhiteRidge);
+}
+
+#[test]
+fn nobody_is_lost_off_the_desert() {
+    nobody_is_lost_at_sea(Layout::DustBasin);
+}
+
+#[test]
+fn nobody_is_lost_in_the_bay() {
+    nobody_is_lost_at_sea(Layout::CinderBay);
+}
+
+#[test]
+fn nobody_is_lost_round_the_atoll() {
+    nobody_is_lost_at_sea(Layout::CoralRing);
+}
+
+#[test]
+fn nobody_is_lost_off_the_cities() {
+    nobody_is_lost_at_sea(Layout::TwinCities);
 }
 
 /// Behind armour a blast takes nobody's leg off; out in the open it does.

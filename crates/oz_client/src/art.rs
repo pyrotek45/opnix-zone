@@ -23,6 +23,7 @@ use oz_core::{
 
 /// Unit primitive as indexed triangles: corners that share a normal share a vertex, so a cube
 /// is 24 vertices instead of 36 (every pass over the world pays per vertex).
+#[derive(Clone)]
 struct Template {
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
@@ -199,7 +200,7 @@ pub struct AnimPart {
     pub base: Transform,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct Art {
     templates: HashMap<Shape, Template>,
     primitives: HashMap<Shape, Handle<Mesh>>,

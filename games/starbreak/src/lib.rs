@@ -30,6 +30,7 @@ pub static GAME: Game = Game {
     tagline: "TEN SKIES BETWEEN YOU AND THE STAR. BRING FRIENDS",
     port: 27_673,
     version: 1,
+    endless: false,
     most: 4,
     accent: Vec3::new(0.35, 0.85, 1.0),
     common: &oz_arcade::controls::COMMON,

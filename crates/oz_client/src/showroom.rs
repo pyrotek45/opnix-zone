@@ -125,7 +125,7 @@ fn setup_stage(mut commands: Commands, mut images: ResMut<Assets<Image>>, art: R
         ShowImage,
         ImageNode::new(target.clone()),
         Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
-        GlobalZIndex(-90),
+        GlobalZIndex(crate::layers::SHOWROOM),
         Visibility::Hidden,
     ));
 

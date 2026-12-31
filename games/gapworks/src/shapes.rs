@@ -165,8 +165,16 @@ impl Shape {
     }
 
     pub fn ball(&mut self, r: f32) -> &mut Self {
-        let n = 14;
-        let sides = 24;
+        self.ball_of(r, 24)
+    }
+
+    /// A ball of scenery: nobody counts the corners of a small one, and a room has hundreds.
+    pub fn far_ball(&mut self, r: f32) -> &mut Self {
+        self.ball_of(r, ((9.0 + r * 1.6) as usize).clamp(10, 24))
+    }
+
+    fn ball_of(&mut self, r: f32, sides: usize) -> &mut Self {
+        let n = sides * 7 / 12;
         let first = self.pos.len() as u32;
         for i in 0..=n {
             let t = i as f32 / n as f32 * PI;

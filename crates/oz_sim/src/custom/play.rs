@@ -7,7 +7,6 @@
 use super::{Boost, CustomState, Fallen, Game, Law, Mark, Opt, SOLO, Variant, Weapons, boost, mark};
 use crate::{
     bots::Bot,
-    combat::Solid,
     nav::{Nav, NavScratch},
     objective::{NEUTRAL, TEAM_NAMES},
     player::{Arsenal, Health, Player, PlayerInput, base_centre, respawn},
@@ -284,7 +283,7 @@ pub struct Field<'w, 's> {
     map: Res<'w, Map>,
     statics: Res<'w, Statics>,
     nav: Option<Res<'w, Nav>>,
-    solids: Query<'w, 's, (&'static Transform, &'static Solid), Without<Player>>,
+    solids: crate::around::Solids<'w, 's, Without<Player>>,
     history: ResMut<'w, crate::spawning::SpawnHistory>,
     rng: ResMut<'w, SimRng>,
     scratch: ResMut<'w, NavScratch>,

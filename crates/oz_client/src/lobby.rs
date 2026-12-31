@@ -161,7 +161,7 @@ fn refresh_lobby(
     (focused, mut request): (Res<ui::Focused>, ResMut<FocusRequest>),
     observer: Option<Res<LocalObserver>>,
     (observers, notices): (Res<oz_sim::net::ObserverList>, Res<crate::hud::Notices>),
-    mut last: Local<Option<(Vec<RosterEntry>, Vec<String>, u8, i32, Phase, String, (u8, u8), (Rules, u8, u8, bool), Option<String>)>>,
+    mut last: Local<Option<(Vec<RosterEntry>, Vec<String>, u8, i32, Phase, String, (oz_sim::versus::Hours, oz_sim::versus::Skies), (Rules, u8, u8, bool), Option<String>)>>,
 ) {
     if *screen != Screen::Lobby {
         *last = None;
@@ -315,8 +315,24 @@ fn roster_panel(parent: &mut ChildSpawnerCommands, team: u8, title: &str, state:
         if show_score {
             entries.sort_by_key(|r| std::cmp::Reverse(r.kills));
         }
-        for entry in entries {
+        // Of a whole army only the first go on: people before bots until the match, the best in it.
+        // Whoever looks always finds themselves. (In the lobby what the game is about has to fit
+        // under the list, over the row of buttons.)
+        const ROOM: usize = 18;
+        const ROOM_IN_LOBBY: usize = 14;
+        let room = if show_score { ROOM } else { ROOM_IN_LOBBY };
+        if !show_score && entries.len() > room {
+            entries.sort_by_key(|r| r.bot);
+        }
+        let more = entries.len().saturating_sub(room);
+        if more > 0 && let Some(own) = entries.iter().position(|r| r.id == me).filter(|at| *at >= room) {
+            entries.swap(room - 1, own);
+        }
+        for entry in entries.into_iter().take(room) {
             card(column, entry, me, show_score, slim);
+        }
+        if more > 0 {
+            ui::label(column, format!("AND {more} MORE"), 14.0, ui::DIM);
         }
     });
 }
@@ -328,12 +344,12 @@ fn place(rules: &Rules) -> String {
         return map.name.clone();
     }
     if rules.extract {
-        return "NEON CITY".to_string();
+        return rules.recipe.layout.title().to_string();
     }
     match rules.recipe.layout {
         Layout::Town => format!("{} {}", rules.recipe.biome.look().title, Theme::from_seed(rules.recipe.seed).title()),
         Layout::SmallTown | Layout::MediumTown => format!("{} {}", rules.recipe.biome.look().title, rules.recipe.layout.title()),
-        layout @ (Layout::Battlefield | Layout::BrokenCoast) => layout.title().to_string(),
+        layout if layout.is_war() => layout.title().to_string(),
         Layout::Archipelago => rules.recipe.biome.look().title.to_string(),
         layout => format!("{} {}", layout.title(), rules.recipe.biome.look().title),
     }
@@ -457,8 +473,8 @@ pub fn build_lobby(
     let next_map_name = coop.map_or_else(|| map_title(state.next_map), |def| coop_map_title(def, state.next_map));
     let mut order = Order::default();
     let n = rules.team_size;
-    let time = oz_sim::versus::TIME_MODES[(state.time_mode as usize).min(3)];
-    let weather = oz_sim::versus::WEATHER_MODES[(state.weather_mode as usize).min(5)];
+    let time = state.time_mode.name();
+    let weather = state.weather_mode.name();
     let score = if rules.score_limit == 0 { "NONE".to_string() } else { rules.score_limit.to_string() };
     let bots = if rules.no_bots { "OFF - HUMANS ONLY" } else { "FILL EMPTY SLOTS" };
     let skill = skill_name(rules.difficulty);
@@ -521,7 +537,7 @@ pub fn build_lobby(
             } else if page.0 == 1 {
                 if host { "MATCH SETTINGS".to_string() } else { "MATCH SETTINGS  (THE HOST CHANGES THESE)".to_string() }
             } else if rules.extract && host {
-                "LOOT THE CITY, GET TO A PICKUP TOGETHER, SHOP, GO AGAIN. STAY QUIET: THE ALERT CLIMBS.".to_string()
+                "FIND LOOT, GET TO A PICKUP TOGETHER, SHOP, GO AGAIN. STAY QUIET: THE ALERT CLIMBS.".to_string()
             } else if rules.hunt && host {
                 "CLEAR THE TOWN. HOSTILES HOLD IT AND LISTEN FOR YOU: STAY QUIET, USE SUPPRESSORS.".to_string()
             } else if host {
@@ -596,13 +612,17 @@ pub fn build_lobby(
                     rows.value(list, "SQUAD", format!("{n}"), LobbyAction::TeamSize);
                     rows.value(list, "THREAT", skill.to_string(), LobbyAction::BotSkill);
                 } else if rules.extract {
-                    // Every round is a fresh Neon City.
-                    fixed(list, "MAP", "NEON CITY  (NEW EVERY ROUND)".to_string());
+                    // Where the run begins; after that every contract has a place of its own.
+                    rows.value(list, "FIRST MAP", next_map_name.to_string(), LobbyAction::Map);
                     rows.value(list, "SQUAD", format!("{n}"), LobbyAction::TeamSize);
                     rows.settings(list, own_games);
                 } else if rules.battle || oz_sim::versus::is_battle_map(state.next_map) {
-                    let vast = oz_sim::versus::choice_layout(state.next_map) == oz_core::worldgen::Layout::BrokenCoast;
-                    rows.value(list, "MAP", format!("{}  -  {}", next_map_name, if vast { "ENORMOUS" } else { "VERY LARGE" }), LobbyAction::Map);
+                    let size = match oz_sim::versus::choice_layout(state.next_map) {
+                        layout if layout.is_great() => "4 KM",
+                        oz_core::worldgen::Layout::BrokenCoast => "1.5 KM",
+                        _ => "600 M",
+                    };
+                    rows.value(list, "MAP", format!("{next_map_name}  -  {size}"), LobbyAction::Map);
                     rows.value(list, "TEAMS", format!("{n} V {n}"), LobbyAction::TeamSize);
                     rows.settings(list, own_games);
                 } else {
@@ -683,12 +703,8 @@ pub fn build_lobby(
                 ui::label(bottom, rules.custom.as_ref().map_or(mode.blurb, |v| v.game.blurb()), 14.0, ui::TEXT);
                 let map = if rules.forge.is_some() {
                     "FORGED MAP: BUILT BY HAND, WITH EVERYTHING WHERE ITS MAKER PUT IT."
-                } else if oz_sim::versus::is_battle_map(state.next_map) && coop.is_none() {
-                    if oz_sim::versus::choice_layout(state.next_map) == oz_core::worldgen::Layout::BrokenCoast {
-                        "NEARLY A MILE ACROSS, SEVEN POINTS: A CITY, A HARBOUR, A RAILWAY AND THE HILLS BETWEEN. BRING A VEHICLE."
-                    } else {
-                        "600 METRES ACROSS, FIVE POINTS: TRENCHES, FARMS AND A FORT ON THE RIVER."
-                    }
+                } else if let Some(blurb) = Some(oz_sim::versus::choice_layout(state.next_map).blurb()).filter(|b| coop.is_none() && !b.is_empty()) {
+                    blurb
                 } else if coop.is_some() {
                     "A SET MAP BUILT FOR THIS MODE."
                 } else if !is_random_map(state.next_map) {
@@ -765,7 +781,7 @@ fn scoreboard(
     }
     let me = players.single().map_or(255, |p| p.id);
     let results = *screen == Screen::GameOver;
-    commands.spawn((Scoreboard, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(20))).with_children(|root| {
+    commands.spawn((Scoreboard, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(crate::layers::TABLE))).with_children(|root| {
         if results {
             // The results panel has the left: both teams stack on the right.
             root.spawn(Node { position_type: PositionType::Absolute, top: Val::Px(110.0), right: Val::Px(24.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(12.0), ..default() }).with_children(|teams| {

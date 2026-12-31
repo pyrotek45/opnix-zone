@@ -16,11 +16,13 @@ GAME = Path(os.environ.get("BIN", ROOT / "target/debug/hush"))
 AT_ONCE = 2
 FRAMES = 45
 # Where the figure stands on the page of what is worn, as shares of the whole window.
-FIGURE = (0.1125, 0.1444, 0.3386, 0.6806)
+FIGURE = (0.2725, 0.1390, 0.4660, 0.6840)
 # The floor a side stair leads to, for the floor it leaves from.
 ASIDE = {4: 601, 10: 611, 16: 621, 22: 631}
 FACING, TURNED = "0.35", "2.6"
 DREAD = 3
+# What guardians do before everybody, each by one who does it, and frames until it is at its height.
+FEATS = {"Fall": (3, 85), "Rain": (6, 70), "Rings": (9, 70), "Spokes": (12, 70), "Slices": (15, 70), "Beams": (21, 70)}
 
 
 @dataclass
@@ -30,6 +32,7 @@ class Photo:
     size: str = "1280x720"
     env: dict = field(default_factory=dict)
     figure: bool = False
+    frames: int = FRAMES
     brighter: float = 1.1
 
 
@@ -52,9 +55,12 @@ def wanted(facts):
     for name, scene, env in [
         ("ui_you", "you:9:6", worn), ("ui_cast", "cast", {}), ("ui_fight", "heavy", {}), ("ui_mark", "pack:8", {}), ("ui_gore", "gore:2", {}), ("ui_block", "block", {}), ("ui_swing", "swing", {}),
         ("ui_shop", "shop", {}), ("ui_offer", "offer", {}), ("ui_asked", "asked", {}), ("ui_box", "box:2", {}), ("ui_friends", "friends:3:FIGHT", {}),
-        ("ui_strange", "strange:8:REDHOUR", {}), ("ui_stairs", "stairs:2:DOWN", {}),
+        ("ui_strange", "strange:8:REDHOUR", {}), ("ui_stairs", "stairs:2:DOWN", {}), ("ui_tree", "tree:9", {}), ("ui_map", "map:5:MARK", {}), ("ui_stand", "stand:5", {}),
+        ("ui_vigil", "vigil:8:WAVE", {}), ("ui_doors", "camp:6:DOORS", {}), ("ui_goals", "camp:6:GOALS", {}), ("ui_camp", "camp:6", {}),
     ]:
         yield Photo(name, scene, env=env)
+    for feat, (lord_floor, frames) in FEATS.items():
+        yield Photo(f"feat_{feat}", f"lord:{lord_floor}:{feat.upper()}", env=photo, frames=frames)
     yield Photo("town", "town:0", "1600x900", photo)
     floor = {}
     for p in facts["places"]:
@@ -69,7 +75,7 @@ def wanted(facts):
 def take(photo, screen, to):
     with tempfile.TemporaryDirectory() as home:
         raw = Path(home) / "shot.png"
-        env = {**os.environ, **photo.env, "HUSH_HOME": home, "HUSH_SHOW": photo.scene, "OPNIX_SHOT": str(raw), "OPNIX_FRAMES": str(FRAMES), "OPNIX_SIZE": photo.size, "DISPLAY": f":{screen}"}
+        env = {**os.environ, **photo.env, "HUSH_HOME": home, "HUSH_SHOW": photo.scene, "OPNIX_SHOT": str(raw), "OPNIX_FRAMES": str(photo.frames), "OPNIX_SIZE": photo.size, "DISPLAY": f":{screen}"}
         env.pop("WAYLAND_DISPLAY", None)
         subprocess.run([GAME], env=env, timeout=240, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         shot = next((p for p in (raw, raw.with_suffix(".ppm")) if p.exists()), None)

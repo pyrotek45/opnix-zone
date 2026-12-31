@@ -346,7 +346,7 @@ pub fn answers() -> Vec<Answer> {
             b
         }, drive: push_then_cross },
         Answer { puzzle: 6, name: "magnet nose", build: || {
-            let mut b = rover(18, &[2, 9, 15], "wheel_l", "motor", 1, &[0, 0], 2);
+            let mut b = rover(18, &[2, 9, 15], "wheel_l", "motor", 1, &[0, 0], 1);
             let g = b.add("magnet_big", [18, 0, 0], O);
             b.wire(AUX, g, 1.0);
             b

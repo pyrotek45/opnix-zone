@@ -3,11 +3,11 @@
 
 mod common;
 
-use common::Bot;
+use common::{Bot, check};
 use glam::Vec2;
 use hush::{
     data::regions,
-    sim::{Game, Input, game::STEP, map::{Floor, Prop, Tile}, menu::MenuInput, save::Save},
+    sim::{Game, Input, game::STEP, map::Prop, menu::MenuInput, save::Save},
 };
 use oz_core::rng::Rng;
 
@@ -17,50 +17,19 @@ const SECONDS: f32 = 60.0;
 const MOOD_STEPS: std::ops::Range<usize> = 10..90;
 /// More than anyone could come by in a minute.
 const TOO_MUCH_GOLD: u32 = 1_000_000;
-const TOO_MANY_PAGES: usize = 12;
 
 fn any(rng: &mut Rng, now: &Input) -> Input {
     let odds = |rng: &mut Rng, share: f32| rng.chance(share);
     let menu = MenuInput {
         step: odds(rng, 0.12).then(|| *rng.pick(&[(0, 1), (0, -1), (1, 0), (-1, 0)]).unwrap()),
         accept: odds(rng, 0.10), back: odds(rng, 0.03), tab: if odds(rng, 0.03) { 1 } else { 0 }, alt: odds(rng, 0.02),
-        point: odds(rng, 0.05).then(|| rng.below(40)), click: odds(rng, 0.02), drop: odds(rng, 0.02), close: odds(rng, 0.02),
+        point: odds(rng, 0.05).then(|| rng.below(40)), click: odds(rng, 0.02), drop: odds(rng, 0.02), close: odds(rng, 0.02), section: odds(rng, 0.01).then(|| rng.below(12)),
     };
     Input {
         light: odds(rng, 0.06), heavy: odds(rng, 0.02), dodge: odds(rng, 0.02), act: odds(rng, 0.05), cast: odds(rng, 0.02), item: odds(rng, 0.01), swap: odds(rng, 0.02),
         lamp: odds(rng, 0.005), lock: odds(rng, 0.02), lock_step: if odds(rng, 0.02) { 1 } else { 0 }, spell_step: if odds(rng, 0.02) { 1 } else { 0 }, item_step: if odds(rng, 0.02) { 1 } else { 0 },
         pack: odds(rng, 0.004), journal: odds(rng, 0.002), pause: odds(rng, 0.002), ping: odds(rng, 0.01), say: odds(rng, 0.002), menu, ..*now
     }
-}
-
-/// On the ground, or beside the trunk or pillar that is in the middle of the cell.
-fn stands(game: &Game, at: Vec2) -> bool {
-    let tile = game.floor.tile_at(at);
-    tile.walks() || tile.round().is_some_and(|round| at.distance(Floor::middle(Floor::cell(at))) > round)
-}
-
-/// What is always true, whatever was done.
-fn check(game: &Game, what: &str) {
-    for (id, body, _) in game.bodies() {
-        assert!(body.at.is_finite() && body.pace.is_finite() && body.life.is_finite() && body.breath.is_finite() && body.spirit.is_finite(), "{what}: delver {id} is {body:?}");
-        assert!(stands(game, body.at), "{what}: delver {id} stands in {:?} at {}", game.floor.tile_at(body.at), body.at);
-        assert!(body.life <= body.max_life + 0.01 && body.spirit <= body.max_spirit + 0.01, "{what}: more life than there is");
-    }
-    for save in std::iter::once(&game.save).chain(game.others.iter().map(|o| &o.save)) {
-        assert!(save.gold < TOO_MUCH_GOLD, "{what}: {} gold", save.gold);
-        for id in save.hands.iter().chain(&save.off).chain(&save.worn).chain(&save.charms).flatten() {
-            assert!(save.thing(*id).is_some(), "{what}: {id} is worn, and not there");
-        }
-        for (n, t) in save.pack.iter().enumerate() {
-            assert!(save.pack[..n].iter().all(|o| o.id != t.id), "{what}: two things are number {}", t.id);
-        }
-        assert!(save.is_whole() && (0.0..=1.0).contains(&save.oil), "{what}: oil {}", save.oil);
-    }
-    for foe in &game.foes {
-        assert!(foe.at.is_finite() && foe.life.is_finite() && foe.yaw.is_finite(), "{what}: {:?} is at {}", foe.kind, foe.at);
-        assert!(!foe.solid() || stands(game, foe.at) || game.floor.tile_at(foe.at) == Tile::Deep, "{what}: {:?} is in {:?} in {:?}", foe.kind, game.floor.tile_at(foe.at), foe.state);
-    }
-    assert!(game.pages.len() < TOO_MANY_PAGES, "{what}: {} pages", game.pages.len());
 }
 
 fn delver(name: &str, floor: u16, seed: u64) -> Save {
@@ -142,6 +111,8 @@ fn play(seed: u64) {
         game.fx.clear();
         game.wants.clear();
         if step % 7 == 0 {
+            let gold = std::iter::once(&game.save).chain(game.others.iter().map(|o| &o.save)).map(|s| s.gold).max();
+            assert!(gold < Some(TOO_MUCH_GOLD), "game {seed}: {gold:?} gold");
             check(&game, &format!("game {seed}, floor {} (from {floor}), second {:.1}, page {:?}", game.floor.number, step as f32 * STEP, game.pages.last().map(|p| &p.page)));
         }
         // Down again: there is more to break there.

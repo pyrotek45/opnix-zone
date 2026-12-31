@@ -70,14 +70,15 @@ pub fn launch_from_args(mut commands: Commands, modes: Res<Modes>, settings: Res
             rules.recipe = oz_core::worldgen::WorldRecipe::horde(layout);
         }
         // Versus: a map by name (a theme, a fixed map, SMALLTOWN...), or the random town of a size.
-        let squash = |m: &str| m.replace([' ', '-', '_'], "").to_ascii_uppercase();
+        let squash = |m: &str| m.replace([' ', '-', '_', '\''], "").to_ascii_uppercase();
         let choice = value("--map")
-            .and_then(|m| (0..versus::MAPS).chain((0..oz_core::worldgen::Layout::WAR.len() as u8).map(|i| versus::BATTLE_MAP + i)).find(|c| squash(versus::map_title(*c)) == squash(&m)))
+            .and_then(|m| (0..versus::MAPS).chain((0..oz_core::worldgen::Layout::WAR.len() as u8).map(|i| versus::BATTLE_MAP + i)).chain((0..oz_core::worldgen::Layout::EXTRACT.len() as u8).map(|i| versus::EXTRACT_MAP + i)).find(|c| squash(versus::map_title(*c)) == squash(&m)))
             .or_else(|| value("--size").and_then(|s| MapSize::ALL.into_iter().find(|size| size.title().eq_ignore_ascii_case(&s))).map(|size| versus::maps_of_size(size)[0]));
         if let Some(choice) = choice
             && rules.recipe.layout.is_town()
             && !rules.horde
             && rules.battle == versus::is_battle_map(choice)
+            && rules.extract == versus::is_extract_map(choice)
         {
             rules.recipe = versus::map_recipe(choice, seed, rules.recipe.biome);
             rules.map = if choice <= oz_core::worldgen::Theme::ALL.len() as u8 { choice } else { 0 };
@@ -90,6 +91,8 @@ pub fn launch_from_args(mut commands: Commands, modes: Res<Modes>, settings: Res
         }
         if let Some(size) = value("--teams").and_then(|t| t.parse::<u8>().ok()) {
             rules.team_size = size.clamp(1, versus::seats(&rules).max(versus::MAX_TEAM));
+        } else if rules.battle {
+            rules.team_size = versus::army(rules.recipe.layout);
         }
         if let Some(size) = value("--squad").and_then(|t| t.parse::<u8>().ok()) {
             rules.team_size = size.clamp(1, 4);

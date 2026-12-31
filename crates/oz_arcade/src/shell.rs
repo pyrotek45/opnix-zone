@@ -31,6 +31,8 @@ pub enum Page {
     Settings(usize),
     HowTo,
     Pause,
+    /// Asks once more before something that cannot be taken back: see [`Shell::sure`].
+    Sure,
     /// One of the game's own.
     Game(u8),
 }
@@ -69,6 +71,8 @@ pub enum Act {
     Erase,
     Done,
     Quit,
+    /// What the page before asked about: yes.
+    Yes,
     /// One of the game's own, handed to [`crate::game::Game::act`].
     Own(u16),
 }
@@ -92,6 +96,8 @@ pub struct Shell {
     /// The action waiting for a new key (second slot?) or button.
     waiting: Option<(u8, bool, bool)>,
     note: Option<(String, f32)>,
+    /// What is asked once more, more words on it, and what yes does.
+    doubt: Option<(String, String, Act)>,
     drawn: Option<(View<Act>, usize, usize)>,
     page_drawn: Option<Page>,
     mouse: Vec2,
@@ -103,7 +109,7 @@ pub struct Shell {
 
 impl Default for Shell {
     fn default() -> Self {
-        Self { results: None, pages: vec![Page::Title], cursors: vec![0], first: 0, loose: false, typed: String::new(), written: None, asks: String::new(), waiting: None, note: None, drawn: None, page_drawn: None, mouse: Vec2::ZERO, round: 0, playing: false, joining: false, accent: game().accent }
+        Self { results: None, pages: vec![Page::Title], cursors: vec![0], first: 0, loose: false, typed: String::new(), written: None, asks: String::new(), waiting: None, note: None, doubt: None, drawn: None, page_drawn: None, mouse: Vec2::ZERO, round: 0, playing: false, joining: false, accent: game().accent }
     }
 }
 
@@ -141,7 +147,13 @@ impl Shell {
     pub fn say(&mut self, note: impl Into<String>) {
         self.note = Some((note.into(), 6.0));
     }
-    fn cursor(&self) -> usize {
+    /// Asks before it does something that cannot be taken back: `act` is done after a yes.
+    pub fn sure(&mut self, question: impl Into<String>, about: impl Into<String>, act: Act) {
+        self.doubt = Some((question.into(), about.into(), act));
+        self.go(Page::Sure);
+    }
+    /// Which thing on the page is under the cursor, so a page can say more about it.
+    pub fn cursor(&self) -> usize {
         self.cursors.last().copied().unwrap_or(0)
     }
     /// Which choice of the page is marked: for pages that tell more about it.
@@ -296,10 +308,13 @@ fn compose(world: &World, page: Page) -> View<Act> {
         Page::Pause => {
             v.title = if room.online() { "THE GAME GOES ON" } else { "PAUSED" }.into();
             v.items = vec![it("GO ON", Act::Back), it("HOW TO PLAY", Act::Go(Page::HowTo)), it("SETTINGS", Act::Go(Page::Settings(0)))];
+            if let Some(code) = room.code() {
+                v.items.push(it("COPY THE CODE FOR FRIENDS", Act::Copy).value(code));
+            }
             if room.online() {
                 v.items.push(it("SAY SOMETHING", Act::Go(Page::Typing(Field::Chat))));
             }
-            if room.hosting() {
+            if room.hosting() && !g.endless {
                 v.items.extend([it("START AGAIN", Act::Restart), it("END THIS ROUND", Act::EndRound)]);
             }
             v.items.push(it(if room.online() { "LEAVE THE ROOM" } else { "TO THE TITLE" }, Act::Leave));
@@ -308,6 +323,12 @@ fn compose(world: &World, page: Page) -> View<Act> {
                 v.items.push(it(oz_shell::quit_label(), Act::Quit));
             }
             v.side = (g.brief)(world);
+        }
+        Page::Sure => {
+            let (question, about, _) = shell.doubt.clone().unwrap_or((String::new(), String::new(), Act::None));
+            (v.title, v.sub) = (question, about);
+            // (The harmless one first: whoever presses twice too fast loses nothing.)
+            v.items = vec![it("NO, GO BACK", Act::Back), it("YES", Act::Yes)];
         }
         Page::Game(n) => {
             v = (g.page)(world, n);
@@ -327,6 +348,20 @@ fn compose(world: &World, page: Page) -> View<Act> {
 // ---- What pressing does -----------------------------------------------------------------------
 
 fn act(world: &mut World, what: Act, by: i32) {
+    let asked = world.resource::<Shell>().page() == Some(Page::Sure);
+    let what = match what {
+        Act::Yes => {
+            let mut shell = world.resource_mut::<Shell>();
+            shell.back();
+            shell.doubt.take().map_or(Act::None, |d| d.2)
+        }
+        // (Whoever holds the room closes it for all.)
+        Act::Leave if by == 0 && !asked && world.resource::<Room>().hosting() && world.resource::<Room>().seats().len() > 1 => {
+            world.resource_mut::<Shell>().sure("CLOSE THE ROOM?", "YOU HOLD IT: IT ENDS FOR EVERYONE IN IT", Act::Leave);
+            return;
+        }
+        other => other,
+    };
     let once = by == 0;
     world.resource_scope(|world, mut shell: Mut<Shell>| {
         world.resource_scope(|world, mut settings: Mut<Settings>| {
@@ -693,6 +728,17 @@ fn steer(world: &mut World, page: Page, typed: &[KeyboardInput]) {
             }
         }
         Page::Game(_) if nav.tab_next || nav.tab_prev => todo.push((Act::Own(TAB_ACT), if nav.tab_next { 101 } else { -101 })),
+        // (Only where the page says that these do something.)
+        Page::Game(_) if (extra || other) => {
+            let menu = world.resource::<Menu>();
+            let has = |button: String| view.foot.iter().any(|f| f.0 == button);
+            if extra && has(menu.extra()) {
+                todo.push((Act::Own(EXTRA_ACT), cursor as i32));
+            }
+            if other && has(menu.other()) {
+                todo.push((Act::Own(OTHER_ACT), cursor as i32));
+            }
+        }
         Page::Pause if start => nav.back = true,
         _ => {}
     }
@@ -725,6 +771,10 @@ fn steer(world: &mut World, page: Page, typed: &[KeyboardInput]) {
 /// A game's page with tabs hears of them as its act 65535: `by` is ±101 for the next or last, or
 /// the tab's number plus one.
 pub const TAB_ACT: u16 = u16::MAX;
+/// A game's page whose `foot` names [`Menu::extra`] or [`Menu::other`] hears of those buttons as
+/// these acts; `by` is which thing is under the cursor.
+pub const EXTRA_ACT: u16 = u16::MAX - 1;
+pub const OTHER_ACT: u16 = u16::MAX - 2;
 
 fn open_tab(world: &mut World, tab: usize) {
     let mut shell = world.resource_mut::<Shell>();

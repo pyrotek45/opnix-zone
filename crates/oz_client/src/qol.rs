@@ -59,7 +59,7 @@ fn spawn(mut commands: Commands) {
                 height: Val::Px(52.0),
                 ..default()
             },
-            GlobalZIndex(-39), // over the HUD, which is at -40
+            GlobalZIndex(crate::layers::MODE),
             Visibility::Hidden,
         ))
         .with_children(|doll| {
@@ -74,7 +74,7 @@ fn spawn(mut commands: Commands) {
             HitMark(i),
             Node { border_radius: BorderRadius::all(Val::Px(5.0)), position_type: PositionType::Absolute, width: Val::Px(10.0), height: Val::Px(10.0), ..default() },
             BackgroundColor(Color::srgba(1.0, 0.15, 0.1, 0.0)),
-            GlobalZIndex(-39),
+            GlobalZIndex(crate::layers::MODE),
             Visibility::Hidden,
         ));
     }
@@ -174,9 +174,9 @@ fn track_hits(
     }
 }
 
-fn show_hits(hits: Res<Hits>, windows: Query<&Window>, camera: Query<&GlobalTransform, With<WorldCamera>>, mut marks: Query<(&HitMark, &mut Node, &mut BackgroundColor, &mut Visibility)>) {
+fn show_hits(hits: Res<Hits>, scale: Res<UiScale>, windows: Query<&Window>, camera: Query<&GlobalTransform, With<WorldCamera>>, mut marks: Query<(&HitMark, &mut Node, &mut BackgroundColor, &mut Visibility)>) {
     let (Ok(window), Ok(camera)) = (windows.single(), camera.single()) else { return };
-    let centre = Vec2::new(window.width(), window.height()) * 0.5;
+    let centre = window.size() / scale.0 * 0.5;
     let forward = camera.forward().with_y(0.0).normalize_or_zero();
     let right = camera.right().with_y(0.0).normalize_or_zero();
     for (mark, mut node, mut color, mut visibility) in &mut marks {

@@ -209,7 +209,7 @@ fn track_hands(
 
 fn spawn(mut commands: Commands) {
     commands.spawn((
-        MatchEntity, ObjectFocusLabel, Visibility::Hidden, GlobalZIndex(-20),
+        MatchEntity, ObjectFocusLabel, Visibility::Hidden, GlobalZIndex(crate::layers::FOCUS_NAME),
         Text::new(""), TextFont { font_size: FontSize::Px(15.0), ..default() }, TextColor(ui::TEXT), TextShadow::default(),
         TextLayout::justify(Justify::Center),
         Node {
@@ -219,7 +219,7 @@ fn spawn(mut commands: Commands) {
         },
     ));
     commands.spawn((
-        MatchEntity, ObjectFocusOutline, Visibility::Hidden, GlobalZIndex(-21), BorderColor::all(ui::ACCENT),
+        MatchEntity, ObjectFocusOutline, Visibility::Hidden, GlobalZIndex(crate::layers::FOCUS_FRAME), BorderColor::all(ui::ACCENT),
         Node {
             position_type: PositionType::Absolute, width: Val::Px(18.0), height: Val::Px(18.0),
             margin: UiRect { top: Val::Px(-9.0), left: Val::Px(-9.0), ..default() },
@@ -249,7 +249,7 @@ fn spawn(mut commands: Commands) {
                 row_gap: Val::Px(3.0),
                 ..default()
             },
-            GlobalZIndex(-39), // over the HUD, which is at -40
+            GlobalZIndex(crate::layers::MODE),
             Visibility::Hidden,
         ))
         .with_children(|panel| {
@@ -282,7 +282,7 @@ fn spawn(mut commands: Commands) {
                 row_gap: Val::Px(3.0),
                 ..default()
             },
-            GlobalZIndex(-38),
+            GlobalZIndex(crate::layers::PROMPTS),
             Visibility::Hidden,
         ))
         .with_children(|meter| {
@@ -302,7 +302,7 @@ fn spawn(mut commands: Commands) {
         TextShadow::default(),
         TextLayout::justify(Justify::Center),
         Node { position_type: PositionType::Absolute, top: Val::Px(50.0), width: Val::Percent(100.0), justify_content: JustifyContent::Center, ..default() },
-        GlobalZIndex(-38),
+        GlobalZIndex(crate::layers::PROMPTS),
     ));
 }
 

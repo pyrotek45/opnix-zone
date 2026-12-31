@@ -35,7 +35,7 @@ use crate::{
 };
 use bevy_app::AppExit;
 use bevy_ecs::{prelude::MessageReader, query::With, system::Res};
-use bevy_math::{IVec2, UVec2};
+use bevy_math::IVec2;
 #[cfg(target_os = "ios")]
 use winit::platform::ios::WindowExtIOS;
 #[cfg(target_arch = "wasm32")]
@@ -253,19 +253,9 @@ pub fn create_monitors(
                 physical_height: size.height,
                 physical_width: size.width,
                 physical_position: IVec2::new(position.x, position.y),
-                refresh_rate_millihertz: monitor.refresh_rate_millihertz(),
+                refresh_rate_millihertz: known_rate(monitor.refresh_rate_millihertz()),
                 scale_factor: monitor.scale_factor(),
-                video_modes: monitor
-                    .video_modes()
-                    .map(|v| {
-                        let size = v.size();
-                        VideoMode {
-                            physical_size: UVec2::new(size.width, size.height),
-                            bit_depth: v.bit_depth(),
-                            refresh_rate_millihertz: v.refresh_rate_millihertz(),
-                        }
-                    })
-                    .collect(),
+                video_modes: video_modes(&monitor),
             })
             .id();
 
@@ -698,3 +688,42 @@ pub(crate) fn changed_cursor_options(
 /// When a window is unfocused, this is used to send key release events for all the currently held keys.
 #[derive(Default, Component)]
 pub struct WinitWindowPressedKeys(pub(crate) HashMap<KeyCode, Key>);
+
+/// Opnix Zone: Windows says 0 or 1 hertz for "whatever the screen does", as virtual screens and
+/// remote desktops do. That is no rate to draw at.
+fn known_rate(millihertz: Option<u32>) -> Option<u32> {
+    const NOT_SAID_MILLIHERTZ: u32 = 1000;
+    millihertz.filter(|rate| *rate > NOT_SAID_MILLIHERTZ)
+}
+
+/// Opnix Zone: none on Windows, where winit ends the program if a screen leaves out its refresh
+/// rate. No game here changes the screen's mode: fullscreen is a window without a border.
+#[cfg(target_os = "windows")]
+fn video_modes(_: &winit::monitor::MonitorHandle) -> Vec<VideoMode> {
+    Vec::new()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn video_modes(monitor: &winit::monitor::MonitorHandle) -> Vec<VideoMode> {
+    monitor
+        .video_modes()
+        .map(|v| {
+            let size = v.size();
+            VideoMode {
+                physical_size: bevy_math::UVec2::new(size.width, size.height),
+                bit_depth: v.bit_depth(),
+                refresh_rate_millihertz: v.refresh_rate_millihertz(),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::known_rate;
+
+    #[test]
+    fn a_screen_that_does_not_say_has_no_rate() {
+        assert_eq!([None, Some(0), Some(1000), Some(59_940)].map(known_rate), [None, None, None, Some(59_940)]);
+    }
+}

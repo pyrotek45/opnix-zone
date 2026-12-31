@@ -6,7 +6,7 @@ use crate::{
     combat::Solid,
     net::NetIds,
     player::{Arsenal, Health, Player},
-    session::{Content, Map, MatchEntity},
+    session::{Content, Map, MatchEntity, STATION_REACH, Station},
     state::{CommandEvent, FxEvent, MatchState, PlayerCommand, Rules},
     structures::{OreNode, Structure, oriented_half, snap_yaw},
     weapons::grant_weapon,
@@ -37,6 +37,7 @@ pub fn process_commands(
     solids: Query<(Entity, &Transform, &Solid)>,
     structures: Query<&Structure>,
     ores: Query<(Entity, &Transform), With<OreNode>>,
+    stations: Query<&Transform, With<Station>>,
     mut fx: MessageWriter<FxEvent>,
 ) {
     for event in events.read() {
@@ -60,6 +61,14 @@ pub fn process_commands(
             continue;
         }
         let Some((mut player, transform, mut arsenal, _)) = players.iter_mut().find(|(player, ..)| player.id == id) else { continue };
+        // What is bought is bought at a station. (Where there are none, as in Iron Town, the
+        // guns still have prices, most of them nothing: no order may get past that.)
+        let shop = matches!(event.command, PlayerCommand::BuyWeapon(_) | PlayerCommand::BuyAmmo(_) | PlayerCommand::BuyMod { .. } | PlayerCommand::Upgrade(_));
+        let at_station = stations.iter().any(|at| at.translation.distance(transform.translation) < STATION_REACH + 1.0);
+        if shop && !at_station {
+            deny(&mut fx, "ONLY AT A STATION");
+            continue;
+        }
         let pay = |state: &mut MatchState, cost: &Cost| state.stock.pay(cost);
 
         let done: Option<String> = match event.command.clone() {
@@ -107,6 +116,10 @@ pub fn process_commands(
                     continue;
                 };
                 if !arsenal.weapons[w].has_part(s, v) && !rules.pvp {
+                    if !at_station {
+                        deny(&mut fx, "ONLY AT A STATION");
+                        continue;
+                    }
                     if !pay(&mut state, &Cost::credits(price)) {
                         deny(&mut fx, "NOT ENOUGH CREDITS");
                         continue;
@@ -144,6 +157,9 @@ pub fn process_commands(
             }
             PlayerCommand::Build { kind, x, z, yaw } => {
                 let Some(def) = content.structures.get(kind as usize) else { continue };
+                if !(x.is_finite() && z.is_finite() && yaw.is_finite()) {
+                    continue;
+                }
                 let yaw = snap_yaw(yaw);
                 let half = oriented_half(def.half, yaw);
                 let mut at = Vec3::new(x, 0.0, z);
@@ -243,7 +259,11 @@ pub fn process_commands(
                 }
                 // In the lobby and on fresh spawns the class swaps at once; otherwise it applies on the next life.
                 // (Where it is found instead, only the next life takes anything of it: never the guns.)
-                if player.life < 10.0 && !rules.loot || state.phase == crate::state::Phase::Lobby {
+                // (Once a shot is fired it waits as well: a class comes with full magazines, so
+                // asking for one again would be a reload that takes no time.)
+                let unused = arsenal.reload <= 0.0 && arsenal.weapons.iter().zip(&content.weapons).filter(|(w, _)| w.owned)
+                    .all(|(w, def)| w.ammo >= crate::player::tuned(&content, &player, def, w).mag);
+                if player.life < 10.0 && !rules.loot && unused || state.phase == crate::state::Phase::Lobby {
                     // (What has been thrown this life stays thrown.)
                     let count = |p: &Player| crate::player::gear_count(&content, p);
                     let used = if state.phase == crate::state::Phase::Lobby { 0 } else { count(&player).saturating_sub(player.gear_left) };

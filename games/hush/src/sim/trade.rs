@@ -100,6 +100,7 @@ impl Game {
             let ids = self.ids();
             self.trades.retain(|t| t.0.iter().all(|s| ids.contains(&s.who)));
         }
+        self.sworn &= self.away && self.trade_of(self.me).is_some();
         let Some(s) = self.sitting.clone().filter(|s| s.me == self.me) else { return };
         let page = Page::Trade(s.to);
         if !self.pages.iter().any(|p| p.page == page) {
@@ -147,13 +148,14 @@ impl Game {
             return;
         }
         let Some(i) = at else { return };
+        // Only what they have, and as it is: not what somebody says they have.
+        let offered = if let TradeSay::Offer(things, gold) = &say { Some(self.can_part_with(things, *gold)) } else { None };
         let n = usize::from(self.trades[i].0[1].who == me);
         let sides = &mut self.trades[i].0;
         match say {
             TradeSay::Ask(_) => {}
-            TradeSay::Offer(mut things, gold) => {
-                things.truncate(MOST);
-                (sides[n].things, sides[n].gold) = (things, gold);
+            TradeSay::Offer(..) => {
+                (sides[n].things, sides[n].gold) = offered.unwrap_or_default();
                 sides[n].turn += 1;
                 sides.iter_mut().for_each(|s| s.agreed = false);
             }
@@ -179,7 +181,57 @@ impl Game {
         }
     }
 
+    /// What of that whoever is in hand can really give away now, each thing once.
+    fn can_part_with(&self, things: &[Thing], gold: u32) -> (Vec<Thing>, u32) {
+        let mut out: Vec<Thing> = Vec::new();
+        for t in things {
+            if let Some(own) = self.save.thing(t.id).filter(|own| !own.kept && !self.save.is_on(own.id))
+                && out.len() < MOST && !out.iter().any(|o| o.id == own.id)
+            {
+                out.push(own.clone());
+            }
+        }
+        (out, gold.min(self.save.gold))
+    }
+
+    /// Whether anything that was agreed to has gone, or is not what it was. Then the table shows
+    /// what is left, and it has to be agreed again.
+    fn has_changed(&mut self, i: usize) -> bool {
+        let mut changed = false;
+        for n in 0..2 {
+            let side = self.trades[i].0[n].clone();
+            let (things, gold) = self.with(side.who, |g| g.can_part_with(&side.things, side.gold));
+            let same = |a: &Thing, b: &Thing| (a.id, a.what, a.tier, a.plus, &a.traits, a.named) == (b.id, b.what, b.tier, b.plus, &b.traits, b.named);
+            if gold != side.gold || things.len() != side.things.len() || !things.iter().zip(&side.things).all(|(a, b)| same(a, b)) {
+                changed = true;
+                let side = &mut self.trades[i].0[n];
+                (side.things, side.gold, side.turn) = (things, gold, side.turn + 1);
+            }
+        }
+        if changed {
+            let who = self.trades[i].0.each_ref().map(|s| s.who);
+            self.trades[i].0.iter_mut().for_each(|s| s.agreed = false);
+            for id in who {
+                self.with(id, |g| g.note("SOMETHING ON THE TABLE HAS CHANGED. LOOK AGAIN."));
+            }
+        }
+        changed
+    }
+
+    /// Whether they have agreed to a trade that the host has not settled yet: until then nothing
+    /// they have may go anywhere else, or there would be two of it.
+    pub(super) fn is_sworn(&mut self) -> bool {
+        if self.sworn {
+            self.note("THE TRADE IS STILL BEING SETTLED.");
+            self.sound(Snd::Deny);
+        }
+        self.sworn
+    }
+
     fn shake_on(&mut self, i: usize) {
+        if self.has_changed(i) {
+            return;
+        }
         let Trade(sides) = self.trades.remove(i);
         for (from, to) in [(0, 1), (1, 0)] {
             let (from, to) = (&sides[from], sides[to].who);
@@ -194,7 +246,7 @@ impl Game {
             });
             let Some(at) = self.bodies().map(|(who, b, _)| (who, b.at)).find(|(who, _)| *who == to).map(|(_, at)| at) else { continue };
             for t in &from.things {
-                self.drop_for(to, at, Loot::Thing(t.what, t.tier, t.traits.clone(), t.named));
+                self.drop_for(to, at, Loot::Thing(t.what, t.tier, t.traits.clone(), t.named, t.plus));
             }
             if from.gold > 0 {
                 self.drop_for(to, at, Loot::Gold(from.gold));
@@ -213,5 +265,89 @@ impl Game {
         self.note("AGREED.");
         self.sound(Snd::Accept);
         self.fx.push(Fx::Saved);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::gear::What;
+    use crate::sim::save::Save;
+
+    /// Two at a table that is set, with a charm of the guest's.
+    fn table() -> (Game, u8, Thing) {
+        let mut game = Game::new(Save::new("ANN", 0, 0, 7));
+        game.pages.clear();
+        let mut save = Save::new("BO", 0, 0, 8);
+        save.gold = 100;
+        let id = save.gain(What::Charm(4), 0, Vec::new(), None);
+        let thing = save.thing(id).unwrap().clone();
+        let bo = game.join(save).unwrap();
+        game.with(bo, |g| g.trade_said(TradeSay::Ask(0)));
+        game.trade_said(TradeSay::Ask(bo));
+        (game, bo, thing)
+    }
+
+    fn both_agree(game: &mut Game, bo: u8) {
+        let turns = [game.trades[0].0[0].turn, game.trades[0].0[1].turn];
+        let of = |who: u8, game: &Game| turns[usize::from(game.trades[0].0[0].who == who)];
+        let (mine, theirs) = (of(0, game), of(bo, game));
+        game.trade_said(TradeSay::Agree(true, mine));
+        game.with(bo, |g| g.trade_said(TradeSay::Agree(true, theirs)));
+    }
+
+    #[test]
+    fn nobody_puts_up_what_they_have_not_got() {
+        let (mut game, bo, thing) = table();
+        let forged = Thing { plus: 200, tier: 250, ..thing.clone() };
+        let unheard_of = Thing { id: 9999, ..thing.clone() };
+        game.with(bo, |g| g.trade_said(TradeSay::Offer(vec![forged.clone(), forged, unheard_of], u32::MAX)));
+        let (_, side) = game.trade_of(0).unwrap();
+        assert_eq!((side.things.len(), side.gold), (1, 100), "each thing once, and no more gold than there is");
+        assert_eq!((side.things[0].plus, side.things[0].tier), (thing.plus, thing.tier), "as it is, not as it is said to be");
+    }
+
+    #[test]
+    fn what_has_gone_from_the_pack_meanwhile_is_not_handed_over() {
+        let (mut game, bo, thing) = table();
+        game.with(bo, |g| g.trade_said(TradeSay::Offer(vec![thing.clone()], 60)));
+        // It goes elsewhere, and so does the gold.
+        game.with(bo, |g| {
+            g.save.pack.retain(|t| t.id != thing.id);
+            g.save.gold = 10;
+        });
+        both_agree(&mut game, bo);
+        assert!(!game.trades.is_empty() && game.drops.is_empty(), "nothing changes hands");
+        assert_eq!(game.trade_of(0).map(|(_, t)| (t.things.len(), t.gold)), Some((0, 10)));
+        assert!(game.trades[0].0.iter().all(|s| !s.agreed), "and it has to be agreed again");
+    }
+
+    #[test]
+    fn the_forges_work_is_handed_over_too() {
+        let (mut game, bo, _) = table();
+        let id = game.with(bo, |g| {
+            let id = g.save.gain(What::Arm(crate::data::arms::Weapon::Axe), 2, Vec::new(), None);
+            g.save.pack.iter_mut().find(|t| t.id == id).unwrap().plus = 5;
+            id
+        });
+        let axe = game.with(bo, |g| g.save.thing(id).unwrap().clone());
+        game.with(bo, |g| g.trade_said(TradeSay::Offer(vec![axe], 0)));
+        both_agree(&mut game, bo);
+        for _ in 0..240 {
+            game.drops_step(super::super::game::STEP);
+        }
+        assert!(game.save.pack.iter().any(|t| t.what == What::Arm(crate::data::arms::Weapon::Axe) && t.plus == 5));
+    }
+
+    #[test]
+    fn nothing_goes_elsewhere_while_a_trade_is_being_settled() {
+        let mut game = Game::new(Save::new("ANN", 0, 0, 7));
+        game.pages.clear();
+        let id = game.save.gain(What::Charm(4), 0, Vec::new(), None);
+        (game.away, game.sworn) = (true, true);
+        assert!(!game.put_down(id) && game.save.thing(id).is_some());
+        // The host's word that it is over lets go of it.
+        game.trade_step();
+        assert!(game.put_down(id));
     }
 }

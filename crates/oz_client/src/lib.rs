@@ -21,6 +21,7 @@
 //! * [`war`] - the battlefield: vehicles, field works, building and deploying.
 //! * [`retro`] - the ordered-dither post-process.
 //! * [`audio`] - procedural sound playback.
+//! * [`reel`] - a film camera for trailers: shots from a list, frame by frame, with their sound.
 // `Interaction` and `Button`: Bevy means to replace them with `Hovered`/`Pressed` in a later
 // version. They work as ever in this one; every menu leans on them, so that is its own job.
 #![allow(deprecated)]
@@ -55,6 +56,7 @@ pub mod underfoot;
 pub mod use_action;
 pub mod juice;
 pub mod killcam;
+pub mod layers;
 pub mod launch;
 pub mod lighting;
 pub mod loadout;
@@ -70,6 +72,8 @@ pub mod predict;
 pub mod qol;
 pub mod props;
 pub mod punch;
+#[cfg(feature = "audio")]
+pub mod reel;
 pub mod reconnect;
 pub mod retro;
 pub mod scene;
@@ -93,6 +97,7 @@ pub mod forge;
 pub mod view;
 pub mod war;
 mod weapon_upgrades;
+pub mod woods;
 pub mod wreck;
 pub mod zombies_hud;
 
@@ -140,7 +145,7 @@ impl Plugin for ClientPlugin {
             reconnect::ReconnectPlugin,
             cover::CoverPlugin,
             (art::ArtPlugin, surfaces::SurfacesPlugin, dread::DreadPlugin, particles::ParticlesPlugin),
-            (view::ViewPlugin, pace::PacePlugin),
+            (view::ViewPlugin, pace::PacePlugin, oz_engine::swift::SwiftPlugin, oz_engine::frugal::FrugalPlugin),
             (scene::ScenePlugin, sky::SkyPlugin, statics::StaticsPlugin, lod::LodPlugin, lighting::LightingPlugin),
             actors::ActorsPlugin,
             fx::FxPlugin,
@@ -167,10 +172,10 @@ impl Plugin for ClientPlugin {
             tactical::TacticalPlugin,
         ));
         app.add_plugins((devshots::DevShotsPlugin, debuglog::DebugLogPlugin, frametime::FrameTimePlugin));
-        app.add_plugins((killcam::KillCamPlugin, bushes::BushesPlugin, career::CareerPlugin, qol::QolPlugin, naming::NamingPlugin, objectives::ObjectivesPlugin, punch::PunchPlugin));
+        app.add_plugins((killcam::KillCamPlugin, bushes::BushesPlugin, woods::WoodsPlugin, career::CareerPlugin, qol::QolPlugin, naming::NamingPlugin, objectives::ObjectivesPlugin, punch::PunchPlugin));
         app.add_plugins((dizzy::DizzyPlugin, help::HelpPlugin, war::WarPlugin, forge::ForgePlugin, custom_ui::CustomUiPlugin, share_ui::ShareUiPlugin, custom_hud::CustomHudPlugin));
         #[cfg(feature = "audio")]
-        app.add_plugins((audio::AudioFxPlugin, announcer::AnnouncerPlugin));
+        app.add_plugins((audio::AudioFxPlugin, announcer::AnnouncerPlugin, reel::ReelPlugin));
     }
 }
 

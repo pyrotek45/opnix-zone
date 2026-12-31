@@ -13,7 +13,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use oz_sim::{
-    objective::LETTERS,
+    objective::letter,
     prelude::*,
     war::{KITS, WORKS, WarOrder, WorkKind, deploy, deploy_choices, vehicle},
 };
@@ -24,7 +24,9 @@ pub const MAP: usize = 2;
 const PAGES: [&str; 3] = ["BUILD", "BUY", "MAP AND DEPLOYMENT"];
 /// The battle map's side on screen.
 const SIDE: f32 = 540.0;
-const DOTS: usize = 48;
+/// Most places to come back at that the list beside the map has room for.
+const LISTED: usize = 14;
+const DOTS: usize = 128;
 
 /// The line that counts down to coming back.
 #[derive(Component)]
@@ -72,7 +74,7 @@ fn place(state: &MatchState, map: &Map, team: u8, choice: u16) -> Option<(String
         c => {
             let i = (c - deploy::POINT) as usize;
             let p = state.obj.points.get(i)?;
-            (format!("{}  {}", LETTERS[i.min(6)], name(i)), "A point your side holds".into(), p.at.xz())
+            (format!("{}  {}", letter(i), name(i)), "A point your side holds".into(), p.at.xz())
         }
     })
 }
@@ -218,7 +220,7 @@ pub(crate) fn build(
                     let act = |c: u16| Act::Order(PlayerCommand::War(WarOrder::Deploy(c)));
                     split.spawn(Node { width: Val::Px(410.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() }).with_children(|list| {
                         shop_ui::section(list, "WHERE YOU COME BACK");
-                        for c in choices.iter().take(10) {
+                        for c in choices.iter().take(LISTED) {
                             let Some((name, detail, _)) = place(&state, &map, team, *c) else { continue };
                             let mark = if *c == chosen { Price::Tag("CHOSEN".into(), ui::GOOD) } else { Price::Tag(String::new(), ui::DIM) };
                             shop_ui::slim_row(list, order, Item::new(name, mark, act(*c)).detail(detail));
@@ -242,7 +244,7 @@ pub(crate) fn build(
                             for (i, p) in state.obj.points.iter().enumerate() {
                                 let c = deploy::POINT + i as u16;
                                 let color = if p.owner < 2 { TEAM_COLORS[p.owner as usize] } else { Color::srgb(0.82, 0.84, 0.86) };
-                                flag(p.at.xz(), LETTERS[i.min(6)], color, choices.contains(&c).then_some(c));
+                                flag(p.at.xz(), letter(i), color, choices.contains(&c).then_some(c));
                             }
                             for side in 0..2u8 {
                                 if let Some(p) = oz_sim::player::base_centre(&map, side) {

@@ -9,7 +9,7 @@ use crate::{
     collide::Aabb,
     lighting::Flicker,
     model::{Anim, BlockModel, Paint as P},
-    worldgen::ClutterKind,
+    worldgen::{ClutterKind, battlefield::VehicleKind},
 };
 use glam::{Vec2, Vec3};
 use std::{collections::HashMap, f32::consts::TAU, sync::OnceLock};
@@ -197,6 +197,10 @@ fn all() -> Vec<Prop> {
     town(&mut v);
     alien(&mut v);
     lights(&mut v);
+    wilds(&mut v);
+    villages(&mut v);
+    landmarks(&mut v);
+    vehicles(&mut v);
     gameplay(&mut v);
     v
 }
@@ -467,9 +471,9 @@ fn nature(v: &mut Vec<Prop>) {
     }
     v.push(palm.ball(P::Wood, [0.2, 4.4, 0.1], [0.18, 0.18, 0.18]).ball(P::Wood, [-0.15, 4.4, 0.15], [0.18, 0.18, 0.18]).done());
     v.push(trunk("dead_tree", "DEAD TREE", 2, P::Dark, 3.6, 0.4).bar(P::Dark, [0.0, 2.2, 0.0], [1.3, 3.8, 0.4], 0.16).bar(P::Dark, [0.0, 2.8, 0.0], [-1.1, 4.4, -0.3], 0.14).bar(P::Dark, [0.8, 3.2, 0.25], [1.1, 4.4, -0.5], 0.09).bar(P::Dark, [0.0, 3.4, 0.0], [0.2, 4.9, 0.5], 0.12).done());
-    v.push(make("bush", "BUSH", C::Nature, 1, P::Leaf).ball(P::Leaf, [0.0, 0.45, 0.0], [0.8, 0.6, 0.75]).ball(P::LeafLight, [0.4, 0.55, 0.2], [0.5, 0.42, 0.5]).ball(P::Lino, [-0.35, 0.4, -0.3], [0.5, 0.4, 0.45]).done());
-    v.push(make("hedge", "HEDGE 4 M", C::Nature, 2, P::Leaf).solid(P::Leaf, [0.0, 0.65, 0.0], [4.0, 1.3, 0.8]).ball(P::LeafLight, [-1.4, 1.25, 0.1], [0.5, 0.18, 0.35]).ball(P::LeafLight, [0.2, 1.28, -0.1], [0.6, 0.18, 0.35]).ball(P::LeafLight, [1.4, 1.25, 0.05], [0.45, 0.16, 0.35]).done());
-    let mut flowers = make("flowers", "FLOWER BED", C::Nature, 1, P::Coral).solid(P::Wood, [0.0, 0.12, 0.0], [2.0, 0.24, 1.0]);
+    v.push(make("bush", "BUSH", C::Undergrowth, 1, P::Leaf).ball(P::Leaf, [0.0, 0.45, 0.0], [0.8, 0.6, 0.75]).ball(P::LeafLight, [0.4, 0.55, 0.2], [0.5, 0.42, 0.5]).ball(P::Lino, [-0.35, 0.4, -0.3], [0.5, 0.4, 0.45]).done());
+    v.push(make("hedge", "HEDGE 4 M", C::Undergrowth, 2, P::Leaf).solid(P::Leaf, [0.0, 0.65, 0.0], [4.0, 1.3, 0.8]).ball(P::LeafLight, [-1.4, 1.25, 0.1], [0.5, 0.18, 0.35]).ball(P::LeafLight, [0.2, 1.28, -0.1], [0.6, 0.18, 0.35]).ball(P::LeafLight, [1.4, 1.25, 0.05], [0.45, 0.16, 0.35]).done());
+    let mut flowers = make("flowers", "FLOWER BED", C::Undergrowth, 1, P::Coral).solid(P::Wood, [0.0, 0.12, 0.0], [2.0, 0.24, 1.0]);
     for i in 0..14 {
         let (x, z) = (-0.85 + (i % 7) as f32 * 0.28, if i < 7 { -0.25 } else { 0.25 });
         flowers = flowers.cube(P::Leaf, [x, 0.38, z], [0.04, 0.3, 0.04]).ball([P::Coral, P::Mustard, P::Cream][i % 3], [x, 0.56, z], [0.1, 0.08, 0.1]);
@@ -484,8 +488,8 @@ fn nature(v: &mut Vec<Prop>) {
         .hit(P::Rock, [0.0, 2.98, 0.0], [7.8, 5.96, 2.9]).done());
     v.push(make("rock_arch", "ROCK ARCH", C::Nature, 6, P::Sandstone).draw(|m| m.hull_points(P::Sandstone, &[[-4.2, 0.0, -1.2], [-2.0, 0.0, -1.0], [-2.0, 0.0, 1.1], [-4.0, 0.0, 1.2], [-3.4, 4.0, -0.9], [-1.8, 3.6, -0.8], [-1.8, 3.6, 0.8], [-3.4, 4.0, 0.9]]).hull_points(P::Sandstone, &[[4.2, 0.0, -1.2], [2.2, 0.0, -1.0], [2.2, 0.0, 1.1], [4.0, 0.0, 1.2], [3.3, 4.0, -0.9], [1.7, 3.6, -0.8], [1.7, 3.6, 0.8], [3.4, 4.0, 0.9]]).hull_points(P::Sandstone, &[[-3.5, 3.4, -0.95], [3.5, 3.4, -0.95], [3.5, 3.4, 0.95], [-3.5, 3.4, 0.95], [-2.6, 5.0, -0.7], [2.4, 5.2, -0.7], [2.4, 5.2, 0.7], [-2.6, 5.0, 0.7]]))
         .hit(P::Sandstone, [-3.0, 1.8, 0.0], [2.0, 3.6, 2.0]).hit(P::Sandstone, [3.1, 1.8, 0.0], [2.0, 3.6, 2.0]).hit(P::Sandstone, [0.0, 4.25, 0.0], [6.6, 1.6, 1.7]).done());
-    v.push(make("log", "FALLEN LOG", C::Nature, 1, P::Wood).draw(|m| m.cylinder(P::Wood, [0.0, 0.42, 0.0], [0.85, 4.0, 0.85]).rotated([0.0, 0.0, 90.0]).cylinder(P::Planks, [0.0, 0.42, 0.0], [0.7, 4.04, 0.7]).rotated([0.0, 0.0, 90.0])).ball(P::LeafLight, [0.6, 0.8, 0.0], [0.6, 0.1, 0.3]).hit(P::Wood, [0.0, 0.42, 0.0], [4.0, 0.84, 0.75]).done());
-    v.push(make("stump", "TREE STUMP", C::Nature, 1, P::Wood).drum(P::Wood, [0.0, 0.35, 0.0], [1.0, 0.7, 1.0]).draw(|m| m.cylinder(P::Planks, [0.0, 0.7, 0.0], [0.85, 0.04, 0.85]).cone(P::Wood, [0.0, 0.2, 0.0], [1.7, 0.5, 1.7])).done());
+    v.push(make("log", "FALLEN LOG", C::Undergrowth, 1, P::Wood).draw(|m| m.cylinder(P::Wood, [0.0, 0.42, 0.0], [0.85, 4.0, 0.85]).rotated([0.0, 0.0, 90.0]).cylinder(P::Planks, [0.0, 0.42, 0.0], [0.7, 4.04, 0.7]).rotated([0.0, 0.0, 90.0])).ball(P::LeafLight, [0.6, 0.8, 0.0], [0.6, 0.1, 0.3]).hit(P::Wood, [0.0, 0.42, 0.0], [4.0, 0.84, 0.75]).done());
+    v.push(make("stump", "TREE STUMP", C::Undergrowth, 1, P::Wood).drum(P::Wood, [0.0, 0.35, 0.0], [1.0, 0.7, 1.0]).draw(|m| m.cylinder(P::Planks, [0.0, 0.7, 0.0], [0.85, 0.04, 0.85]).cone(P::Wood, [0.0, 0.2, 0.0], [1.7, 0.5, 1.7])).done());
     v.push(make("cactus", "CACTUS", C::Nature, 1, P::Lino).drum(P::Lino, [0.0, 1.3, 0.0], [0.55, 2.6, 0.55]).bar(P::Lino, [0.0, 1.0, 0.0], [0.8, 1.1, 0.0], 0.3).bar(P::Lino, [0.75, 1.0, 0.0], [0.8, 1.9, 0.0], 0.3).bar(P::Lino, [0.0, 1.5, 0.0], [-0.7, 1.55, 0.0], 0.26).bar(P::Lino, [-0.65, 1.5, 0.0], [-0.7, 2.2, 0.0], 0.26).ball(P::Coral, [0.0, 2.65, 0.0], [0.16, 0.12, 0.16]).done());
     let mushroom = |id, name, cost, s: f32, cap: P| {
         make(id, name, C::Nature, cost, cap).draw(|m| m.cylinder(P::Cream, [0.0, s * 0.5, 0.0], [s * 0.35, s, s * 0.35]).cylinder(cap, [0.0, s, 0.0], [s * 1.7, s * 0.2, s * 1.7]).cone(cap, [0.0, s * 1.25, 0.0], [s * 1.6, s * 0.4, s * 1.6]).cube(P::Cream, [s * 0.4, s * 1.22, s * 0.2], [s * 0.2, s * 0.08, s * 0.2]).cube(P::Cream, [-s * 0.3, s * 1.24, -s * 0.3], [s * 0.18, s * 0.08, s * 0.18]))
@@ -497,7 +501,7 @@ fn nature(v: &mut Vec<Prop>) {
         crystals = crystals.ball(P::Violet, [x, h * 0.5, z], [w, h * 0.55, w]).turn([z * 30.0, 0.0, -x * 30.0]);
     }
     v.push(crystals.lamp([0.0, 1.6, 0.8], None, 30_000.0, 8.0, Flicker::Pulse).done());
-    let mut reeds = make("reeds", "REEDS", C::Nature, 1, P::LeafLight);
+    let mut reeds = make("reeds", "REEDS", C::Undergrowth, 1, P::LeafLight);
     for i in 0..12 {
         let a = i as f32 * 2.4;
         let r = 0.12 * (i as f32).sqrt() * 1.6;
@@ -619,4 +623,250 @@ fn gameplay(v: &mut Vec<Prop>) {
     v.push(arrow(arrow(arrow(make("booster", "BOOST STRIP", C::Gameplay, 2, P::Violet).role(Role::Booster).cube(P::Dark, [0.0, 0.04, 0.0], [2.0, 0.08, 4.0]), P::Violet, -1.2, 1.8), P::Violet, 0.0, 1.8), P::Violet, 1.2, 1.8).lamp([0.0, 0.6, 0.0], None, 22_000.0, 6.0, Flicker::Buzz).done());
     v.push(pad("teleporter", "TELEPORTER", 3, Role::Teleporter, P::Violet).cube(P::Dark, [-0.75, 1.3, 0.0], [0.16, 2.6, 0.3]).cube(P::Dark, [0.75, 1.3, 0.0], [0.16, 2.6, 0.3]).cube(P::Dark, [0.0, 2.65, 0.0], [1.7, 0.16, 0.3]).cube(P::Violet, [-0.65, 1.3, 0.0], [0.05, 2.5, 0.14]).cube(P::Violet, [0.65, 1.3, 0.0], [0.05, 2.5, 0.14]).cube(P::Violet, [0.0, 2.55, 0.0], [1.3, 0.05, 0.14]).lamp([0.0, 1.4, 0.0], None, 46_000.0, 8.0, Flicker::Buzz).done());
     v.push(make("kill_field", "KILL FIELD 4 X 4", C::Gameplay, 3, P::Red).role(Role::Kill).cube(P::Dark, [0.0, 0.03, 0.0], [4.0, 0.06, 4.0]).cube(P::Red, [0.0, 0.07, -1.5], [3.8, 0.03, 0.12]).cube(P::Red, [0.0, 0.07, -0.5], [3.8, 0.03, 0.12]).cube(P::Red, [0.0, 0.07, 0.5], [3.8, 0.03, 0.12]).cube(P::Red, [0.0, 0.07, 1.5], [3.8, 0.03, 0.12]).lamp([0.0, 0.8, 0.0], None, 34_000.0, 7.0, Flicker::Pulse).done());
+}
+
+/// A marked place for one kind of vehicle: `size` is the ground it needs.
+fn parking(id: &'static str, name: &'static str, cost: u8, kind: VehicleKind, size: [f32; 2]) -> Prop {
+    let (x, z) = (size[0] * 0.5, size[1] * 0.5);
+    let flies = matches!(kind, VehicleKind::Scout | VehicleKind::Gunship | VehicleKind::Transport | VehicleKind::Jet);
+    let mut pad = make(id, name, C::Vehicles, cost, P::Mustard)
+        .role(Role::Vehicle(kind))
+        .cube(P::Dark, [0.0, 0.03, 0.0], [size[0], 0.06, size[1]])
+        .cube(P::Mustard, [-x + 0.12, 0.07, 0.0], [0.14, 0.03, size[1] - 0.3])
+        .cube(P::Mustard, [x - 0.12, 0.07, 0.0], [0.14, 0.03, size[1] - 0.3])
+        .cube(P::Mustard, [0.0, 0.07, z - 0.12], [size[0] - 0.3, 0.03, 0.14]);
+    if flies {
+        // A ring with an H in it, and lights to find it by from above.
+        let w = size[0] * 0.17;
+        pad = pad
+            .cube(P::Mustard, [0.0, 0.07, -z + 0.12], [size[0] - 0.3, 0.03, 0.14])
+            .cube(P::Ivory, [-w, 0.075, 0.0], [w * 0.36, 0.03, w * 3.2])
+            .cube(P::Ivory, [w, 0.075, 0.0], [w * 0.36, 0.03, w * 3.2])
+            .cube(P::Ivory, [0.0, 0.075, 0.0], [w * 2.0, 0.03, w * 0.36]);
+        for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            pad = pad.cube(P::Green, [sx * (x - 0.25), 0.12, sz * (z - 0.25)], [0.18, 0.12, 0.18]);
+        }
+        pad.lamp([0.0, 1.0, -z + 0.4], Some(P::Green), 20_000.0, 7.0, Flicker::Pulse).done()
+    } else {
+        // Open at the front, with an arrow the way it will drive off, and stops at the back.
+        arrow(pad, P::Mustard, -z + 0.9, size[0] * 0.5)
+            .cube(P::Ivory, [-x * 0.45, 0.13, z - 0.5], [size[0] * 0.24, 0.16, 0.2])
+            .cube(P::Ivory, [x * 0.45, 0.13, z - 0.5], [size[0] * 0.24, 0.16, 0.2])
+            .done()
+    }
+}
+
+fn vehicles(v: &mut Vec<Prop>) {
+    v.extend([
+        parking("park_jeep", "JEEP", 6, VehicleKind::Jeep, [3.6, 5.6]),
+        parking("park_tank", "TANK", 9, VehicleKind::Tank, [5.0, 8.0]),
+        parking("park_carrier", "TROOP CARRIER", 9, VehicleKind::Carrier, [4.6, 7.8]),
+        parking("park_scout", "SCOUT HELICOPTER", 9, VehicleKind::Scout, [7.0, 7.0]),
+        parking("park_gunship", "ATTACK HELICOPTER", 10, VehicleKind::Gunship, [10.0, 10.0]),
+        parking("park_transport", "TRANSPORT HELICOPTER", 10, VehicleKind::Transport, [12.0, 14.0]),
+        parking("park_jet", "JET", 10, VehicleKind::Jet, [10.0, 13.0]),
+    ]);
+}
+
+/// More that grows: undergrowth and trees for places the first ones do not suit.
+fn wilds(v: &mut Vec<Prop>) {
+    let n = C::Nature;
+    let spin = |i: usize| i as f32 * 2.399_96;
+    let mut willow = make("willow", "WILLOW", n, 3, P::Moss).draw(|m| m.cylinder(P::Wood, [0.0, 1.6, 0.0], [0.6, 3.2, 0.6]).cone(P::Wood, [0.0, 0.35, 0.0], [1.4, 0.8, 1.4])).hit(P::Wood, [0.0, 1.6, 0.0], [0.5, 3.2, 0.5]).ball(P::Moss, [0.0, 4.3, 0.0], [2.1, 1.1, 2.1]);
+    for i in 0..16 {
+        let (a, r) = (i as f32 * TAU / 16.0, 1.9 + 0.35 * (i % 2) as f32);
+        willow = willow.bar(if i % 3 == 0 { P::LeafLight } else { P::Moss }, [a.cos() * r * 0.8, 4.2, a.sin() * r * 0.8], [a.cos() * r, 1.0 + 0.35 * (i % 4) as f32, a.sin() * r], 0.24);
+    }
+    v.push(willow.done());
+    let mut cypress = make("cypress", "CYPRESS", n, 2, P::Leaf).hit(P::Wood, [0.0, 2.5, 0.0], [0.7, 5.0, 0.7]).draw(|m| m.cylinder(P::Wood, [0.0, 0.4, 0.0], [0.24, 0.8, 0.24]));
+    for i in 0..5 {
+        let y = 1.2 + i as f32 * 1.05;
+        let r = [0.52, 0.66, 0.6, 0.45, 0.26][i];
+        cypress = cypress.ball(if i % 2 == 0 { P::Leaf } else { P::Shell }, [0.0, y, 0.0], [r, 0.95, r]);
+    }
+    v.push(cypress.done());
+    let mut spruce = make("snow_spruce", "SNOWY SPRUCE", n, 3, P::Leaf).draw(|m| m.cylinder(P::Wood, [0.0, 1.0, 0.0], [0.42, 2.0, 0.42])).hit(P::Wood, [0.0, 1.5, 0.0], [0.4, 3.0, 0.4]);
+    for i in 0..6 {
+        let (r, y) = (3.2 - i as f32 * 0.5, 1.7 + i as f32 * 0.95);
+        spruce = spruce.cone(P::Leaf, [0.0, y, 0.0], [r, 1.5, r]).cone(P::Frost, [0.0, y + 0.22, 0.0], [r * 0.72, 1.2, r * 0.72]);
+    }
+    v.push(spruce.done());
+    let mut fern = make("fern", "FERNS", C::Undergrowth, 1, P::Leaf);
+    for i in 0..11 {
+        let (a, r) = (spin(i), 0.5 + 0.06 * (i % 4) as f32);
+        let paint = if i % 3 == 0 { P::LeafLight } else { P::Leaf };
+        fern = fern.bar(paint, [0.0, 0.05, 0.0], [a.cos() * r * 0.6, 0.62, a.sin() * r * 0.6], 0.09).bar(paint, [a.cos() * r * 0.6, 0.62, a.sin() * r * 0.6], [a.cos() * r * 1.35, 0.36, a.sin() * r * 1.35], 0.12);
+    }
+    v.push(fern.done());
+    let mut grass = make("tall_grass", "TALL GRASS", C::Undergrowth, 1, P::LeafLight);
+    for i in 0..26 {
+        let (a, r) = (spin(i), 0.16 * (i as f32).sqrt());
+        let tip = 0.55 + 0.09 * (i % 5) as f32;
+        grass = grass.bar([P::LeafLight, P::Moss, P::Leaf][i % 3], [a.cos() * r, 0.0, a.sin() * r], [a.cos() * (r + 0.14), tip, a.sin() * (r + 0.14)], 0.045);
+    }
+    v.push(grass.done());
+    let mut bamboo = make("bamboo", "BAMBOO", C::Undergrowth, 2, P::LeafLight).hit(P::Wood, [0.0, 1.6, 0.0], [0.9, 3.2, 0.9]);
+    for i in 0..9 {
+        let (a, r, h) = (spin(i), 0.19 * (i as f32).sqrt(), 4.2 + 0.45 * (i % 4) as f32);
+        let (x, z) = (a.cos() * r, a.sin() * r);
+        let top = [x * 1.9, h, z * 1.9];
+        bamboo = bamboo.bar(if i % 2 == 0 { P::LeafLight } else { P::Moss }, [x, 0.0, z], top, 0.11).ball(P::Leaf, top, [0.5, 0.24, 0.5]).ball(P::LeafLight, [x * 1.6, h * 0.72, z * 1.6], [0.38, 0.16, 0.38]);
+    }
+    v.push(bamboo.done());
+    let mut lilies = make("lily_pads", "LILY PADS", C::Undergrowth, 1, P::Moss);
+    for i in 0..8 {
+        let (a, r) = (spin(i), 0.6 * (i as f32).sqrt());
+        let (x, z, w) = (a.cos() * r, a.sin() * r, 0.7 + 0.12 * (i % 3) as f32);
+        lilies = lilies.draw(|m| m.cylinder(if i % 2 == 0 { P::Moss } else { P::Leaf }, [x, 0.03, z], [w, 0.04, w]));
+        if i % 3 == 1 {
+            lilies = lilies.ball(P::Rose, [x, 0.14, z], [0.14, 0.1, 0.14]).ball(P::Mustard, [x, 0.2, z], [0.05, 0.05, 0.05]);
+        }
+    }
+    v.push(lilies.done());
+    let mut brush = make("dry_brush", "DRY BRUSH", C::Undergrowth, 1, P::Tan);
+    for i in 0..14 {
+        let (a, up) = (spin(i), 0.35 + 0.12 * (i % 4) as f32);
+        brush = brush.bar(if i % 3 == 0 { P::Wood } else { P::Tan }, [0.0, 0.03, 0.0], [a.cos() * 0.6, up, a.sin() * 0.6], 0.04).bar(P::Tan, [a.cos() * 0.4, up * 0.7, a.sin() * 0.4], [a.cos() * 0.5 + 0.15, up + 0.12, a.sin() * 0.5 - 0.1], 0.03);
+    }
+    v.push(brush.done());
+    let mut basalt = make("basalt_columns", "BASALT COLUMNS", n, 3, P::Basalt);
+    for i in 0..9 {
+        let (a, r) = (spin(i), 0.6 * (i as f32).sqrt());
+        let h = 3.4 - 0.28 * i as f32;
+        basalt = basalt.drum(P::Basalt, [a.cos() * r, h * 0.5, a.sin() * r], [1.1, h, 1.1]);
+    }
+    v.push(basalt.done());
+}
+
+/// Houses and walls of straw, logs, mud and stone.
+fn villages(v: &mut Vec<Prop>) {
+    /// Four walls with a doorway in the front (-Z), a size wide and deep, `h` high.
+    fn room(m: Make, wall: P, frame: P, w: f32, d: f32, h: f32) -> Make {
+        const THICK: f32 = 0.3;
+        const DOOR: f32 = 1.4;
+        const DOOR_HIGH: f32 = 2.2;
+        let side = (w - DOOR) * 0.5;
+        let front = -d * 0.5 + THICK * 0.5;
+        m.solid(wall, [0.0, h * 0.5, -front], [w, h, THICK])
+            .solid(wall, [-w * 0.5 + THICK * 0.5, h * 0.5, 0.0], [THICK, h, d - THICK * 2.0])
+            .solid(wall, [w * 0.5 - THICK * 0.5, h * 0.5, 0.0], [THICK, h, d - THICK * 2.0])
+            .solid(wall, [-(DOOR + side) * 0.5, h * 0.5, front], [side, h, THICK])
+            .solid(wall, [(DOOR + side) * 0.5, h * 0.5, front], [side, h, THICK])
+            .solid(wall, [0.0, (h + DOOR_HIGH) * 0.5, front], [DOOR, h - DOOR_HIGH, THICK])
+            .cube(frame, [-DOOR * 0.5, DOOR_HIGH * 0.5, front], [0.12, DOOR_HIGH, THICK + 0.1])
+            .cube(frame, [DOOR * 0.5, DOOR_HIGH * 0.5, front], [0.12, DOOR_HIGH, THICK + 0.1])
+            .cube(frame, [0.0, DOOR_HIGH, front], [DOOR + 0.4, 0.16, THICK + 0.1])
+    }
+    /// A pitched roof along X over it; what is walked on is a slope each side.
+    fn pitched(m: Make, paint: P, w: f32, d: f32, y: f32, rise: f32) -> Make {
+        let (x, z) = (w * 0.5 + 0.4, d * 0.5 + 0.5);
+        m.draw(|m| m.hull_points(paint, &[[-x, y - 0.1, -z], [x, y - 0.1, -z], [-x, y - 0.1, z], [x, y - 0.1, z], [-x, y + 0.2, -z], [x, y + 0.2, -z], [-x, y + 0.2, z], [x, y + 0.2, z], [-x + 0.3, y + rise, 0.0], [x - 0.3, y + rise, 0.0]]))
+            .hit(paint, [0.0, y + 0.1, 0.0], [w + 0.6, 0.3, d + 0.8])
+            .hit(paint, [0.0, y + rise * 0.45, 0.0], [w, rise * 0.6, d * 0.5])
+    }
+    let w = C::Walls;
+    v.push(pitched(room(make("cottage", "THATCHED COTTAGE", w, 8, P::Ivory), P::Ivory, P::Walnut, 7.0, 6.0, 2.8), P::Thatch, 7.0, 6.0, 2.8, 2.4).cube(P::Walnut, [-2.2, 1.5, -3.02], [0.9, 0.9, 0.08]).cube(P::Glow, [-2.2, 1.5, -3.05], [0.7, 0.7, 0.06]).cube(P::Walnut, [2.2, 1.5, -3.02], [0.9, 0.9, 0.08]).cube(P::Glow, [2.2, 1.5, -3.05], [0.7, 0.7, 0.06]).solid(P::Cobble, [2.6, 4.2, 1.2], [0.8, 3.0, 0.8]).lamp([0.0, 2.3, 0.0], Some(P::Glow), 40_000.0, 8.0, Flicker::Gutter).done());
+    v.push(pitched(room(make("log_cabin", "LOG CABIN", w, 8, P::Logs), P::Logs, P::Oak, 6.4, 6.0, 2.7), P::Slate, 6.4, 6.0, 2.7, 1.9).solid(P::Planks, [0.0, 0.08, -3.8], [6.4, 0.16, 1.6]).solid(P::Oak, [-2.9, 1.35, -4.4], [0.2, 2.7, 0.2]).solid(P::Oak, [2.9, 1.35, -4.4], [0.2, 2.7, 0.2]).cube(P::Shell, [0.0, 2.75, -4.0], [6.8, 0.12, 1.5]).lamp([0.0, 2.2, 0.0], Some(P::Glow), 40_000.0, 8.0, Flicker::Gutter).done());
+    let mut adobe = room(make("adobe_house", "MUD-WALLED HOUSE", w, 8, P::Adobe), P::Adobe, P::Wood, 6.6, 6.0, 3.0).solid(P::Adobe, [0.0, 3.1, 0.0], [6.6, 0.24, 6.0]);
+    for (at, size) in [([0.0, 3.5, 2.85], [6.6, 0.6, 0.3]), ([0.0, 3.5, -2.85], [6.6, 0.6, 0.3]), ([-3.15, 3.5, 0.0], [0.3, 0.6, 5.4]), ([3.15, 3.5, 0.0], [0.3, 0.6, 5.4])] {
+        adobe = adobe.solid(P::Adobe, at, size);
+    }
+    for i in 0..6 {
+        adobe = adobe.bar(P::Wood, [-2.75 + i as f32 * 1.1, 2.75, -3.4], [-2.75 + i as f32 * 1.1, 2.75, 3.4], 0.16);
+    }
+    v.push(adobe.cube(P::Awning, [0.0, 2.45, -3.7], [2.4, 0.06, 1.4]).turn([14.0, 0.0, 0.0]).lamp([0.0, 2.4, 0.0], Some(P::Glow), 36_000.0, 8.0, Flicker::Steady).done());
+    let wall = |id, name, paint: P, cap: P, h: f32, t: f32| make(id, name, C::Walls, 2, paint).solid(paint, [0.0, h * 0.5, 0.0], [4.0, h, t]).cube(cap, [0.0, h, 0.0], [4.06, 0.14, t + 0.14]).cube(cap, [0.0, 0.08, 0.0], [4.04, 0.16, t + 0.08]);
+    v.push(wall("stone_wall", "FIELDSTONE WALL 4 M", P::Cobble, P::Moss, 1.1, 0.6).ball(P::Moss, [1.2, 1.08, 0.1], [0.6, 0.12, 0.3]).ball(P::Moss, [-1.4, 0.2, -0.3], [0.5, 0.25, 0.16]).done());
+    v.push(wall("marble_wall", "MARBLE WALL 4 M", P::Marble, P::Ivory, 3.0, 0.4).done());
+    v.push(wall("mud_wall", "MUD WALL 4 M", P::Adobe, P::Tan, 2.4, 0.5).done());
+    let mut palisade = make("palisade", "PALISADE 4 M", w, 2, P::Wood).hit(P::Wood, [0.0, 1.6, 0.0], [4.0, 3.2, 0.34]);
+    for i in 0..11 {
+        let (x, h) = (-1.82 + i as f32 * 0.364, 2.9 + 0.12 * (i % 3) as f32);
+        palisade = palisade.draw(|m| m.cylinder(P::Wood, [x, h * 0.5, 0.0], [0.36, h, 0.36]).cone(P::Planks, [x, h + 0.2, 0.0], [0.36, 0.42, 0.36]));
+    }
+    v.push(palisade.cube(P::Walnut, [0.0, 0.9, 0.2], [4.0, 0.14, 0.1]).cube(P::Walnut, [0.0, 2.2, 0.2], [4.0, 0.14, 0.1]).done());
+    let t = C::Town;
+    let mut well = make("well", "VILLAGE WELL", t, 2, P::Cobble);
+    for i in 0..8 {
+        let a = i as f32 * TAU / 8.0;
+        well = well.cube(P::Cobble, [a.cos() * 0.8, 0.45, a.sin() * 0.8], [0.62, 0.9, 0.62]);
+    }
+    v.push(well.hit(P::Cobble, [0.0, 0.45, 0.0], [2.0, 0.9, 2.0]).draw(|m| m.cylinder(P::Dark, [0.0, 0.7, 0.0], [1.3, 0.05, 1.3])).solid(P::Oak, [-0.95, 1.4, 0.0], [0.16, 2.8, 0.16]).solid(P::Oak, [0.95, 1.4, 0.0], [0.16, 2.8, 0.16]).bar(P::Wood, [-0.9, 1.9, 0.0], [0.9, 1.9, 0.0], 0.18).bar(P::Tan, [0.0, 1.9, 0.0], [0.0, 1.2, 0.0], 0.05).draw(|m| m.cylinder(P::Oak, [0.0, 1.05, 0.0], [0.36, 0.36, 0.36]).hull_points(P::Thatch, &[[-1.3, 2.7, -0.9], [1.3, 2.7, -0.9], [-1.3, 2.7, 0.9], [1.3, 2.7, 0.9], [-1.1, 3.5, 0.0], [1.1, 3.5, 0.0]])).done());
+    v.push(make("stone_lantern", "STONE LANTERN", C::Lights, 2, P::Cobble).solid(P::Cobble, [0.0, 0.12, 0.0], [0.9, 0.24, 0.9]).drum(P::Cobble, [0.0, 0.7, 0.0], [0.34, 1.0, 0.34]).cube(P::Cobble, [0.0, 1.25, 0.0], [0.8, 0.14, 0.8]).cube(P::Glow, [0.0, 1.5, 0.0], [0.4, 0.36, 0.4]).cube(P::Cobble, [-0.24, 1.5, -0.24], [0.1, 0.4, 0.1]).cube(P::Cobble, [0.24, 1.5, -0.24], [0.1, 0.4, 0.1]).cube(P::Cobble, [-0.24, 1.5, 0.24], [0.1, 0.4, 0.1]).cube(P::Cobble, [0.24, 1.5, 0.24], [0.1, 0.4, 0.1]).cone(P::Slate, [0.0, 1.95, 0.0], [1.3, 0.55, 1.3]).lamp([0.0, 1.5, 0.0], None, 34_000.0, 9.0, Flicker::Gutter).done());
+    let mut column = make("marble_column", "MARBLE COLUMN", t, 2, P::Marble).solid(P::Marble, [0.0, 0.15, 0.0], [1.3, 0.3, 1.3]).drum(P::Marble, [0.0, 2.2, 0.0], [0.8, 3.8, 0.8]).solid(P::Marble, [0.0, 4.3, 0.0], [1.3, 0.35, 1.3]);
+    for i in 0..10 {
+        let a = i as f32 * TAU / 10.0;
+        column = column.bar(P::Ivory, [a.cos() * 0.4, 0.32, a.sin() * 0.4], [a.cos() * 0.4, 4.1, a.sin() * 0.4], 0.07);
+    }
+    v.push(column.done());
+    v.push(make("broken_column", "BROKEN COLUMN", t, 2, P::Marble).solid(P::Marble, [0.0, 0.15, 0.0], [1.3, 0.3, 1.3]).drum(P::Marble, [0.0, 0.9, 0.0], [0.8, 1.3, 0.8]).ball(P::Marble, [0.1, 1.55, 0.0], [0.34, 0.24, 0.34]).draw(|m| m.cylinder(P::Marble, [1.7, 0.42, 0.4], [0.8, 1.6, 0.8]).rotated([0.0, 25.0, 90.0])).hit(P::Marble, [1.7, 0.4, 0.4], [1.6, 0.8, 0.9]).ball(P::Moss, [0.5, 0.3, -0.5], [0.4, 0.14, 0.3]).done());
+    v.push(make("rowing_boat", "ROWING BOAT", t, 2, P::Oak).draw(|m| m.hull_points(P::Oak, &[[-0.5, 0.0, -1.2], [0.5, 0.0, -1.2], [-0.5, 0.0, 1.3], [0.5, 0.0, 1.3], [-0.8, 0.5, -1.0], [0.8, 0.5, -1.0], [-0.75, 0.5, 1.6], [0.75, 0.5, 1.6], [0.0, 0.62, -2.2]])).cube(P::Walnut, [0.0, 0.52, 0.3], [1.3, 0.04, 2.3]).cube(P::Planks, [0.0, 0.58, -0.4], [1.5, 0.08, 0.32]).cube(P::Planks, [0.0, 0.58, 0.8], [1.5, 0.08, 0.32]).bar(P::Planks, [-1.6, 0.4, 0.2], [0.7, 0.75, 0.4], 0.07).bar(P::Planks, [1.6, 0.4, 0.5], [-0.7, 0.75, 0.3], 0.07).hit(P::Wood, [0.0, 0.3, 0.0], [1.4, 0.6, 3.4]).done());
+    let mut jetty = make("jetty", "JETTY 8 M", C::Floors, 2, P::Planks).hit(P::Planks, [0.0, 0.1, 0.0], [2.4, 0.2, 8.0]);
+    for i in 0..14 {
+        jetty = jetty.cube(if i % 4 == 1 { P::Oak } else { P::Planks }, [0.0, 0.14, -3.72 + i as f32 * 0.572], [2.4, 0.1, 0.5]);
+    }
+    for z in [-3.6, 0.0, 3.6] {
+        jetty = jetty.solid(P::Wood, [-1.2, -0.4, z], [0.24, 2.2, 0.24]).solid(P::Wood, [1.2, -0.4, z], [0.24, 2.2, 0.24]);
+    }
+    v.push(jetty.cube(P::Wood, [-0.9, 0.02, 0.0], [0.16, 0.16, 8.0]).cube(P::Wood, [0.9, 0.02, 0.0], [0.16, 0.16, 8.0]).done());
+}
+
+/// Things tall or odd enough to find your way by.
+fn landmarks(v: &mut Vec<Prop>) {
+    let d = C::Industry;
+    let mut mill = make("windmill", "WINDMILL", C::Town, 10, P::Ivory).draw(|m| m.hull_points(P::Ivory, &ring_points(8, 2.8, 0.0, 1.9, 8.0)).cone(P::Thatch, [0.0, 9.0, 0.0], [4.6, 2.2, 4.6]))
+        .hit(P::Concrete, [0.0, 4.0, 0.0], [4.2, 8.0, 4.2]).cube(P::Walnut, [0.0, 1.1, -2.6], [1.2, 2.2, 0.3]).cube(P::Glow, [0.0, 4.6, -2.15], [0.7, 0.8, 0.2]).bar(P::Walnut, [0.0, 7.6, -1.6], [0.0, 7.6, -2.9], 0.34);
+    for i in 0..4 {
+        let a = i as f32 * TAU / 4.0 + 0.4;
+        let (c, s) = (a.cos(), a.sin());
+        mill = mill.bar(P::Oak, [0.0, 7.6, -2.8], [c * 5.4, 7.6 + s * 5.4, -2.8], 0.16);
+        for k in 0..6 {
+            let (r, w) = (1.4 + k as f32 * 0.75, 0.95);
+            mill = mill.bar(P::Linen, [c * r, 7.6 + s * r, -2.78], [c * r - s * w, 7.6 + s * r + c * w, -2.78], 0.3);
+        }
+    }
+    v.push(mill.lamp([0.0, 3.0, -3.4], Some(P::Glow), 40_000.0, 10.0, Flicker::Steady).done());
+    let mut turbine = make("wind_turbine", "WIND TURBINE", d, 8, P::Ivory).draw(|m| m.hull_points(P::Ivory, &ring_points(10, 1.1, 0.0, 0.55, 24.0))).hit(P::Metal, [0.0, 12.0, 0.0], [1.5, 24.0, 1.5]).solid(P::Concrete, [0.0, 0.15, 0.0], [4.0, 0.3, 4.0]).cube(P::Ivory, [0.0, 24.4, 0.3], [1.2, 1.2, 3.2]).ball(P::Ivory, [0.0, 24.4, -1.6], [0.6, 0.6, 0.7]).cube(P::Red, [0.0, 25.1, 1.4], [0.2, 0.25, 0.2]);
+    for i in 0..3 {
+        let a = i as f32 * TAU / 3.0 + 0.5;
+        turbine = turbine.bar(P::Ivory, [0.0, 24.4, -1.7], [a.cos() * 4.0, 24.4 + a.sin() * 4.0, -1.7], 0.5).bar(P::Ivory, [a.cos() * 3.9, 24.4 + a.sin() * 3.9, -1.7], [a.cos() * 10.0, 24.4 + a.sin() * 10.0, -1.7], 0.28);
+    }
+    v.push(turbine.lamp([0.0, 25.8, 1.4], Some(P::Red), 60_000.0, 12.0, Flicker::Pulse).done());
+    v.push(make("pump_jack", "PUMP JACK", d, 5, P::Rust).solid(P::Concrete, [0.0, 0.15, 0.0], [2.4, 0.3, 7.0]).bar(P::Rust, [-0.8, 0.3, 0.8], [0.0, 4.0, 0.0], 0.26).bar(P::Rust, [0.8, 0.3, 0.8], [0.0, 4.0, 0.0], 0.26).bar(P::Rust, [-0.8, 0.3, -0.8], [0.0, 4.0, 0.0], 0.26).bar(P::Rust, [0.8, 0.3, -0.8], [0.0, 4.0, 0.0], 0.26).bar(P::Mustard, [0.0, 3.6, 2.9], [0.0, 4.7, -3.0], 0.44).draw(|m| m.hull_points(P::Mustard, &[[-0.25, 5.4, -3.1], [0.25, 5.4, -3.1], [-0.25, 3.4, -3.3], [0.25, 3.4, -3.3], [-0.25, 4.5, -3.8], [0.25, 4.5, -3.8]]).cylinder(P::Metal, [0.0, 0.7, -3.4], [0.5, 1.2, 0.5])).bar(P::Dark, [0.0, 3.6, -3.55], [0.0, 1.2, -3.4], 0.07).solid(P::Teal, [0.0, 1.0, 2.6], [1.3, 1.5, 1.5]).cube(P::Iron, [-0.85, 1.6, 2.6], [0.3, 2.2, 0.9]).cube(P::Iron, [0.85, 1.6, 2.6], [0.3, 2.2, 0.9]).hit(P::Metal, [0.0, 1.6, 0.0], [1.5, 2.6, 1.5]).done());
+    let mut light = make("lighthouse", "LIGHTHOUSE", C::Town, 10, P::Ivory).hit(P::Concrete, [0.0, 7.0, 0.0], [4.0, 14.0, 4.0]);
+    for i in 0..5 {
+        let (y, r) = (i as f32 * 2.7, 2.7 - 0.2 * i as f32);
+        light = light.draw(|m| m.hull_points(if i % 2 == 0 { P::Ivory } else { P::Coral }, &ring_points(12, r, y, r - 0.2, y + 2.7)));
+    }
+    light = light.draw(|m| m.cylinder(P::Dark, [0.0, 13.6, 0.0], [4.6, 0.25, 4.6]).cylinder(P::Glow, [0.0, 14.6, 0.0], [1.5, 1.6, 1.5]).cone(P::Coral, [0.0, 16.1, 0.0], [3.2, 1.4, 3.2])).cube(P::Walnut, [0.0, 1.1, -2.62], [1.2, 2.2, 0.25]);
+    for i in 0..10 {
+        let a = i as f32 * TAU / 10.0;
+        light = light.bar(P::Iron, [a.cos() * 2.15, 13.7, a.sin() * 2.15], [a.cos() * 2.15, 14.6, a.sin() * 2.15], 0.07);
+    }
+    v.push(light.lamp([0.0, 14.6, -2.2], Some(P::Glow), 400_000.0, 40.0, Flicker::Steady).done());
+    let mut hangar = make("hangar", "OPEN HANGAR 16 X 14", C::Walls, 10, P::Steel).hit(P::Metal, [-7.7, 2.0, 0.0], [0.6, 4.0, 14.0]).hit(P::Metal, [7.7, 2.0, 0.0], [0.6, 4.0, 14.0]).solid(P::Steel, [0.0, 2.2, 6.9], [15.4, 4.4, 0.2]);
+    const RIBS: usize = 10;
+    let rib = |i: usize| {
+        let a = TAU * 0.5 * i as f32 / RIBS as f32;
+        (-a.cos() * 7.8, a.sin() * 7.2)
+    };
+    for i in 0..RIBS {
+        let ((ax, ay), (bx, by)) = (rib(i), rib(i + 1));
+        hangar = hangar.draw(|m| m.hull_points(if i % 2 == 0 { P::Steel } else { P::Olive }, &[[ax, ay, -7.0], [bx, by, -7.0], [ax, ay, 7.0], [bx, by, 7.0], [ax * 1.03, ay + 0.2, -7.0], [bx * 1.03, by + 0.2, -7.0], [ax * 1.03, ay + 0.2, 7.0], [bx * 1.03, by + 0.2, 7.0]]));
+        // (Boxes under the vault, one a rib: enough to stop shots and to stand on.)
+        if (1..RIBS - 1).contains(&i) {
+            hangar = hangar.hit(P::Metal, [(ax + bx) * 0.5, (ay + by) * 0.5 + 0.1, 0.0], [(bx - ax).abs(), (by - ay).abs().max(0.3), 14.0]);
+        }
+    }
+    v.push(hangar.cube(P::Glow, [-3.0, 6.0, 0.0], [0.3, 0.1, 6.0]).cube(P::Glow, [3.0, 6.0, 0.0], [0.3, 0.1, 6.0]).lamp([0.0, 5.6, 0.0], Some(P::Glow), 160_000.0, 18.0, Flicker::Steady).done());
+    v.push(make("fuel_pump", "FUEL PUMP", d, 2, P::Coral).solid(P::Concrete, [0.0, 0.1, 0.0], [1.6, 0.2, 1.0]).solid(P::Coral, [0.0, 1.0, 0.0], [0.9, 1.6, 0.6]).cube(P::Screen, [0.0, 1.4, -0.31], [0.6, 0.4, 0.04]).cube(P::White, [0.0, 1.95, 0.0], [1.0, 0.3, 0.5]).bar(P::Rubber, [0.5, 1.3, 0.0], [0.75, 0.5, 0.1], 0.07).bar(P::Rubber, [0.75, 0.5, 0.1], [0.5, 0.9, -0.2], 0.07).lamp([0.0, 2.3, 0.0], Some(P::White), 24_000.0, 7.0, Flicker::Steady).done());
+}
+
+/// The corners of a tapering round body: `n` sided, from radius `r0` at `y0` to `r1` at `y1`.
+fn ring_points(n: usize, r0: f32, y0: f32, r1: f32, y1: f32) -> Vec<V> {
+    (0..n * 2).map(|i| {
+        let a = (i % n) as f32 * TAU / n as f32;
+        let (r, y) = if i < n { (r0, y0) } else { (r1, y1) };
+        [a.cos() * r, y, a.sin() * r]
+    }).collect()
 }

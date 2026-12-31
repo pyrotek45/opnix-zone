@@ -45,12 +45,7 @@ pub fn present_mode(vsync: bool) -> PresentMode {
     if vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync }
 }
 
-/// The profiler listens to the log too, when it is there.
 fn log_layer(app: &mut App) -> Option<BoxedLayer> {
-    #[cfg(feature = "profile")]
-    if let Some(clock) = crate::profile::layer(app) {
-        return Some(clock);
-    }
     let layer = app.world().get_resource::<GameLog>()?.0;
     layer(app)
 }

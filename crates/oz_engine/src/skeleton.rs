@@ -2,6 +2,9 @@
 //! and a [`Pose`] only says where the joints would like to be: weight, lag and follow-through
 //! come from the springs, and the feet find the floor by themselves.
 
+mod fallen;
+pub use fallen::{Fallen, Manner, Thud};
+
 use crate::{
     art::Art,
     rig::{HEAD as H_PART, LEFT, LEG_L, LEG_R, RIGHT, Rig, TRUNK},
@@ -274,31 +277,67 @@ pub struct Hide {
     rest: Handle<SkinnedMeshInverseBindposes>,
     frame: Frame,
     pub scale: f32,
+    /// How high its back is, in metres before it is scaled: what it would lie on, turned over.
+    pub back: f32,
     aabb: Aabb,
+    /// The same skin cut at the joints, lit and glowing, for what comes apart: see [`Hide::cut`].
+    pub parts: Option<[Option<Handle<Mesh>>; 2]>,
 }
 
-/// Hangs a rig's skin on its bones.
-pub fn hide(rig: &Rig, body: Body, meshes: &mut Assets<Mesh>, poses: &mut Assets<SkinnedMeshInverseBindposes>) -> Hide {
-    let frame = frame(body, rig);
+impl Hide {
+    /// Makes the skin that comes apart too: every face of it goes with one joint alone.
+    pub fn cut(mut self, rig: &Rig, meshes: &mut Assets<Mesh>) -> Self {
+        let (whole, mut lit, mut glow) = bound(&self.frame, rig);
+        for (skin, by) in [(&whole.lit, &mut lit), (&whole.glow, &mut glow)] {
+            for face in skin.faces() {
+                let mut sum = [0.0; JOINTS];
+                for (j, k) in face.iter().flat_map(|i| by[*i as usize]) {
+                    sum[j] += k;
+                }
+                let most = (0..JOINTS).max_by(|a, b| sum[*a].total_cmp(&sum[*b])).unwrap_or(HIPS);
+                for i in face {
+                    by[i as usize] = all(most);
+                }
+            }
+        }
+        self.parts = Some([whole.lit.skinned(&lit).map(|m| meshes.add(m)), whole.glow.skinned(&glow).map(|m| meshes.add(m))]);
+        self
+    }
+}
+
+/// All of a rig in one, and what each corner of it hangs on.
+fn bound(frame: &Frame, rig: &Rig) -> (crate::sculpt::Shape, Vec<Weight>, Vec<Weight>) {
     let mut whole = crate::sculpt::Shape::default();
     let (mut lit, mut glow) = (Vec::new(), Vec::new());
     for (i, part) in rig.parts.iter().enumerate() {
         let s = part.shape.moved(Transform::from_translation(part.at));
         for (from, into) in [(&s.lit, &mut lit), (&s.glow, &mut glow)] {
-            into.extend(from.places().map(|(p, held)| bind(&frame, i, held, p)));
+            into.extend(from.places().map(|(p, held)| bind(frame, i, held, p)));
         }
         whole.join(&s, Transform::IDENTITY);
     }
+    (whole, lit, glow)
+}
+
+/// Hangs a rig's skin on its bones.
+pub fn hide(rig: &Rig, body: Body, meshes: &mut Assets<Mesh>, poses: &mut Assets<SkinnedMeshInverseBindposes>) -> Hide {
+    let frame = frame(body, rig);
+    let (whole, lit, glow) = bound(&frame, rig);
     let (mut low, mut high) = (Vec3::splat(0.0), Vec3::splat(0.0));
     for (p, _) in whole.lit.places() {
         (low, high) = (low.min(p), high.max(p));
     }
     let far = (high - low) * 0.35 + 0.4;
+    // A few spines and horns do not hold it up.
+    const SPINES: f32 = 0.08;
+    let mut trunk: Vec<f32> = whole.lit.places().zip(&lit).filter(|(_, by)| by.iter().any(|(j, k)| *k > 0.5 && matches!(*j, HIPS | WAIST | CHEST))).map(|((p, _), _)| p.y).collect();
+    trunk.sort_unstable_by(f32::total_cmp);
+    let back = trunk.get(((1.0 - SPINES) * trunk.len() as f32) as usize).copied().unwrap_or(high.y);
     Hide {
         lit: whole.lit.skinned(&lit).map(|m| meshes.add(m)),
         glow: whole.glow.skinned(&glow).map(|m| meshes.add(m)),
         rest: poses.add(SkinnedMeshInverseBindposes::from(frame.at.map(|p| Mat4::from_translation(-p)).to_vec())),
-        frame, scale: rig.scale, aabb: Aabb::from_min_max(low - far, high + far),
+        frame, scale: rig.scale, back, aabb: Aabb::from_min_max(low - far, high + far), parts: None,
     }
 }
 
@@ -365,12 +404,16 @@ pub struct Puppet {
     pub skins: Vec<(Entity, bool)>,
     frame: Frame,
     pub scale: f32,
+    /// As [`Hide::back`].
+    pub back: f32,
     now: [Vec3; JOINTS],
     pace: [Vec3; JOINTS],
     shift: Vec3,
     tip: Vec2,
     tip_pace: Vec2,
     fresh: bool,
+    /// How far the hips were moved the last time, the floor counted in.
+    put: Vec3,
 }
 
 impl Puppet {
@@ -399,12 +442,17 @@ impl Puppet {
             commands.entity(root).add_child(e);
             skins.push((e, false));
         }
-        Self { root, joints, skins, frame: f, scale: hide.scale, now: [Vec3::ZERO; JOINTS], pace: [Vec3::ZERO; JOINTS], shift: Vec3::ZERO, tip: Vec2::ZERO, tip_pace: Vec2::ZERO, fresh: true }
+        Self { root, joints, skins, scale: hide.scale, back: hide.back, ..Self::unseen(f) }
+    }
+
+    /// Only the numbers of one, with nothing in the world.
+    fn unseen(frame: Frame) -> Self {
+        Self { root: Entity::PLACEHOLDER, joints: Vec::new(), skins: Vec::new(), frame, scale: 1.0, back: 1.0, now: [Vec3::ZERO; JOINTS], pace: [Vec3::ZERO; JOINTS], shift: Vec3::ZERO, tip: Vec2::ZERO, tip_pace: Vec2::ZERO, fresh: true, put: Vec3::ZERO }
     }
 
     /// Takes up standing exactly as another stood, so that a change of coat is not a change of place.
     pub fn like(&mut self, other: &Puppet) {
-        (self.now, self.pace, self.shift, self.tip, self.tip_pace, self.fresh) = (other.now, other.pace, other.shift, other.tip, other.tip_pace, other.fresh);
+        (self.now, self.pace, self.shift, self.tip, self.tip_pace, self.fresh, self.put) = (other.now, other.pace, other.shift, other.tip, other.tip_pace, other.fresh, other.put);
     }
 
     /// Knocks a joint: it swings, and comes back by itself.
@@ -412,8 +460,8 @@ impl Puppet {
         self.pace[j] += by;
     }
 
-    /// The lowest that anything it could stand on has come, against where it should be.
-    fn sunk(&self) -> f32 {
+    /// Where every joint is and how it is turned, as if the floor were not there.
+    fn hangs(&self) -> ([Vec3; JOINTS], [Quat; JOINTS]) {
         let f = &self.frame;
         let mut spot = [Vec3::ZERO; JOINTS];
         let mut turn = [Quat::IDENTITY; JOINTS];
@@ -426,6 +474,19 @@ impl Puppet {
                 turn[j] = turn[up] * quat(self.now[j]);
             }
         }
+        (spot, turn)
+    }
+
+    /// Where every joint was last put, in the space of the body.
+    fn stands(&self) -> ([Vec3; JOINTS], [Quat; JOINTS]) {
+        let (spot, turn) = self.hangs();
+        (spot.map(|p| p + self.put), turn)
+    }
+
+    /// The lowest that anything it could stand on has come, against where it should be.
+    fn sunk(&self) -> f32 {
+        let f = &self.frame;
+        let spot = self.hangs().0;
         let mut low = f32::MAX;
         for s in 0..2 {
             let ends: &[usize] = if f.body.four_legged() { &[LEG[s] + 2, ARM[s] + 2, LEG[s] + 1, ARM[s] + 1] } else { &[LEG[s] + 2, LEG[s] + 1] };
@@ -474,6 +535,7 @@ impl Puppet {
         if want.plant {
             shift.y -= self.sunk();
         }
+        self.put = shift;
         let f = &self.frame;
         for j in 0..JOINTS {
             let up = parent(f.body, j);
@@ -560,7 +622,7 @@ mod tests {
         let (f, mut p) = (frame(Body::Man, &rig), Pose::default());
         for i in 0..40 {
             stride(&mut p, i as f32 / 40.0 * TAU, 0.5, 0.9, 0.2);
-            let doll = Puppet { root: Entity::PLACEHOLDER, joints: vec![], skins: vec![], frame: f, scale: 1.0, now: p.turn, pace: [Vec3::ZERO; JOINTS], shift: Vec3::ZERO, tip: Vec2::ZERO, tip_pace: Vec2::ZERO, fresh: false };
+            let doll = Puppet { now: p.turn, ..Puppet::unseen(f) };
             let sunk = doll.sunk();
             assert!((-0.02..0.3).contains(&sunk), "{sunk} at {i}");
         }

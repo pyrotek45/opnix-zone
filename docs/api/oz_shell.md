@@ -46,6 +46,33 @@ pub struct ShellPlugin;
 ```
 
 
+## `oz_shell::fit`
+
+An interface laid out for one size of window, and right in every other.
+
+Sizes in `Val::Px` are in the pixels a screen was drawn for; `UiScale` turns them into the
+window's. What was measured in the window (the pointer, a place in the world seen through the
+camera) has to be divided by `UiScale` before it becomes a `Val::Px`, or be given in percent.
+
+```rust
+pub const DRAWN_FOR: Vec2 = Vec2::new(1280.0, 720.0);
+```
+
+What most screens here are drawn for. (A handheld has 1280 x 800.)
+
+```rust
+pub fn fit(window: &Window, drawn_for: Vec2) -> f32
+```
+
+How much larger everything has to be than drawn, so that all of it fits and fills the window.
+
+```rust
+pub fn set_scale(scale: &mut ResMut<UiScale>, wanted: f32)
+```
+
+Sets it, if that would be seen. (Everything is laid out anew when it changes.)
+
+
 ## `oz_shell::frame`
 
 The one window, and what is in it now.
@@ -112,6 +139,28 @@ pub fn plugins(window: Window, log: LogPlugin) -> PluginGroupBuilder
 ```
 
 Bevy's plugins with this window. The log can only be set up once, by whichever is first.
+
+
+## `oz_shell::profile`
+
+Where a frame's time goes, in any game: `cargo run --release -p opnix_zone --features profile
+-- slipstone` with `OPNIX_PROFILE=5` prints, every five seconds, what each system, render pass
+and wait took of each frame. `OPNIX_PROFILE_TOP=n` prints only the first n of them.
+
+The first line also says what all processors together spent on a frame. Without a graphics
+card (lavapipe) that is the number to compare: it counts the drawing too, and hardly minds
+what else the computer is doing.
+
+Bevy marks these for itself when it is built with `trace`; this adds them up, so nothing
+else has to be installed. Times are of the wall clock, and systems run beside one another:
+they do not add up to a frame.
+
+```rust
+pub fn work() -> f32
+```
+
+Milliseconds all processors together have spent on this program so far (nought where the
+system does not say).
 
 
 ## `oz_shell::shared`

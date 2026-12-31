@@ -6,6 +6,7 @@
 //! are chosen. A game with no versus mode has no lobby, so its main menu keeps a
 //! small GAME section (mode, map, weather, threat) instead.
 
+use oz_shell::fit::{fit, set_scale};
 use crate::{
     ClientSet, GameTitle,
     input::Controls,
@@ -92,7 +93,7 @@ impl Plugin for MenuPlugin {
                     *screen = Screen::Main;
                 }
             })
-            .add_systems(Update, (type_text, toggle_pause, menu_actions, watch_match, apply_settings, search_lan).chain().in_set(MenuActions).in_set(ClientSet::Input).after(crate::input::ReadDevices))
+            .add_systems(Update, (type_text, toggle_pause, menu_actions, watch_match, apply_settings, size_interface, search_lan).chain().in_set(MenuActions).in_set(ClientSet::Input).after(crate::input::ReadDevices))
             .add_systems(
                 Update,
                 (
@@ -495,6 +496,7 @@ fn menu_actions(
                     Setting::HudInset => settings.hud_inset = (i32::from(settings.hud_inset) + 2 * step as i32).clamp(0, 8) as u8,
                     Setting::MarkerPalette => settings.blue_gold_markers = !settings.blue_gold_markers,
                     Setting::ReducedDebris => settings.reduced_debris = !settings.reduced_debris,
+                    Setting::Undergrowth => settings.undergrowth = cycle(settings.undergrowth as usize, step as i32, Settings::UNDERGROWTH.len()) as u8,
                     Setting::Crosshair => settings.crosshair = cycle(settings.crosshair as usize, step as i32, Settings::CROSSHAIRS.len()) as u8,
                 }
                 settings.save();
@@ -515,11 +517,19 @@ fn menu_actions(
     }
 }
 
+/// Up to this size everything is as large as it was drawn; on larger screens it grows along.
+const DRAWN_FOR: Vec2 = Vec2::new(1920.0, 1080.0);
+
+/// The size of menus and HUD, by the window and the player's own setting.
+fn size_interface(settings: Res<Settings>, windows: Query<&Window, With<PrimaryWindow>>, mut scale: ResMut<UiScale>) {
+    let Ok(window) = windows.single() else { return };
+    set_scale(&mut scale, fit(window, DRAWN_FOR).max(1.0) * settings.ui_scale);
+}
+
 #[allow(clippy::type_complexity)]
 fn apply_settings(
     mut commands: Commands,
     settings: Res<Settings>,
-    mut scale: ResMut<UiScale>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut cameras: Query<(&mut crate::retro::Retro, Has<bevy::post_process::bloom::Bloom>, Has<bevy::pbr::ScreenSpaceAmbientOcclusion>, Entity)>,
 ) {
@@ -527,9 +537,6 @@ fn apply_settings(
     let fresh = cameras.iter_mut().any(|(retro, ..)| bevy::ecs::change_detection::DetectChanges::is_added(&retro));
     if !settings.is_changed() && !fresh {
         return;
-    }
-    if scale.0 != settings.ui_scale {
-        scale.0 = settings.ui_scale;
     }
     if let Ok(mut window) = windows.single_mut() {
         let mode = oz_shell::frame::mode(settings.fullscreen);
@@ -766,6 +773,7 @@ fn build_menu(
                     (format!("RETRO PIXELS  {}", if settings.pixel_size > 1 { format!("{}X", settings.pixel_size) } else { "OFF".into() }), Setting::PixelSize),
                     (format!("RETRO DITHER  {}", on_off(settings.dither)), Setting::Dither),
                     (format!("SHADOWS  {}", on_off(settings.shadows)), Setting::Shadows),
+                    (format!("GRASS AND FERNS  {}", Settings::UNDERGROWTH[usize::from(settings.undergrowth) % Settings::UNDERGROWTH.len()]), Setting::Undergrowth),
                     (format!("SOFT CORNERS  {}", on_off(settings.occlusion)), Setting::Occlusion),
                     (format!("GLOW  {}", on_off(settings.glow)), Setting::Glow),
                     (format!("EFFECTS  {}", if settings.full_effects { "FULL" } else { "REDUCED" }), Setting::Effects),

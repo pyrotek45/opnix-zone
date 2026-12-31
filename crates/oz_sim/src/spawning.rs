@@ -1,7 +1,6 @@
 //! Safe, varied respawns for free-roaming team matches.
 
 use crate::{
-    combat::Solid,
     nav::Nav,
     player::{can_stand, in_enemy_base, safest_spawn, stance},
     session::{Map, Statics},
@@ -80,7 +79,7 @@ pub(crate) fn position(
     map: &Map,
     statics: &Statics,
     nav: &Nav,
-    solids: &Query<(&Transform, &Solid), Without<crate::player::Player>>,
+    solids: &crate::around::Solids<Without<crate::player::Player>>,
     team: u8,
     fighters: &[Fighter],
     state: &MatchState,

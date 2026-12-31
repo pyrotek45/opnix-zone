@@ -4,6 +4,7 @@
 use crate::{
     art,
     bench::Tool,
+    controls::{self, Job, PAD_SLOT, Place, pretty},
     drive::View,
     game::{Act, Dev, Field, Game, Mode, Screen, Slide},
     lobby,
@@ -16,6 +17,8 @@ use crate::{
 };
 use bevy::{math::IVec3, input::mouse::AccumulatedMouseScroll, platform::collections::HashMap, prelude::*, ui::ScrollPosition};
 use crate::{game::is_puzzle, pieces};
+use oz_core::history::Row;
+use oz_input::pad::Family as PadFamily;
 use std::hash::{Hash, Hasher};
 use oz_brick::{build::{Build, Finish, Source}, catalog::{self, def, kind}, control::Mode as ChannelMode, level::Sport, levels::{self, custom::Kind as Piece}, part::{Family, Material}};
 
@@ -58,6 +61,10 @@ impl Icons {
 }
 
 pub struct Look<'a> {
+    /// The pad in hand; None with mouse and keyboard.
+    pub hand: Option<PadFamily>,
+    /// The pad used last.
+    pub family: PadFamily,
     pub g: &'a Game,
     pub icons: &'a mut Icons,
     pub images: &'a mut Assets<Image>,
@@ -82,18 +89,18 @@ pub fn draw(mut commands: Commands, game: Res<Game>, view: Res<View>, old: Query
     let g = &*game;
     let shown = g.result.as_ref().map_or(0, |r| (r.shown * 2.5) as u32);
     let murmurs = g.online.as_ref().map_or(0, |o| o.talk.iter().filter(|t| t.3 < 6.0).count());
-    let key = format!("{murmurs} {} {} {} {} {} {shown} {:?} {} {}", g.version, g.bench.version, view.pad, view.help, g.text, g.screen(), if g.making() { g.maker.version } else { 0 }, g.maker.check.as_ref().map_or(0, |c| c.tried.load(std::sync::atomic::Ordering::Relaxed)));
+    let key = format!("{murmurs} {} {} {} {} {} {shown} {:?} {} {}", g.version, g.bench.version, view.hand().map_or(9, |f| f as u8), view.help, g.text, g.screen(), if g.making() { g.maker.version } else { 0 }, g.maker.check.as_ref().map_or(0, |c| c.tried.load(std::sync::atomic::Ordering::Relaxed)));
     if key == *was { return }
     *was = key;
     for e in &old { commands.entity(e).despawn() }
-    let mut l = Look { g, icons: &mut icons, images: &mut images };
+    let mut l = Look { hand: view.hand(), family: view.family, g, icons: &mut icons, images: &mut images };
     let mut put = |node: Node, z: i32, inside: &mut dyn FnMut(&mut Pen)| {
         commands.spawn((Panel, GlobalZIndex(z), Node { position_type: PositionType::Absolute, ..node })).with_children(|c| inside(&mut Pen { c }));
     };
     let full = |shade: bool| Node { width: Val::Percent(100.0), height: Val::Percent(100.0), align_items: AlignItems::Center, justify_content: JustifyContent::Center, padding: if shade { UiRect::ZERO } else { UiRect::top(px(120.0)) }, ..default() };
     match g.screen() {
-        Screen::Maker => maker_view::panels(&mut put, &mut l, view.pad),
-        Screen::Bench => { bench(&mut put, &mut l, view.pad); lobby::building(&mut put, &mut l); lobby::murmur(&mut put, &mut l, 200.0) }
+        Screen::Maker => maker_view::panels(&mut put, &mut l, view.hand()),
+        Screen::Bench => { bench(&mut put, &mut l, view.hand()); lobby::building(&mut put, &mut l); lobby::murmur(&mut put, &mut l, 200.0) }
         Screen::Drive => lobby::murmur(&mut put, &mut l, 150.0),
         Screen::Title => {
             put(Node { left: px(60.0), top: Val::Percent(14.0), ..default() }, 2, &mut |p| {
@@ -127,7 +134,7 @@ pub fn draw(mut commands: Commands, game: Res<Game>, view: Res<View>, old: Query
         put(Node { width: Val::Percent(100.0), top: px(if g.bench.mirror || g.bench.ends { 190.0 } else { 142.0 }), justify_content: JustifyContent::Center, ..default() }, 3, &mut |p| {
             p.plate(padded(column(6.0), 22.0, 14.0), YELLOW, |p| {
                 p.text(format!("{}.  {}", at + 1, step.title), 24.0, INK);
-                p.lines(step.text, 18.0, INK, 620.0);
+                p.lines(g.controls.fill(step.text, l.hand), 18.0, INK, 620.0);
                 p.row(10.0, |p| {
                     if let Some(a) = &step.show { p.press(a.clone(), "Show me", PLATE); }
                     p.press(Act::SkipLesson, "Skip lessons", NONE);
@@ -157,7 +164,7 @@ pub type Put<'a> = dyn FnMut(Node, i32, &mut dyn FnMut(&mut Pen)) + 'a;
 
 // ---------------------------------------------------------------------------- the bench
 
-fn bench(put: &mut Put, l: &mut Look, pad_used: bool) {
+fn bench(put: &mut Put, l: &mut Look, hand: Option<PadFamily>) {
     let g = l.g;
     let b = &g.bench;
     // Tools along the top.
@@ -171,12 +178,13 @@ fn bench(put: &mut Put, l: &mut Look, pad_used: bool) {
         p.plate(padded(row(4.0), 8.0, 7.0), PLATE, |p| for (i, t) in Tool::ALL.into_iter().enumerate() {
             p.button(Act::Tool(t), Node { flex_direction: FlexDirection::Column, width: px(62.0), height: px(46.0), ..default() }, if b.tool == t { YELLOW } else { NONE }, |p| {
                 p.text(t.name(), 16.0, INK);
-                p.text(((i + 1) % 10).to_string(), 12.0, SOFT);
+                p.text(((i + 1) % 10).to_string(), 14.0, SOFT);
             });
         });
         p.plate(padded(row(8.0), 8.0, 7.0), PLATE, |p| {
             p.press(Act::Undo, "Undo", if b.can_undo() { DIM } else { NONE });
             p.press(Act::Redo, "Redo", if b.can_redo() { DIM } else { NONE });
+            p.press(Act::History, "History", lit(g.history));
             p.press(Act::Test, "Test drive", GREEN);
         });
     });
@@ -208,7 +216,7 @@ fn bench(put: &mut Put, l: &mut Look, pad_used: bool) {
                 let icon = l.icons.part(l.images, kind(emblem(f)));
                 p.button(Act::Drawer(f), Node { flex_direction: FlexDirection::Column, width: px(86.0), height: px(55.0), ..default() }, if b.drawer == f && g.find.is_empty() { YELLOW } else { NONE }, |p| {
                     p.node(Node { width: px(33.0), height: px(33.0), ..default() }, ImageNode::new(icon), |_| {});
-                    p.text(f.name(), 13.0, INK);
+                    p.text(f.name(), 15.0, INK);
                 });
             });
             p.node(column(8.0), (), |p| {
@@ -238,19 +246,26 @@ fn bench(put: &mut Put, l: &mut Look, pad_used: bool) {
             });
         });
     });
+    if g.history {
+        let past = &b.past;
+        put(Node { right: px(18.0), top: px(96.0), bottom: px(96.0), ..default() }, 1, &mut |p| history(p, l, past.rows(), past.branches(), &|n| past.look(&b.build, n).map_or(String::new(), |(now, was)| crate::bench::told(was, now))));
+    }
     // What the tool in use needs.
-    put(Node { right: px(18.0), top: px(96.0), ..default() }, 1, &mut |p| {
+    if !g.history { put(Node { right: px(18.0), top: px(96.0), ..default() }, 1, &mut |p| {
         // Long lists of choices roll rather than run into what is below.
         let down = l.icons.down(10, b.tool as u8);
         p.plate(Node { width: px(330.0), max_height: px(690.0), padding: pad(0.0, 14.0), ..default() }, PLATE, |p| {
-            p.c.spawn((rolling(10, Node { width: px(330.0), flex_shrink: 0.0, padding: pad(16.0, 0.0), ..column(10.0) }, down), Tab(b.tool as u8))).with_children(|c| tool_panel(&mut Pen { c }, l, pad_used));
+            p.c.spawn((rolling(10, Node { width: px(330.0), flex_shrink: 0.0, padding: pad(16.0, 0.0), ..column(10.0) }, down), Tab(b.tool as u8))).with_children(|c| tool_panel(&mut Pen { c }, l, hand.is_some()));
         });
-    });
+    }) }
     // Along the bottom: keys, checklist, level.
     put(Node { left: px(18.0), right: px(18.0), bottom: px(18.0), align_items: AlignItems::FlexEnd, justify_content: JustifyContent::SpaceBetween, ..default() }, 1, &mut |p| {
         p.plate(Node { flex_shrink: 0.0, ..padded(row(2.0), 12.0, 8.0) }, PLATE, |p| {
-            let keys: &[(&[&str], &str)] = if pad_used { &[(&["A"], "Place"), (&["LB", "RB"], "Turn"), (&["X"], "Remove"), (&["Y"], "Test"), (&["B"], "Back")] } else { &[(&["R", "T", "Y"], "Turn"), (&["Del"], "Remove"), (&["M"], "Mirror"), (&["E"], "Again"), (&["Right drag"], "Look"), (&["Wheel"], "Zoom")] };
-            for (caps, what) in keys { p.hint(caps, what); }
+            let cap = |j: Job| g.controls.cap(j, hand);
+            let mut keys: Vec<(Vec<String>, &str)> = if hand.is_some() { vec![(vec![cap(Job::Place)], "Place"), (vec![cap(Job::Tip), cap(Job::Turn)], "Turn"), (vec![cap(Job::Delete)], "Remove"), (vec![cap(Job::Undo)], "Undo"), (vec![cap(Job::Test)], "Test")] }
+                else { vec![(vec![cap(Job::Turn), cap(Job::Tip), cap(Job::Roll)], "Turn"), (vec![cap(Job::RemoveHere)], "Remove"), (vec![cap(Job::Mirror)], "Mirror"), (vec![cap(Job::Again)], "Again"), (vec![format!("{} + drag", cap(Job::Look))], "Look")] };
+            if let Some(f) = hand { keys.push((vec![f.label(GamepadButton::East).into()], "Back")) }
+            for (caps, what) in &keys { p.hint(&caps.iter().filter(|c| !c.is_empty()).map(String::as_str).collect::<Vec<_>>(), what); }
         });
         if !b.limit.say.is_empty() {
             let over = b.limit.most > 0 && b.build.parts.len() > b.limit.most;
@@ -281,6 +296,52 @@ fn bench(put: &mut Put, l: &mut Look, pad_used: bool) {
                 p.text(g.here().place.name(), 14.0, SOFT);
             });
             if g.mode != Mode::Story && !own { p.press(Act::Level((g.level + 1) % (all + 1)), "→", DIM); }
+        });
+    });
+}
+
+/// Every step there has been, newest first, with a line for each branch.
+pub fn history(p: &mut Pen, l: &mut Look, rows: Vec<Row>, branches: usize, told: &dyn Fn(u64) -> String) {
+    /// Rows and branches drawn at most; the one that is current is always among them.
+    const SHOWN: usize = 120;
+    const LANES: usize = 6;
+    const TALL: f32 = 27.0;
+    const LANE: f32 = 15.0;
+    let here = rows.iter().position(|r| r.here).unwrap_or(0);
+    let first = here.saturating_sub(SHOWN / 2).min(rows.len().saturating_sub(SHOWN));
+    let lanes = rows.iter().map(|r| r.lane.min(LANES - 1)).max().unwrap_or(0) + 1;
+    let place = |n: u64| rows.iter().position(|r| r.number == n);
+    // Each branch: from its newest step down to the step it left from.
+    let mut spans: Vec<(usize, usize, usize, bool)> = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        let from = r.parent.and_then(place).unwrap_or(i);
+        match spans.iter_mut().find(|s| s.0 == r.lane) { Some(s) => s.2 = from, None => spans.push((r.lane, i, from, r.lane == 0)) }
+    }
+    let down = l.icons.down(11, 0);
+    p.plate(Node { width: px(330.0), padding: pad(0.0, 14.0), ..column(8.0) }, PLATE, |p| {
+        p.node(Node { padding: pad(16.0, 0.0), justify_content: JustifyContent::SpaceBetween, ..row(8.0) }, (), |p| { p.text("History", 24.0, INK); p.press(Act::History, "Close", DIM); });
+        p.node(Node { padding: pad(16.0, 0.0), ..default() }, (), |p| p.lines(if branches > 1 { format!("{branches} branches. Click a step to go there.") } else { "Click a step to go there. Do something else from it, and this way stays as a branch.".into() }, 15.0, SOFT, 296.0));
+        p.c.spawn((rolling(11, Node { width: px(330.0), flex_grow: 1.0, flex_basis: px(0.0), padding: pad(12.0, 0.0), ..column(0.0) }, down), Tab(0))).with_children(|c| {
+            let mut p = Pen { c };
+            for (i, r) in rows.iter().enumerate().skip(first).take(SHOWN) {
+                p.button(Act::Travel(r.number), Node { width: px(300.0), height: px(TALL), flex_shrink: 0.0, ..default() }, if r.here { YELLOW } else { NONE }, |p| { p.node(Node { width: px(284.0), ..row(8.0) }, (), |p| {
+                    p.node(Node { width: px(lanes as f32 * LANE), height: px(TALL), flex_shrink: 0.0, ..default() }, (), |p| {
+                        let mut bar = |x: f32, y: f32, w: f32, h: f32, colour: Color, round: f32| { p.c.spawn((Node { position_type: PositionType::Absolute, left: px(x), top: px(y), width: px(w), height: px(h), border_radius: BorderRadius::all(px(round)), ..default() }, BackgroundColor(colour))); };
+                        let middle = |lane: usize| (lane.min(LANES - 1) as f32 + 0.5) * LANE;
+                        for (lane, new, old, main) in &spans {
+                            if i < *new || i > *old { continue }
+                            let colour = if *main { INK } else { SOFT };
+                            let (from, to) = (if i == *new { TALL * 0.5 } else { 0.0 }, if i == *old { TALL * 0.5 } else { TALL });
+                            bar(middle(*lane) - 1.5, from, 3.0, to - from, colour, 0.0);
+                            // Where it left the other one.
+                            if i == *old && rows[i].lane != *lane { let (a, b) = (middle(rows[i].lane), middle(*lane)); bar(a.min(b), TALL * 0.5 - 1.5, (b - a).abs(), 3.0, colour, 0.0) }
+                        }
+                        let big = if r.here { 13.0 } else { 9.0 };
+                        bar(middle(r.lane) - big * 0.5, (TALL - big) * 0.5, big, big, if r.here { GREEN } else if r.on_path { INK } else { SOFT }, big);
+                    });
+                    p.text(told(r.number), 16.0, if r.on_path { INK } else { SOFT });
+                }); });
+            }
         });
     });
 }
@@ -325,9 +386,9 @@ fn tool_panel(p: &mut Pen, l: &mut Look, pad: bool) {
             p.press(Act::Brush, if b.brush { "New parts: my colour" } else { "New parts: own colour" }, lit(b.brush));
             if b.brush { paints(p, g) }
         }
-        Tool::Paint => { p.lines(b.tool.help(), 15.0, SOFT, 296.0); paints(p, g) }
+        Tool::Paint => { p.lines(g.controls.fill(b.tool.help(), l.hand), 15.0, SOFT, 296.0); paints(p, g) }
         Tool::Sticker => {
-            p.lines(b.tool.help(), 15.0, SOFT, 296.0);
+            p.lines(g.controls.fill(b.tool.help(), l.hand), 15.0, SOFT, 296.0);
             p.node(wrap(4.0), (), |p| for i in 0..art::STICKERS as u8 {
                 let icon = l.icons.sticker(l.images, i);
                 p.button(Act::Picture(i), Node { width: px(33.0), height: px(33.0), ..default() }, if b.picture == i { YELLOW } else { DIM }, |p| { p.node(Node { width: px(28.0), height: px(28.0), ..default() }, ImageNode::new(icon), |_| {}); });
@@ -376,7 +437,7 @@ fn tool_panel(p: &mut Pen, l: &mut Look, pad: bool) {
             paints(p, g);
         }
         t => {
-            p.lines(t.help(), 16.0, SOFT, 296.0);
+            p.lines(g.controls.fill(t.help(), l.hand), 16.0, SOFT, 296.0);
             if t == Tool::Select { p.node(wrap(5.0), (), |p| { p.press(Act::SelectAll, "Select all", DIM); p.press(Act::Centre, "Centre", DIM); p.press(Act::Ask("Take everything off the mat?", Box::new(Act::Clear)), "Clear mat", DIM); }); }
         }
     }
@@ -384,7 +445,10 @@ fn tool_panel(p: &mut Pen, l: &mut Look, pad: bool) {
     if !b.build.parts.is_empty() && b.tool != Tool::Wire {
         p.node(Node { width: Val::Percent(100.0), height: px(1.0), ..default() }, BackgroundColor(DIM), |_| {});
         p.text(format!("{} parts    weight {:.1}", b.build.parts.len(), b.build.mass()), 15.0, SOFT);
-        if have > 0.0 { p.text(format!("power {draw:.1} of {have:.1}"), 15.0, if draw > have { RED } else { SOFT }); }
+        if have > 0.0 && draw > 0.0 {
+            let strength = (b.build.strength() * 100.0).round();
+            p.text(format!("strength {strength:.0}%  (needs {draw:.1}, has {have:.1})"), 15.0, if draw > have { RED } else { SOFT });
+        }
     }
 }
 
@@ -487,7 +551,7 @@ fn sheet(p: &mut Pen, l: &mut Look, s: Screen) {
                                 let stars = g.slot().map_or(0, |s| s.record(n).stars);
                                 p.button(Act::Level(n), Node { flex_direction: FlexDirection::Column, width: px(66.0), height: px(52.0), ..default() }, if picked == n { YELLOW } else if open { DIM } else { NONE }, |p| {
                                     p.text(n.to_string(), 20.0, if open { INK } else { SOFT });
-                                    if stars > 0 { p.text("★".repeat(stars as usize), 13.0, GOLD); }
+                                    if stars > 0 { p.text("★".repeat(stars as usize), 15.0, GOLD); }
                                 });
                             }
                         });
@@ -533,7 +597,7 @@ fn sheet(p: &mut Pen, l: &mut Look, s: Screen) {
                     p.node(column(2.0), (), |p| {
                         p.text(q.name, 18.0, if mine { INK } else { SOFT });
                         let locked = format!("From level {}", pieces::unlock(&build));
-                        p.lines(if mine { q.say } else if allowed { locked.as_str() } else { "Not in this puzzle" }, 13.0, SOFT, 166.0);
+                        p.lines(if mine { q.say } else if allowed { locked.as_str() } else { "Not in this puzzle" }, 15.0, SOFT, 166.0);
                     });
                 });
             });
@@ -637,7 +701,7 @@ fn sheet(p: &mut Pen, l: &mut Look, s: Screen) {
                 let icon = l.icons.part(l.images, *k);
                 p.node(Node { width: px(240.0), ..row(8.0) }, (), |p| {
                     p.node(Node { width: px(72.0), height: px(72.0), flex_shrink: 0.0, ..default() }, ImageNode::new(icon), |_| {});
-                    p.node(column(2.0), (), |p| { p.lines(def(*k).name, 17.0, INK, 155.0); p.lines(def(*k).blurb, 13.0, SOFT, 155.0); });
+                    p.node(column(2.0), (), |p| { p.lines(def(*k).name, 17.0, INK, 155.0); p.lines(def(*k).blurb, 15.0, SOFT, 155.0); });
                 });
             });
         }
@@ -663,14 +727,7 @@ fn sheet(p: &mut Pen, l: &mut Look, s: Screen) {
             let down = l.icons.down.get(&(3, g.tab as u8)).copied().unwrap_or(0.0);
             p.c.spawn((rolling(3, Node { width: px(860.0), height: px(500.0), ..column(6.0) }, down), Tab(g.tab as u8))).with_children(|c| {
                 let mut p = Pen { c };
-                if g.tab == save::KEYS_TAB {
-                    p.node(wrap(8.0), (), |p| for c in oz_brick::control::Ctl::ALL {
-                        p.node(Node { width: px(415.0), justify_content: JustifyContent::SpaceBetween, ..row(8.0) }, (), |p| {
-                            p.text(c.name(), 18.0, INK);
-                            p.press(Act::BindKey(c), if g.bind == Some(c) { "press a key..." } else { g.settings.key(c) }, if g.bind == Some(c) { YELLOW } else { DIM });
-                        });
-                    });
-                }
+                if g.tab == save::KEYS_TAB { key_lists(&mut p, g, l.family) }
                 if g.tab == save::PLAYER_TAB { p.press(Act::Type(Field::PlayerName), &format!("Name: {}", g.settings.name), DIM); }
                 let mut copy = g.settings.clone();
                 for (i, r) in save::rows().iter().enumerate().filter(|(_, r)| r.tab == g.tab) {
@@ -694,7 +751,7 @@ fn sheet(p: &mut Pen, l: &mut Look, s: Screen) {
                 let Some(q) = pages.get(g.page) else { return };
                 p.node(Node { width: px(560.0), ..column(16.0) }, (), |p| {
                     p.text(q.title, 27.0, INK);
-                    p.lines(q.text, 19.0, INK, 560.0);
+                    p.lines(g.controls.fill(q.text, l.hand), 19.0, INK, 560.0);
                     if q.example.is_some() { p.press(Act::Example(g.page), "Show me one", GREEN); }
                 });
             });
@@ -703,6 +760,38 @@ fn sheet(p: &mut Pen, l: &mut Look, s: Screen) {
         Screen::Room => lobby::room(p, l),
         Screen::Makers => { title(p, "Your levels"); maker_view::shelf(p, l) }
         _ => title(p, "Not here yet"),
+    }
+}
+
+/// Everything that can be bound: the machine's own controller first, then place by place.
+fn key_lists(p: &mut Pen, g: &Game, family: PadFamily) {
+    p.node(wrap(5.0), (), |p| for (i, name) in std::iter::once("Your machine").chain(Place::ALL.iter().map(|w| w.name())).enumerate() { p.press(Act::KeyPage(i), name, lit(g.key_page == i)); });
+    let Some(place) = g.key_page.checked_sub(1).and_then(|i| Place::ALL.get(i)) else {
+        p.lines("Keys and mouse buttons that stand in for the controller while driving. What each does is up to your machine.", 15.0, SOFT, 800.0);
+        p.node(wrap(8.0), (), |p| for c in oz_brick::control::Ctl::ALL {
+            p.node(Node { width: px(410.0), padding: UiRect::right(px(28.0)), justify_content: JustifyContent::SpaceBetween, ..row(8.0) }, (), |p| {
+                p.text(c.name(), 18.0, INK);
+                p.press(Act::BindKey(c), &if g.bind == Some(c) { "press a key...".into() } else { pretty(g.settings.key(c)) }, if g.bind == Some(c) { YELLOW } else { DIM });
+            });
+        });
+        return;
+    };
+    p.lines("Click a slot, then press a key or a mouse button, with Ctrl, Shift or Alt if you like. The last slot is for the controller. Esc and Start always go back, so you cannot lock yourself out.", 15.0, SOFT, 800.0);
+    let slot = |p: &mut Pen, j: Job, k: usize, wide: f32| {
+        let waits = g.hear == Some((j, k));
+        let now = controls::bound(&g.settings, j, k);
+        let say = if waits { if k == PAD_SLOT { "push it..." } else { "press it..." }.to_string() } else if now.is_empty() { "-".into() } else if k == PAD_SLOT { g.controls.cap(j, Some(family)) } else { pretty(now) };
+        p.button(Act::BindJob(j, k), Node { width: px(wide), height: px(34.0), flex_shrink: 0.0, ..default() }, if waits { YELLOW } else { DIM }, |p| { p.text(say, 16.0, INK); });
+    };
+    for j in Job::all().filter(|j| j.place() == *place) {
+        p.node(Node { flex_shrink: 0.0, ..row(6.0) }, (), |p| {
+            p.node(Node { width: px(268.0), flex_shrink: 0.0, ..default() }, (), |p| p.lines(j.name(), 17.0, INK, 262.0));
+            slot(p, j, 0, 152.0);
+            slot(p, j, 1, 152.0);
+            slot(p, j, PAD_SLOT, 104.0);
+            p.press(Act::ClearJob(j), "None", NONE);
+            p.press(Act::ResetJob(j), "Reset", NONE);
+        });
     }
 }
 
@@ -749,7 +838,7 @@ fn places(p: &mut Pen, sport: Sport, picked: usize, wide: f32) {
             let l = levels::number(*n);
             p.button(Act::Level(*n), Node { flex_direction: FlexDirection::Column, width: px(wide), height: px(50.0), ..default() }, if picked == *n { YELLOW } else { DIM }, |p| {
                 p.text(l.name.clone(), 17.0, INK);
-                p.text(l.place.name(), 13.0, SOFT);
+                p.text(l.place.name(), 15.0, SOFT);
             });
         });
     }
@@ -772,8 +861,8 @@ fn puzzle(p: &mut Pen, i: usize, picked: usize, stars: u8, wide: f32) {
     let (l, n) = (&levels::puzzles::all()[i], levels::puzzles::FIRST + i);
     p.button(Act::Level(n), Node { flex_direction: FlexDirection::Column, width: px(wide), height: px(74.0), ..default() }, if picked == n { YELLOW } else { DIM }, |p| {
         p.text(format!("{}.  {}", i + 1, l.name), 18.0, INK);
-        p.text(if l.limit.say.is_empty() { l.place.name() } else { l.limit.say }, 13.0, SOFT);
-        if stars > 0 { p.text("★".repeat(stars as usize), 13.0, GOLD); }
+        p.text(if l.limit.say.is_empty() { l.place.name() } else { l.limit.say }, 15.0, SOFT);
+        if stars > 0 { p.text("★".repeat(stars as usize), 15.0, GOLD); }
     });
 }
 

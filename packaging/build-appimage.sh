@@ -3,8 +3,8 @@
 #   packaging/build-appimage.sh            # all of them
 #   packaging/build-appimage.sh opnix_zone # just the one with every game
 #   packaging/build-appimage.sh iron_town  # just one
-# Needs: cargo, curl, mksquashfs (squashfs-tools) and the ALSA and udev
-# headers (libasound2-dev libudev-dev).
+# Needs: cargo, curl, mksquashfs (squashfs-tools) and the ALSA, udev and
+# Wayland headers (libasound2-dev libudev-dev libwayland-dev).
 #
 # An AppImage is the AppImage runtime (a small static launcher) followed by a
 # squashfs image of the app folder; we assemble exactly that.
@@ -14,7 +14,7 @@
 # it they need a glibc as new as the build machine's.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-GAMES=("${@:-opnix_zone iron_town slipstone nightpatch reflex ledge starbreak faultline hush gapworks sluice}")
+GAMES=("${@:-opnix_zone iron_town slipstone nightpatch reflex ledge starbreak faultline ripcord hush gapworks sluice}")
 read -ra GAMES <<< "${GAMES[*]}"
 mkdir -p dist target/appimage
 BUILT=${CARGO_TARGET_DIR:-target} # where cargo puts what it builds
@@ -38,6 +38,7 @@ for game in "${GAMES[@]}"; do
     starbreak)   title="STARBREAK";   name=Starbreak;  server="";           blurb="Ten skies and ten bosses, third person, up to four pilots" ;;
     faultline)   title="FAULTLINE";   name=Faultline;  server="";           blurb="Real-time strategy: five peoples, bots, build orders and a map maker" ;;
     # (No server: whoever opens a game is one of its players.)
+    ripcord)     title="RIPCORD";     name=Ripcord;    server="";           blurb="A town that settles everything with spinning tops, up to eight players" ;;
     hush)        title="Hush";        name=Hush;       server="";           blurb="A dark first-person roguelike under a town that does not dream" ;;
     gapworks)    title="Gapworks";    name=Gapworks;   server="";           blurb="Build machines from bricks and drive them over the gap, alone or with friends" ;;
     sluice)      title="Sluice";      name=Sluice;     server="";           blurb="Share files with friends, straight from computer to computer" ;;

@@ -185,35 +185,17 @@ pub fn branch_ink(b: Branch) -> Ink {
 /// A sheet as wide as this has room for a branch and what is said of it side by side.
 const BESIDE_FROM: i32 = 380;
 
-/// The branches in a row along the top, and the one that is looked at growing under them.
+/// Seconds one that has just been learned rings.
+pub const RINGS: f32 = 0.9;
+
+/// The branch that is looked at, growing.
 pub fn tree(s: &mut Sheet, v: &View, now: f32) {
     let (w, h) = (s.c.w, s.c.h);
     let Some(chosen) = v.nodes.get(v.at).map(|n| n.branch) else { return };
-    let many = Branch::ALL.len() as i32;
-    let wide = (w - 52) / many;
-    for (b, branch) in Branch::ALL.into_iter().enumerate() {
-        let (x, on) = (26 + b as i32 * wide, branch == chosen);
-        let ink = branch_ink(branch);
-        let own = &v.nodes[skills::first(branch)..skills::first(branch) + PER_BRANCH];
-        let spent: i32 = own.iter().map(|n| i32::from(n.rank)).sum();
-        s.c.plate(x, TOP - 4, wide - 4, 24, if on { LIT } else { DEEP }, if on { ink } else { LINE });
-        s.c.text(x + 6, TOP, 1, if on || spent > 0 { ink } else { DIM }, branch.name());
-        let count = spent.to_string();
-        if spent > 0 && width(branch.name()) + width(&count) < wide - 18 {
-            s.c.right(x + wide - 9, TOP, 1, PALE, &count);
-        }
-        let all: i32 = own.iter().map(|n| i32::from(n.ranks)).sum::<i32>().max(1);
-        s.c.rect(x + 6, TOP + 13, wide - 16, 2, LINE);
-        s.c.rect(x + 6, TOP + 13, (wide - 16) * spent / all, 2, ink);
-        if !on {
-            s.spots.push(([x, TOP - 4, wide - 4, 24], skills::first(branch)));
-        }
-    }
-
     // What is chosen stands beside the branch; under it, where there is no room.
     let beside = w >= BESIDE_FROM;
     let (field, text_x) = if beside { (w * 58 / 100, w * 58 / 100 + 14) } else { (w - 26, 36) };
-    let top = TOP + 34;
+    let top = TOP + 8;
     let floor = h - FOOT - 34 - if beside { 0 } else { 92 };
     let first = skills::first(chosen);
     let high = v.nodes[first..first + PER_BRANCH].iter().map(|n| n.at.1).fold(1.0f32, f32::max);
@@ -242,14 +224,29 @@ pub fn tree(s: &mut Sheet, v: &View, now: f32) {
             }
         }
     }
-    let size = ((rise * 0.36) as i32).clamp(7, 13);
+    let size = ((rise * 0.30) as i32).clamp(9, 18);
     for (i, n) in mine() {
         let (x, y) = spot(n);
         node(&mut s.c, n, (x, y), size, ink, now + i as f32);
-        if i == v.at {
+        if i == v.at && !v.aside {
             corners(&mut s.c, x, y, size + 4 + i32::from((now * 4.0).sin() > 0.0), SEEN);
         }
         s.spots.push(([x - size - 5, y - size - 5, size * 2 + 10, size * 2 + 10], i));
+    }
+    // One that has just been learned rings out.
+    if let Some((i, t)) = s.learned && let Some(n) = v.nodes.get(i).filter(|n| n.branch == chosen) {
+        let (x, y) = spot(n);
+        for k in 0..3 {
+            let far = (t - k as f32 * 0.12) / RINGS;
+            if (0.0..1.0).contains(&far) {
+                let (r, ink) = (size as f32 + far.sqrt() * 70.0, fade(mix(ink, PALE, 0.5), 1.0 - far));
+                for a in 0..90 {
+                    let a = a as f32 * std::f32::consts::TAU / 90.0;
+                    s.c.dot(x + (a.cos() * r) as i32, y + (a.sin() * r) as i32, ink);
+                    s.c.dot(x + (a.cos() * (r - 1.0)) as i32, y + (a.sin() * (r - 1.0)) as i32, ink);
+                }
+            }
+        }
     }
     if beside {
         s.c.rect(text_x - 8, top, 1, h - FOOT - top - 8, LINE);
@@ -282,9 +279,15 @@ fn node(c: &mut Canvas, n: &Node, (x, y): (i32, i32), r: i32, own: Ink, beat: f3
         c.line((x - 3, y - 3), (x + 3, y + 3), RED);
         c.line((x + 3, y - 3), (x - 3, y + 3), RED);
     } else if n.rank > 0 {
-        c.bold(x - 2, y - 3, 1, PALE, &n.rank.to_string());
+        let k = (r / 3).max(3);
+        for o in 0..2 {
+            c.line((x - k, y + o), (x - k / 3, y + k * 2 / 3 + o), PALE);
+            c.line((x - k / 3, y + k * 2 / 3 + o), (x + k, y - k * 2 / 3 + o), PALE);
+        }
     } else if n.open && (beat * 3.0).sin() > -0.2 {
-        c.rect(x - 1, y - 1, 3, 3, mix(own, PALE, 0.5));
+        let k = r / 3;
+        c.rect(x - k, y, k * 2 + 1, 1, mix(own, PALE, 0.5));
+        c.rect(x, y - k, 1, k * 2 + 1, mix(own, PALE, 0.5));
     }
     if n.ranks > 1 {
         for k in 0..n.ranks {

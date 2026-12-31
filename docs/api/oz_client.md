@@ -27,6 +27,7 @@ same components, this crate does not care which side of the network it is on.
 * [`war`] - the battlefield: vehicles, field works, building and deploying.
 * [`retro`] - the ordered-dither post-process.
 * [`audio`] - procedural sound playback.
+* [`reel`] - a film camera for trailers: shots from a list, frame by frame, with their sound.
 
 ```rust
 pub enum ClientSet {
@@ -290,7 +291,7 @@ pub struct AudioFxPlugin;
 pub fn file_name(sfx: Sfx) -> String
 ```
 
-The file name a sound pack uses for a sound: `Shot(3)` -> `shot_3`, `StepWood` -> `step_wood`.
+The file name a sound pack uses for a sound: the carbine -> `shot_3`, `StepWood` -> `step_wood`.
 
 
 ## `oz_client::avatar`
@@ -888,6 +889,7 @@ Developer test hooks driven by environment variables. None of this runs unless a
 * `OPNIX_FILM=dir`: (offline host, Battlefield) films somebody getting into and out of every
   seat of every vehicle, and from seat to seat, as `dir/<vehicle><seat>/<frame>.ppm` at 30 frames a
   second (however long each takes to draw), then quits. (`OPNIX_FILM_ONLY=Tank0,Jeep0-2`)
+* `OPNIX_REEL=shots.txt` films a trailer by a list of shots, with sound: see [`crate::reel`].
 * `OPNIX_BOARD=0.5`: whoever starts in a vehicle climbs in and out of it over and over, at this
   speed.
 
@@ -1071,7 +1073,7 @@ pub struct PlaySfx {
 Request to play a sound. Consumed by the audio module when it is enabled.
 
 * `pub fn new(sfx: Sfx, at: Option<Vec3>) -> Self`
-* `pub fn shot(kind: u8, quiet: bool, at: Option<Vec3>) -> Self` - A gun going off. (What has no powder in it has nothing for a suppressor to do, and is only fainter.)
+* `pub fn shot(voice: Voice, quiet: bool, at: Option<Vec3>) -> Self` - A gun going off. (What has no powder in it has nothing for a suppressor to do, and is only fainter.)
 * `pub fn ui(sfx: Sfx) -> Self` - A non-positional interface sound.
 * `pub fn later(self, delay: f32) -> Self`
 * `pub fn quiet(self, volume: f32) -> Self`
@@ -1408,7 +1410,7 @@ pub fn find(
     cam: Res<crate::killcam::KillCam>,
     map: Res<Map>,
     statics: Res<Statics>,
-    solids: Query<(&Transform, &oz_sim::combat::Solid)>,
+    solids: oz_sim::around::Solids,
 )
 ```
 
@@ -1498,8 +1500,8 @@ pub struct KillCam {
     /// Everyone's match so far.
     pub tallies: Vec<Tally>,
     pub first_blood: Option<u8>,
-    /// The replay is looking down a scope of this kind (0 = none): the HUD draws its glass.
-    pub scope: u8,
+    /// The replay is looking down a scope, if one is there: the HUD draws its glass.
+    pub scope: Glass,
     /// While a replay runs: the killer's first-person state, which the view draws instead
     /// of the local player's.
     pub pov: Option<Pov>,
@@ -1551,6 +1553,148 @@ pub struct Rewind;
 ```
 
 The vehicles are where the replay has them after this.
+
+
+## `oz_client::layers`
+
+What lies over what on the screen: every `GlobalZIndex` of the shooters, from the back to the
+front. Something new goes by the name of what it belongs with, not by a number of its own.
+
+Below zero is what is seen while playing; menus and all that covers the play are above.
+
+```rust
+pub const WORLD: i32 = -100;
+```
+
+The world itself, when it is drawn smaller than the window.
+
+```rust
+pub const SHOWROOM: i32 = -90;
+```
+
+The robots and guns behind the menus.
+
+```rust
+pub const SCOPE: i32 = -45;
+```
+
+The black round a scope: part of the view, so under all writing.
+
+```rust
+pub const PLACES: i32 = -43;
+```
+
+Marks on places in the world: flags, hills, the bomb.
+
+```rust
+pub const NAMES: i32 = -42;
+```
+
+Names over heads.
+
+```rust
+pub const GUN_MARK: i32 = -41;
+```
+
+Where a vehicle's gun really points.
+
+```rust
+pub const HUD: i32 = -40;
+```
+
+The crosshair, health, ammunition.
+
+```rust
+pub const MODE: i32 = -39;
+```
+
+What a mode adds to it.
+
+```rust
+pub const PROMPTS: i32 = -38;
+```
+
+What asks for attention now: prompts, progress, warnings.
+
+```rust
+pub const LESSONS: i32 = -35;
+```
+
+The first lessons.
+
+```rust
+pub const NEWS: i32 = -30;
+```
+
+Who hit whom, talk, damage numbers.
+
+```rust
+pub const FOCUS_FRAME: i32 = -21;
+```
+
+The frame round what the crosshair is on, and its name.
+
+```rust
+pub const FOCUS_NAME: i32 = -20;
+```
+
+```rust
+pub const MENU: i32 = 10;
+```
+
+Menus.
+
+```rust
+pub const TABLE: i32 = 20;
+```
+
+Tables of scores and the like, over menus.
+
+```rust
+pub const HIT_MARK: i32 = 25;
+```
+
+The crosshair's answer to a hit.
+
+```rust
+pub const BANNER: i32 = 30;
+```
+
+Big words: rounds, medals.
+
+```rust
+pub const REPLAY: i32 = 35;
+```
+
+The words round a replayed kill.
+
+```rust
+pub const STRIKE: i32 = 37;
+```
+
+Where a strike that is being called in will land, and what to press for it.
+
+```rust
+pub const STRIKE_WORDS: i32 = 38;
+```
+
+```rust
+pub const HURT: i32 = 40;
+```
+
+Red at the edges, and white after a flash.
+
+```rust
+pub const CURTAIN: i32 = 41;
+```
+
+Black between two pictures, and the stars of who was stunned.
+
+```rust
+pub const DEBUG: i32 = 90;
+```
+
+Numbers for whoever is mending the game.
 
 
 ## `oz_client::launch`
@@ -1959,19 +2103,9 @@ pub struct ObjectivesPlugin;
 
 ## `oz_client::pace`
 
-Keeps the game smooth on big screens: an ultrawide or 4K monitor has two to four times the
-pixels of an ordinary one, and every one of them is lit, shaded and glowed over. When frames
-come too slowly the world is drawn with fewer pixels (the HUD stays sharp), and with more
-again once there is time for them.
-
-```rust
-pub struct Pace {
-    pub share: f32,
-    // and private fields
-}
-```
-
-The share of the wanted resolution the world is drawn at, each way.
+Keeps the game smooth on big screens and small graphics cards: when frames come too slowly the
+world is drawn with fewer pixels (the HUD stays sharp), and with more again once there is time
+for them. How that is decided is in [`oz_engine::pace`].
 
 ```rust
 pub struct PacePlugin;
@@ -2119,6 +2253,53 @@ rate, so the effects can be checked without aiming.
 
 ```rust
 pub struct PunchPlugin;
+```
+
+
+## `oz_client::reel`
+
+A film camera for trailers: `OPNIX_REEL=shots.txt` films a match by a list of shots, frame by
+frame (however long each takes to draw), with the sounds the game makes, then quits.
+
+Each line of the list is a shot: its name, the second of the fight it starts at, how long it
+lasts, and what the camera does:
+
+```text
+### Heights are metres above the ground; ways round are degrees from the nose, then up, then metres.
+coast 5  4 fly -200:60:100 0:30:40 look 0:10:0 60:4:0
+tank  20 4 ride Tank 150:12:9 100:8:7 fov=50
+squad 30 3 run 170:10:3.5
+gun   36 3 eyes
+fight 40 4 fight 0:14:22 60:10:14 slow=0.5 wreck=1.5
+```
+
+* `fly FROM TO look AT AT2`: from one place to another, eased;
+* `ride KIND FROM TO`: beside the vehicle of that kind that is busiest;
+* `run FROM TO`: beside the fighter who is in the thick of it;
+* `eyes`: through that fighter's own eyes;
+* `fight FROM TO`: round the spot where most is being fired.
+* `mob FROM TO`: beside the husk with most of its kind round it that is nearly upon somebody.
+* `fov=` degrees; `slow=0.5` half speed; `wreck=1.5`: the vehicle filmed blows up after that many
+  seconds; `team=0`: only somebody of that side; `shake=0` a camera on a rail; `near=x:z`: only
+  within 150 m of there; `skip=1`: not drawn, only the time it takes goes by, so that the shots
+  after it come out as they did with it; `only=40-90`: draws only those of its pictures;
+* `build=1.5`: in Forge, the map is taken away before the shot and set down again piece by piece,
+  the middle first, within so many seconds.
+
+`$OPNIX_REEL_DIR/<shot>/<frame>.ppm` are the pictures, [`FPS`] a second, and `<shot>.wav` beside
+them what is heard; `OPNIX_SIZE=1920x1080` is how large they are, and
+`OPNIX_REEL_DRAFT=10` draws only every tenth, to see soon what a list gives.
+`OPNIX_REEL_ROUND=9` begins Horde at that round, with a squad that cannot fall.
+The screen's words are not in them. Whoever is followed lives to the end of the shot.
+
+```rust
+pub const FPS: u32 = 30;
+```
+
+Pictures a second.
+
+```rust
+pub struct ReelPlugin;
 ```
 
 
@@ -2292,9 +2473,9 @@ pub struct Settings {
     pub pixel_size: u32,
     /// Share of the screen's resolution the world is drawn at, smoothly enlarged. Lower = faster.
     pub render_scale: f32,
-    /// Smooth the stair-steps off edges (FXAA).
     /// Draws the world with fewer pixels when frames come too slowly.
     pub auto_resolution: bool,
+    /// Smooth the stair-steps off edges (FXAA).
     pub antialias: bool,
     /// The graphics were chosen (by the player, or for this machine on its first run).
     pub graphics_chosen: bool,
@@ -2337,6 +2518,8 @@ pub struct Settings {
     pub minimap_zoom: u8,
     pub minimap_heading: bool,
     pub reduced_debris: bool,
+    /// How much grows underfoot on the battlefields: 0 (nothing) to [`Settings::UNDERGROWTH`]'s last.
+    pub undergrowth: u8,
     pub crosshair: u8,
     pub callsign: String,
     pub last_address: String,
@@ -2357,6 +2540,7 @@ pub struct Settings {
 * `pub fn load() -> Self`
 * `pub fn save(&self)`
 * `pub const RELOAD_MODES: [(ReloadMode, &'static str, &'static str); 3]`
+* `pub const UNDERGROWTH: [&'static str; 3]` - What [`Settings::undergrowth`] is called, least first.
 * `pub const GRAPHICS: [(&'static str, Graphics); 3]` - The graphics presets, cheapest first.
 * `pub fn graphics(&self) -> Option<usize>` - The preset these settings amount to, if any.
 * `pub fn set_graphics(&mut self, preset: usize)`
@@ -2622,6 +2806,7 @@ Horde atmosphere: the things that make the dark feel occupied without getting in
 * **Ground mist**: big, faint, slow particles breathed out low over open ground around you,
   fading in and out so nothing ever pops. Never thick enough to block aim.
 * **Motes**: embers rising off the foundry, spores in the fen, dust over the dunes,
+  leaves and snow coming down,
   floating through the light round the camera.
 * **Distant sounds**: every so often, far off in the dark, a husk moans, metal creaks or
   something heavy drops. Quiet, spaced out, and never on top of you.
@@ -2633,10 +2818,36 @@ pub struct DreadPlugin;
 ```
 
 ```rust
-pub fn air(layout: Layout) -> (Vec3, f32, Paint, bool)
+pub enum Drift {
+    /// Up, as sparks do.
+    Rise,
+    /// Nowhere in particular, as dust does.
+    Hang,
+    /// Down, out of the sky only: snow, leaves. How fast, in metres a second.
+    Fall { speed: f32 },
+}
 ```
 
-What each horde map's air carries: (mist tint, mist strength, mote paint, motes rise?).
+Which way the motes in the air go.
+
+```rust
+pub struct Air {
+    pub mist: Vec3,
+    pub mist_strength: f32,
+    pub mote: Paint,
+    /// How long and wide the largest is, and how thick, in metres.
+    pub mote_size: Vec2,
+    pub drift: Drift,
+}
+```
+
+What a horde map's air carries.
+
+```rust
+pub fn air(layout: Layout) -> Air
+```
+
+What each horde map's air carries.
 
 
 ## `oz_client::statics`
@@ -2645,10 +2856,12 @@ The static world as drawn: thousands of small pieces merged into meshes the GPU 
 skip. What is behind you, too far away to cover a pixel, or buried inside a wall costs
 nothing.
 
-Three savings, none of them visible:
+Four savings, none of them visible:
 - pieces are merged per [`TILE`] rather than all together, so frustum culling works;
 - pieces are sorted by how thick they are ([`Tier`]), and a tile of thin ones (grass,
   cables, trims) is hidden once it is narrower than a pixel. Zooming in brings it back;
+- on the great battlefields, tiles of thin pieces are only built when somebody comes near
+  ([`Stored`]): all of them at once would fill a graphics card;
 - the faces of a block that lie inside another block or under the ground are never built.
 
 ```rust
@@ -2683,13 +2896,19 @@ Collects the pieces of the static world, then spawns them.
 * `pub fn paving(&mut self, triangle: [Vec3; 3], paint: Paint)` - Road and painted ground: flat, so its thickness is its narrow side.
 * `pub fn blade(&mut self, foot: Vec3, lean: Quat, height: f32, paint: Paint)` - A blade of grass: three narrow sides leaning to a point. Blades come in tufts, which are seen from further than one blade would be.
 * `pub fn blocks(&mut self, map: &Map, drawn: &[Part])` - Every block of the map (as `drawn`: see `World::drawn_blocks`), minus the faces nobody can see.
-* `pub fn spawn<M: Material>(self, art: &Art, commands: &mut Commands, meshes: &mut Assets<Mesh>, lit: &Handle<M>, unlit: &Handle<StandardMaterial>)`
+* `pub fn spawn<M: Material>(self, art: &Art, commands: &mut Commands, meshes: &mut Assets<Mesh>, lit: &Handle<M>, unlit: &Handle<StandardMaterial>, vast: bool)`
 
 ```rust
 pub struct Detail { /* private fields */ }
 ```
 
 A tile of thin pieces, drawn only while it is close enough to make out.
+
+```rust
+pub struct Stored(Vec<Piece>);
+```
+
+The pieces of a tile that is built when it comes into view and let go when it is well out of it.
 
 ```rust
 pub struct StaticsPlugin;
@@ -2801,12 +3020,6 @@ pub fn surface_uv(paint: Paint) -> [f32; 2]
 ```
 
 UV that selects `paint`'s surface for a vertex (see the module docs).
-
-```rust
-pub fn ground_uv(layout: oz_core::worldgen::Layout) -> [f32; 2]
-```
-
-UV for a terrain vertex: rippled sand in the desert, earth everywhere else.
 
 ```rust
 pub struct SurfacesPlugin;
@@ -2930,7 +3143,7 @@ pub const TEXT: Color = Color::srgb(1.0, 0.92, 0.72);
 ```
 
 ```rust
-pub const DIM: Color = Color::srgb(0.56, 0.63, 0.62);
+pub const DIM: Color = Color::srgb(0.62, 0.69, 0.68);
 ```
 
 ```rust
@@ -2938,7 +3151,7 @@ pub const ACCENT: Color = Color::srgb(0.45, 0.88, 0.95);
 ```
 
 ```rust
-pub const WARN: Color = Color::srgb(1.0, 0.45, 0.36);
+pub const WARN: Color = Color::srgb(1.0, 0.50, 0.41);
 ```
 
 ```rust
@@ -3078,6 +3291,7 @@ pub enum Setting {
     MinimapZoom,
     MinimapHeading,
     ReducedDebris,
+    Undergrowth,
     Crosshair,
 }
 ```
@@ -3326,7 +3540,7 @@ pub fn footer_at(
     root: &mut ChildSpawnerCommands,
     gamepad: bool,
     extra: &[(&'static str, &'static str, &'static str)],
-    right: bool,
+    cornered: bool,
 )
 ```
 
@@ -3899,6 +4113,7 @@ pub fn follow_map(
     mut looks: ResMut<Looks>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut drawn: ResMut<Drawn>,
+    (surfaces, mut garage): (Res<crate::surfaces::Surfaces>, ResMut<crate::war::Garage>),
     lamps: Query<Entity, With<BuiltLamp>>,
     mut lit: Local<Vec<ForgeObject>>,
     mut shown: Query<&mut Visibility, With<Placed>>,
@@ -4310,7 +4525,7 @@ pub struct ViewState {
     pub climb: f32,
     /// Scope overlay strength, 0..1 (0 = none, the HUD draws it).
     pub scoped: f32,
-    pub scope_kind: u8,
+    pub scope_kind: oz_core::arsenal::Glass,
     pub scope_power: Option<u8>,
     // and private fields
 }
@@ -4594,6 +4809,57 @@ pub fn work(kind: WorkKind, team: u8) -> BlockModel
 ```
 
 A finished work, facing -Z, standing on the origin.
+
+
+## `oz_client::woods`
+
+Woods and undergrowth: tens of thousands of trees, and grass, ferns and crops wherever
+somebody is.
+
+- **Trees** stand in tiles. A tile is drawn as a handful of plain shapes, a tree to each, until
+  you come near; then its trees are built whole, and its bushes (see [`crate::bushes`]) with
+  them. So a forest to the horizon costs a few thousand triangles.
+- **Undergrowth** ([`oz_core::worldgen::World::undergrowth`]) is not kept anywhere: the tiles
+  round the camera are grown on threads of their own and let go when it has moved on. A
+  quarter of it, the biggest, is seen from further off than the rest.
+
+```rust
+pub struct Wood { /* private fields */ }
+```
+
+A tile of trees: what stands in it, and what is drawn of it now.
+
+```rust
+pub struct Nursery {
+    /// The model of a tree in the leaves of this map.
+    pub model: fn(&Prop, oz_core::worldgen::Layout) -> BlockModel,
+    /// Shared shapes of bush, nearest first.
+    pub bushes: Arc<Vec<crate::lod::Lod>>,
+}
+```
+
+How a prop looks, and how a bush is planted: both `scene`'s own business.
+
+```rust
+pub fn grows(kind: PropKind) -> bool
+```
+
+Is it a tree, or a bush in a wood?
+
+```rust
+pub fn plant(
+    commands: &mut Commands,
+    art: &Art,
+    meshes: &mut Assets<Mesh>,
+    map: &oz_core::worldgen::World,
+)
+```
+
+Sorts what grows on a big map into tiles and draws the plain version of each.
+
+```rust
+pub struct WoodsPlugin;
+```
 
 
 ## `oz_client::wreck`

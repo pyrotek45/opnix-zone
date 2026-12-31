@@ -2,12 +2,13 @@
 //! the panels around it.
 
 use crate::{
-    art, drive::View, game::{Act, Field, Game, Screen},
+    art, controls::Job, drive::{Ask, View}, game::{Act, Field, Game, Screen},
     maker::Make,
-    panels::{Look, Put, Tab, rolling},
+    panels::{Look, Put, Tab, history, rolling},
     scene::{self, Bench, Kit, Stage}, scenery, shapes::Shape, ui::*,
 };
 use bevy::{light::{NotShadowCaster, NotShadowReceiver}, prelude::*, window::PrimaryWindow};
+use oz_input::pad::Family as PadFamily;
 use oz_brick::{level::{Ground, Place}, levels::custom::{Kind, Piece, SIZES}};
 use std::sync::atomic::Ordering;
 
@@ -101,13 +102,17 @@ pub fn draw(mut commands: Commands, game: Res<Game>, view: Res<View>, mut kit: R
 }
 
 /// The pointer over the course.
-pub fn point(mut game: ResMut<Game>, window: Single<&Window, With<PrimaryWindow>>, eye: Query<(&Camera, &GlobalTransform), With<Camera3d>>, panels: Query<&Interaction>, mouse: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>) {
+pub fn point(mut game: ResMut<Game>, window: Single<&Window, With<PrimaryWindow>>, eye: Query<(&Camera, &GlobalTransform), With<Camera3d>>, panels: Query<&Interaction>, ask: Ask, time: Res<Time<Real>>, mut away: Local<Option<(Vec2, f32)>>) {
     if !game.making() { return }
     let blocked = panels.iter().any(|i| *i != Interaction::None);
     let ray = window.cursor_position().filter(|_| !blocked).and_then(|c| { let (camera, at) = eye.iter().next()?; camera.viewport_to_world(at, c).ok() }).map(|r| (r.origin, *r.direction));
+    if ask.clicked_away(&game, Job::PullOut, window.cursor_position(), blocked, &mut away, time.delta_secs()) {
+        game.maker.point(ray, false);
+        return game.act(Act::RemoveHere);
+    }
     // Looking first would bring back a ghost the click is about to put down.
-    if !blocked && mouse.just_pressed(MouseButton::Left) {
-        let more = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if !blocked && ask.hit(&game, Job::Put) {
+        let more = ask.shift();
         game.maker.point(ray, false);
         match game.maker.press(ray, more) {
             Ok(true) => { game.sound(crate::game::Snd::Place); game.version += 1 }
@@ -117,28 +122,25 @@ pub fn point(mut game: ResMut<Game>, window: Single<&Window, With<PrimaryWindow>
         return;
     }
     // Leaving the course in the middle of a drag does not let go.
-    if ray.is_some() || !mouse.pressed(MouseButton::Left) { game.maker.point(ray, mouse.pressed(MouseButton::Left)) }
+    let down = ask.down(&game, Job::Put);
+    if ray.is_some() || !down { game.maker.point(ray, down) }
 }
 
-/// What a key or a controller button means here.
-pub fn shortcut(game: &Game, keys: &ButtonInput<KeyCode>, pad: impl Fn(GamepadButton) -> bool) -> Option<Act> {
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let far = if shift { 5 } else { 1 };
-    let hit = |k: KeyCode| keys.just_pressed(k);
-    if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight]) {
-        return [(KeyCode::KeyZ, if shift { Make::Redo } else { Make::Undo }), (KeyCode::KeyY, Make::Redo), (KeyCode::KeyD, Make::Duplicate), (KeyCode::KeyC, Make::Duplicate), (KeyCode::KeyS, Make::Save)].into_iter().find(|(k, _)| hit(*k)).map(|x| Act::Make(x.1));
-    }
+/// What a key or a controller button means here. `erase` is the big key above Enter.
+pub fn shortcut(game: &Game, ask: &Ask, erase: bool) -> Option<Act> {
+    let far = if ask.shift() { 5 } else { 1 };
+    let find = |list: &[(Job, Act)]| list.iter().find(|x| ask.hit(game, x.0)).map(|x| x.1.clone());
+    let make = |j, m| (j, Act::Make(m));
     let picked = game.maker.picked.is_some();
-    let find = |list: &[(bool, Make)]| list.iter().find(|x| x.0).map(|x| Act::Make(x.1));
-    if hit(KeyCode::KeyF) || pad(GamepadButton::RightThumb) { return Some(Act::Focus) }
-    find(&[(shift && (hit(KeyCode::Space) || hit(KeyCode::F5)), Make::TestHere), (hit(KeyCode::Space) || hit(KeyCode::F5) || pad(GamepadButton::North), Make::Test), (hit(KeyCode::Home), Make::Visit(0)), (hit(KeyCode::KeyN) && !picked, Make::Extend), (pad(GamepadButton::Select), Make::Undo)]).or_else(|| if !picked { None } else {
+    if picked && erase { return Some(Act::Make(Make::Delete)) }
+    find(&[
+        make(Job::PlanUndo, Make::Undo), make(Job::PlanRedo, Make::Redo), (Job::PlanHistory, Act::History), make(Job::Twin, Make::Duplicate), make(Job::PlanSave, Make::Save), (Job::PlanFocus, Act::Focus),
+        make(Job::TryHere, Make::TestHere), make(Job::Try, Make::Test), make(Job::Start, Make::Visit(0)), make(Job::Extend, Make::Extend),
+    ]).or_else(|| if !picked { None } else {
         find(&[
-            (hit(KeyCode::Delete) || hit(KeyCode::Backspace) || hit(KeyCode::KeyX) || pad(GamepadButton::West), Make::Delete),
-            (hit(KeyCode::KeyR) || pad(GamepadButton::RightTrigger), Make::Turn(if shift { -1 } else { 1 })), (pad(GamepadButton::LeftTrigger), Make::Turn(-1)),
-            (hit(KeyCode::ArrowRight) || pad(GamepadButton::DPadRight), Make::Move(0, far)), (hit(KeyCode::ArrowLeft) || pad(GamepadButton::DPadLeft), Make::Move(0, -far)),
-            (hit(KeyCode::ArrowUp), Make::Move(2, -far)), (hit(KeyCode::ArrowDown), Make::Move(2, far)),
-            (hit(KeyCode::PageUp) || hit(KeyCode::KeyE) || pad(GamepadButton::DPadUp), Make::Move(1, far)), (hit(KeyCode::PageDown) || hit(KeyCode::KeyQ) || pad(GamepadButton::DPadDown), Make::Move(1, -far)),
-            (hit(KeyCode::Equal) || hit(KeyCode::NumpadAdd), Make::Size(0, far)), (hit(KeyCode::Minus) || hit(KeyCode::NumpadSubtract), Make::Size(0, -far)), (hit(KeyCode::End), Make::Drop),
+            make(Job::Remove, Make::Delete), make(Job::Spin, Make::Turn(1)), make(Job::SpinBack, Make::Turn(-1)), make(Job::Drop, Make::Drop),
+            make(Job::Ahead, Make::Move(0, far)), make(Job::Behind, Make::Move(0, -far)), make(Job::Aside, Make::Move(2, -far)), make(Job::Nearer, Make::Move(2, far)), make(Job::Raise, Make::Move(1, far)), make(Job::Lower, Make::Move(1, -far)),
+            make(Job::Longer, Make::Size(0, far)), make(Job::Shorter, Make::Size(0, -far)),
         ])
     })
 }
@@ -163,7 +165,7 @@ fn dial(p: &mut Pen, name: &str, value: String, less: Act, more: Act) {
     });
 }
 
-pub fn panels(put: &mut Put, l: &mut Look, sticks: bool) {
+pub fn panels(put: &mut Put, l: &mut Look, hand: Option<PadFamily>) {
     let g = l.g;
     let m = &g.maker;
     put(Node { left: px(18.0), right: px(18.0), top: px(16.0), justify_content: JustifyContent::SpaceBetween, ..default() }, 1, &mut |p| {
@@ -175,6 +177,7 @@ pub fn panels(put: &mut Put, l: &mut Look, sticks: bool) {
         p.plate(padded(row(8.0), 8.0, 7.0), PLATE, |p| {
             p.press(Act::Make(Make::Undo), "Undo", if m.can_undo() { DIM } else { NONE });
             p.press(Act::Make(Make::Redo), "Redo", if m.can_redo() { DIM } else { NONE });
+            p.press(Act::History, "History", lit(g.history));
             p.press(Act::Make(Make::Bench), "Build for it", DIM);
             if m.behind() > 0 { p.press(Act::Make(Make::TestHere), &format!("From checkpoint {}", m.behind()), GREEN); }
             p.press(Act::Make(Make::Test), "Test drive", GREEN);
@@ -201,13 +204,16 @@ pub fn panels(put: &mut Put, l: &mut Look, sticks: bool) {
                     let pic = l.icons.piece(l.images, k);
                     p.button(Act::Make(Make::Take(if m.hand == Some(k) { None } else { Some(k) })), Node { flex_direction: FlexDirection::Column, width: px(86.0), height: px(92.0), flex_shrink: 0.0, ..default() }, if m.hand == Some(k) { YELLOW } else { DIM }, |p| {
                         p.node(Node { width: px(62.0), height: px(62.0), ..default() }, ImageNode::new(pic), |_| {});
-                        p.text(k.spec().name, 13.0, INK);
+                        p.text(k.spec().name, 15.0, INK);
                     });
                 }
             });
         });
     });
-    put(Node { right: px(18.0), top: px(96.0), ..default() }, 1, &mut |p| {
+    if g.history {
+        let past = &m.past;
+        put(Node { right: px(18.0), top: px(96.0), bottom: px(96.0), ..default() }, 1, &mut |p| history(p, l, past.rows(), past.branches(), &|n| past.look(&m.plan, n).map_or(String::new(), |(now, was)| crate::maker::told(was, now))));
+    } else { put(Node { right: px(18.0), top: px(96.0), ..default() }, 1, &mut |p| {
         p.plate(Node { width: px(330.0), ..padded(column(7.0), 16.0, 12.0) }, PLATE, |p| match (m.hand, m.piece()) {
             (Some(k), _) => {
                 p.text(k.spec().name, 24.0, INK);
@@ -217,11 +223,14 @@ pub fn panels(put: &mut Put, l: &mut Look, sticks: bool) {
             (None, Some(piece)) => one(p, piece),
             _ => whole(p, g),
         });
-    });
+    }) }
     put(Node { left: px(18.0), right: px(18.0), bottom: px(18.0), align_items: AlignItems::FlexEnd, justify_content: JustifyContent::SpaceBetween, ..default() }, 1, &mut |p| {
         p.plate(padded(row(2.0), 12.0, 8.0), PLATE, |p| {
-            let keys: &[(&[&str], &str)] = if sticks { &[(&["A"], "Pick / drag"), (&["D-pad"], "Move"), (&["LB", "RB"], "Turn"), (&["X"], "Remove"), (&["Y"], "Test"), (&["B"], "Back")] } else { &[(&["Drag"], "Move"), (&["Q", "E"], "Down / up"), (&["-", "+"], "Length"), (&["R"], "Turn"), (&["Del"], "Remove"), (&["Right drag"], "Look"), (&["W", "A", "S", "D"], "Go")] };
-            for (caps, what) in keys { p.hint(caps, what); }
+            let cap = |j: Job| g.controls.cap(j, hand);
+            let mut keys: Vec<(Vec<String>, &str)> = if hand.is_some() { vec![(vec![cap(Job::Put)], "Pick / drag"), (vec![cap(Job::Behind), cap(Job::Ahead)], "Move"), (vec![cap(Job::SpinBack), cap(Job::Spin)], "Turn"), (vec![cap(Job::Remove)], "Remove"), (vec![cap(Job::Try)], "Test")] }
+                else { vec![(vec![cap(Job::Put)], "Move"), (vec![cap(Job::Lower), cap(Job::Raise)], "Down / up"), (vec![cap(Job::Shorter), cap(Job::Longer)], "Length"), (vec![cap(Job::Spin)], "Turn"), (vec![cap(Job::PullOut)], "Remove"), (vec![cap(Job::GoOn), cap(Job::GoLeft), cap(Job::GoBack), cap(Job::GoRight)], "Go")] };
+            if let Some(f) = hand { keys.push((vec![f.label(GamepadButton::East).into()], "Back")) }
+            for (caps, what) in &keys { p.hint(&caps.iter().filter(|c| !c.is_empty()).map(String::as_str).collect::<Vec<_>>(), what); }
         });
         if let Some(why) = m.plan.problem() {
             p.plate(padded(row(8.0), 14.0, 10.0), PLATE, |p| { p.text("!", 20.0, RED); p.text(why, 17.0, INK); });
@@ -246,7 +255,7 @@ fn one(p: &mut Pen, piece: &Piece) {
     if !matches!(piece.kind, Kind::Fan | Kind::Check | Kind::Coin | Kind::Door) {
         p.text("Surface", 15.0, SOFT);
         p.node(wrap(3.0), (), |p| for g in Ground::ALL {
-            p.button(Act::Make(Make::Ground(g)), Node { padding: pad(7.0, 4.0), ..default() }, lit(piece.ground == g), |p| { p.text(g.name().split(' ').next().unwrap_or(""), 13.0, INK); });
+            p.button(Act::Make(Make::Ground(g)), Node { padding: pad(7.0, 4.0), ..default() }, lit(piece.ground == g), |p| { p.text(g.name().split(' ').next().unwrap_or(""), 15.0, INK); });
         });
         p.node(wrap(4.0), (), |p| for c in COLOURS {
             p.button(Act::Make(Make::Colour(c)), Node { width: px(29.0), height: px(26.0), border: UiRect::all(px(3.0)), ..default() }, scene::hex(c).into(), |_| {}).insert(BorderColor::all(if piece.colour == c { INK } else { NONE }));

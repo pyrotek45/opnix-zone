@@ -3,6 +3,7 @@
 
 use bevy::math::{Quat, Vec3, vec3};
 use oz_brick::{level::{Ground, Place}, levels::custom::{Check, FAR, Kind, MOST, Piece, Plan, Win}};
+use oz_core::history::History;
 use std::sync::{Arc, atomic::Ordering};
 
 /// The number of a level that is not one of the story's.
@@ -80,8 +81,8 @@ pub struct Maker {
     /// Height that new pieces to drive on are given.
     pub level: f32,
     grip: Option<Grip>,
-    undo: Vec<Plan>,
-    redo: Vec<Plan>,
+    /// Every level this one has been.
+    pub past: History<Plan>,
     pub version: u64,
     pub check: Option<Arc<Check>>,
     pub report: Option<Vec<Win>>,
@@ -99,7 +100,7 @@ pub struct Maker {
 
 impl Default for Maker {
     fn default() -> Self {
-        Self { plan: Plan::default(), picked: None, hand: None, ghost: None, hover: None, level: 0.0, grip: None, undo: Vec::new(), redo: Vec::new(), version: 1, check: None, report: None, reach: 0.0, saved: true, hard: 1, visit: None, looking: 0.0, dice: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_millis() as u64) }
+        Self { plan: Plan::default(), picked: None, hand: None, ghost: None, hover: None, level: 0.0, grip: None, past: History::new(Plan::default()), version: 1, check: None, report: None, reach: 0.0, saved: true, hard: 1, visit: None, looking: 0.0, dice: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_millis() as u64) }
     }
 }
 
@@ -123,11 +124,29 @@ fn on_plane(from: Vec3, dir: Vec3, y: f32) -> Option<Vec3> {
     (dir.y.abs() > 1e-4 && t > 0.0 && t < 2000.0).then(|| from + dir * t)
 }
 
+/// What was done from one level to the next, for the history.
+pub fn told(was: Option<&Plan>, now: &Plan) -> String {
+    let Some(was) = was else { return "The beginning".into() };
+    let (a, b) = (&was.pieces, &now.pieces);
+    if b.len() != a.len() {
+        let (few, many, sign) = if b.len() > a.len() { (a, b, "+") } else { (b, a, "-") };
+        let n = many.len() - few.len();
+        return if n == 1 { let i = few.iter().zip(many).position(|(p, q)| p != q).unwrap_or(few.len()); format!("{sign} {}", many[i].kind.spec().name) } else { format!("{sign} {n} pieces") };
+    }
+    let other: Vec<(&Piece, &Piece)> = a.iter().zip(b).filter(|(p, q)| p != q).collect();
+    match other[..] {
+        [] => if was.name != now.name { format!("Named {}", now.name) } else { "Settings".into() },
+        [(p, q)] => format!("{} {}", if p.kind != q.kind { "Swapped" } else if p.at != q.at { "Moved" } else if p.size != q.size { "Resized" } else { "Changed" }, q.kind.spec().name),
+        _ => format!("Moved {} pieces", other.len()),
+    }
+}
+
 impl Maker {
     pub fn open(&mut self, mut plan: Plan) {
         self.halt();
         plan.tidy();
         let mut fresh = Self::default();
+        fresh.past = History::new(plan.clone());
         (fresh.plan, fresh.version, fresh.hard) = (plan, self.version + 1, self.hard);
         *self = fresh;
     }
@@ -136,13 +155,11 @@ impl Maker {
         self.plan.pieces.get(self.picked?)
     }
 
-    pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
-    pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
+    pub fn can_undo(&self) -> bool { self.past.can_undo() }
+    pub fn can_redo(&self) -> bool { self.past.can_redo() }
 
     fn note(&mut self) {
-        self.undo.push(self.plan.clone());
-        if self.undo.len() > 200 { self.undo.remove(0); }
-        self.redo.clear();
+        self.past.begin(&self.plan);
         self.touched();
     }
 
@@ -172,28 +189,38 @@ impl Maker {
         true
     }
 
-    fn travel(&mut self, back: bool) -> bool {
-        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
-        let Some(p) = from.pop() else { return false };
-        to.push(std::mem::replace(&mut self.plan, p));
+    fn become_(&mut self, to: Option<Plan>) -> bool {
+        let Some(p) = to else { return false };
+        self.plan = p;
         let (won, winner) = (self.plan.won, self.plan.winner);
         self.touched();
         (self.plan.won, self.plan.winner) = (won, winner);
         self.picked = self.picked.filter(|i| *i < self.plan.pieces.len());
-        (self.grip, self.ghost) = (None, None);
+        (self.grip, self.ghost, self.hover) = (None, None, None);
         true
     }
 
-    pub fn undo(&mut self) -> bool { self.travel(true) }
-    pub fn redo(&mut self) -> bool { self.travel(false) }
+    pub fn undo(&mut self) -> bool { let to = self.past.undo(&self.plan); self.become_(to) }
+    pub fn redo(&mut self) -> bool { let to = self.past.redo(&self.plan); self.become_(to) }
+    /// To a step of the history, on whatever branch.
+    pub fn go_back_to(&mut self, step: u64) -> bool { let to = self.past.go(&self.plan, step); self.become_(to) }
 
     pub fn delete(&mut self) -> Result<(), &'static str> {
-        let Some(i) = self.picked else { return Err("Click a piece first") };
+        let Some(i) = self.picked.filter(|i| *i < self.plan.pieces.len()) else { return Err("Click a piece first") };
         if self.plan.pieces[i].kind == Kind::Finish { return Err("Every level needs its flag") }
         self.note();
         self.plan.pieces.remove(i);
-        (self.picked, self.hover) = (None, None);
+        // It may go while it is still being dragged.
+        (self.picked, self.hover, self.grip) = (None, None, None);
         Ok(())
+    }
+
+    /// The piece under the pointer goes. With one in hand, that is put back instead.
+    pub fn remove_here(&mut self) -> Result<(), &'static str> {
+        if self.hand.is_some() { self.take(None); return Ok(()) }
+        let Some(i) = self.hover else { self.cancel(); return Ok(()) };
+        self.picked = Some(i);
+        self.delete()
     }
 
     pub fn duplicate(&mut self) -> Result<(), &'static str> {
@@ -358,7 +385,7 @@ impl Maker {
     pub fn invent(&mut self, size: usize) {
         let (seed, hard, was) = (self.roll(), self.hard as f32 / 4.0, self.plan.clone());
         self.change(|p| *p = Plan { name: was.name, by: was.by, ..Plan::rolled(size, hard, was.place, seed) });
-        (self.picked, self.hover, self.ghost, self.hand) = (None, None, None, None);
+        (self.picked, self.hover, self.ghost, self.hand, self.grip) = (None, None, None, None, None);
         self.visit = Some(8.0);
     }
 

@@ -213,6 +213,39 @@ pub const WAYS_ASIDE: [u16; 4] = [4, 10, 16, 22];
 /// The hall under the barn.
 pub const BARN: u16 = 900;
 
+/// Where the floors of the endless vigil ([`crate::sim::vigil`]) begin. Level `n` of it is
+/// `VIGIL + 2n`, and the camp under that level is the floor after; the camp where they gather
+/// is the one under level 0.
+const VIGIL: u16 = 1000;
+/// Every so many levels of it a guardian stands.
+pub const VIGIL_LORDS: u16 = 5;
+/// How much faster than the stair the vigil goes down: a level `n` is `n + n * n / STEEP` deep.
+const STEEP: u32 = 40;
+
+/// The camp where a party gathers before a vigil.
+pub const GATHERING: u16 = VIGIL + 1;
+
+/// A level of the vigil, from 1.
+pub fn vigil_floor(level: u16) -> u16 {
+    VIGIL + level.min((u16::MAX - VIGIL) / 2 - 1) * 2
+}
+
+/// Which level of the vigil a floor is; for a camp, the one above it.
+pub fn vigil_level(floor: u16) -> Option<u16> {
+    (floor >= VIGIL).then(|| (floor - VIGIL) / 2)
+}
+
+/// Whether it is one of the camps between the levels of the vigil.
+pub fn is_camp(floor: u16) -> bool {
+    floor >= VIGIL && !(floor - VIGIL).is_multiple_of(2)
+}
+
+/// How deep a level of the vigil is, with nothing to stop it.
+fn vigil_depth(level: u16) -> f32 {
+    let n = f32::from(level.max(1));
+    (n + n * n / STEEP as f32).floor()
+}
+
 /// The first floor of one of the places aside.
 pub fn aside(which: usize) -> u16 {
     SIDE + which as u16 * APART + 1
@@ -225,6 +258,10 @@ pub fn is_aside(floor: u16) -> Option<usize> {
 
 /// How far down a floor is, for every sum there is.
 pub fn depth(floor: u16) -> u16 {
+    if let Some(level) = vigil_level(floor) {
+        // What a camp sells is for the level below it.
+        return vigil_depth(level + u16::from(is_camp(floor))).min(f32::from(SIDE - 1)) as u16;
+    }
     match is_aside(floor) {
         Some(k) => WAYS_ASIDE[k] + (floor - SIDE) % APART,
         None if floor == BARN => 12,
@@ -234,11 +271,17 @@ pub fn depth(floor: u16) -> u16 {
 
 /// Which floor of its region it is, from 0.
 pub fn nth(floor: u16) -> u16 {
+    if let Some(level) = vigil_level(floor) {
+        return level % FLOORS;
+    }
     if is_aside(floor).is_some() { ((floor - SIDE) % APART).saturating_sub(1) } else { (floor.max(1) - 1) % FLOORS }
 }
 
 /// Where the way down goes. A place aside lets one out on the stair again, a floor farther.
 pub fn after(floor: u16) -> u16 {
+    if let Some(level) = vigil_level(floor) {
+        return if is_camp(floor) { vigil_floor(level + 1) } else { floor + 1 };
+    }
     match is_aside(floor) {
         Some(k) if nth(floor) + 1 == FLOORS => WAYS_ASIDE[k] + 1,
         // However deep it goes, it does not run into those.
@@ -261,12 +304,17 @@ pub fn of(floor: u16) -> usize {
     if let Some(k) = is_aside(floor) {
         return COUNT + k;
     }
+    // (Which place a level of the vigil is like is for the run to say: `sim::build::arena`.)
+    let floor = if floor >= VIGIL { depth(floor) } else { floor };
     let floor = floor.max(1) - 1;
     if floor < BOTTOM { usize::from(floor / FLOORS) } else { usize::from((floor - BOTTOM) / 5 * 4 + floor % 5) % REGIONS.len() }
 }
 
 /// Whether a guardian stands on it.
 pub fn is_lords(floor: u16) -> bool {
+    if let Some(level) = vigil_level(floor) {
+        return !is_camp(floor) && level.is_multiple_of(VIGIL_LORDS);
+    }
     if is_aside(floor).is_some() {
         return nth(floor) + 1 == FLOORS;
     }
@@ -275,7 +323,8 @@ pub fn is_lords(floor: u16) -> bool {
 
 /// How strong things are on it: the level a delver should be.
 pub fn level(floor: u16) -> f32 {
-    1.0 + f32::from(depth(floor) - 1) * 1.3
+    let depth = vigil_level(floor).map_or_else(|| f32::from(depth(floor)), vigil_depth);
+    1.0 + (depth - 1.0) * 1.3
 }
 
 /// Things that go through any wall.

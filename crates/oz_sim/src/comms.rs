@@ -1,6 +1,6 @@
 //! Team communication. The authority chooses the marker position and audience.
 
-use crate::{combat::Solid, player::eye_point, prelude::*, weapons::obstruction};
+use crate::{player::eye_point, prelude::*, weapons::obstruction};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -74,7 +74,7 @@ pub fn send_signals(
     map: Res<Map>,
     statics: Res<Statics>,
     players: Query<(&Player, &Transform, &PlayerInput, &Health)>,
-    solids: Query<(&Transform, &Solid)>,
+    solids: crate::around::Solids,
     mut commands: MessageReader<CommandEvent>,
     mut effects: MessageWriter<FxEvent>,
     mut signals: ResMut<TeamSignals>,

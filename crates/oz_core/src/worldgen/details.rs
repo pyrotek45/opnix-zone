@@ -122,7 +122,8 @@ impl World {
                 continue;
             }
             self.blocks[i].hidden = true;
-            let (lo, hi) = (b.aabb.min(), b.aabb.max());
+            // (Wrapped as if it were square to the map, and turned with its block at the end.)
+            let (lo, hi) = (b.aabb.center - b.aabb.half, b.aabb.center + b.aabb.half);
             let mut rng = self.detail_rng(Vec2::new(b.aabb.center.x, b.aabb.center.z), 0x40c + i as u64);
             let bulge = (b.aabb.half.min_element() * 0.35).clamp(0.04, 0.3);
             let mut points = Vec::with_capacity(40);
@@ -152,6 +153,10 @@ impl World {
             // A crown: a few points just over the top.
             for _ in 0..3 {
                 points.push(Vec3::new(rng.range(lo.x + size.x * 0.2, hi.x - size.x * 0.2), hi.y + rng.range(0.02, 0.12), rng.range(lo.z + size.z * 0.2, hi.z - size.z * 0.2)));
+            }
+            if b.aabb.yaw != 0.0 {
+                let turn = Quat::from_rotation_y(b.aabb.yaw);
+                points.iter_mut().for_each(|p| *p = b.aabb.center + turn * (*p - b.aabb.center));
             }
             let paint = if rng.chance(0.3) { crate::worldgen::shapes::darker(paint) } else { paint };
             self.roofs.push(Hull { paint, points, anim: Anim::None });

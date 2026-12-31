@@ -1,9 +1,10 @@
 # The printed guide
 
-`make.mjs` lays out the magazine: about 120 pages of every foe, blow, suit, skill, spell, meeting
+`make.mjs` lays out the magazine: about 130 pages of every foe, blow, suit, skill, spell, meeting
 and secret in HUSH. What things do and are called comes from the game's own tables, so the book
-is right whenever it is printed. Only its advice is written by hand, in `words.mjs`, and
-`make.mjs` stops if that names a skill, suit or calling that no longer exists.
+is right whenever it is printed. Its advice is written by hand in `src/data/guide.rs`, which the
+guide in the game (`src/client/magazine.rs`) reads too; a test there fails if it names a skill or
+calling that no longer exists. Both have the same chapters: what is added to one belongs in the other.
 
 It needs Node with Playwright, Python with Pillow, and `Xvfb`. From the root of the repository:
 

@@ -3,7 +3,7 @@
 
 use super::{
     Play, eye::Eye,
-    beings,
+    beings, ends,
     manner::{self, Mind, Seen},
     models, steel,
     scene::{Lamp, v3},
@@ -29,7 +29,7 @@ use oz_engine::art::{Art, Baked, MeshBuilder, redraw};
 use oz_core::{model::{BlockModel, Paint as P}, worldgen::srgb_to_linear, rng::Rng};
 use std::{collections::HashMap, f32::consts::{PI, TAU}};
 use oz_engine::sculpt::{Clay, Shape, Stain, v};
-use oz_engine::skeleton::{hide, Hide, Puppet};
+use oz_engine::skeleton::{hide, Fallen, Hide, Manner, Puppet};
 use oz_core::noise::{hash3, smooth};
 
 /// Where the door in the air is kept among what lies about.
@@ -45,7 +45,46 @@ struct Sculpting(#[allow(dead_code)] std::sync::Arc<()>);
 
 /// What everyone is made of: it takes the light with a dull, damp sheen.
 #[derive(Resource)]
-pub struct Flesh(pub Handle<StandardMaterial>);
+pub struct Flesh(pub Handle<StandardMaterial>, pub Rims, [Handle<StandardMaterial>; ends::CHARS.len()]);
+
+/// How wide the line round a thing that can be had is, in metres.
+pub const RIM: f32 = 0.018;
+
+/// The colours of the lines round what can be had, one that takes no light for each.
+pub struct Rims([Handle<StandardMaterial>; 7]);
+
+/// Which of them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Rim {
+    /// As rare as it is: 0 to 4.
+    Rare(u8),
+    /// Gold, keys and chests.
+    Gold,
+    /// What the story wants, and what has to be pulled.
+    Wanted,
+}
+
+impl Rims {
+    fn new(materials: &mut Assets<StandardMaterial>) -> Self {
+        const GOLD: [f32; 3] = [1.0, 0.62, 0.12];
+        const WANTED: [f32; 3] = [0.30, 1.0, 0.42];
+        let all = [RARE[0], RARE[1], RARE[2], RARE[3], RARE[4], GOLD, WANTED];
+        // They are wound inside out: only what stands out past the thing itself is seen of them.
+        Self(all.map(|c| materials.add(StandardMaterial { base_color: Color::linear_rgb(c[0], c[1], c[2]), unlit: true, ..default() })))
+    }
+
+    /// Draws the line round something, as a part of `root`.
+    pub fn spawn(&self, commands: &mut Commands, root: Entity, rim: &Handle<Mesh>, which: Rim) -> Entity {
+        let i = match which {
+            Rim::Rare(r) => usize::from(r.min(4)),
+            Rim::Gold => 5,
+            Rim::Wanted => 6,
+        };
+        let e = commands.spawn((Mesh3d(rim.clone()), MeshMaterial3d(self.0[i].clone()), NotShadowCaster, NotShadowReceiver)).id();
+        commands.entity(root).add_child(e);
+        e
+    }
+}
 
 impl Flesh {
     pub fn spawn(&self, commands: &mut Commands, root: Entity, baked: &Baked, art: &Art) {
@@ -70,6 +109,11 @@ struct Actor {
     glow: f32,
     /// How much larger it has become, part by part.
     grown: f32,
+    /// How it comes down, once it has ended, and how dark it has gone.
+    end: Option<Fallen>,
+    charred: usize,
+    /// How it was moving, in metres a second.
+    pace: Vec2,
 }
 
 #[derive(Resource, Default)]
@@ -82,6 +126,8 @@ pub struct Cast {
     friend: Option<Entity>,
     hides: HashMap<Kind, Hide>,
     baked: HashMap<String, Baked>,
+    /// The line round each of what can be picked up, by the same names.
+    rims: HashMap<String, Option<Handle<Mesh>>>,
     white: Option<Handle<StandardMaterial>>,
 }
 
@@ -97,6 +143,9 @@ pub fn rgb(element: Element) -> [f32; 3] {
 }
 
 const RARE: [[f32; 3]; 5] = [[0.75, 0.72, 0.66], [0.40, 0.85, 0.42], [0.36, 0.62, 1.0], [0.72, 0.42, 1.0], [1.0, 0.68, 0.22]];
+
+/// Metres from which the light on a key can be seen.
+const FOUND_FROM: f32 = 28.0;
 
 #[allow(clippy::too_many_arguments)]
 pub fn act(
@@ -132,9 +181,13 @@ pub fn act(
             if foe.at.distance(hero) > 46.0 {
                 continue;
             }
-            let hide = cast.hides.entry(foe.kind).or_insert_with(|| hide(&beings::made(foe.kind), foe.kind.facts().body, &mut meshes, &mut bones));
+            let hide = cast.hides.entry(foe.kind).or_insert_with(|| {
+                let (rig, body) = (beings::made(foe.kind), foe.kind.facts().body);
+                let hide = hide(&rig, body, &mut meshes, &mut bones);
+                if ends::manner(foe.kind) == Manner::Apart { hide.cut(&rig, &mut meshes) } else { hide }
+            });
             let doll = Puppet::new(&mut commands, hide, &skin.0, &art);
-            cast.foes.insert(foe.id, Actor { doll, mind: Mind::default(), white: false, glide: super::Glide::at(foe.at), at: foe.at, yaw: foe.yaw, glow: 0.0, grown: 1.0 });
+            cast.foes.insert(foe.id, Actor { doll, mind: Mind::default(), white: false, glide: super::Glide::at(foe.at), at: foe.at, yaw: foe.yaw, glow: 0.0, grown: 1.0, end: None, charred: 0, pace: Vec2::ZERO });
             continue;
         }
         let a = cast.foes.get_mut(&foe.id).expect("it was just looked for");
@@ -168,6 +221,44 @@ pub fn act(
         // Hit, it is knocked where it stands, and the world waits a moment for it.
         let jolt = if still { (now * 90.0 + foe.id as f32).sin() * 0.05 * (1.0 - foe.struck * 8.0).max(0.0) } else { 0.0 };
         let seen = Seen { at: a.at, yaw: a.yaw, gone, speed, hero, won: game.dying.is_some() || game.down.is_some(), now, dt };
+        if let Some(t) = ends::over(foe) {
+            let size = a.doll.scale * foe.size() * a.grown;
+            let fresh = a.end.is_none();
+            // Whoever stands nearest is taken to have done it.
+            let by = game.others.iter().map(|o| o.body.at).fold(hero, |n, o| if o.distance(foe.at) < n.distance(foe.at) { o } else { n });
+            let end = a.end.get_or_insert_with(|| ends::begin(foe, &a.doll, a.yaw, a.pace, by, size));
+            if fresh {
+                // From here on it is made of pieces.
+                let parts = cast.hides.get(&foe.kind).and_then(|h| h.parts.as_ref());
+                for (e, lit) in &a.doll.skins {
+                    if let Some(m) = parts.and_then(|p| p[usize::from(!lit)].clone()) {
+                        commands.entity(*e).insert(Mesh3d(m));
+                    }
+                }
+            }
+            let charred = ends::charred(t);
+            if a.white || charred != a.charred {
+                (a.white, a.charred) = (false, charred);
+                for (e, lit) in &a.doll.skins {
+                    if let Ok(mut m) = skins.get_mut(*e) {
+                        m.0 = if *lit { if charred == 0 { skin.0.clone() } else { skin.2[charred - 1].clone() } } else { art.unlit.clone() };
+                    }
+                }
+            }
+            let going = ends::Going { foe, floor: &game.floor, at: a.at, yaw: a.yaw, size, t, now, dt: if still { 0.0 } else { dt * (game.flowing / crate::sim::game::STEP).clamp(0.0, 1.0) } };
+            ends::go(&going, end, &a.doll, &mut bits, &mut shines, |e, to| {
+                if let Ok(mut t) = at.get_mut(e) {
+                    *t = to;
+                }
+            });
+            if let Ok(mut t) = at.get_mut(a.doll.root) {
+                *t = Transform { translation: v3(a.at, foe.aloft()), rotation: Quat::from_rotation_y(a.yaw), scale: Vec3::splat(size) };
+            }
+            continue;
+        }
+        if dt > 0.0 && !still && !jump {
+            a.pace = a.pace.lerp((a.at - before) / dt, 1.0 - (-10.0 * dt).exp());
+        }
         let want = manner::want(foe, &mut a.mind, &mut a.doll, &seen);
         a.doll.drive(&want, dt, |e, to, turn| {
             if let Ok(mut t) = at.get_mut(e) {
@@ -175,7 +266,7 @@ pub fn act(
             }
         });
         if let Ok(mut t) = at.get_mut(a.doll.root) {
-            t.translation = v3(a.at, foe.aloft() - manner::gone(foe)) + Vec3::new(jolt, 0.0, -jolt);
+            t.translation = v3(a.at, foe.aloft()) + Vec3::new(jolt, 0.0, -jolt);
             t.rotation = Quat::from_rotation_y(a.yaw) * a.doll.lean();
             t.scale = Vec3::splat(a.doll.scale * foe.size() * a.grown);
         }
@@ -293,9 +384,13 @@ pub fn act(
             }
         } else {
             let (key, model) = looks(&d.loot);
+            let rim = cast.rims.entry(key.clone()).or_insert_with(|| model.rim(RIM, &mut meshes)).clone();
             let baked = cast.baked.entry(key).or_insert_with(|| model.bake(&mut meshes));
             let e = commands.spawn(Transform::from_translation(v3(d.at, 0.4))).id();
             skin.spawn(&mut commands, e, baked, &art);
+            if let Some(rim) = rim {
+                skin.1.spawn(&mut commands, e, &rim, rare.map_or(Rim::Gold, Rim::Rare));
+            }
             cast.drops.insert(d.id, e);
         }
     }
@@ -314,16 +409,20 @@ pub fn act(
     for (n, left) in game.floor.left.iter().enumerate() {
         let Some(p) = lies(n) else { continue };
         let loot = match left {
-            crate::sim::held::Left::Thing(t) => Loot::Thing(t.what, t.tier, t.traits.clone(), t.named),
+            crate::sim::held::Left::Thing(t) => Loot::Thing(t.what, t.tier, t.traits.clone(), t.named, t.plus),
             crate::sim::held::Left::Use(u) => Loot::Use(*u),
         };
         bits.beam(v3(p.at, 0.0), 0.8, [0.80, 0.74, 0.60], 0.07);
         if !cast.left.contains_key(&(floor, n)) {
             let (key, model) = looks(&loot);
+            let rim = cast.rims.entry(key.clone()).or_insert_with(|| model.rim(RIM, &mut meshes)).clone();
             let baked = cast.baked.entry(key).or_insert_with(|| model.bake(&mut meshes));
             // It lies there: nothing about it floats.
             let e = commands.spawn(Transform::from_translation(v3(p.at, if matches!(loot, Loot::Thing(What::Arm(_), ..)) { 0.06 } else { 0.24 })).with_rotation(Quat::from_rotation_y(p.yaw + n as f32) * Quat::from_rotation_z(if matches!(loot, Loot::Thing(What::Arm(_), ..)) { 1.4 } else { 0.0 }))).id();
             skin.spawn(&mut commands, e, baked, &art);
+            if let Some(rim) = rim {
+                skin.1.spawn(&mut commands, e, &rim, rarity(&loot).map_or(Rim::Gold, Rim::Rare));
+            }
             cast.left.insert((floor, n), e);
         }
     }
@@ -397,6 +496,22 @@ pub fn act(
         }
     }
     super::hall::lit(&mut bits, &mut shines, game, now, dt, eye.at);
+    // What has to be found stands in a light of its own, to be seen from the door.
+    for p in game.floor.props.iter().filter(|p| !p.used && p.at.distance(hero) < FOUND_FROM) {
+        match p.prop {
+            crate::sim::map::Prop::Key => bits.beam(v3(p.at, 0.0), 2.4, [1.0, 0.66, 0.20], 0.12),
+            crate::sim::map::Prop::Quest(_) => bits.beam(v3(p.at, 0.0), 3.0, [0.36, 1.0, 0.46], 0.14),
+            _ => {}
+        }
+    }
+
+    // A place somebody has marked can be seen from afar, in their own colour.
+    for flag in &game.flags {
+        let c = super::screen::SEATS[usize::from(flag.by) % 4];
+        let c = [c[0], c[1], c[2]].map(|v| (f32::from(v) / 255.0).powf(2.2) * 1.4);
+        bits.beam(v3(flag.at, 0.0), 3.4, c, 0.10);
+        bits.ring(v3(flag.at, 0.06), 0.55 + 0.08 * (now * 3.0).sin(), 0.05, c, 0.8);
+    }
 
     // Places that burn, or worse.
     for (i, f) in game.fields.iter().enumerate() {
@@ -462,6 +577,55 @@ fn peril(bits: &mut Bits, shines: &mut Shines, p: &Peril, e: &Entrance, eye: Vec
             bits.column(at, COLUMN, radius * 0.45 * left, hot, 0.9 * left, eye);
             bits.disc(at, radius, hot, 0.8 * left);
             shines.0.push(Lamp { at: at + Vec3::Y * 1.4, color: c, power: 1.6 * left, reach: radius * 3.0 + 2.0 });
+        }
+        Mark::Slice { way, half, reach, wait } => {
+            let coming = p.t < wait;
+            let k = (p.t / wait).clamp(0.0, 1.0);
+            let left = (1.0 - (p.t - wait) / feat::LINGERS).clamp(0.0, 1.0);
+            const PARTS: i32 = 6;
+            let spot = |i: i32, r: f32, up: f32, c: [f32; 3], a: f32| (at + v3(Vec2::from_angle(way - half + 2.0 * half * i as f32 / PARTS as f32) * r, up), [c[0], c[1], c[2], a]);
+            // What fills it goes out from its point, and says when.
+            let (a, full) = if coming { (0.10 + 0.12 * k, reach * k) } else { (0.75 * left * left * (0.35 + 0.65 * bits.bright), reach) };
+            for i in 0..PARTS {
+                bits.quad([spot(i, 0.4, 0.0, c, a), spot(i + 1, 0.4, 0.0, c, a), spot(i + 1, reach, 0.0, c, a), spot(i, reach, 0.0, c, a)]);
+                if coming {
+                    bits.quad([spot(i, 0.4, 0.01, c, 0.10), spot(i + 1, 0.4, 0.01, c, 0.10), spot(i + 1, full, 0.01, hot, 0.30 + 0.25 * k), spot(i, full, 0.01, hot, 0.30 + 0.25 * k)]);
+                } else {
+                    // Everything over it stands up in light.
+                    for r in [reach * 0.35, reach * 0.65, reach * 0.95] {
+                        bits.quad([spot(i, r, 0.0, hot, 0.55 * left), spot(i + 1, r, 0.0, hot, 0.55 * left), spot(i + 1, r, 5.0 * left, c, 0.0), spot(i, r, 5.0 * left, c, 0.0)]);
+                    }
+                }
+            }
+            // Its edges stand up a little: one sees where it stops from inside it.
+            for i in [0, PARTS] {
+                let (tall, a) = if coming { (0.35 + 0.5 * k, 0.5 + 0.4 * k) } else { (1.5 * left, 0.8 * left) };
+                bits.quad([spot(i, 0.6, 0.0, hot, a), spot(i, reach, 0.0, hot, a), spot(i, reach, tall, c, 0.0), spot(i, 0.6, tall, c, 0.0)]);
+            }
+            if !coming {
+                let mid = p.at + Vec2::from_angle(way) * reach * 0.5;
+                shines.0.push(Lamp { at: v3(mid, 1.6), color: c, power: 1.5 * left, reach: 11.0 });
+            }
+        }
+        Mark::Beam { reach, lasts, .. } => {
+            let on = p.t - feat::BEAM_WAITS;
+            let k = if on < 0.0 { 0.22 * smooth(p.t / 0.4) } else { smooth(on / 0.12) * (1.0 - smooth((on - lasts + 0.2) / 0.2)) };
+            let ray = Vec2::from_angle(p.beam_at(p.t));
+            let side = ray.perp();
+            let spot = |r: f32, x: f32, up: f32, c: [f32; 3], a: f32| (at + v3(ray * r + side * x, up), [c[0], c[1], c[2], a]);
+            // A wall of it, brightest at the floor; and where it runs along the floor.
+            let (tall, wide) = (if on < 0.0 { 0.9 } else { 2.6 }, if on < 0.0 { 0.06 } else { 0.32 });
+            for x in [-wide * 0.5, 0.0, wide * 0.5] {
+                bits.quad([spot(0.7, x, 0.0, hot, 0.8 * k), spot(reach, x, 0.0, hot, 0.8 * k), spot(reach, x, tall, c, 0.0), spot(0.7, x, tall, c, 0.12 * k)]);
+            }
+            bits.quad([spot(0.7, -wide, 0.01, hot, 0.95 * k), spot(0.7, wide, 0.01, hot, 0.95 * k), spot(reach, wide, 0.01, hot, 0.95 * k), spot(reach, -wide, 0.01, hot, 0.95 * k)]);
+            bits.quad([spot(0.7, -wide * 4.0, 0.0, c, 0.0), spot(0.7, 0.0, 0.0, c, 0.4 * k), spot(reach, 0.0, 0.0, c, 0.4 * k), spot(reach, -wide * 4.0, 0.0, c, 0.0)]);
+            bits.quad([spot(0.7, wide * 4.0, 0.0, c, 0.0), spot(0.7, 0.0, 0.0, c, 0.4 * k), spot(reach, 0.0, 0.0, c, 0.4 * k), spot(reach, wide * 4.0, 0.0, c, 0.0)]);
+            if on > 0.0 {
+                for r in [3.0, 8.0, 13.0] {
+                    shines.0.push(Lamp { at: v3(p.at + ray * r, 1.0), color: c, power: 0.9 * k, reach: 6.5 });
+                }
+            }
         }
         Mark::Ring { reach } => {
             let front = p.front();
@@ -558,7 +722,7 @@ fn rarity(loot: &Loot) -> Option<u8> {
     match loot {
         Loot::Gold(_) | Loot::Use(_) => None,
         Loot::Book(_) => Some(2),
-        Loot::Thing(_, _, traits, named) => Some(if named.is_some() { 4 } else { traits.len().min(3) as u8 }),
+        Loot::Thing(_, _, traits, named, _) => Some(if named.is_some() { 4 } else { traits.len().min(3) as u8 }),
     }
 }
 
@@ -599,7 +763,7 @@ fn looks(loot: &Loot) -> (String, Shape) {
             s.ember(v(0.0, 0.0, -0.055), 0.016, 0x9a_60_c0);
             "book".into()
         }
-        Loot::Thing(What::Arm(w), tier, traits, named) => {
+        Loot::Thing(What::Arm(w), tier, traits, named, _) => {
             let does = crate::data::gear::Thing { id: 0, what: What::Arm(*w), tier: *tier, traits: traits.clone(), named: *named, plus: 0, kept: false, fresh: false }.element();
             s = steel::weapon(*w);
             super::garb::touched(&mut s, does);
@@ -622,7 +786,7 @@ fn looks(loot: &Loot) -> (String, Shape) {
             }
             format!("{slot:?}")
         }
-        Loot::Thing(what @ What::Piece(suit, slot), tier, traits, named) => {
+        Loot::Thing(what @ What::Piece(suit, slot), tier, traits, named, _) => {
             let quality = crate::data::gear::Thing { id: 0, what: *what, tier: *tier, traits: traits.clone(), named: *named, plus: 0, kept: false, fresh: false }.quality();
             s = super::armour::lying(*suit, *slot, quality);
             format!("{suit:?}{slot:?}{quality:?}")
@@ -703,6 +867,8 @@ pub struct Bits {
     /// Points of a blade's way through the air, as pairs, with their ages.
     pub trail: Vec<(Vec3, Vec3, f32)>,
     pub trail_color: [f32; 3],
+    /// What came down hard since somebody last listened.
+    pub landed: Vec<ends::Landed>,
     /// How much of the dust in the air is still to be made, and of what hangs about a guardian.
     dust: f32,
     owed: f32,
@@ -710,7 +876,7 @@ pub struct Bits {
 
 impl Default for Bits {
     fn default() -> Self {
-        Self { all: Vec::new(), stains: std::collections::VecDeque::new(), waves: Vec::new(), stars: Vec::new(), light: Vec::new(), bright: 1.0, rng: Rng::new(7), trail: Vec::new(), trail_color: [1.0; 3], dust: 0.0, owed: 0.0 }
+        Self { all: Vec::new(), stains: std::collections::VecDeque::new(), waves: Vec::new(), stars: Vec::new(), light: Vec::new(), bright: 1.0, rng: Rng::new(7), trail: Vec::new(), trail_color: [1.0; 3], landed: Vec::new(), dust: 0.0, owed: 0.0 }
     }
 }
 
@@ -755,6 +921,27 @@ impl Bits {
             let life = self.rng.range(0.3, 0.8);
             self.push(Bit { at: at + way * 0.3, pace: way * 1.6, life, size: 0.12, color, fall: -0.4, grow: 0.1, ..Bit::default() });
         }
+    }
+    /// Dust thrown out along the floor by something heavy, as wide as `wide` and coming down at `hard`
+    /// metres a second.
+    pub fn dust_ring(&mut self, at: Vec3, hard: f32, wide: f32) {
+        let many = (hard * 4.0).min(18.0) as u32;
+        for i in 0..many {
+            let way = v3(Vec2::from_angle((i as f32 + self.rng.range(0.0, 1.0)) / many as f32 * TAU), 0.0);
+            let k = self.rng.range(0.6, 1.3);
+            self.push(Bit { at: at.with_y(at.y.max(0.05) * 0.5) + way * wide * 0.6, pace: (way * 0.55 + Vec3::Y * 0.22) * k * hard.min(5.0) * 0.6, life: 0.55 * k, size: 0.05 * k, color: [0.13, 0.12, 0.115], fall: 0.5, grow: 0.16, ..Bit::default() });
+        }
+    }
+    /// What an edge that is burning away gives off: a little of it each frame.
+    pub fn cinder(&mut self, at: Vec3, color: [f32; 3], dark: bool, now: f32, n: usize) {
+        if hash3((now * 60.0) as i32, n as i32, 17) > 0.45 {
+            return;
+        }
+        let way = self.way();
+        let k = self.rng.range(0.0, 1.0);
+        let hot = k > 0.35 || dark;
+        let color = if hot { color.map(|c| c * (0.6 + k * 0.6)) } else { [0.05, 0.045, 0.045] };
+        self.push(Bit { at: at + way * 0.09, pace: way * 0.35 + Vec3::Y * (0.5 + k * 1.3), life: 0.5 + k * 0.8, size: if hot { 0.018 + k * 0.030 } else { 0.05 }, color, fall: -0.5, ..Bit::default() });
     }
     /// What comes out of them, along the cut.
     fn spill(&mut self, at: Vec3, along: Vec3, stuff: Stuff, many: u32, blood: bool) {
@@ -844,7 +1031,10 @@ pub struct BitMesh(bool);
 
 pub fn set_up(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
     commands.insert_resource(Sculpting(beings::begin()));
-    commands.insert_resource(Flesh(materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.62, reflectance: 0.28, ..default() })));
+    let made = StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.62, reflectance: 0.28, ..default() };
+    // And of those who have ended: burnt, darker and darker, with a little of the fire still in it.
+    let burnt = ends::CHARS.map(|(_, k)| materials.add(StandardMaterial { base_color: Color::linear_rgb(k, k, k), emissive: LinearRgba::rgb(0.05, 0.012, 0.0) * (1.0 - k), ..made.clone() }));
+    commands.insert_resource(Flesh(materials.add(made), Rims::new(&mut materials), burnt));
     for light in [false, true] {
         let material = materials.add(StandardMaterial { base_color: Color::WHITE, unlit: true, alpha_mode: if light { AlphaMode::Add } else { AlphaMode::Opaque }, cull_mode: None, double_sided: true, ..default() });
         commands.spawn((BitMesh(light), super::lod::AsItIs, Mesh3d(meshes.add(MeshBuilder::default().build())), MeshMaterial3d(material), Transform::IDENTITY, NoFrustumCulling, NotShadowCaster, NotShadowReceiver));

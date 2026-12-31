@@ -46,6 +46,11 @@ Everything sits on a cube grid (one cell = one stud) in any of 24 orientations.
 * **Gears mesh by being next to each other** (8, 24, 40 teeth: radii 0.5, 1.5
   and 2.5 studs, so every pair meets on whole-stud spacing). Belts join any
   two pulleys and slip when overloaded; gears never slip.
+  Trains may be as long as one likes: each gear on the axle of the one before.
+  The whole drivetrain, its motors too, is worked out exactly after every step
+  of the physics (`sim::drivetrain`), so 15,625 to 1 turns at 15,625 to 1.
+* **Axles turn in the holes of beams** when something is on both sides of the
+  beam. An axle that nothing holds falls out, as it should.
 * **Ropes, bungees and springs** join any two rope eyes. A winch reels.
 
 That gives the interesting combinations: motor > gears > axle (torque for
@@ -61,7 +66,10 @@ slider (reach), differential > two axles, grapple > winch (climb).
   (like a crane lever). Speed, reverse and smoothing per channel.
 * **Sensors** (bumper, distance, tilt), timers and logic gates are signal
   sources too, so a machine can react without the driver.
-* **Batteries** set how much power is shared: overload them and all sags.
+* **Batteries** set how much power is shared: overload them and all sags
+  (the receiver alone feeds four ordinary motors). What they have to spare makes
+  everything powered stronger and faster, up to half as strong again
+  (`build::strength`).
 
 ## Parts, by family (286)
 
@@ -94,6 +102,28 @@ machines built from ordinary parts. For every level, a test takes only parts
 the story has unlocked by then, builds, wires and drives real machines through
 the real simulation, and must reach the flag. At least two different
 machines must win each level, so there is never one right answer.
+
+**Proof that every part works** (`crates/oz_brick/tests`):
+
+* `jobs.rs` puts each of the 286 parts to its job and measures it: motors reach
+  their speed, servos their angle, pistons their length, winches lift, fans push,
+  sensors say the right thing, weapons hurt more than a bare nose, batteries
+  gain more than they weigh. A new part that nobody measures fails the test.
+* `gears.rs`: every pair of gears at its ratio, trains up and down, belts, axles.
+* `edges.rs`: machines nobody would build, machines somebody has tampered with,
+  levels made of nothing but trouble, thirty cars in one spot. `Build::tidy` and
+  `Plan::tidy` put right whatever comes from a file, a code or the network.
+  `TRIES=2000` runs more of them.
+* `games/gapworks/src/monkey.rs`: random hands on the bench and in the level editor,
+  and every button on every screen. `MONKEYS=500` runs more of them.
+* `stress.rs`: every face connects, every part runs alone, pairs of parts, and
+  machines of random parts in chains and heaps, all switched on. Joints must
+  hold. `PAIR_STEP=1` takes every one of the 81,796 pairs and `MAD=1500` more
+  machines; do that after touching the physics (three minutes).
+
+After a change to the physics some of the winners in `proven.rs` may need other
+driving: `cargo run --release -p oz_brick --example mend` says which, and with
+`-- --write` puts it right.
 
 **Big journeys** (levels 101 to 110, `levels/journeys.rs`) open after every tenth
 level and run 500 to 1150 studs through several rooms (`Level.rooms`,
@@ -172,14 +202,20 @@ writes them as wav files to listen to.
 
 ## Editor controls
 
+These are the keys as they come. Every one, mouse buttons and controller buttons
+included, can be changed in Settings, Keys (`controls.rs`: one table of jobs, each
+with two keys and a button). Help texts and keycaps name what is really bound.
+
 | | Mouse / keys | Controller |
 |---|---|---|
 | Orbit / pan / zoom | right drag / middle drag / wheel | right stick / LB + right stick / triggers |
 | Pointer | mouse | left stick |
 | Place, select | left click | A |
 | Rotate | R (T, Y other axes) | LB, RB |
-| Delete | X, Delete | X |
+| Remove what is under the pointer | right click | X |
+| Delete the selection | X, Delete | X |
 | Undo, redo | Ctrl Z, Ctrl Y | D-pad left, right |
+| History: every step and branch | Ctrl H | left stick click |
 | Copy, duplicate | Ctrl C / V, Ctrl D | buttons |
 | Mirror sides, mirror ends | M, Shift M | Back button; button |
 | Mirror line through a part; by half studs | H; buttons | buttons |

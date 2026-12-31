@@ -40,6 +40,8 @@ pub struct Game {
     pub port: u16,
     /// Goes up when old and new games would not understand each other.
     pub version: u16,
+    /// The world goes on for good: there is no round to start again or to end from the pause menu.
+    pub endless: bool,
     /// Players in a room.
     pub most: usize,
     pub accent: Vec3,
@@ -96,6 +98,7 @@ const EMPTY: Game = Game {
     tagline: "",
     port: 27_699,
     version: 1,
+    endless: false,
     most: 4,
     accent: Vec3::new(1.0, 0.7, 0.2),
     common: &crate::controls::COMMON,

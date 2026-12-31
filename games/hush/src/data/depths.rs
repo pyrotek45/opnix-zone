@@ -58,6 +58,12 @@ pub fn warning(depth: u16) -> Option<&'static str> {
     MENACES.iter().find(|m| m.from == depth && !m.warning.is_empty()).map(|m| m.warning)
 }
 
+/// The last of what they have learnt between one depth and another, for those who go down by
+/// more than a floor at a time.
+pub fn learnt(from: u16, to: u16) -> Option<&'static str> {
+    MENACES.iter().rev().find(|m| from < m.from && m.from <= to && !m.warning.is_empty()).map(|m| m.warning)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

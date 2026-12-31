@@ -25,9 +25,8 @@ use bevy::{
     prelude::*,
 };
 use oz_core::{
-    collide::StaticWorld,
     synth::{self, Sfx, Space},
-    worldgen::{Weather, World},
+    worldgen::Weather,
 };
 use oz_sim::prelude::*;
 use std::sync::{
@@ -54,7 +53,7 @@ fn dynamic_gain(sound: Sfx, quiet: bool) -> f32 {
 }
 
 /// How loud something is `far` metres off, for something that carries `carry` metres.
-fn fade(far: f32, carry: f32) -> f32 {
+pub(crate) fn fade(far: f32, carry: f32) -> f32 {
     (1.0 + (far / carry).powi(2)).powf(-0.8)
 }
 
@@ -149,9 +148,14 @@ impl Plugin for AudioFxPlugin {
     }
 }
 
-/// The file name a sound pack uses for a sound: `Shot(3)` -> `shot_3`, `StepWood` -> `step_wood`.
+/// The file name a sound pack uses for a sound: the carbine -> `shot_3`, `StepWood` -> `step_wood`.
 pub fn file_name(sfx: Sfx) -> String {
-    let debug = format!("{sfx:?}").replace(['(', ')'], "_");
+    let debug = match sfx {
+        // Guns go by their number: sound packs made before they had names still fit.
+        Sfx::Shot(voice) => format!("Shot_{}", u8::from(voice)),
+        Sfx::ShotQuiet(voice) => format!("ShotQuiet_{}", u8::from(voice)),
+        _ => format!("{sfx:?}").replace(['(', ')'], "_"),
+    };
     let mut name = String::new();
     for (i, c) in debug.trim_end_matches('_').chars().enumerate() {
         if c.is_ascii_uppercase() && i > 0 && !name.ends_with('_') {
@@ -262,14 +266,14 @@ fn next_take(before: Option<usize>, count: usize, roll: usize) -> usize {
 }
 
 /// Is something solid between the ears and there?
-fn behind(statics: &Statics, ears: Vec3, at: Vec3) -> bool {
+pub(crate) fn behind(statics: &Statics, ears: Vec3, at: Vec3) -> bool {
     let span = at + Vec3::Y * 0.6 - ears;
     let distance = span.length();
     distance > 2.0 && statics.raycast(ears, span / distance, distance - 0.8).is_some()
 }
 
 /// Which way of hearing `sfx` it is, from `distance` metres.
-fn heard_as(sfx: Sfx, distance: f32, hidden: bool, roofed: bool, around: Space) -> Space {
+pub(crate) fn heard_as(sfx: Sfx, distance: f32, hidden: bool, roofed: bool, around: Space) -> Space {
     let (mid, far) = (sfx.carry() * 0.9, sfx.carry() * 3.0);
     if distance > far || (hidden && distance > mid) {
         Space::Far
@@ -430,7 +434,7 @@ fn play(
         if event.sfx.loud() && !answer {
             ducking.cover = ducking.cover.max(((seems + 24.0) / 16.0).clamp(0.0, 1.0));
             let blast = matches!(event.sfx, Sfx::Explosion | Sfx::CannonShot);
-            if let Some(size) = if blast { Some(3) } else if let Sfx::Shot(kind) = event.sfx { synth::powder(kind).then(|| synth::shot_size(kind)) } else { None }
+            if let Some(size) = if blast { Some(3) } else if let Sfx::Shot(voice) = event.sfx { voice.powder().then(|| voice.answer()) } else { None }
                 && distance < 90.0
             {
                 due.push((now, PlaySfx { sfx: Sfx::Tail(size), delay: 0.0, ..event }));
@@ -706,22 +710,22 @@ mod tests {
 
     #[test]
     fn sound_pack_names() {
-        assert_eq!(file_name(Sfx::Shot(3)), "shot_3");
+        assert_eq!(file_name(Sfx::Shot(Voice::Carbine)), "shot_3");
         assert_eq!(file_name(Sfx::StepWood), "step_wood");
         assert_eq!(file_name(Sfx::Explosion), "explosion");
         assert_eq!(file_name(Sfx::ImpactConcrete), "impact_concrete");
-        assert_eq!(file_name(Sfx::ShotQuiet(3)), "shot_quiet_3");
+        assert_eq!(file_name(Sfx::ShotQuiet(Voice::Carbine)), "shot_quiet_3");
     }
 
     /// Guns carry, feet do not, and nothing gets louder on its way.
     #[test]
     fn what_is_far_is_faint() {
-        for sfx in [Sfx::Step, Sfx::Shot(3), Sfx::Explosion] {
+        for sfx in [Sfx::Step, Sfx::Shot(Voice::Carbine), Sfx::Explosion] {
             let heard: Vec<f32> = (0..80).map(|m| fade(m as f32 * 5.0, sfx.carry())).collect();
             assert!(heard.windows(2).all(|w| w[1] < w[0]) && heard[0] > 0.99, "{sfx:?}: {heard:?}");
         }
         let db = |sfx: Sfx, far: f32| sfx.level() + 20.0 * fade(far, sfx.carry()).log10();
-        assert!(db(Sfx::Shot(3), 200.0) > -45.0, "a rifle across the valley");
+        assert!(db(Sfx::Shot(Voice::Carbine), 200.0) > -45.0, "a rifle across the valley");
         assert!(db(Sfx::Explosion, 500.0) > -40.0, "a shell on the next hill");
         assert!(db(Sfx::Step, 14.0) > -36.0 && db(Sfx::Step, 60.0) < -44.0, "somebody coming, and nobody a street away");
         // And the mixer really gives what is asked of it.
@@ -745,7 +749,7 @@ mod tests {
 
     #[test]
     fn walls_and_distance_dull_a_shot() {
-        let shot = Sfx::Shot(3);
+        let shot = Sfx::Shot(Voice::Carbine);
         assert_eq!(heard_as(shot, 5.0, false, false, Space::Street), Space::Street);
         assert_eq!(heard_as(shot, 5.0, false, true, Space::Open), Space::Room);
         assert_eq!(heard_as(shot, 12.0, true, true, Space::Open), Space::Mid);

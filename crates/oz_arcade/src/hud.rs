@@ -67,6 +67,8 @@ pub struct Hud {
     pub area: Vec2,
     grow: f32,
     clear: f32,
+    /// What is drawn this frame belongs to the page that is open.
+    over: bool,
     /// Fades by itself.
     flash: (Vec3, f32),
     toasts: Vec<(String, Vec3, f32)>,
@@ -75,6 +77,12 @@ pub struct Hud {
 impl Hud {
     fn place(&self, at: At, off: Vec2) -> Vec2 {
         at.share() * self.area + off * if matches!(at, At::Share(_)) { 1.0 } else { self.grow }
+    }
+
+    /// What follows this frame belongs to the page that is open: it is shown with it, and is not
+    /// made larger or fainter by the settings for the numbers.
+    pub fn on_page(&mut self) {
+        (self.over, self.grow, self.clear) = (true, 1.0, 1.0);
     }
 
     pub fn word(&mut self, at: At, off: Vec2, size: f32, ink: Vec3, text: impl Into<String>) {
@@ -158,6 +166,20 @@ impl Hud {
         let ratio = self.area.x / self.area.y.max(1.0);
         Some(Vec2::new(0.5 + v.x / -v.z / t / ratio * 0.5, 0.5 - v.y / -v.z / t * 0.5))
     }
+    /// The same for something to walk to: where it is on the screen and true, or where at the rim
+    /// one has to turn to and false.
+    pub fn toward(&self, eye: &Transform, fov: f32, p: Vec3) -> (Vec2, bool) {
+        // (Not in the corners and edges, where other things are written.)
+        const RIM: Vec2 = Vec2::new(0.40, 0.32);
+        const MIDDLE: Vec2 = Vec2::new(0.5, 0.48);
+        if let Some(q) = self.find(eye, fov, p).filter(|q| ((*q - MIDDLE).abs() / RIM).max_element() < 1.0) {
+            return (q, true);
+        }
+        let v = eye.compute_affine().inverse().transform_point3(p);
+        // (What is behind is to the left or right, never straight above.)
+        let way = if v.z > 0.0 { Vec2::new(if v.x < 0.0 { -1.0 } else { 1.0 }, 0.35) } else { Vec2::new(v.x, -v.y).normalize_or(Vec2::X) };
+        (MIDDLE + way / (way.abs() / RIM).max_element().max(1e-3), false)
+    }
 }
 
 #[derive(Component)]
@@ -171,6 +193,7 @@ struct Root;
 fn wipe(mut hud: ResMut<Hud>, settings: Res<Settings>, windows: Query<&Window>, scale: Res<UiScale>) {
     hud.words.clear();
     hud.plates.clear();
+    hud.over = false;
     if let Ok(w) = windows.single() {
         hud.area = Vec2::new(w.width(), w.height()) / scale.0;
     }
@@ -208,7 +231,7 @@ fn show(
         h.write(At::Top, Vec2::new(0.0, 150.0 + i as f32 * 42.0), 32.0, ink, left.min(1.0), text, true);
     }
     // Menus stand on their own.
-    if shell.covers() {
+    if shell.covers() && !h.over {
         h.words.clear();
         h.plates.clear();
     }
@@ -280,5 +303,23 @@ pub struct HudPlugin;
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Hud>().add_systems(PreUpdate, wipe).add_systems(PostUpdate, show.before(bevy::ui::UiSystems::Prepare));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_out_of_sight_is_shown_at_the_rim_on_its_own_side() {
+        let hud = Hud { area: Vec2::new(1280.0, 800.0), ..default() };
+        let toward = |p: Vec3| hud.toward(&Transform::default(), 1.2, p);
+        // (Looking along -Z.)
+        let (q, seen) = toward(Vec3::new(0.0, 0.0, -20.0));
+        assert!(seen && q.distance(Vec2::splat(0.5)) < 0.01);
+        for (p, left) in [(Vec3::new(-30.0, 0.0, -4.0), true), (Vec3::new(30.0, 0.0, -4.0), false), (Vec3::new(-3.0, 0.0, 20.0), true), (Vec3::new(3.0, 0.0, 20.0), false)] {
+            let (q, seen) = toward(p);
+            assert!(!seen && (q.x < 0.5) == left && (0.05..0.95).contains(&q.x) && (0.1..0.9).contains(&q.y), "{p} is shown at {q}");
+        }
     }
 }

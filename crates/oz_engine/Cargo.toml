@@ -11,7 +11,7 @@ audio = ["bevy/bevy_audio", "oz_shell/audio"]
 # Bevy's own UI, with the engine's typeface. A game that draws its words on a `canvas` needs none.
 ui = ["bevy/bevy_text", "bevy/bevy_ui", "bevy/bevy_ui_render", "bevy/default_font"]
 # `OPNIX_PROFILE=secs` prints what each system and render pass takes.
-profile = ["bevy/trace", "bevy/debug"]
+profile = ["oz_shell/profile"]
 
 [dependencies]
 oz_core.workspace = true

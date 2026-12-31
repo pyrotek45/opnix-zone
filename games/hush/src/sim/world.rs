@@ -8,7 +8,7 @@ use super::{
     hero::{Hit, Taken},
     map::{AROUND, Floor, Placed, Prop, Snare, Tile, toward},
     menu::{Page, Tab, Then},
-    save::{usual_harm, usual_life},
+    save::{LEAST_LIFE, usual_harm, usual_life},
 };
 use crate::data::{
     arms::Element,
@@ -80,6 +80,9 @@ impl Game {
             Prop::Heartbell => "RING THE HEART-BELL".into(),
             Prop::Spring => "DRINK".into(),
             Prop::Tablet(..) | Prop::Grave => "READ".into(),
+            Prop::Down if self.is_gathering() => "BEGIN THE VIGIL".into(),
+            Prop::Down if self.in_camp() => format!("DOWN TO LEVEL {}", self.vigil_level().unwrap_or(0) + 1),
+            Prop::Down if self.vigil.is_some() => "ON TO THE CAMP".into(),
             Prop::Down => if regions::is_aside(self.floor.number).is_some() && self.floor.hall.is_some() { "BACK TO THE STAIR".into() } else { "GO DOWN".into() },
             Prop::Aside(k) => format!("ANOTHER WAY DOWN: {}", REGIONS[(regions::COUNT + usize::from(k)) % REGIONS.len()].name),
             Prop::Up => "UP, AND HOME".into(),
@@ -118,7 +121,8 @@ impl Game {
         self.act_on(target);
     }
 
-    pub(super) fn act_on(&mut self, target: Target) {
+    /// Does to it whatever is done to such a thing, from however far away.
+    pub fn act_on(&mut self, target: Target) {
         match target {
             Target::Tile(cell) => self.act_tile(cell),
             Target::Prop(i) => self.act_prop(i),
@@ -223,6 +227,8 @@ impl Game {
                 }
                 if self.rng.chance(0.4) {
                     let thing = Use::ALL[self.rng.below(Use::ALL.len())];
+                    // (On a vigil there is nowhere to go home to.)
+                    let thing = if self.vigil.is_some() && matches!(thing, Use::Bellcord | Use::Portal) { Use::Tonic } else { thing };
                     self.drop_loot(at, Loot::Use(thing));
                 }
             }
@@ -261,6 +267,10 @@ impl Game {
             Prop::Heartbell | Prop::Down if self.is_guarded() => {
                 self.sound(Snd::Deny);
                 self.note("NOT WHILE ITS GUARDIAN STANDS.");
+            }
+            Prop::Down if self.is_barred() => {
+                self.sound(Snd::Deny);
+                self.note("THEY ARE NOT DONE WITH YOU YET.");
             }
             Prop::Heartbell => {
                 self.use_up(i);
@@ -302,10 +312,14 @@ impl Game {
                 };
                 self.say_text("A STONE", vec![words.into()], Then::Nothing);
             }
+            Prop::Down if self.is_gathering() => self.ask_to_begin(),
             Prop::Down => {
                 let next = regions::after(self.floor.number);
                 if !self.gathered(at, next) {
                     return;
+                }
+                if let Some(next) = self.forks() {
+                    return self.show_doors(next);
                 }
                 self.sound(Snd::Accept);
                 self.fx.push(Fx::Saved);
@@ -484,6 +498,8 @@ impl Game {
     pub(super) fn fall(&mut self) {
         let long = self.dying.map_or(0.0, |t| t + STEP);
         if self.dying.is_none() {
+            // Written down at once: leaving now changes nothing about it.
+            self.fx.push(Fx::Saved);
             self.sound(Snd::Fall);
             self.fx.push(Fx::Rumble(1.0, 1.0, 0.5));
             self.keys = 0;
@@ -494,6 +510,9 @@ impl Game {
         self.dying = Some(long);
         if long < 2.6 {
             return;
+        }
+        if self.vigil.is_some() {
+            return self.vigil_ends();
         }
         self.dying = None;
         // Before the floor it happened on is gone.
@@ -510,8 +529,7 @@ impl Game {
             story::WOKEN[(save.falls as usize - 1) % story::WOKEN.len()]
         };
         self.everyone(|g| {
-            g.save.second_wind = true;
-            g.save.gold = if g.sum.has(Perk::Carried) { g.save.gold } else if alone { 0 } else { g.save.gold - g.save.gold / 2 };
+            g.save.pay_for_a_fall(g.sum.has(Perk::Carried), alone);
             g.down = None;
             (g.body.life, g.body.spirit) = (g.body.max_life, g.body.max_spirit);
         });
@@ -522,6 +540,18 @@ impl Game {
         }
         self.fx.push(Fx::Saved);
         self.tell("", &[&[words][..], learned.as_deref().as_slice()].concat(), Then::Nothing);
+    }
+
+    /// The delver as they are to be written down. Whoever leaves while they are falling has fallen.
+    pub fn as_written(&self) -> super::save::Save {
+        let mut save = self.save.clone();
+        if self.dying.is_some() && self.vigil.is_none() {
+            save.falls += 1;
+            save.nights += 1;
+            save.pay_for_a_fall(self.sum.has(Perk::Carried), save.beaten.contains(&24) && !save.mae_spared);
+            (save.life, save.spirit) = (self.body.max_life, self.body.max_spirit);
+        }
+        save
     }
 
     pub fn teach(&mut self, lesson: f32) {
@@ -653,7 +683,7 @@ impl Game {
         let floor = self.depth();
         self.everyone(|g| {
             let (what, tier, traits, named) = g.save.roll_spoils(&mut g.rng, floor);
-            g.drop_for(g.me, at, Loot::Thing(what, tier, traits, named));
+            g.drop_for(g.me, at, Loot::Thing(what, tier, traits, named, 0));
         });
         if kind == Kind::Miremaw {
             self.drop_find(at, 14);
@@ -665,7 +695,7 @@ impl Game {
 
     pub fn give_named(&mut self, named: u8) {
         let what = super::save::Save::named(named).what;
-        let tier = (self.save.deepest / 3).min(12) as u8 + 1;
+        let tier = self.save.tier_of_gifts();
         self.save.gain(what, tier, Vec::new(), Some(named));
         self.sound(Snd::Find);
         self.note(format!("YOU HAVE: {}.", super::save::Save::named(named).name));
@@ -675,6 +705,10 @@ impl Game {
 
     fn meet(&mut self, who: Who) {
         self.sound(Snd::Talk);
+        if self.vigil.is_some() {
+            // Down here they are only there to trade.
+            return self.open(Page::Talk(who));
+        }
         // Those who wait below.
         if !self.in_town() {
             let words = match who {
@@ -758,6 +792,9 @@ impl Game {
 
     /// What they ask for that has not been taken on yet.
     pub fn offers(&self, who: Who) -> Vec<Quest> {
+        if self.vigil.is_some() {
+            return Vec::new();
+        }
         Quest::ALL.into_iter().filter(|q| q.facts().giver == who && q.facts().from <= self.save.deepest && self.save.errand(*q).is_none()).collect()
     }
 
@@ -807,6 +844,7 @@ impl Game {
     }
 
     pub(super) fn felled(&mut self, kind: Kind) {
+        self.vigil_felled();
         let mut full = Vec::new();
         for errand in self.save.errands.iter_mut().filter(|e| !e.done) {
             if let Some(step) = errand.quest.facts().steps.get(usize::from(errand.step))
@@ -836,7 +874,7 @@ impl Game {
             match *pay {
                 Pay::Nothing => {}
                 Pay::Gold(gold) => {
-                    self.everyone(|g| g.save.gold += gold);
+                    self.everyone(|g| g.save.earn(gold));
                     got.push(format!("{gold} GOLD"));
                 }
                 Pay::Named(named) => {
@@ -871,7 +909,9 @@ impl Game {
 
     pub fn can_pay(&self, cost: Cost) -> bool {
         match cost {
-            Cost::Nothing | Cost::Forever(_) => true,
+            Cost::Nothing => true,
+            // Whoever has next to none left has none to give.
+            Cost::Forever(n) => self.body.max_life >= (LEAST_LIFE + n) as f32,
             Cost::Gold(g) => self.save.gold >= g * u32::from(self.depth()),
             Cost::Life(p) => self.body.life > self.body.max_life * p as f32 / 100.0,
             Cost::Spirit(p) => self.body.spirit >= self.body.max_spirit * p as f32 / 100.0,
@@ -937,7 +977,7 @@ impl Game {
             Gift::Nothing => return String::new(),
             Gift::Gold(g) => {
                 let gold = (g as f32 * (0.8 + level * 0.3)) as u32;
-                self.save.gold += gold;
+                self.save.earn(gold);
                 self.sound(Snd::Gold);
                 return format!("{gold} GOLD.");
             }
@@ -948,8 +988,8 @@ impl Game {
                 let new_named: Vec<u8> = (0..gear::NAMED.len() as u8).filter(|n| super::save::Save::named(*n).from.is_some_and(|r| r <= region + 1) && !self.save.named_found.contains(n)).collect();
                 let new_charm: Vec<u8> = (0..charms::CHARMS.len() as u8).filter(|c| charms::CHARMS[usize::from(*c)].from.is_some_and(|r| r <= region + 1) && !self.save.pack.iter().any(|t| t.what == What::Charm(*c))).collect();
                 let loot = match gift {
-                    Gift::Named => self.rng.pick(&new_named).map(|n| Loot::Thing(super::save::Save::named(*n).what, (depth / 3) as u8, Vec::new(), Some(*n))),
-                    Gift::Charm => self.rng.pick(&new_charm).map(|c| Loot::Thing(What::Charm(*c), 0, Vec::new(), None)),
+                    Gift::Named => self.rng.pick(&new_named).map(|n| Loot::Thing(super::save::Save::named(*n).what, (depth / 3).min(gear::MOST_TIER.into()) as u8, Vec::new(), Some(*n), 0)),
+                    Gift::Charm => self.rng.pick(&new_charm).map(|c| Loot::Thing(What::Charm(*c), 0, Vec::new(), None, 0)),
                     _ => None,
                 };
                 match loot {
@@ -981,9 +1021,9 @@ impl Game {
                 self.sound(Snd::Lamp);
             }
             Gift::Tonics(n) => {
-                self.save.stock(Use::Tonic, n);
+                let fitted = self.save.stock(Use::Tonic, n);
                 self.sound(Snd::Find);
-                return format!("{n} TONICS.");
+                return if fitted < n { format!("{fitted} TONICS. THERE IS ROOM FOR NO MORE.") } else { format!("{n} TONICS.") };
             }
             Gift::Map => {
                 self.seen.iter_mut().for_each(|s| *s = true);
@@ -992,13 +1032,12 @@ impl Game {
             Gift::Fight => {
                 let foes = REGIONS[self.floor.region].foes;
                 for (n, side) in [0.9f32, -0.9, 2.6].into_iter().enumerate() {
-                    let to = self.body.at + super::map::ahead(self.body.yaw + side) * 3.4;
-                    if self.floor.tile_at(to).walks() {
-                        let id = self.add_foe(foes[n % 2], to, level);
-                        if let Some(foe) = self.foes.iter_mut().find(|f| f.id == id) {
-                            foe.wake();
-                            foe.wait = 1.0;
-                        }
+                    // As far as there is floor: in a narrow place they come close.
+                    let to = self.floor.go(self.body.at, super::map::ahead(self.body.yaw + side) * 3.4, 0.4, false);
+                    let id = self.add_foe(foes[n % 2], to, level);
+                    if let Some(foe) = self.foes.iter_mut().find(|f| f.id == id) {
+                        foe.wake();
+                        foe.wait = 1.0;
                     }
                 }
                 self.sound(Snd::Wake);
@@ -1110,7 +1149,7 @@ impl Game {
             self.fx.push(Fx::Wave { at, radius: s.blast, element: s.element });
             self.fx.push(Fx::Shake(0.3));
             self.sound_at(if s.element == Element::Toll { Snd::Knell } else { Snd::Fire }, at);
-            for i in self.near(at, s.blast) {
+            for i in self.near_in_sight(at, s.blast) {
                 self.harm_foe(i, Hit { harm: s.harm * 0.9, shake: s.shake + 1.0, element: s.element, from: at, by_hand: false, heavy: false, last: false });
             }
             if s.element == Element::Fire {
@@ -1195,13 +1234,14 @@ impl Game {
         for loot in taken {
             match loot {
                 Loot::Gold(gold) => {
-                    self.save.gold += gold;
+                    self.save.earn(gold);
                     self.sound(Snd::Gold);
+                    self.gold_rings();
                 }
                 Loot::Use(thing) => {
                     let (name, _, price, _) = thing.facts();
                     if self.save.stock(thing, 1) == 0 {
-                        self.save.gold += price / 3;
+                        self.save.earn(price / 3);
                         self.note(format!("{name}: NO ROOM. {} GOLD FOR IT.", price / 3));
                     } else {
                         self.note(name);
@@ -1209,8 +1249,11 @@ impl Game {
                     self.sound(Snd::Find);
                 }
                 Loot::Book(spell) => self.learn_spell(spell),
-                Loot::Thing(what, tier, traits, named) => {
+                Loot::Thing(what, tier, traits, named, plus) => {
                     let id = self.save.gain(what, tier, traits, named);
+                    if let Some(new) = self.save.pack.iter_mut().find(|t| t.id == id) {
+                        new.plus = plus;
+                    }
                     self.thin_pack();
                     if let Some(thing) = self.save.thing(id) {
                         let name = thing.name();
@@ -1234,13 +1277,14 @@ impl Game {
             let poorest = self.save.pack.iter().filter(|t| !t.kept && t.rarity() < 4 && !self.save.is_on(t.id)).min_by_key(|t| t.price()).map(|t| (t.id, t.price() / 3, t.name()));
             let Some((id, price, name)) = poorest else { return };
             self.save.pack.retain(|t| t.id != id);
-            self.save.gold += price;
+            self.save.earn(price);
             self.note(format!("PACK FULL: LET GO OF {name} FOR {price} GOLD."));
         }
     }
 
     pub(super) fn floor_step(&mut self, dt: f32) {
-        if self.in_town() {
+        // Nothing burns down where there is somebody to fill it.
+        if self.in_town() || self.in_camp() {
             return;
         }
         if self.save.lamp && self.save.oil > 0.0 && self.sum.has(Perk::Halo) {
@@ -1302,7 +1346,7 @@ impl Game {
     }
 
     /// The guardian of this floor is still on its feet.
-    fn is_guarded(&self) -> bool {
+    pub(super) fn is_guarded(&self) -> bool {
         self.floor.hall.is_some() && self.foes.iter().any(|f| f.kind.is_lord() && f.alive())
     }
 
@@ -1374,6 +1418,9 @@ impl Game {
         if let Some(call) = self.call.as_ref().filter(|c| c.by != self.me) {
             return Some(call.at);
         }
+        if self.vigil.is_some() {
+            return self.vigil_points();
+        }
         if self.in_town() {
             let talk = self.save.errands.iter().filter(|e| !e.done).find_map(|e| match self.save.step_of(e.quest) {
                 Some(step) => if let Goal::Talk(who) = step.goal { Some(who) } else { None },
@@ -1383,8 +1430,9 @@ impl Game {
             let at = |prop: Prop| self.floor.find(|p| p == prop).map(|i| self.floor.props[i].at);
             return who.and_then(|w| at(Prop::Person(w))).or_else(|| at(Prop::Well));
         }
-        let i = self.floor.find(|p| matches!(p, Prop::Quest(_)))?;
-        (!self.floor.props[i].used).then_some(self.floor.props[i].at)
+        // While they come, there is nowhere else to be.
+        let quest = self.floor.find(|p| matches!(p, Prop::Quest(_))).map(|i| self.floor.props[i]).filter(|p| !p.used && !self.stands());
+        quest.map(|p| p.at).or_else(|| self.dread_points())
     }
 
     /// The way something lies from the delver, as a turn from where they look.

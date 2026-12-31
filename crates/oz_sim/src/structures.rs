@@ -1,5 +1,6 @@
 //! Player-built structures (turrets, drills, walls) and ore deposits.
 
+use oz_core::synth::Voice;
 use crate::{
     combat::{Grid, Hit},
     player::Health,
@@ -84,7 +85,7 @@ pub fn run_structures(
                         structure.cooldown = interval;
                         structure.shots = structure.shots.wrapping_add(1);
                         hits.write(Hit::plain(target.entity, damage * turret_bonus, None));
-                        fx.write(FxEvent::Shot { by: 255, sound: 7, from: muzzle + to.normalize_or_zero() * 0.9, to: target.pos, beam: false, tracer: oz_core::model::Paint::Blue, quiet: false, muzzle_flash: 100, local: false });
+                        fx.write(FxEvent::Shot { by: 255, sound: Voice::Sentry, from: muzzle + to.normalize_or_zero() * 0.9, to: target.pos, beam: false, tracer: oz_core::model::Paint::Blue, quiet: false, muzzle_flash: 100, local: false });
                     }
                     // Nothing in range: check again shortly instead of every frame.
                     None => structure.cooldown = 0.25,

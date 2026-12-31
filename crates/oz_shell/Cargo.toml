@@ -6,6 +6,8 @@ license.workspace = true
 
 [features]
 audio = ["bevy/bevy_audio"]
+# `OPNIX_PROFILE=secs` prints what each system and render pass takes, in any game.
+profile = ["bevy/trace", "bevy/debug"]
 
 [dependencies]
 oz_core.workspace = true

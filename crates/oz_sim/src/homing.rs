@@ -81,7 +81,7 @@ pub fn aim_locks(
     players: Query<(&Player, &Health, &Transform, &PlayerInput, &Arsenal)>,
     bodies: Query<(&VehicleBody, &Transform), Without<Player>>,
     craft: Query<(&NetId, &Aircraft, &Transform), Without<Player>>,
-    solids: Query<(&Transform, &crate::combat::Solid), (crate::combat::Barriers, Without<Player>, Without<VehicleBody>)>,
+    solids: crate::around::Solids<(crate::combat::Barriers, Without<Player>, Without<VehicleBody>)>,
     smokes: Query<(&Transform, &crate::combat::SmokeCloud), Without<Player>>,
     missiles: Query<&Seeker>,
 ) {

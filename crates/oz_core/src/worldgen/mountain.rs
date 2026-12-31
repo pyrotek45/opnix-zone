@@ -317,7 +317,7 @@ impl World {
             self.areas.push(Area { lo: Vec2::new(x - 1.6, z0), hi: Vec2::new(x + 1.6, z1), kind: AreaKind::Parking });
             if rng.chance(0.6) {
                 let p = Vec2::new(x, (z0 + z1) * 0.5);
-                self.clutter.push(Clutter { kind: ClutterKind::Car, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned: false });
+                self.clutter.push(Clutter { kind: ClutterKind::Car, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned: false, yaw: 0.0 });
             }
         }
     }
@@ -326,7 +326,7 @@ impl World {
     fn kerb_car(&mut self, x: f32, z: f32, width: f32, side: f32) {
         let p = Vec2::new(x, z + side * (width * 0.5 - 1.5));
         if !self.occupied(p, 2.4) && self.clutter.iter().all(|c| Vec2::new(c.pos.x, c.pos.z).distance(p) > 6.0) {
-            self.clutter.push(Clutter { kind: ClutterKind::Car, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned: true });
+            self.clutter.push(Clutter { kind: ClutterKind::Car, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned: true, yaw: 0.0 });
         }
     }
 
@@ -392,7 +392,7 @@ impl World {
         self.plaza_at(rng, Vec2::new(0.0, z - 11.0));
         for s in [-1.0f32, 1.0] {
             let p = Vec2::new(s * 10.5, z - 15.5);
-            self.clutter.push(Clutter { kind: ClutterKind::Bench, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned: true });
+            self.clutter.push(Clutter { kind: ClutterKind::Bench, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned: true, yaw: 0.0 });
         }
         // The chapel faces the square across the street, its tower beside it.
         let chapel = Vec2::new(0.0, z + 12.0);
@@ -510,7 +510,7 @@ impl World {
         // Cars filling up and waiting, lined up with the pumps.
         for dx in [-2.0, 2.0] {
             let p = Vec2::new(pumps.x + dx * 1.6, pumps.y + 3.4);
-            self.clutter.push(Clutter { kind: ClutterKind::Car, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned: false });
+            self.clutter.push(Clutter { kind: ClutterKind::Car, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned: false, yaw: 0.0 });
         }
         // Cars at the kerbs out toward the bases.
         for x in [-74.0f32, -60.0, 62.0, 76.0] {
@@ -528,7 +528,7 @@ impl World {
                 if self.occupied(p, reach) || self.on_lane(p, reach) || self.in_area(p, reach) || self.clutter.iter().any(|c| Vec2::new(c.pos.x, c.pos.z).distance(p) < reach + 2.0) {
                     continue;
                 }
-                self.clutter.push(Clutter { kind, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned: rng.chance(0.5) });
+                self.clutter.push(Clutter { kind, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned: rng.chance(0.5), yaw: 0.0 });
                 placed += 1;
             }
         }
@@ -595,7 +595,7 @@ impl World {
         // Cars in the forecourt, nose in to the lodge.
         for x in [-8.5f32, 8.5] {
             let p = Vec2::new(x, FORECOURT.1 - 5.0);
-            self.clutter.push(Clutter { kind: ClutterKind::Car, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned: false });
+            self.clutter.push(Clutter { kind: ClutterKind::Car, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned: false, yaw: 0.0 });
         }
         // The paths along the shoulders from the stairs.
         let walk = level_mid(4) + 2.0;

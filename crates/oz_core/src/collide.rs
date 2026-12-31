@@ -163,18 +163,39 @@ pub struct Ramp {
     pub top: f32,
     /// Each plane as (dh/dx, dh/dz, height at x = z = 0).
     pub planes: Vec<Vec3>,
+    /// How far the whole of it (`min`, `max` and the planes as given) is turned about the middle
+    /// of its footprint, as [`Aabb::yaw`].
+    pub yaw: f32,
 }
 
 impl Ramp {
+    /// (x, z) as it is on the slope before it is turned.
+    fn local(&self, x: f32, z: f32) -> Vec2 {
+        let p = Vec2::new(x, z);
+        if self.yaw == 0.0 {
+            return p;
+        }
+        let middle = (self.min + self.max) * 0.5;
+        middle + turned(p - middle, -self.yaw)
+    }
+
     /// Surface height at (x, z), taken at the nearest point of the footprint.
     pub fn height(&self, x: f32, z: f32) -> f32 {
-        let p = Vec2::new(x, z).clamp(self.min, self.max);
+        let p = self.local(x, z).clamp(self.min, self.max);
         self.planes.iter().fold(self.top, |h, plane| h.min(plane.x * p.x + plane.y * p.y + plane.z))
     }
 
     /// Does the footprint come within `radius` of (x, z)?
     pub fn touches(&self, x: f32, z: f32, radius: f32) -> bool {
-        x > self.min.x - radius && x < self.max.x + radius && z > self.min.y - radius && z < self.max.y + radius
+        let p = self.local(x, z);
+        p.x > self.min.x - radius && p.x < self.max.x + radius && p.y > self.min.y - radius && p.y < self.max.y + radius
+    }
+
+    /// The square of the world it lies in: corners.
+    fn bounds(&self) -> (Vec2, Vec2) {
+        let (middle, half) = ((self.min + self.max) * 0.5, (self.max - self.min) * 0.5);
+        let reach = Aabb::new(Vec3::ZERO, Vec3::new(half.x, 0.0, half.y)).turned(self.yaw).reach();
+        (middle - Vec2::new(reach.x, reach.z), middle + Vec2::new(reach.x, reach.z))
     }
 }
 
@@ -251,13 +272,17 @@ impl StaticWorld {
     /// Adds a smooth slope to stand on (see [`Ramp`]), after the boxes it covers. A map
     /// has a few dozen at most, so they are not bucketed.
     pub fn add_ramp(&mut self, ramp: Ramp) {
-        for cz in self.coord(ramp.min.y)..=self.coord(ramp.max.y) {
-            for cx in self.coord(ramp.min.x)..=self.coord(ramp.max.x) {
+        let (low, high) = ramp.bounds();
+        for cz in self.coord(low.y)..=self.coord(high.y) {
+            for cx in self.coord(low.x)..=self.coord(high.x) {
                 let cell = cz * self.side + cx;
                 self.ramp_cells[cell].push(self.ramps.len() as u32);
                 for &i in &self.cells[cell] {
                     let b = &self.boxes[i as usize];
-                    let (lo, hi) = (b.min(), b.max());
+                    // (A step under a turned roof is turned with it.)
+                    let c = ramp.local(b.center.x, b.center.z);
+                    let reach = Aabb::new(Vec3::ZERO, b.half).turned(b.yaw - ramp.yaw).reach();
+                    let (lo, hi) = (Vec3::new(c.x - reach.x, 0.0, c.y - reach.z), Vec3::new(c.x + reach.x, 0.0, c.y + reach.z));
                     let inside = lo.x >= ramp.min.x - 0.01 && hi.x <= ramp.max.x + 0.01 && lo.z >= ramp.min.y - 0.01 && hi.z <= ramp.max.y + 0.01;
                     self.covered[i as usize] |= inside && b.top() >= ramp.bottom - 0.01 && b.top() <= ramp.top + 0.01;
                 }
@@ -526,7 +551,7 @@ mod support_tests {
         world.add(Aabb::span(Vec3::new(-1.4, 0.0, -2.0), Vec3::new(1.4, 0.4, 2.0)));
         world.add(Aabb::span(Vec3::new(-0.8, 0.4, -2.0), Vec3::new(0.8, 0.8, 2.0)));
         let slope = 0.4 / 0.6;
-        world.add_ramp(Ramp { min: Vec2::splat(-2.0), max: Vec2::splat(2.0), bottom: 0.0, top: 0.8, planes: vec![Vec3::new(slope, 0.0, 2.0 * slope), Vec3::new(-slope, 0.0, 2.0 * slope)] });
+        world.add_ramp(Ramp { min: Vec2::splat(-2.0), max: Vec2::splat(2.0), bottom: 0.0, top: 0.8, planes: vec![Vec3::new(slope, 0.0, 2.0 * slope), Vec3::new(-slope, 0.0, 2.0 * slope)], yaw: 0.0 });
         let mut feet = 0.0;
         let mut x = -1.95f32;
         while x < 1.95 {

@@ -28,7 +28,8 @@ fn veteran(floor: u16) -> Save {
     save.deepest = deep;
     save.gold = 412;
     save.points = 3;
-    for i in [0, 0, 0, 1, 1, 2, 2, 3, 4, 14, 14, 15, 28, 28, 29, 42, 42, 43, 43, 44] {
+    save.lesson = save.needed() * 3 / 5;
+    for i in [0, 1, 2, 3, 4, 8, 9, 16, 24] {
         save.points += 1;
         save.learn_skill(i);
     }
@@ -48,10 +49,67 @@ fn veteran(floor: u16) -> Save {
 
 #[derive(Default)]
 pub struct Script {
+    pilot: Pilot,
     t: f32,
     begun: bool,
     frames: u32,
     held: Vec<Bind>,
+}
+
+/// Somewhere on a vigil.
+fn vigil(g: &mut Game, level: u16, camp: bool, what: &str) {
+    use crate::data::regions;
+    g.pages.clear();
+    if what == "PARTY" || what == "SETOUT" {
+        for (name, calling) in [("TOBIAS", 1), ("ILSE", 2)] {
+            let mut save = veteran(4);
+            (save.name, save.calling, save.best_vigil[1]) = (name.into(), calling, 7);
+            if let Ok(save) = g.admits(save) {
+                g.join(save);
+            }
+        }
+    }
+    if level > 0 {
+        g.save.level = 1 + u32::from(level);
+        g.save.gold = 640;
+        g.tally();
+        g.enter(regions::vigil_floor(level) + u16::from(camp));
+    }
+    match what {
+        "SETOUT" => g.open(Page::SetOut),
+        "TALLY" => g.open(Page::Tally { night: 2, level: 12, felled: 143, secs: 1724, before: 9, won: vec![5, 9] }),
+        "DOORS" => g.open(Page::Doors { from: g.floor.number, three: [0, 7, 10] }),
+        "NIGHTS" => g.open(Page::Nights),
+        "GOALS" => {
+            g.save.vows = vec![0, 1, 3, 9];
+            g.open(Page::Goals);
+        }
+        "WON" => {
+            g.pages.clear();
+            g.meets(9);
+        }
+        "SHOP" => g.open(Page::Shop { who: Who::Bram, selling: false }),
+        "TALK" => g.open(Page::Talk(Who::Bram)),
+        "PAUSE" => g.open(Page::Pause),
+        "CLEAR" => {
+            if let Some(v) = &mut g.vigil {
+                v.watch.clear = true;
+            }
+            for gate in crate::sim::build::raise_gates(&mut g.floor) {
+                g.body.at = gate + (g.floor.start - gate).normalize_or_zero() * 5.0;
+                g.body.yaw = toward(gate - g.body.at);
+            }
+        }
+        "WAVE" => {
+            for _ in 0..60 * 14 {
+                g.body.life = g.body.max_life;
+                g.step(&crate::sim::Input::default());
+            }
+            let near = g.foes.iter().min_by(|a, b| a.at.distance(g.body.at).total_cmp(&b.at.distance(g.body.at)));
+            g.body.yaw = near.map_or(0.0, |f| toward(f.at - g.body.at));
+        }
+        _ => {}
+    }
 }
 
 /// The frame in which `conjured` puts its chest there.
@@ -59,7 +117,7 @@ const CONJURED_AT: u32 = 60;
 
 /// `name[:floor[:foe or weapon[:seconds]]]`
 #[allow(clippy::needless_pass_by_value)]
-pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mut eye: ResMut<super::eye::Eye>, mut s: Local<Script>) {
+pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mut eye: ResMut<super::eye::Eye>, sheet: Res<super::screen::Sheet>, mut s: Local<Script>) {
     let Some(scene) = scene() else { return };
     let mut parts = scene.split(':');
     let name = parts.next().unwrap_or_default();
@@ -76,8 +134,17 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
         f.doors = vec![("ROWAN".into(), 2, String::new())];
         f.word = "KNOCKING...".into();
         f.page = match &*what {
+            // `front:0:GUIDE/suits/3`: what it is opened at, and how many things further down.
+            w if w.starts_with("GUIDE") => {
+                if !play.guide.open {
+                    let mut parts = scene.splitn(3, ':').nth(2).unwrap_or_default().split('/').skip(1);
+                    play.guide.show_at(parts.next().unwrap_or("contents"), sheet.wide_and_tall(), parts.next().and_then(|n| n.parse().ok()).unwrap_or(0));
+                }
+                return;
+            }
             "HELP" => super::FrontPage::Help,
             "FRIENDS" => super::FrontPage::Friends,
+            "VIGIL" => super::FrontPage::Vigil,
             "DOOR" => super::FrontPage::Door,
             "KNOCK" => super::FrontPage::Knocking,
             "SHUT" => super::FrontPage::Shut,
@@ -111,6 +178,11 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
             save.wear(id);
         } else if name != "town" {
             let id = save.gain(What::Arm(Weapon::Sword), 1, Vec::new(), None);
+            save.wear(id);
+        }
+        if let Some(w) = std::env::var("HUSH_ARM").ok().and_then(|n| Weapon::ALL.into_iter().find(|w| w.facts().name.replace(' ', "") == n)) {
+            // `HUSH_ARM`: what is in the hand, where the scene is about something else.
+            let id = save.gain(What::Arm(w), 2, Vec::new(), None);
             save.wear(id);
         }
         // `HUSH_OFF`: what the other hand holds: a weapon, a shield, or nothing.
@@ -153,6 +225,17 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
             play.knock(1, save, &std::env::var("HUSH_DOOR").unwrap_or_else(|_| "127.0.0.1:27650".into()));
             return;
         }
+        if matches!(name, "vigil" | "camp") {
+            // `camp:3`, `camp:0:SETOUT`, `camp:0:TALLY`, `camp:3:SHOP`, `camp:0:CLASS` with two friends;
+            // `vigil:4`: the fourth level, a wave on its way in; `vigil:4:CLEAR`: when it is over.
+            play.begin_vigil(0, save, 4242);
+            play.later.clear();
+            if let Some(g) = &mut play.game {
+                vigil(g, floor, name == "camp", &what);
+                play.later = std::mem::take(&mut g.fx);
+            }
+            return;
+        }
         play.begin(0, save);
         play.front.with = super::Whose::Nobody;
         if name == "host" {
@@ -165,7 +248,7 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
             g.enter(floor);
         }
         pose(g, name, &what);
-        if name == "friends" {
+        if matches!(name, "friends") || std::env::var_os("HUSH_WITH").is_some() {
             // The three others, doing something each: `friends:4` or `friends:4:FIGHT`, `DOWN`, `WALK`.
             place(g);
             for (i, (who, w, suit)) in [("TOBIAS", Weapon::Greatblade, Suit::Redhand), ("ILSE", Weapon::Handbell, Suit::Crowfather), ("PERRIN", Weapon::Axe, Suit::Scrap)].into_iter().enumerate() {
@@ -213,7 +296,7 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
             (eye.yaw, eye.pitch) = look;
         }
         play.black = 0.0;
-        play.still = name == "row";
+        play.still = matches!(name, "row" | "ends");
     }
     if photo() && name == "row" && let Some(g) = &play.game && let Some(f) = g.foes.first() {
         // The whole of them in the picture, and not what hangs above their heads.
@@ -286,12 +369,26 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
             _ => {}
         }
     }
+    if (name == "play" || name == "lord" && what == "FIGHT") && let Some(g) = &mut play.game {
+        let steer = s.pilot.steer(g, name == "play", time.delta_secs());
+        play.look = steer.look;
+        (eye.yaw, eye.pitch) = steer.look;
+        for bind in steer.press {
+            d.release(bind);
+            d.press(bind);
+            s.held.push(bind);
+        }
+        // What it still holds is let go of a frame later.
+        s.pilot.after = std::mem::take(&mut s.held);
+    }
     let press = |d: &mut Devices, held: &mut Vec<Bind>, bind: Bind| {
         d.press(bind);
         held.push(bind);
     };
-    for b in std::mem::take(&mut s.held) {
-        d.release(b);
+    if s.pilot.after.is_empty() {
+        for b in std::mem::take(&mut s.held) {
+            d.release(b);
+        }
     }
     let s = &mut *s;
     let every = |t: f32, gap: f32| (t / gap) as i32 != ((t - time.delta_secs()) / gap) as i32;
@@ -331,6 +428,16 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
             let from = g.body.at + (g.body.ahead().perp() - g.body.ahead() * 0.6) * 1.5;
             g.take_blow(None, 12.0, true, from, false);
         },
+        "ends" if every(s.t, 1.0) && s.t < 1.5 => {
+            play.still = false;
+            if let Some(g) = &mut play.game {
+                for i in 0..g.foes.len() {
+                    g.foe_dies(i, true, false);
+                }
+                // It is the fall that is looked at, and not how the world holds its breath.
+                (g.hitstop, g.crawl) = (0.0, 0.0);
+            }
+        }
         "die" if every(s.t, 0.3) => if let Some(g) = &mut play.game {
             g.body.life = 0.0;
         },
@@ -407,6 +514,36 @@ fn pose(g: &mut Game, name: &str, what: &str) {
             }
             (g.body.at, g.body.yaw) = (at, yaw);
         }
+        "stand" => {
+            // `stand:3`: before the way on, when they come.
+            if let Some(i) = g.floor.find(|p| p == Prop::Down) {
+                let p = g.floor.props[i];
+                let from = g.floor.distances(crate::sim::map::Floor::cell(g.floor.start), |t| t.opens());
+                let mut at = g.floor.hall.map_or(p.at, |(_, gate)| crate::sim::map::Floor::middle(gate));
+                let to = at;
+                for _ in 0..2 {
+                    at = g.floor.downhill(&from, at).unwrap_or(at);
+                }
+                (g.body.at, g.body.yaw) = (at, toward(to - at) + if what == "BACK" { std::f32::consts::PI } else { 0.0 });
+                g.foes.retain(|f| f.kind.is_lord());
+            }
+        }
+        "found" => {
+            // Everything that can be had, across a room in the dark.
+            g.foes.clear();
+            let (at, way) = (g.body.at, ahead(g.body.yaw));
+            let rows = [Prop::Lever, Prop::Chest { rich: false }, Prop::Key, Prop::Chest { rich: true }, Prop::Leaf(0)];
+            for (i, prop) in rows.into_iter().enumerate() {
+                g.floor.props.push(crate::sim::map::Placed { prop, at: at + way * 5.5 + way.perp() * (i as f32 - 2.0) * 1.3, yaw: g.body.yaw + std::f32::consts::PI, used: false });
+            }
+            for i in 0..4 {
+                let was = g.body.at;
+                g.body.at = at + way * 3.6 + way.perp() * (i as f32 - 1.5) * 1.2;
+                let to = g.body.at;
+                g.drop_find(to, i * 4);
+                g.body.at = was;
+            }
+        }
         "door" => g.open_portal(),
         "stairs" => {
             // `stairs:4:UP`, `stairs:4:DOWN`, `stairs:4:SIDE`: looking at one from its foot.
@@ -424,10 +561,16 @@ fn pose(g: &mut Game, name: &str, what: &str) {
             g.open(Page::Rope);
         }
         "tree" => g.open(tab(Tab::Skills)),
+        "foes" => g.open(tab(Tab::Foes)),
         "arms" => g.open(tab(Tab::Arms)),
         "charms" => g.open(tab(Tab::Charms)),
+        "tidy" => g.open(tab(Tab::Tidy)),
         "map" => {
             g.seen.fill(true);
+            if what == "MARK" {
+                let at = g.floor.props.iter().find(|p| p.prop == crate::sim::map::Prop::Down).map(|p| p.at);
+                g.set_flag(at);
+            }
             g.open(tab(Tab::Map));
         }
         "quests" => g.open(tab(Tab::Quests)),
@@ -483,6 +626,11 @@ fn pose(g: &mut Game, name: &str, what: &str) {
                 if let Some((act, long)) = act {
                     g.foes[i].state = State::Show { act, t: 0.0, long };
                 }
+                if what == "FIGHT" {
+                    // Past the entrance, and in the second part of it.
+                    g.foes[i].state = State::Hunt;
+                    g.foes[i].part = 1;
+                }
                 if what == "DIES" {
                     g.foes[i].state = State::Dead { t: 0.0 };
                 }
@@ -512,7 +660,9 @@ fn pose(g: &mut Game, name: &str, what: &str) {
                 g.foes = vec![f];
             }
         }
-        "row" | "won" => {
+        "play" => place(g),
+        "row" | "won" | "ends" => {
+            // `ends:` is the same row, and a second later all of it is struck down.
             // Several, side by side and still: `row:floor:GHOUL+DROWNLING`.
             place(g);
             let kinds: Vec<Kind> = what.split('+').filter_map(|w| Kind::all().find(|k| k.facts().name.replace(' ', "") == w)).collect();
@@ -521,6 +671,8 @@ fn pose(g: &mut Game, name: &str, what: &str) {
             // Close enough to fill the picture, if it is a portrait.
             let (near, back) = if photo() { (1.5, 1.05) } else { (2.6, 1.35) };
             let far = kinds.iter().fold(near, |f: f32, k| f.max(k.facts().tall * back + k.facts().wide));
+            // Room for them to fall in.
+            let far = if name == "ends" { far * 1.45 } else { far };
             let total: f32 = kinds.iter().map(|k| k.facts().wide * 2.0 + 0.55).sum();
             let mut x = -total / 2.0;
             for k in kinds {
@@ -563,6 +715,144 @@ fn pose(g: &mut Game, name: &str, what: &str) {
                     // Someone who will stand there and take it.
                     (g.body.life, g.body.max_life) = (1.0e6, 1.0e6);
                 }
+            }
+        }
+    }
+}
+
+/// Somebody who plays for the camera: `play:4:GHOUL+RATTLEBONE` against more and more of those, and
+/// `lord:12:FIGHT` against a guardian. Whoever is with them (`HUSH_WITH=1`) fights beside them. They
+/// cannot die of it; everything else is as it is when anybody plays.
+#[derive(Default)]
+struct Pilot {
+    t: f32,
+    look: Option<(f32, f32)>,
+    next: f32,
+    more: f32,
+    sent: usize,
+    blows: u32,
+    side: f32,
+    /// What was pressed, to be let go of.
+    after: Vec<Bind>,
+}
+
+struct Steer {
+    look: (f32, f32),
+    press: Vec<Bind>,
+}
+
+impl Pilot {
+    /// How many come at once, and seconds between one and the next.
+    const CROWD: usize = 5;
+    const NEXT_IN: f32 = 0.7;
+
+    fn steer(&mut self, g: &mut Game, more: bool, dt: f32) -> Steer {
+        self.t += dt;
+        self.next -= dt;
+        self.more -= dt;
+        g.body.life = g.body.max_life * 0.86;
+        g.body.breath = g.body.max_breath;
+        g.body.spirit = g.body.max_spirit;
+        let (at, yaw) = (g.body.at, g.body.yaw);
+        if more && self.more <= 0.0 && g.foes.iter().filter(|f| f.alive() && f.at.distance(at) < 14.0).count() < Self::CROWD {
+            self.more = Self::NEXT_IN;
+            let kinds: Vec<Kind> = scene().and_then(|s| s.split(':').nth(2).map(str::to_uppercase)).unwrap_or_default().split('+').filter_map(|w| Kind::all().find(|k| k.facts().name.replace(' ', "") == w)).collect();
+            if let Some(kind) = kinds.get(self.sent % kinds.len().max(1)) {
+                let turn = yaw + [0.0, 0.35, -0.35, 0.7, -0.7][self.sent % 5];
+                let far = if self.sent < 4 { 4.6 } else { 7.5 };
+                if let Some(to) = (0..6).map(|n| at + ahead(turn) * (far - n as f32 * 0.7)).find(|to| g.floor.clear(at, *to, 0.5)) {
+                    let level = g.level();
+                    g.add_foe(*kind, to, level);
+                    let f = g.foes.last_mut().expect("it was just added");
+                    f.yaw = toward(at - to);
+                    f.hidden = false;
+                    f.life = f.life.min(f.max * 0.55);
+                    f.wake();
+                }
+            }
+            self.sent += 1;
+        }
+        self.friends(g, dt);
+        let mut press = Vec::new();
+        let foe = g.foes.iter().filter(|f| f.alive() && !f.tame && g.floor.sees(at, f.at)).min_by(|a, b| {
+            // The nearest, but rather one that is in front already.
+            let cost = |f: &crate::sim::foe::Foe| f.at.distance(at) + crate::sim::map::turn(yaw, toward(f.at - at)).abs() * 1.4;
+            cost(a).total_cmp(&cost(b))
+        });
+        let (mut to, mut pitch) = (yaw, -0.03);
+        if let Some(f) = foe {
+            to = toward(f.at - at);
+            let gap = f.at.distance(at) - f.wide() - 0.42;
+            pitch = ((f.tall() * 0.62 - super::eye::HIGH) / (gap + 1.0)).atan().clamp(-0.45, 0.30);
+            let reach = g.weapon().facts().reach;
+            let coming = g.foes.iter().filter(|f| f.at.distance(at) < 5.0).filter_map(|f| f.omen()).any(|(_, _, left)| left < 0.13 && left > 0.0) || g.perils.iter().filter_map(|p| p.strikes_in(at)).any(|left| left < 0.16);
+            if coming && self.next < 0.25 {
+                self.side = -self.side.signum();
+                press.push(Bind::Key(if self.side > 0.0 { KeyCode::KeyA } else { KeyCode::KeyD }));
+                press.push(Bind::Key(KeyCode::Space));
+                self.next = 0.32;
+            } else {
+                if gap > reach * 0.6 {
+                    press.push(Bind::Key(KeyCode::KeyW));
+                    if gap > reach * 2.5 {
+                        press.push(Bind::Key(KeyCode::ShiftLeft));
+                    }
+                }
+                if self.next <= 0.0 && gap < 9.0 {
+                    self.blows += 1;
+                    let near = gap < reach;
+                    let (bind, wait) = match self.blows % 11 {
+                        7 if near => { g.body.art = 1.0; (Bind::Key(KeyCode::KeyT), 1.0) }
+                        4 => (Bind::Key(KeyCode::KeyQ), 0.55),
+                        9 if near => (Bind::Key(KeyCode::KeyR), 0.75),
+                        _ if near => (Bind::Mouse(MouseButton::Left), 0.30),
+                        _ => { self.blows -= 1; (Bind::Key(KeyCode::KeyW), 0.05) }
+                    };
+                    press.push(bind);
+                    self.next = wait;
+                }
+            }
+        } else {
+            press.push(Bind::Key(KeyCode::KeyW));
+        }
+        // A head turns quickly, and not at once.
+        let look = self.look.get_or_insert((yaw, pitch));
+        let k = 1.0 - (-9.0 * dt).exp();
+        look.0 += crate::sim::map::turn(look.0, to) * k;
+        look.1 += (pitch - look.1) * k * 0.7;
+        Steer { look: *look, press }
+    }
+
+    /// The others go for whoever is nearest to them, and take turns at it.
+    fn friends(&mut self, g: &mut Game, dt: f32) {
+        use crate::sim::hero::Do;
+        const PACE: f32 = 4.2;
+        const BLOW: f32 = 0.62;
+        for i in 0..g.others.len() {
+            let (at, id) = (g.others[i].body.at, i as f32);
+            let Some(n) = (0..g.foes.len()).filter(|n| g.foes[*n].alive() && !g.foes[*n].tame).min_by(|a, b| {
+                let side = g.body.at + ahead(g.body.yaw + 0.8 * (1.0 - id)) * 4.0;
+                g.foes[*a].at.distance(side).total_cmp(&g.foes[*b].at.distance(side))
+            }) else {
+                g.others[i].body.now = Do::Stand;
+                continue;
+            };
+            let to = g.foes[n].at - at;
+            let gap = to.length() - g.foes[n].wide() - 1.1;
+            if gap > 0.2 {
+                let next = g.floor.slide(at + to.normalize_or_zero() * PACE * dt.min(gap), 0.4, false);
+                // Not through whoever is looking.
+                if next.distance(g.body.at) > 1.3 {
+                    g.others[i].body.at = next;
+                }
+            }
+            let (before, now) = (((self.t - dt) + id * 0.21).rem_euclid(BLOW), (self.t + id * 0.21).rem_euclid(BLOW));
+            g.others[i].body.yaw = toward(to);
+            let blow = ((self.t + id * 0.21) / BLOW) as usize % 3;
+            (g.others[i].body.now, g.others[i].body.t) = (Do::Strike { blow, heavy: false, landed: now > 0.2 }, now);
+            if gap < 0.8 && before < 0.2 && now >= 0.2 {
+                let harm = g.foes[n].max * if g.foes[n].kind.is_lord() { 0.004 } else { 0.22 };
+                g.harm_foe(n, crate::sim::hero::Hit { harm, shake: 1.0, element: crate::data::arms::Element::None, from: at, by_hand: false, heavy: false, last: false });
             }
         }
     }

@@ -74,7 +74,8 @@ pub static GAME: Game = Game {
     id: "faultline",
     tagline: "FIVE PEOPLES, ONE CRACK IN THE WORLD, AND EVERYTHING IN IT",
     port: 27_681,
-    version: 5,
+    version: 6,
+    endless: false,
     most: 8,
     accent: Vec3::new(1.0, 0.62, 0.22),
     common: &COMMON,
@@ -169,7 +170,7 @@ pub fn run() {
             .init_resource::<panel::Portraits>()
             .init_resource::<pages::Shown>()
             .init_resource::<editor::Editor>()
-            .add_systems(Update, (table::run, round::run.run_if(playing), round::demo, desk::run, editor::run, stage::build, actors::draw, desk::marks, panel::show, panel::paint, pages::pictures, heard::play).chain().in_set(GameSet));
+            .add_systems(Update, (table::run, round::run.run_if(playing), round::demo, desk::run, editor::run, stage::build, actors::draw, stage::lift, desk::marks, panel::show, panel::paint, pages::pictures, heard::play).chain().in_set(GameSet));
         let mut words = oz_arcade::script::Words::default();
         script(&mut words);
         staging::words(&mut words);

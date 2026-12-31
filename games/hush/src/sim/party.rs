@@ -8,7 +8,7 @@ use super::{
     game::{Friend, Fx, Game, Input, STEP, Snd},
     hero::{Body, Do},
     map::{Floor, ahead},
-    menu::{Goods, Open, Page, Tab, Then},
+    menu::{Goods, Open, Page, Then},
     save::Save,
 };
 use crate::data::{perks::{Perk, Sum}, story::Who};
@@ -37,13 +37,14 @@ pub struct Soul {
     pub input: Input,
     pub pages: Vec<Open>,
     pub shelves: Vec<(Who, Vec<Goods>)>,
-    pub tab: Tab,
+    pub mark: super::menu::Bookmark,
     pub hitstop: f32,
     pub friend: Option<Friend>,
     pub down: Option<Down>,
     pub fx: Vec<Fx>,
     pub leave: Option<super::menu::Leave>,
     pub settings: bool,
+    pub guide: bool,
     /// Played on another machine.
     pub far: bool,
     pub(super) shared: usize,
@@ -54,8 +55,8 @@ pub struct Soul {
 impl Soul {
     pub(super) fn stranger(id: u8, save: Save, sum: Sum, at: Vec2) -> Self {
         Self {
-            id, body: Body::new(&save, &sum, at, 0.0), sum, save, input: Input::default(), pages: Vec::new(), shelves: Vec::new(), tab: Tab::You, hitstop: 0.0, friend: None, down: None,
-            fx: Vec::new(), shared: 0, leave: None, settings: false, far: false, flow: Vec::new(), flow_from: IVec2::MIN,
+            id, body: Body::new(&save, &sum, at, 0.0), sum, save, input: Input::default(), pages: Vec::new(), shelves: Vec::new(), mark: Default::default(), hitstop: 0.0, friend: None, down: None,
+            fx: Vec::new(), shared: 0, leave: None, settings: false, guide: false, far: false, flow: Vec::new(), flow_from: IVec2::MIN,
         }
     }
 }
@@ -93,7 +94,7 @@ impl Fx {
         match self {
             Fx::Sound(_, at) => at.is_some(),
             Fx::Harm { .. } | Fx::Chips { .. } | Fx::Wave { .. } | Fx::Ping { .. } | Fx::Enter | Fx::Changed | Fx::Saved => true,
-            Fx::Swing(..) | Fx::Shake(_) | Fx::Knock(_) | Fx::Rumble(..) | Fx::Bleed(_) | Fx::Banner(..) | Fx::Cry(_) | Fx::Note(_) => false,
+            Fx::Swing(..) | Fx::Shake(_) | Fx::Knock(_) | Fx::Rumble(..) | Fx::Bleed(_) | Fx::Banner(..) | Fx::Cry(_) | Fx::Note(_) | Fx::Learned(_) => false,
         }
     }
 }
@@ -166,7 +167,7 @@ impl Game {
         std::mem::swap(&mut self.body, &mut o.body);
         std::mem::swap(&mut self.pages, &mut o.pages);
         std::mem::swap(&mut self.shelves, &mut o.shelves);
-        std::mem::swap(&mut self.tab, &mut o.tab);
+        std::mem::swap(&mut self.mark, &mut o.mark);
         std::mem::swap(&mut self.hitstop, &mut o.hitstop);
         std::mem::swap(&mut self.friend, &mut o.friend);
         std::mem::swap(&mut self.down, &mut o.down);
@@ -175,6 +176,7 @@ impl Game {
         std::mem::swap(&mut self.far, &mut o.far);
         std::mem::swap(&mut self.leave, &mut o.leave);
         std::mem::swap(&mut self.settings, &mut o.settings);
+        std::mem::swap(&mut self.guide, &mut o.guide);
         std::mem::swap(&mut self.flow, &mut o.flow);
         std::mem::swap(&mut self.flow_from, &mut o.flow_from);
     }
@@ -224,8 +226,9 @@ impl Game {
 
     /// Someone sits down with their own delver. They come in beside the host. Says which
     /// place is theirs, or that there is none.
-    pub fn join(&mut self, mut save: Save) -> Option<u8> {
+    pub fn join(&mut self, save: Save) -> Option<u8> {
         let id = (1..SEATS as u8).find(|id| !self.ids().contains(id))?;
+        let mut save = save.made_sound();
         save.life = save.life.max(1.0);
         let sum = save.sum();
         let at = self.beside(id);
@@ -242,10 +245,11 @@ impl Game {
             g.restock();
             g.walk_flow();
         });
-        let (host, line) = (self.save.name.clone(), if back { format!("{name} IS BACK.") } else { format!("{name} COMES DOWN THE ROAD WITH A LAMP.") });
+        let vigil = self.vigil.is_some();
+        let (host, line) = (self.save.name.clone(), if back { format!("{name} IS BACK.") } else if vigil { format!("{name} SITS DOWN BY THE SPRING.") } else { format!("{name} COMES DOWN THE ROAD WITH A LAMP.") });
         self.note(line.clone());
         self.note_others(&line);
-        self.with(id, |g| g.fx.push(Fx::Banner(format!("{host}'S NIGHT"), "WHAT YOU FIND IS YOURS. THE STORY IS THEIRS.".into())));
+        self.with(id, |g| g.fx.push(if vigil { Fx::Banner(format!("{host}'S VIGIL"), "EVERYONE STARTS WITH NOTHING. HOW DEEP CAN YOU GET?".into()) } else { Fx::Banner(format!("{host}'S NIGHT"), "WHAT YOU FIND IS YOURS. THE STORY IS THEIRS.".into()) }));
         Some(id)
     }
 
@@ -254,11 +258,16 @@ impl Game {
         let n = self.others.iter().position(|o| o.id == id)?;
         self.with(id, Game::keep_body);
         let soul = self.others.remove(n);
+        self.is_missed(&soul.save);
         self.missed.push((soul.save.name.clone(), soul.save.seed));
         // Nothing they had begun is left for whoever sits here next.
         self.hushed.retain(|q| *q != id);
         self.trades.retain(|t| t.sides(id).is_none());
         self.call.take_if(|c| c.by == id);
+        self.flags.retain(|f| f.by != id);
+        // Nor does somebody else's wager pay out to them.
+        self.ways.next.stakes.retain(|s| s.0 != id);
+        self.ways.now.stakes.retain(|s| s.0 != id);
         if let Some(place) = &mut self.place {
             place.forget(id);
         }
@@ -321,6 +330,16 @@ impl Game {
         self.perils_step(world);
         self.omen_step(world);
         self.riddle_step();
+        self.vigil_step(world);
+        self.company_step(world);
+        self.way_step(world);
+        self.dread_step(world);
+        if self.away {
+            self.flag_step();
+        } else {
+            self.everyone(|g| if !g.far { g.flag_step() });
+        }
+        self.glory_step(world);
         self.everyone(|g| {
             if g.body.life <= 0.0 && g.down.is_none() && !g.far {
                 g.go_down();
@@ -441,9 +460,18 @@ impl Game {
     fn lifting(&mut self, input: &Input) {
         let Some((id, _)) = self.fallen_near().filter(|_| input.act_held && matches!(self.body.now, Do::Stand)) else { return };
         let quick = self.sum.has(Perk::Shoulder);
-        if let Some(Down { lift, .. }) = self.others.iter_mut().find(|o| o.id == id).and_then(|o| o.down.as_mut()) {
+        let mut rises = None;
+        if let Some((at, Down { lift, .. })) = self.others.iter_mut().find(|o| o.id == id).and_then(|o| Some((o.body.at, o.down.as_mut()?))) {
+            let was = *lift;
             // The half is what slips away meanwhile.
             *lift += STEP * if quick { 2.5 } else { 1.5 };
+            if was < LIFT && *lift >= LIFT {
+                self.credit_lift(self.me);
+                rises = Some(at);
+            }
+        }
+        if let Some(at) = rises {
+            self.uprising(at);
         }
     }
 

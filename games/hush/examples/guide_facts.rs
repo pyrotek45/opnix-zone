@@ -2,20 +2,23 @@
 //! `cargo run -p hush --example guide_facts > facts.json`. It reads the same tables the game
 //! plays by, so nothing can be left out of the book or be written down wrong.
 
+#![recursion_limit = "256"]
+
 use hush::data::{
-    arms::{Blow, Element, Special, Weapon},
+    arms::{Blow, Element, Weapon},
     boons::BOONS,
     charms::CHARMS,
     deeds::DEEDS,
-    events::{Cost, EVENTS, Gift},
-    foes::{Able, Kind, Move, Omen},
+    doors::DOORS,
+    events::EVENTS,
+    foes::{Kind, Move, Omen},
+    guide::{self, Said},
     gear::{Held, NAMED, STUFF, Slot, TRAITS, Thing, Use, What},
     help::HELP,
     leaves::BOOKS,
     lords::entrance,
-    magic::{Spell, Work},
+    magic::Spell,
     people::{CALLINGS, PEOPLES},
-    perks::Perk,
     quests::{Goal, Pay, Quest},
     regions::{self, REGIONS},
     riddles::RIDDLES,
@@ -23,12 +26,14 @@ use hush::data::{
     story,
     suits::{Burden, PLACES, SUITS, Suit, Weight},
     depths::MENACES,
+    told::{able, cost, gift, pay, perks, special, work},
+    vows::{self, GOALS, NIGHTS, Prize},
     words::WORDS,
 };
 use hush::{client::{icons, options::Do}, sim::menu::{Icon, icon_of}};
 use oz_engine::canvas::Canvas;
 use oz_input::hands::{Action, ActionMap, Devices, map::Slot as Side};
-use hush::sim::{hero, save::FAVOURS, wardrobe::DYES};
+use hush::sim::{doors::WAGERS, glory, hero, save::FAVOURS, wardrobe::DYES};
 use serde_json::{Value, json};
 
 /// One of the pictures in the pack, as rows of `rrggbbaa`.
@@ -40,123 +45,13 @@ fn picture(icon: Icon) -> Vec<String> {
     c.data.chunks(SIDE as usize * 4).map(|row| row.iter().map(|b| format!("{b:02x}")).collect()).collect()
 }
 
-fn perks(list: &[(Perk, i32)]) -> Vec<String> {
-    list.iter().map(|(perk, amount)| perk.text(*amount)).collect()
-}
-
 /// The element's name, or nothing for plain iron.
 fn element(e: Element) -> Value {
     if e == Element::None { Value::Null } else { json!(e.name()) }
 }
 
-fn special(s: Special) -> &'static str {
-    match s {
-        Special::None => "",
-        Special::Round => "hits all round",
-        Special::Shove => "throws them back",
-        Special::Pierce => "goes through a line",
-        Special::Wound => "opens a wound",
-        Special::Ground => "shakes the ground",
-        Special::Wave => "sends a wave",
-        Special::Hook => "drags them closer",
-        Special::Fan => "three at once",
-        Special::Embers => "sets the floor alight",
-        Special::Ring => "rings everything near",
-    }
-}
-
 fn blow(b: &Blow) -> Value {
     json!({ "path": format!("{:?}", b.path), "harm": b.harm, "does": special(b.special) })
-}
-
-fn work(w: &Work) -> String {
-    let percent = |share: f32| format!("{:.0}%", share * 100.0);
-    match *w {
-        Work::Bolt { harm, count, blast, pierce, .. } => {
-            let many = if count > 1 { format!("{count} bolts of {harm}") } else { format!("a bolt of {harm}") };
-            format!("{many}{}{}", if blast > 0.0 { format!(", bursting {blast} m wide") } else { String::new() }, if pierce { ", through everything" } else { "" })
-        }
-        Work::Nova { harm, radius, .. } => format!("{harm} to all within {radius} m"),
-        Work::Cone { harm, reach, arc } => format!("{harm} in a {reach} m cone, {arc}° to each side"),
-        Work::Chain { harm, leaps } => format!("{harm}, leaping to {leaps} foes"),
-        Work::Heal(share) => format!("heals {}", percent(share)),
-        Work::Balm(share) => format!("heals {} over 10 s", percent(share)),
-        Work::Share(share) => format!("heals you and friends near {}", percent(share)),
-        Work::Ward(harm) => format!("a ward against {harm} harm"),
-        Work::Drain { harm, share } => format!("draws {harm}, and {} of it is yours", percent(share)),
-        Work::Field { harm, radius, secs } => format!("{harm} each half second, {radius} m wide, {secs} s"),
-        Work::Blink(metres) => format!("a {metres} m step"),
-        Work::Fury { might, secs } => format!("+{might}% harm for {secs} s"),
-        Work::Slow { share, secs } => format!("foes at {} speed for {secs} s", percent(share)),
-        Work::Friend { secs } => format!("something fights for you, {secs} s"),
-        Work::Pull(metres) => format!("pulls foes in from {metres} m"),
-        Work::Unseen(secs) => format!("unseen for {secs} s"),
-        Work::Sight => "shows the floor's map and what is hidden near".into(),
-        Work::Rush { harm, reach, .. } => format!("{harm} along {reach} m, with you in it"),
-        Work::Raise(metres) => format!("gets fallen friends up within {metres} m"),
-        Work::Taunt { reach, secs } => format!("all within {reach} m come for you, {secs} s"),
-        Work::Pay(share) => format!("costs {} of the life you have left", percent(share)),
-        Work::Chance(all) => format!("one of these: {}", all.iter().map(work).collect::<Vec<_>>().join("; ")),
-    }
-}
-
-fn cost(c: Cost) -> String {
-    match c {
-        Cost::Nothing => "free".into(),
-        Cost::Gold(n) => format!("{n} gold a floor down"),
-        Cost::Life(n) => format!("{n}% life"),
-        Cost::Spirit(n) => format!("{n}% spirit"),
-        Cost::Oil(n) => format!("{n}% oil"),
-        Cost::Tonic => "a tonic".into(),
-        Cost::Forever(n) => format!("{n} life, for good"),
-    }
-}
-
-fn gift(g: Gift) -> String {
-    match g {
-        Gift::Nothing => "nothing".into(),
-        Gift::Gold(n) => format!("{n} gold a floor down"),
-        Gift::Gear => "gear".into(),
-        Gift::Named => "a named thing".into(),
-        Gift::Charm => "a charm".into(),
-        Gift::Book => "a spell".into(),
-        Gift::Lesson(n) => format!("a lesson ({n})"),
-        Gift::Point => "a skill point".into(),
-        Gift::Heal => "all your life back".into(),
-        Gift::Spirit => "all your spirit back".into(),
-        Gift::Oil => "a full lamp".into(),
-        Gift::Tonics(n) => format!("{n} tonic{}", if n == 1 { "" } else { "s" }),
-        Gift::Map => "the map of the floor".into(),
-        Gift::Fight => "a fight".into(),
-    }
-}
-
-fn able(a: &Able) -> String {
-    match a {
-        Able::Rises => "gets up again once".into(),
-        Able::Throws(m) => format!("throws ({})", format!("{m:?}").to_lowercase()),
-        Able::Shy(_) => "keeps its distance".into(),
-        Able::Flies => "flies".into(),
-        Able::Douses => "drinks the lamp".into(),
-        Able::Dives => "goes under, comes up beside you".into(),
-        Able::Shelled => "shelled in front".into(),
-        Able::Stone => "stone while looked at".into(),
-        Able::Hides => "looks like something else".into(),
-        Able::Mends => "heals the others".into(),
-        Able::Calls => "wakes everything near".into(),
-        Able::Bursts => "goes off when it dies".into(),
-        Able::Blinks => "steps through the dark".into(),
-        Able::Steals => "steals gold and runs".into(),
-        Able::Copies => "swings what you swing".into(),
-        Able::Roots => "holds your feet".into(),
-        Able::Splits => "splits in two".into(),
-        Able::Fences => "parries what it sees".into(),
-        Able::Silent => "never marks its blows".into(),
-        Able::Rings(kind) => format!("raises {}", kind.facts().name.to_lowercase()),
-        Able::Darkens => "puts the lamp out near the end".into(),
-        Able::Dodges => "dodges".into(),
-        Able::Kindles => "sets the floor on fire".into(),
-    }
 }
 
 /// A blow as its mark, and the seconds one has.
@@ -172,9 +67,9 @@ fn foe(kind: Kind) -> Value {
         "id": format!("{kind:?}"), "name": f.name, "lord": kind.is_lord(), "homes": homes,
         "wanders": regions::WANDERERS.contains(&kind),
         "hits": f.hits, "bite": f.bite, "sturdy": f.sturdy, "pace": f.pace, "tall": f.tall, "open": f.open,
-        "weak": element(f.weak), "able": f.able.iter().map(able).collect::<Vec<_>>(), "beaten": f.beaten,
+        "weak": element(f.weak), "able": f.able.iter().map(|a| able(*a)).collect::<Vec<_>>(), "beaten": f.beaten,
         "moves": f.moves.iter().filter(|part| !part.is_empty()).map(|part| part.iter().map(marks).collect::<Vec<_>>()).collect::<Vec<_>>(),
-        "entrance": entrance(kind).map(|e| json!({ "title": e.title, "says": e.says, "turns": e.turns, "taunts": e.taunts })),
+        "entrance": entrance(kind).map(|e| json!({ "title": e.title, "says": e.says, "turns": e.turns, "taunts": e.taunts, "feats": e.feats.map(|f| format!("{f:?}")) })),
     })
 }
 
@@ -201,17 +96,6 @@ fn goal(g: &Goal) -> Value {
         Goal::Answer(n) => json!({ "do": "answer", "many": n }),
         Goal::Mend(n) => json!({ "do": "mend", "many": n }),
         Goal::Carry(n) => json!({ "do": "carry", "many": n }),
-    }
-}
-
-fn pay(p: &Pay) -> String {
-    match *p {
-        Pay::Nothing => "thanks".into(),
-        Pay::Gold(n) => format!("{n} gold"),
-        Pay::Named(n) => NAMED[usize::from(n)].name.into(),
-        Pay::Charm(n) => CHARMS[usize::from(n)].name.into(),
-        Pay::Point => "a skill point".into(),
-        Pay::Bread(n) => format!("{n} loaves"),
     }
 }
 
@@ -255,7 +139,7 @@ fn main() {
         let mine: Vec<_> = SKILLS.iter().filter(|s| s.branch == *b).collect();
         json!({ "name": b.name(), "about": b.about(), "skills": mine.iter().map(|s| json!({
             "name": s.name, "about": s.about, "at": [s.at.0, s.at.1], "needs": s.needs.iter().map(|n| mine[usize::from(*n)].name).collect::<Vec<_>>(),
-            "ranks": s.ranks, "perks": perks(s.perks), "bars": s.bars.map(|n| mine[usize::from(n)].name),
+            "perks": perks(s.perks), "bars": s.bars.map(|n| mine[usize::from(n)].name),
         })).collect::<Vec<_>>() })
     }).collect();
     let deed_of = |n: usize| DEEDS.iter().find(|d| usize::from(d.gives) == n);
@@ -263,6 +147,7 @@ fn main() {
     let named: Vec<Value> = NAMED.iter().enumerate().map(|(i, n)| json!({
         "picture": picture(icon_of(&Thing { id: 0, what: n.what, tier: 0, plus: 0, traits: Vec::new(), named: None, fresh: false, kept: false })), "name": n.name, "what": what(n.what), "tale": n.tale, "perks": perks(n.perks), "from": n.from,
         "deed": deed_of(i).map(|d| d.hint), "quest": quest_of(i),
+        "goal": GOALS.iter().find(|g| g.gives == Prize::Thing(i as u8)).map(|g| g.text()),
     })).collect();
     let charms: Vec<Value> = CHARMS.iter().enumerate().map(|(i, c)| json!({
         "picture": picture(Icon::Charm(i as u8)), "name": c.name, "about": c.about, "perks": perks(c.perks), "from": c.from,
@@ -292,10 +177,29 @@ fn main() {
     let depths: Vec<Value> = MENACES.iter().map(|m| json!({
         "from": m.from, "warning": m.warning, "wind": m.wind, "open": m.open, "patience": m.patience, "pace": m.pace, "at_once": m.at_once, "once_more": m.once_more, "company": m.company, "great": m.great,
     })).collect();
-    let dyes = DYES.map(|(name, _)| name);
+    // Those that the rack has; the rest are won on the vigil.
+    let dyes: Vec<&str> = DYES.iter().take(usize::from(vows::FIRST_DYE)).map(|d| d.0).collect();
+    let doors: Vec<Value> = DOORS.iter().map(|d| json!({
+        "name": d.name, "about": d.about, "asks": d.asks(), "worth": d.worth(), "gold": d.gold, "find": d.find.is_some(), "tonics": d.tonics, "friends": d.friends, "harm": d.harm, "life": d.life, "many": d.many,
+    })).collect();
+    let nights: Vec<Value> = NIGHTS.iter().map(|n| json!({ "name": n.name, "hard": n.hard, "about": n.about, "harm": n.harm, "life": n.life, "many": n.many, "greats": n.greats, "pay": n.pay })).collect();
+    let goals: Vec<Value> = GOALS.iter().map(|g| json!({ "name": g.name(), "text": g.text(), "use": g.use_of(), "thing": matches!(g.gives, Prize::Thing(_)) })).collect();
     let weights = [Weight::Light, Weight::Middling, Weight::Heavy].map(|w| json!({ "name": w.name(), "stones": w.stones(), "perks": perks(w.perks()) }));
     let burdens = Burden::ALL.map(|b| json!({ "name": b.name(), "perks": perks(b.perks()) }));
+    let said = |all: &[Said]| all.iter().map(|(name, what)| json!({ "name": name, "what": what })).collect::<Vec<_>>();
+    let words = json!({
+        "start": said(&guide::START), "ways": said(&guide::WAYS), "nearer": said(&guide::NEARER), "doors": said(&guide::AT_THE_DOORS), "wager": said(&[guide::WAGER]), "streak": said(&[guide::STREAK]), "vigil": said(&guide::VIGIL),
+        "friends": said(&guide::FRIENDS), "strange": said(&guide::STRANGE), "hidden": said(&guide::HIDDEN), "boxes": said(&guide::BOXES), "tips": guide::TIPS.as_slice(), "deeds": guide::DEEDS.as_slice(),
+        "marks": guide::MARKS.map(|(mark, name, what)| json!({ "mark": format!("{mark:?}"), "name": name, "what": what })),
+        "feats": guide::FEATS.map(|(feat, name, seen, answer)| json!({ "id": format!("{feat:?}"), "name": name, "seen": seen, "answer": answer })),
+        "town": guide::TOWN.map(|(who, what, good)| json!({ "who": who, "what": what, "good": good })),
+        "builds": guide::BUILDS.iter().map(|b| json!({
+            "calling": b.calling, "name": b.name, "hand": b.hand.facts().name, "other": b.other.map(what), "suit": b.suit.facts().name, "skills": b.skills, "play": b.play, "care": b.care,
+        })).collect::<Vec<_>>(),
+        "done": guide::DONE, "carried": guide::CARRIED, "third": guide::THIRD, "stop": guide::STOP,
+    });
     let all = json!({
+        "words": words, "doors": doors, "nights": nights, "goals": goals, "wagers": WAGERS[1..].to_vec(), "streaks": glory::NAMES.iter().map(|(from, name)| json!({ "from": from, "name": name })).collect::<Vec<_>>(),
         "suits": suits, "depths": depths, "dyes": dyes,
         "weights": weights, "burdens": burdens,
         "arms": arms, "spells": spells, "peoples": PEOPLES.iter().map(|p| json!({ "name": p.name, "about": p.about, "perks": perks(p.perks) })).collect::<Vec<_>>(),
@@ -311,7 +215,7 @@ fn main() {
         "riddles": RIDDLES.iter().map(|r| json!({ "asks": r.asks, "answer": r.answers[0] })).collect::<Vec<_>>(),
         "help": HELP.iter().map(|t| json!({ "name": t.name, "lines": t.lines.iter().map(|l| l.0).collect::<Vec<_>>() })).collect::<Vec<_>>(),
         "favours": FAVOURS.iter().map(|(who, call, does, most, first)| json!({ "who": who.name(), "call": call, "does": does, "most": most, "first": first })).collect::<Vec<_>>(),
-        "words": WORDS.iter().map(|w| w.says).collect::<Vec<_>>(),
+        "says": WORDS.iter().map(|w| w.says).collect::<Vec<_>>(),
         "story": { "opening": story::OPENING, "wren": story::WREN, "mae": story::MAE_BEFORE, "small_room": story::SMALL_ROOM, "endings": story::ENDINGS, "after_bell": story::AFTER_BELL },
         "timing": { "dodge": hero::DODGE, "safe": hero::SAFE, "clean": hero::CLEAN, "perfect": hero::PERFECT, "answer": hero::ANSWER, "walk": hero::WALK, "run": hero::RUN },
     });

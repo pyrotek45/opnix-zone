@@ -44,7 +44,7 @@ const SIZE: (f32, f32) = (104.0, 52.0);
 
 fn spawn(mut commands: Commands) {
     let line = |size: f32, color: Color| (Text::new(""), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(color), TextShadow::default());
-    commands.spawn((MatchEntity, Piece::Frame, Visibility::Hidden, Node { position_type: PositionType::Absolute, ..default() }, GlobalZIndex(-40))).with_children(|p| {
+    commands.spawn((MatchEntity, Piece::Frame, Visibility::Hidden, Node { position_type: PositionType::Absolute, ..default() }, GlobalZIndex(crate::layers::HUD))).with_children(|p| {
         for (left, top) in [(true, true), (false, true), (true, false), (false, false)] {
             let edge = |on: bool| if on { Val::Px(3.0) } else { Val::ZERO };
             let at = |on: bool| if on { Val::ZERO } else { Val::Auto };
@@ -57,7 +57,7 @@ fn spawn(mut commands: Commands) {
         p.spawn((Piece::Words, line(14.0, SEEN), TextLayout::no_wrap(), Node { position_type: PositionType::Absolute, top: Val::Percent(108.0), ..default() }));
     });
     commands
-        .spawn((MatchEntity, Node { position_type: PositionType::Absolute, top: Val::Percent(27.0), width: Val::Percent(100.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() }, GlobalZIndex(-38)))
+        .spawn((MatchEntity, Node { position_type: PositionType::Absolute, top: Val::Percent(27.0), width: Val::Percent(100.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() }, GlobalZIndex(crate::layers::PROMPTS)))
         .with_children(|p| {
             p.spawn((Piece::Warning, line(27.0, LOCKED)));
             p.spawn((Piece::Hint, line(15.0, ui::TEXT)));

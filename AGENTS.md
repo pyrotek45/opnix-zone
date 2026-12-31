@@ -44,13 +44,17 @@ flashes and the like can be turned down in settings.
 
 **Menus are clear.** Few entries, plain words, the same way back everywhere, readable from a
 sofa and at 1280 x 800. The game can be paused, left and restarted from anywhere. No screen
-is a dead end. Progress and settings are kept.
+is a dead end. Progress and settings are kept. **Read [docs/UI_UX.md](docs/UI_UX.md) before you make or
+change a screen or a HUD**, and go through its list before you call it done.
 
 **Play together.** Where a game allows it: friends join with a short code, with no server,
 account or port forwarding (`oz_net`), bots fill empty places, and players can share one screen.
 
-**Runs on weak machines.** Quality settings that matter, sensible defaults, a steady frame
-rate before more effects.
+**Runs on weak machines, at its best settings.** Everything on has to be affordable: it is the
+default. A machine that cannot keep up draws fewer pixels by itself (KEEP IT SMOOTH), and the
+rest stays as it was set. Read [docs/PERFORMANCE.md](docs/PERFORMANCE.md) before you add an effect, a
+camera or a light, measure with `tools/bench.sh` before and after, and **write down there what
+you learned**.
 
 **Everything is made in code.** No asset files: models, textures, fonts, maps, sounds and
 music are generated. (The icons in `packaging/` are the exception.) No copied names, art or
@@ -68,16 +72,18 @@ scene of its own made from its real models, and so runs from the one `opnix_zone
 
 | You need | It is in |
 |---|---|
-| Actions, rebinding, prompts, menu movement, rumble | `crates/oz_input` |
+| Actions, rebinding, prompts, menu movement, rumble, keys with Ctrl and Shift (`chord`) | `crates/oz_input` |
 | The window, loading screen, leaving a game, shared settings | `crates/oz_shell` |
-| Random numbers, noise, block models, textures, particles, synth, fonts, maps | `crates/oz_core` |
+| Random numbers, noise, block models, textures, particles, synth, fonts, maps, undo with branches (`history`) | `crates/oz_core` |
 | Join codes, hole punching, LAN, transport | `crates/oz_net` |
 | The picture, creatures, words on the screen, frame pacing, levels of detail, testing by picture | `crates/oz_engine` |
+| The right size in any window; whether writing can be read; names for what would be bare numbers | `oz_shell::fit`, `oz_core::legible`, `oz_core::named` |
+| Quicker light, a smaller world under sharp words, lamp shadows that take turns | `oz_engine::{swift, small, turns}` |
 | Instruments, songs, sound effects, the mixer | `crates/oz_sound` |
 | Shooter simulation, bots, weapons, replay | `crates/oz_sim` |
 | Shooter rendering, HUD, menus, settings, audio | `crates/oz_client` |
-| Everything a small game needs around its rules: rooms, menus, settings, HUD, drawing by asking, songs, scripts for pictures | `crates/oz_arcade` |
-| A game that is not a shooter, start to finish | `games/slipstone`; on `oz_arcade`: `games/ledge`; on `oz_engine`: `games/hush` |
+| Everything a small game needs around its rules: rooms, menus, settings, HUD, drawing by asking, songs, scripts for pictures and films | `crates/oz_arcade` |
+| A game that is not a shooter, start to finish | `games/slipstone`; on `oz_arcade`: `games/ledge`, and with a town, folk and a story: `games/ripcord`; on `oz_engine`: `games/hush` |
 | The smallest whole game | `crates/oz_engine/examples/first_game.rs` |
 
 [`docs/api`](docs/api/README.md) lists every public item of every crate, generated from the source
@@ -121,6 +127,10 @@ dropped), and keeps its files in a folder of its own under
 ## Style
 
 - No magic numbers: a number that means something has a name and a unit (`reload_seconds`).
+  Which of several kinds something is, is an enum, not a `u8`. If it is saved or sent as a byte,
+  `oz_core::named_bytes!` gives it names without changing the format. Numbers that only shape
+  something (the points of a model, the notes of a sound) may stand where they are used, with a
+  comment on what they make.
 - Data carries what it is: a gun's struct holds all there is to know of that gun, with named
   fields; nothing elsewhere asks "is it number 7?". An enum rather than several bools.
 - Every public item and module of a crate has a line of documentation.

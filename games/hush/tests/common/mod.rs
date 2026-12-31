@@ -3,8 +3,8 @@
 
 use glam::Vec2;
 use hush::{
-    data::foes::{Kind, Omen},
-    sim::{Game, Input, feat::Shape, foe::State, hero::Do, map::{Floor, Tile, toward, turn}, menu::MenuInput},
+    data::{foes::{Kind, Omen}, gear::Use},
+    sim::{Game, Input, foe::State, hero::Do, map::{Floor, Tile, toward, turn}, menu::MenuInput},
 };
 
 pub struct Bot {
@@ -58,8 +58,8 @@ impl Bot {
                     input.dodge = true;
                     input.light = false;
                 }
-                if matches!(p.shape, Shape::Circle { .. }) {
-                    let turned = toward((at - p.at).normalize_or(Vec2::X)) - yaw;
+                if let Some(out) = p.way_out(at) {
+                    let turned = toward(out) - yaw;
                     walk = Vec2::new(-turned.sin(), turned.cos());
                     input.light = false;
                 }
@@ -94,4 +94,42 @@ impl Bot {
         }
         false
     }
+}
+
+const TOO_MANY_PAGES: usize = 12;
+
+/// On the ground, or beside the trunk or pillar that is in the middle of the cell.
+pub fn stands(game: &Game, at: Vec2) -> bool {
+    let tile = game.floor.tile_at(at);
+    tile.walks() || tile.round().is_some_and(|round| at.distance(Floor::middle(Floor::cell(at))) > round)
+}
+
+/// What is always true, whatever was done.
+pub fn check(game: &Game, what: &str) {
+    for (id, body, _) in game.bodies() {
+        assert!(body.at.is_finite() && body.pace.is_finite() && body.life.is_finite() && body.breath.is_finite() && body.spirit.is_finite(), "{what}: delver {id} is {body:?}");
+        assert!(stands(game, body.at), "{what}: delver {id} stands in {:?} at {}", game.floor.tile_at(body.at), body.at);
+        assert!(body.life <= body.max_life + 0.01 && body.spirit <= body.max_spirit + 0.01, "{what}: more life than there is");
+    }
+    for save in std::iter::once(&game.save).chain(game.others.iter().map(|o| &o.save)) {
+        for id in save.hands.iter().chain(&save.off).chain(&save.worn).chain(&save.charms).flatten() {
+            assert!(save.thing(*id).is_some(), "{what}: {id} is worn, and not there");
+        }
+        for (n, t) in save.pack.iter().enumerate() {
+            assert!(save.pack[..n].iter().all(|o| o.id != t.id), "{what}: two things are number {}", t.id);
+        }
+        for (n, c) in save.charms.iter().enumerate().filter(|(_, c)| c.is_some()) {
+            let kind = |c: &Option<u32>| c.and_then(|id| save.thing(id)).map(|t| t.what);
+            assert!(save.charms[..n].iter().all(|o| kind(o) != kind(c)), "{what}: two of the same charm are on");
+        }
+        for u in Use::ALL {
+            assert!(save.count(u) <= u.facts().3, "{what}: {} of {u:?}", save.count(u));
+        }
+        assert!(save.is_whole() && (0.0..=1.0).contains(&save.oil), "{what}: oil {}", save.oil);
+    }
+    for foe in &game.foes {
+        assert!(foe.at.is_finite() && foe.life.is_finite() && foe.yaw.is_finite(), "{what}: {:?} is at {}", foe.kind, foe.at);
+        assert!(!foe.solid() || stands(game, foe.at) || game.floor.tile_at(foe.at) == Tile::Deep, "{what}: {:?} is in {:?} in {:?}", foe.kind, game.floor.tile_at(foe.at), foe.state);
+    }
+    assert!(game.pages.len() < TOO_MANY_PAGES, "{what}: {} pages", game.pages.len());
 }

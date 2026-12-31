@@ -25,6 +25,8 @@ fn glow(map: &str) -> Paint {
         "BLACKFEN STATION" => Paint::Green,
         "DUSKFALL PYRAMID" => Paint::Glow,
         "HOLLOWMERE HOSPITAL" => Paint::Red,
+        "HOLLOWMOON FAIR" => Paint::Glow,
+        "WHITEOUT LODGE" => Paint::Aether,
         _ => Paint::Green,
     }
 }
@@ -97,6 +99,29 @@ fn model(c: &mut Commands, art: &Art, root: Entity, map: &str) {
             eyes(c, Paint::Red, 0.25, -0.078, 0.028, 0.022);
             piece(c, art, root, Shape::Cube, Paint::Coral, v(0.0, 0.2, -0.08), v(0.03, 0.01, 0.01), q);
             piece(c, art, root, Shape::Cube, Paint::Dark, v(-0.04, 0.22, -0.078), v(0.005, 0.06, 0.004), Quat::from_rotation_z(0.3));
+        }
+        // A jack-in-the-box, sprung, its grin lit from inside.
+        "HOLLOWMOON FAIR" => {
+            piece(c, art, root, Shape::Cube, Paint::Coral, v(0.0, 0.08, 0.0), v(0.18, 0.16, 0.18), q);
+            piece(c, art, root, Shape::Cube, Paint::Gold, v(0.0, 0.08, -0.092), v(0.07, 0.07, 0.006), Quat::from_rotation_z(0.785));
+            piece(c, art, root, Shape::Cube, Paint::Gold, v(0.0, 0.2, 0.11), v(0.18, 0.18, 0.015), Quat::from_rotation_x(-0.4));
+            for k in 0..4 {
+                piece(c, art, root, Shape::Cylinder, Paint::Steel, v(0.01 * (k % 2) as f32, 0.17 + 0.03 * k as f32, 0.0), v(0.07, 0.012, 0.07), Quat::from_rotation_z(if k % 2 == 0 { 0.25 } else { -0.25 }));
+            }
+            piece(c, art, root, Shape::Shard, Paint::Cream, v(0.0, 0.34, 0.0), v(0.13, 0.14, 0.13), q);
+            piece(c, art, root, Shape::Cone, Paint::Purple, v(0.0, 0.45, 0.0), v(0.13, 0.15, 0.13), Quat::from_rotation_z(0.2));
+            piece(c, art, root, Shape::Shard, Paint::Red, v(0.0, 0.335, -0.075), v(0.035, 0.035, 0.035), q);
+            eyes(c, Paint::Glow, 0.365, -0.062, 0.03, 0.022);
+            piece(c, art, root, Shape::Cube, Paint::Glow, v(0.0, 0.3, -0.062), v(0.07, 0.012, 0.01), q);
+        }
+        // A snow globe with a light in it.
+        "WHITEOUT LODGE" => {
+            piece(c, art, root, Shape::Cylinder, Paint::Walnut, v(0.0, 0.035, 0.0), v(0.2, 0.07, 0.2), q);
+            piece(c, art, root, Shape::Cylinder, Paint::Gold, v(0.0, 0.075, 0.0), v(0.18, 0.012, 0.18), q);
+            piece(c, art, root, Shape::Shard, Paint::Glass, v(0.0, 0.18, 0.0), v(0.21, 0.21, 0.21), q);
+            piece(c, art, root, Shape::Cylinder, Paint::Snow, v(0.0, 0.09, 0.0), v(0.15, 0.02, 0.15), q);
+            piece(c, art, root, Shape::Cone, Paint::Frost, v(0.02, 0.16, 0.0), v(0.09, 0.13, 0.09), q);
+            piece(c, art, root, Shape::Shard, Paint::Aether, v(0.02, 0.235, 0.0), v(0.03, 0.03, 0.03), q);
         }
         // A skull with a guttering green candle on its crown.
         _ => {

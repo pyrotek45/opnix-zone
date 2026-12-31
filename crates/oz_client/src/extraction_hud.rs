@@ -123,7 +123,7 @@ struct HvtMarker;
 fn spawn_hud(mut commands: Commands) {
     let at = |node: Node| Node { position_type: PositionType::Absolute, ..node };
     let shadow = TextShadow::default();
-    commands.spawn((MatchEntity, ExtractOverlay, at(Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }), GlobalZIndex(-38), Visibility::Hidden)).with_children(|hud| {
+    commands.spawn((MatchEntity, ExtractOverlay, at(Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }), GlobalZIndex(crate::layers::PROMPTS), Visibility::Hidden)).with_children(|hud| {
         // Top left: round, district, contract.
         hud.spawn(at(Node { left: Val::Px(22.0), top: Val::Px(12.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() })).with_children(|corner| {
             corner.spawn((RoundInfo, Text::new(""), TextFont { font_size: FontSize::Px(18.0), ..default() }, TextColor(NEON), shadow));
@@ -216,7 +216,7 @@ fn update_hud(
     let level = x.level();
     let tint = ALERT_TINTS[level];
     if let Ok((mut text, mut color)) = texts.p2().single_mut() {
-        set(&mut text, format!("CITY ALERT: {}", alert::NAMES[level]));
+        set(&mut text, format!("ALERT: {}", alert::NAMES[level]));
         color.0 = tint;
     }
     if let Ok((mut node, mut back)) = fill.single_mut() {
@@ -250,7 +250,7 @@ fn update_hud(
     let (centre, tint) = if state.over() {
         (String::new(), ui::TEXT)
     } else if x.insertion > 0.0 {
-        (format!("INSERTION - {}\nLOOT THE CITY, THEN GET TO A PICKUP", district), NEON)
+        (format!("INSERTION - {}\nFIND THE LOOT, THEN GET TO A PICKUP", district), NEON)
     } else if let Some((_, z)) = aboard {
         (format!("ABOARD THE {} - ${} SECURED\nWAITING ON THE SQUAD", zone::NAMES.get(*z as usize).copied().unwrap_or("PICKUP"), bag.value), ui::GOOD)
     } else if state.downed.iter().any(|d| d.player == me.id) {

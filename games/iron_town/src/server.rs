@@ -31,6 +31,7 @@ pub fn run(configure: impl FnOnce(&mut App, ScheduleRunnerPlugin)) {
             return;
         };
         rules.recipe = WorldRecipe::war(layout, rules.recipe.biome, rules.recipe.weather);
+        rules.team_size = versus::army(layout);
     }
     rules.team_size = number("--teams").map_or(rules.team_size, |t| t.clamp(1, versus::seats(&rules) as u64) as u8);
     rules.score_limit = number("--score").map_or(rules.score_limit, |s| s as u32);

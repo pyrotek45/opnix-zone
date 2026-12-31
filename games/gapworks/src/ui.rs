@@ -5,12 +5,12 @@ use bevy::{prelude::*, ui::FocusPolicy};
 
 pub const PLATE: Color = Color::srgb(0.98, 0.97, 0.94);
 pub const INK: Color = Color::srgb(0.12, 0.14, 0.18);
-pub const SOFT: Color = Color::srgb(0.36, 0.39, 0.44);
+pub const SOFT: Color = Color::srgb(0.34, 0.37, 0.42);
 pub const YELLOW: Color = Color::srgb(1.0, 0.80, 0.12);
-pub const RED: Color = Color::srgb(0.80, 0.18, 0.14);
-pub const GREEN: Color = Color::srgb(0.13, 0.56, 0.27);
+pub const RED: Color = Color::srgb(0.72, 0.13, 0.10);
+pub const GREEN: Color = Color::srgb(0.07, 0.43, 0.19);
 pub const DIM: Color = Color::srgb(0.88, 0.87, 0.83);
-pub const GOLD: Color = Color::srgb(0.90, 0.60, 0.0);
+pub const GOLD: Color = Color::srgb(0.54, 0.34, 0.0);
 pub const NONE: Color = Color::NONE;
 
 /// Something to press.
@@ -121,5 +121,26 @@ pub fn glow(game: Res<crate::game::Game>, mut all: Query<(&Interaction, &Rest, &
             Interaction::Hovered => rest.0.mix(&Color::WHITE, 0.35),
             Interaction::Pressed => rest.0.mix(&Color::BLACK, 0.2),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oz_core::legible::{WRITING, contrast};
+
+    #[test]
+    fn everything_written_can_be_read() {
+        let of = |c: Color| c.to_srgba().to_vec3();
+        for (name, ink) in [("INK", INK), ("SOFT", SOFT), ("RED", RED), ("GREEN", GREEN), ("GOLD", GOLD)] {
+            for (ground, paper) in [("PLATE", PLATE), ("DIM", DIM)] {
+                let found = contrast(of(ink), of(paper));
+                assert!(found >= WRITING, "{name} on {ground}: {found:.1}");
+            }
+        }
+        // White words on the dark keys, dark ones on the yellow.
+        for (ink, key) in [(Color::WHITE, GREEN), (Color::WHITE, RED), (INK, YELLOW)] {
+            assert!(contrast(of(ink), of(key)) >= WRITING);
+        }
     }
 }

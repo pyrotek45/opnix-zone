@@ -64,7 +64,7 @@ const TOWNS: [(Vec2, f32, f32); 4] = [
     (Vec2::new(370.0, -290.0), 112.0, 106.0),
 ];
 /// How far a town's ground takes to run out into the country.
-const SKIRTS: f32 = 34.0;
+pub(super) const SKIRTS: f32 = 34.0;
 
 const FIELDS: [Strip; 7] = [
     ((-418.0, -352.0), (-368.0, -322.0), true, [0.62, 0.53, 0.26], [0.54, 0.45, 0.22]),
@@ -246,7 +246,7 @@ pub(super) fn ground() -> &'static Ground {
     GROUND.get_or_init(plan)
 }
 
-fn curve(line: &[(f32, f32)], s: f32, fine: usize) -> Vec<Vec2> {
+pub(super) fn curve(line: &[(f32, f32)], s: f32, fine: usize) -> Vec<Vec2> {
     let p = |i: isize| {
         let (x, z) = line[i.clamp(0, line.len() as isize - 1) as usize];
         Vec2::new(x * s, z)
@@ -342,7 +342,7 @@ fn plan() -> Ground {
     let track_near = Near::along(HALF_EXTENT, &tracks);
     let trench_near = Near::along(HALF_EXTENT, &trenches);
     let mut roads = roads();
-    let mut lanes: Vec<Lane> = LANES.iter().chain(&PATHS).map(|(line, width)| lay(line, *width, &sites)).collect();
+    let mut lanes: Vec<Lane> = LANES.iter().chain(&PATHS).map(|(line, width)| lay(line, *width, &sites, &country, &TOWNS)).collect();
     level_junctions(&mut lanes);
     let pieces: Vec<(u16, u16)> = lanes.iter().enumerate().flat_map(|(k, l)| (0..l.line.len() - 1).map(move |n| (k as u16, n as u16))).collect();
     let lane_near = Near::new(HALF_EXTENT, pieces.iter().map(|(k, n)| (lanes[*k as usize].line[*n as usize], lanes[*k as usize].line[*n as usize + 1])).collect());
@@ -376,19 +376,18 @@ fn plan() -> Ground {
     }
     Ground {
         seed: SEED,
-        river: river_distance,
+        river: Box::new(river_distance),
         gentle: 1.0,
-        yard,
-        base: country,
-        front: |p| smooth((330.0 - p.x.abs()) / 60.0) * smooth((p.x.abs() - 150.0) / 50.0) * smooth((230.0 - p.y.abs()) / 80.0),
-        bare: |_| 1.0,
-        fields: &FIELDS,
-        towns: &TOWNS,
+        yard: Box::new(yard),
+        base: Box::new(country),
+        front: Box::new(|p| smooth((330.0 - p.x.abs()) / 60.0) * smooth((p.x.abs() - 150.0) / 50.0) * smooth((230.0 - p.y.abs()) / 80.0)),
+        fields: FIELDS.to_vec(),
+        towns: TOWNS.to_vec(),
         lanes,
         lane_near,
         lane_piece: pieces,
-        shore: coastline,
-        stacks: shore::stacks(SEED, coastline, 54, HALF_EXTENT),
+        shore: Box::new(coastline),
+        stacks: shore::stacks(SEED, &coastline, 54, HALF_EXTENT),
         ..Ground::laid(HALF_EXTENT, sites, trenches, craters, tracks)
     }
 }
@@ -408,7 +407,7 @@ fn yard(p: Vec2) -> Option<([f32; 3], f32)> {
 }
 
 /// A country road: smoothed, in short pieces, and taking the hills gently.
-fn lay(line: &[(f32, f32)], width: f32, sites: &[Site]) -> Lane {
+pub(super) fn lay(line: &[(f32, f32)], width: f32, sites: &[Site], country: &dyn Fn(Vec2) -> f32, towns: &[(Vec2, f32, f32)]) -> Lane {
     let rough = curve(line, 1.0, 24);
     let mut out = vec![rough[0]];
     for p in &rough[1..rough.len() - 1] {
@@ -430,8 +429,8 @@ fn lay(line: &[(f32, f32)], width: f32, sites: &[Site]) -> Lane {
             }
         }
         // Into the towns at their own level.
-        for (at, reach, _) in TOWNS {
-            let d = (p - at).abs().max_element() - reach;
+        for (at, reach, _) in towns {
+            let d = (p - *at).abs().max_element() - reach;
             h = mix(1.2, h, smooth(d / SKIRTS));
         }
         h
@@ -453,7 +452,7 @@ fn lay(line: &[(f32, f32)], width: f32, sites: &[Site]) -> Lane {
 }
 
 /// Roads that meet or cross do so at one height, each easing up or down to it.
-fn level_junctions(lanes: &mut [Lane]) {
+pub(super) fn level_junctions(lanes: &mut [Lane]) {
     const EASE: f32 = 26.0;
     for _ in 0..4 {
         let shifts: Vec<Vec<f32>> = (0..lanes.len())
@@ -483,9 +482,9 @@ fn level_junctions(lanes: &mut [Lane]) {
 
 impl World {
     /// Lays the surface of the winding roads on the ground cut for them.
-    fn pave_lanes(&mut self) {
-        for (k, lane) in ground().lanes.iter().enumerate() {
-            let paint = if lane.width >= 6.0 { Paint::Slate } else { Paint::Sand };
+    pub(super) fn pave_lanes(&mut self) {
+        for (k, lane) in land(self.recipe.layout).lanes.iter().enumerate() {
+            let paint = if lane.width >= 6.0 { Paint::Slate } else { theatre::design(self.recipe.layout).map_or(Paint::Sand, |d| d.look.track) };
             // (Each a hair higher than the last, where they meet.)
             let lift = 0.034 + (k % 8) as f32 * 0.0025;
             let n = lane.line.len();
@@ -536,6 +535,8 @@ impl World {
             let builders: Vec<_> = recipes.map(|r| scope.spawn(move || World::generate(r))).into_iter().collect();
             builders.into_iter().map(|b| b.join().expect("a town builder")).collect()
         });
+        // (Tanks come through these.)
+        towns.iter_mut().for_each(World::fell_yards);
         // Ladders up the quay, for whoever ends up in the water.
         for x in [-52.0, 12.0, 66.0] {
             let top = towns[2].height(0.0, 0.0);
@@ -560,7 +561,7 @@ impl World {
             }
         }
         let g = ground();
-        self.simplify(|p| {
+        self.simplify(1.0, |p| {
             if TOWNS.iter().any(|t| (p - t.0).abs().max_element() < t.1 + 8.0) || g.in_field(p) {
                 return 1;
             }
@@ -574,7 +575,7 @@ impl World {
     }
 
     /// Builds one of Iron Valley's set pieces with its `from` at `to`.
-    fn piece(&mut self, rng: &mut Rng, from: Vec2, to: Vec2, build: impl FnOnce(&mut World, &mut Rng)) {
+    pub(super) fn piece(&mut self, rng: &mut Rng, from: Vec2, to: Vec2, build: impl FnOnce(&mut World, &mut Rng)) {
         // (Whole cells, so the ground under it is exactly this ground.)
         let by = ((to - from) / self.recipe.cell).round() * self.recipe.cell;
         let mut plot = self.plot(Layout::Battlefield, by, super::PLOT);
@@ -591,7 +592,7 @@ impl World {
         for lane in &ground().lanes {
             self.roads.extend(lane.line.windows(2).map(|w| (w[0], w[1], lane.width)));
         }
-        self.war = Some(Box::new(WarLayout { points: POINTS.to_vec(), pads: Vec::new() }));
+        self.war = Some(Box::new(WarLayout { points: POINTS.to_vec(), pads: Vec::new(), bridges: Vec::new() }));
         self.areas.extend(POINTS.map(|(_, p)| Area { lo: p - Vec2::splat(6.0), hi: p + Vec2::splat(6.0), kind: AreaKind::Plaza }));
         let v = Vec2::new;
         for s in SIDES {
@@ -602,11 +603,14 @@ impl World {
                 w.headquarters(rng, s);
                 w.airfield(rng, s);
             });
-            self.war_park(s);
-            self.runway(s);
+            self.war_park(s, BASE_X);
+            self.runway(s, RUNWAY_X);
         }
         self.spawn = self.team_spawns[0][8];
-        self.piece(rng, v(-150.0, -110.0), v(-360.0, -290.0), |w, rng| w.war_farm(rng));
+        self.piece(rng, v(-150.0, -110.0), v(-360.0, -290.0), |w, rng| {
+            w.war_farm(rng);
+            w.farm_fields(rng);
+        });
         self.piece(rng, v(90.0, -110.0), v(360.0, 250.0), |w, rng| w.war_factory(rng));
         self.piece(rng, v(150.0, 110.0), v(0.0, 583.0), |w, rng| w.radio_station(rng));
         self.piece(rng, v(0.0, 0.0), v(0.0, 250.0), |w, rng| w.old_fort(rng));
@@ -655,22 +659,22 @@ impl World {
 
     /// The other side of headquarters from the airfield: a second tank, another jeep and a
     /// second jet and gunship, between blast walls.
-    fn war_park(&mut self, s: f32) {
+    pub(super) fn war_park(&mut self, s: f32, base_x: f32) {
         let team = if s > 0.0 { 0 } else { 1 };
-        let p = |x: f32, z: f32| Vec2::new(-x, z) * s;
-        let c = p(BASE_X - 1.0, -AIR_Z);
+        let p = |x: f32, z: f32| Vec2::new(-(base_x + x), z) * s;
+        let c = p(-1.0, -AIR_Z);
         self.areas.push(Area { lo: c - Vec2::new(23.0, 27.0), hi: c + Vec2::new(23.0, 27.0), kind: AreaKind::Base });
         self.ground_paint(c.x - 21.0, c.x + 21.0, c.y - 25.0, c.y + 25.0, Paint::Slate);
         let yaw = if s > 0.0 { -FRAC_PI_2 } else { FRAC_PI_2 };
         for (kind, x, z, half) in [
-            (VehicleKind::Tank, 600.0, -56.0, 4.2),
-            (VehicleKind::Jeep, 600.0, -66.0, 3.4),
-            (VehicleKind::Carrier, 600.0, -76.0, 4.2),
-            (VehicleKind::Gunship, 602.0, -91.0, 6.6),
-            (VehicleKind::Jet, 620.0, -58.0, 6.6),
+            (VehicleKind::Tank, -10.0, -56.0, 4.2),
+            (VehicleKind::Jeep, -10.0, -66.0, 3.4),
+            (VehicleKind::Carrier, -10.0, -76.0, 4.2),
+            (VehicleKind::Gunship, -8.0, -91.0, 6.6),
+            (VehicleKind::Jet, 10.0, -58.0, 6.6),
         ] {
             let q = p(x, z);
-            self.war.as_mut().expect("the battlefield has one").pads.push(VehiclePad { kind, at: q, yaw, team });
+            self.war.as_mut().expect("the battlefield has one").pads.push(VehiclePad { kind, at: q, yaw, team, post: None });
             self.ground_paint(q.x - half, q.x + half, q.y - half, q.y + half, Paint::Concrete);
             let y = self.height(q.x, q.y) + 0.035;
             for (a, b) in [((-1.0, -1.0), (1.0, -1.0)), ((-1.0, 1.0), (1.0, 1.0)), ((-1.0, -1.0), (-1.0, 1.0)), ((1.0, -1.0), (1.0, 1.0f32))] {
@@ -681,19 +685,19 @@ impl World {
         }
         // Blast walls between the bays.
         for z in [-61.0, -71.0, -81.5] {
-            self.sandbag_wall(p(596.0, z), p(606.0, z));
+            self.sandbag_wall(p(-14.0, z), p(-4.0, z));
         }
-        for (x, z) in [(626.0, -80.0), (624.0, -92.0), (590.0, -98.0)] {
-            self.clutter.push(Clutter { kind: ClutterKind::Crates, pos: self.at(p(x, z)), turned: false });
+        for (x, z) in [(16.0, -80.0), (14.0, -92.0), (-20.0, -98.0)] {
+            self.clutter.push(Clutter { kind: ClutterKind::Crates, pos: self.at(p(x, z)), turned: false, yaw: 0.0 });
         }
-        self.army_tent(p(622.0, -86.0), Paint::Olive);
-        self.floodlight(p(588.0, -50.0), 7.0);
-        self.floodlight(p(630.0, -99.0), 7.0);
+        self.army_tent(p(12.0, -86.0), Paint::Olive);
+        self.floodlight(p(-22.0, -50.0), 7.0);
+        self.floodlight(p(20.0, -99.0), 7.0);
     }
 
     /// Paint and lamps on the runway, and two hangars at the end of it.
-    fn runway(&mut self, s: f32) {
-        let x = -RUNWAY_X * s;
+    pub(super) fn runway(&mut self, s: f32, runway_x: f32) {
+        let x = -runway_x * s;
         let stripe = |w: &mut World, x0: f32, x1: f32, z0: f32, z1: f32| {
             let y = w.height((x0 + x1) * 0.5, (z0 + z1) * 0.5) + 0.06;
             w.trim(Vec3::new(x0, y - 0.015, z0), Vec3::new(x1, y, z1), Paint::Cream);
@@ -717,8 +721,8 @@ impl World {
     }
 
     /// Round tanks of fuel behind an earth bank, pipes between them.
-    fn fuel_depot(&mut self, rng: &mut Rng, c: Vec2) {
-        self.ground_paint(c.x - 24.0, c.x + 24.0, c.y - 17.0, c.y + 17.0, Paint::Concrete);
+    pub(super) fn fuel_depot(&mut self, rng: &mut Rng, c: Vec2) {
+        self.ground_worn(c, Vec2::new(25.0, 18.0), Paint::Concrete);
         for (i, (x, z)) in [(-14.0, -7.0), (0.0, -7.0), (14.0, -7.0), (-14.0, 8.0), (0.0, 8.0)].into_iter().enumerate() {
             let p = c + Vec2::new(x, z);
             let g = self.lowest(p, Vec2::splat(5.0)) - 0.2;
@@ -733,8 +737,8 @@ impl World {
         }
         for i in 0..9 {
             let p = c + Vec2::new(14.0 + rng.range(-3.0, 3.0), 8.0 + rng.range(-3.0, 3.0));
-            if !self.occupied(p, 0.5) {
-                self.clutter.push(Clutter { kind: ClutterKind::Barrel, pos: self.at(p), turned: i % 2 == 0 });
+            if !self.occupied(p, 0.5) && self.clutter.iter().all(|c| Vec2::new(c.pos.x, c.pos.z).distance(p) > 0.75) {
+                self.clutter.push(Clutter { kind: ClutterKind::Barrel, pos: self.at(p), turned: i % 2 == 0, yaw: 0.0 });
             }
         }
         for (a, b) in [((-25.0, -18.0), (-6.0, -18.0)), ((6.0, -18.0), (25.0, -18.0)), ((-25.0, 18.0), (-6.0, 18.0)), ((6.0, 18.0), (25.0, 18.0))] {
@@ -745,7 +749,7 @@ impl World {
     }
 
     /// A lighthouse on its headland.
-    fn lighthouse(&mut self, c: Vec2) {
+    pub(super) fn lighthouse(&mut self, c: Vec2) {
         let g = self.lowest(c, Vec2::splat(3.0)) - 0.3;
         self.round_core(c, 2.5, g, g + 22.0, Paint::Bone);
         let r = |t: f32| 2.9 - 1.0 * t;
@@ -765,7 +769,7 @@ impl World {
     }
 
     /// A wind turbine: they stand on the ridges and can be seen from anywhere.
-    fn wind_turbine(&mut self, rng: &mut Rng, c: Vec2) {
+    pub(super) fn wind_turbine(&mut self, rng: &mut Rng, c: Vec2) {
         let g = self.lowest(c, Vec2::splat(1.5)) - 0.3;
         let top = g + 34.0;
         self.round_core(c, 1.1, g, g + 6.0, Paint::White);
@@ -787,10 +791,11 @@ impl World {
     }
 
     /// Steel pylons carrying a power line from each of `at` to the next.
-    fn power_line(&mut self, at: &[Vec2]) {
+    pub(super) fn power_line(&mut self, at: &[Vec2]) {
         const TALL: f32 = 17.0;
         // Beside the roads, not in them.
-        let clear = |p: Vec2| ground().lane(p).is_none_or(|(d, _, w)| d > w * 0.5 + 4.0) && ground().trench(p) > 5.0 && !self.occupied(p, 2.6);
+        let g = land(self.recipe.layout);
+        let clear = |p: Vec2| g.lane(p).is_none_or(|(d, _, w)| d > w * 0.5 + 4.0) && g.trench(p) > 5.0 && !self.occupied(p, 2.6);
         let at: Vec<Vec2> = at.iter().map(|c| (0..60).map(|k| *c + Vec2::from_angle(k as f32 * 2.4) * k as f32 * 0.5).find(|p| clear(*p)).unwrap_or(*c)).collect();
         let mut last: Option<(Vec3, Vec3)> = None;
         for (i, c) in at.iter().enumerate() {

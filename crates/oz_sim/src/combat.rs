@@ -213,7 +213,7 @@ pub type Barriers = Or<(With<Structure>, With<crate::breakables::Door>, With<cra
 
 /// Could a shot from `a` reach `b`? Nothing solid in between: no wall, no rock, no shut door.
 /// Every bot, sentry and drone asks this before it takes someone for a target.
-pub fn clear_shot<F: bevy::ecs::query::QueryFilter>(map: &crate::session::Map, statics: &oz_core::collide::StaticWorld, solids: &Query<(&Transform, &Solid), F>, a: Vec3, b: Vec3) -> bool {
+pub fn clear_shot<F: bevy::ecs::query::QueryFilter + 'static>(map: &crate::session::Map, statics: &oz_core::collide::StaticWorld, solids: &crate::around::Solids<F>, a: Vec3, b: Vec3) -> bool {
     let to = b - a;
     let distance = to.length();
     // The margin is a rounding error's worth: any more, and someone pressed up against the
@@ -457,7 +457,7 @@ pub fn fly_projectiles(
     time: Res<Time>,
     map: Res<Map>,
     statics: Res<crate::session::Statics>,
-    (rules, content): (Res<Rules>, Res<Content>),
+    (rules, motors, content): (Res<Rules>, Res<crate::war::parking::Motors>, Res<Content>),
     grid: Res<Grid>,
     mut state: ResMut<MatchState>,
     mut ids: ResMut<crate::net::NetIds>,
@@ -466,7 +466,7 @@ pub fn fly_projectiles(
     mut players: Query<(&Transform, &mut Health, &mut Player), (Without<Projectile>, Without<Structure>)>,
     mut structures: Query<(&Transform, &Solid, &mut Health), (With<Structure>, Without<Projectile>, Without<Player>)>,
     bots: Query<(Entity, &Transform, &crate::player::PlayerInput), (With<crate::bots::Bot>, Without<Projectile>)>,
-    props: Query<(&Transform, &Solid), (Or<(With<crate::breakables::Door>, With<crate::breakables::ClutterPiece>, With<crate::zombies::DoorBlock>, With<crate::war::vehicle::VehicleBody>)>, Without<Projectile>, Without<Structure>, Without<Player>)>,
+    props: crate::around::Solids<(Or<(With<crate::breakables::Door>, With<crate::breakables::ClutterPiece>, With<crate::zombies::DoorBlock>, With<crate::war::vehicle::VehicleBody>)>, Without<Projectile>, Without<Structure>, Without<Player>)>,
     mut hits: MessageWriter<Hit>,
     (mut fx, mut bursts): (MessageWriter<FxEvent>, MessageWriter<Burst>),
 ) {
@@ -498,8 +498,8 @@ pub fn fly_projectiles(
         if let Some((d, _)) = statics.raycast(from, dir, length) {
             wall = d;
         }
-        for (transform, solid) in &props {
-            if let Some((d, _)) = solid.aabb(transform).ray(from, dir, wall) {
+        for solid in props.along(from, dir, length) {
+            if let Some((d, _)) = solid.ray(from, dir, wall) {
                 wall = wall.min(d);
             }
         }
@@ -578,7 +578,7 @@ pub fn fly_projectiles(
             continue;
         };
         commands.entity(entity).despawn();
-        if harmful && rules.battle {
+        if harmful && motors.any() {
             bursts.write(Burst { at, radius: shot.splash.max(0.5), damage: shot.damage, by: shot.owner.unwrap_or(255), team: shot.team, look: shot.look });
         }
         match shot.effect {

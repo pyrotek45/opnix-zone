@@ -4,7 +4,7 @@
 //! `Party` is the referee: plain state with messages in and out, so tests can play whole
 //! matches over the loopback without a window.
 
-use crate::{play::{Frame, Play}, save::{Settings, sound}};
+use crate::{play::{Frame, Play}, save::Settings};
 use oz_brick::{build::Build, control::Pad, designs::{Design, Style}, level::{Level, Sport}, fighters, levels::{self, custom::Plan}, racers};
 use oz_net::{ClientEvent, HostEvent, meet::{Attempt, Lobby, Progress}, rendezvous::Boards};
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ pub const PORT: u16 = 27_690;
 /// Frames a second from the host.
 pub const FRAMES: f32 = 20.0;
 pub const MOST: usize = 8;
-const VERSION: u16 = 6;
+const VERSION: u16 = 7;
 /// `Rules::level` and `Room::level` for a level the host made.
 pub const HOMEMADE: u8 = 255;
 /// Robots have numbers from here on.
@@ -257,7 +257,7 @@ impl Party {
         if self.room.players.iter().any(|p| p.name == name) { name = (2..).map(|n| format!("{name} {n}")).find(|n| !self.room.players.iter().any(|p| p.name == *n)).unwrap_or_default() }
         // Colours nobody has yet come first.
         let taken = |c: u8| self.room.players.iter().any(|p| p.paint == c);
-        let paint = (0..8).map(|k| (paint + k) % 8).find(|c| !taken(*c)).unwrap_or(paint % 8);
+        let paint = (0..8).map(|k| (paint % 8 + k) % 8).find(|c| !taken(*c)).unwrap_or(paint % 8);
         self.room.players.push(Player { id, name: if name.is_empty() { format!("Player {}", self.room.players.len() + 1) } else { name }, paint, ready: id >= ROBOTS, score: 0, gained: 0, time: None, reach: 0.0, parts: 0, machine: None, ping: 0, wins: 0, lasted: 0.0, dealt: 0, kills: 0, left: 0, points: 0 });
         self.changed = true;
     }
@@ -267,6 +267,9 @@ impl Party {
     }
 
     pub fn leave(&mut self, id: u64) {
+        // Their machine stays, but nobody holds the throttle any more.
+        if let (Some(m), Some(sim)) = (self.player(id).and_then(|p| p.machine), self.arena.as_mut().and_then(|a| a.sim.as_mut())) && let Some(m) = sim.machines.get_mut(m as usize) { m.pad = Pad::default() }
+        self.pads.retain(|p| p.0 != id);
         self.room.players.retain(|p| p.id != id);
         self.builds.retain(|b| b.0 != id);
         self.robots.retain(|r| r.id != id);
@@ -357,6 +360,8 @@ impl Party {
                 if why.is_empty() {
                     self.join(from, &name, paint);
                     self.out.push((Some(from), Tell::Welcome(from)));
+                    // Where they are comes before what stands there.
+                    self.out.push((Some(from), Tell::Room(self.room.clone())));
                     if let Some((p, _)) = &self.homemade { self.out.push((Some(from), Tell::Course(p.clone()))) }
                     if let Some(a) = &self.arena { self.out.push((Some(from), Tell::Machines(a.builds.clone()))) }
                 } else {
@@ -379,7 +384,7 @@ impl Party {
                 let text = oz_client::settings::sanitize(&text, 120);
                 if !text.trim().is_empty() { self.out.push((None, Tell::Chat(from, text.trim().into()))) }
             }
-            Say::Blueprint(b) => if sound(&b) && !b.parts.is_empty() && self.room.players.iter().any(|p| p.id == from) { self.out.push((None, Tell::Blueprint(from, b))) },
+            Say::Blueprint(mut b) => if b.tidy() && !b.parts.is_empty() && self.room.players.iter().any(|p| p.id == from) { self.out.push((None, Tell::Blueprint(from, b))) },
             Say::Paint(c) => if self.room.phase == Phase::Lobby && !self.room.players.iter().any(|p| p.paint == c) && c < 8 {
                 if let Some(p) = self.player(from) { p.paint = c }
                 self.changed = true;
@@ -393,9 +398,9 @@ impl Party {
     }
 
     /// Only machines that could have been built here are let in.
-    fn hand_in(&mut self, from: u64, b: Build) -> bool {
+    fn hand_in(&mut self, from: u64, mut b: Build) -> bool {
         let owned = self.parts_level();
-        let fair = self.room.phase == Phase::Build && sound(&b) && b.parts.iter().all(|p| p.def().unlock < owned) && crate::play::may_start(&b, self.course()).is_ok();
+        let fair = self.room.phase == Phase::Build && b.tidy() && b.parts.iter().all(|p| p.def().unlock < owned) && crate::play::may_start(&b, self.course()).is_ok();
         if fair {
             self.builds.retain(|x| x.0 != from);
             self.builds.push((from, b));
@@ -728,7 +733,7 @@ impl Online {
                 Progress::LookingUp => "Looking for the room...".into(),
                 Progress::Connecting => "Found it. Connecting...".into(),
                 Progress::Connected => "Connected".into(),
-                Progress::Failed(why) => { let low = why.to_lowercase(); low[..1].to_uppercase() + &low[1..] }
+                Progress::Failed(why) => { let low = why.to_lowercase(); let mut low = low.chars(); low.next().map_or(String::new(), |c| c.to_uppercase().chain(low).collect()) }
             },
         }
     }
@@ -823,7 +828,7 @@ impl Online {
                 }
                 Tell::Course(mut p) => { p.tidy(); self.course = Some(p) }
                 Tell::Chat(who, text) => { let (name, paint) = self.who(who); self.line(name, paint, text) }
-                Tell::Blueprint(who, mut b) => if sound(&b) {
+                Tell::Blueprint(who, mut b) => if b.tidy() {
                     let (name, paint) = self.who(who);
                     b.name = oz_client::settings::sanitize(&b.name, 24);
                     self.line(name.clone(), paint, format!("shared the blueprint \"{}\"", b.name));
@@ -831,7 +836,7 @@ impl Online {
                     self.gifts.insert(0, (name, b));
                     self.gifts.truncate(12);
                 }
-                Tell::Machines(m) => if m.iter().all(sound) { self.machines = Some(m) },
+                Tell::Machines(mut m) => if m.iter_mut().all(Build::tidy) { self.machines = Some(m) },
                 Tell::Frame(f) => self.frames.push(f),
                 Tell::Cheer(who, what) => {
                     let (name, paint) = self.who(who);
@@ -1053,5 +1058,70 @@ mod tests {
             p.set_rules(|r| r.kind = Match::Race);
             assert_eq!(p.room.rules.level, 0);
         }
+    }
+
+    #[test]
+    fn whoever_leaves_lets_go_of_the_throttle() {
+        let mut p = Party::new("Ann", 0, 3);
+        p.hear(5, Say::Hello { version: VERSION, name: "Bob".into(), paint: 255 });
+        assert!(p.room.players[1].paint < 8);
+        // Where everybody is has to be known before the machines arrive.
+        let told: Vec<&Tell> = p.out.iter().filter(|o| o.0 == Some(5)).map(|o| &o.1).collect();
+        assert!(matches!(told[..], [Tell::Welcome(5), Tell::Room(_), ..]));
+        p.set_rules(|r| { r.level = 1; r.drive_time = 60; });
+        p.start();
+        let build = proven::all()[0].1.build(1);
+        for id in [HOST, 5] { p.hear(id, Say::Ready(Some(build.clone()))) }
+        p.tick(0.02);
+        assert_eq!(p.room.phase, Phase::Drive);
+        for _ in 0..300 { p.hear(5, Say::Pad([255; 20])); p.tick(1.0 / 60.0); }
+        let pads = |p: &Party| p.arena.as_ref().unwrap().sim.as_ref().unwrap().machines.iter().filter(|m| m.pad != Pad::default()).count();
+        assert_eq!(pads(&p), 1);
+        p.leave(5);
+        p.tick(1.0 / 60.0);
+        assert_eq!(pads(&p), 0);
+    }
+
+    /// Messages in any order from people who may not even be in the room, and people coming and
+    /// going at the worst moment.
+    #[test]
+    fn nothing_anybody_says_upsets_the_referee() {
+        std::thread::scope(|s| for seed in 1..=8_u64 { s.spawn(move || {
+            let mut l = crate::monkey::Luck(seed * 7_368_787);
+            let mut p = Party::new("Ann", 0, seed);
+            p.set_rules(|r| { r.kind = Match::ALL[l.roll(9)]; r.rounds = 2; r.build_time = 2; r.drive_time = 4; });
+            let good = proven::all()[0].1.build(1);
+            for _ in 0..1200 {
+                let from = l.roll(11) as u64;
+                let mut b = good.clone();
+                match l.roll(9) {
+                    0 => b.next = u32::MAX, 1 => b.channels.clear(), 2 => b.parts[0].tune = f32::NAN, 3 => b.wires[0].from = oz_brick::build::Source::Channel(200), 4 => { b.parts[1].id = b.parts[0].id }, 5 => b.parts[0].at.x = i32::MAX, 6 => b.parts[0].rot = 77, 7 => b = Build::default(), _ => {}
+                }
+                let say = match l.roll(14) {
+                    0 | 1 => Say::Hello { version: VERSION - (l.roll(8) == 0) as u16, name: ["", "Ann", "\u{202e}\n日本", "a very long name that goes on and on and on"][l.roll(4)].into(), paint: l.number() as u8 },
+                    2 | 3 => Say::Ready(Some(b)), 4 => Say::Ready(None), 5 => Say::Draft(b), 6 | 7 => Say::Pad([l.number() as u8; 20]), 8 => Say::Cheer(l.number() as u8), 9 => Say::Chat("\u{0}x".repeat(l.roll(300))), 10 => Say::Blueprint(b), 11 => Say::Paint(l.number() as u8), _ => Say::Rescue,
+                };
+                p.hear(from, say);
+                match l.roll(60) { 0 => p.leave(1 + l.roll(10) as u64), 1 => p.start(), 2 => p.to_lobby(), 3 => { p.add_robot(); } _ => {} }
+                p.tick([0.0, 1.0 / 60.0, 0.1, 0.5][l.roll(4)]);
+                assert!(p.room.players.len() <= MOST && p.room.players.iter().any(|q| q.id == HOST));
+                for (_, tell) in p.out.drain(..) {
+                    if let Tell::Machines(m) = tell { for mut b in m { let was = b.clone(); assert!(b.tidy() && b == was, "nothing odd is handed on") } }
+                }
+            }
+        }); });
+    }
+
+    #[test]
+    fn a_frame_for_other_machines_is_left_alone() {
+        let build = proven::all()[0].1.build(1);
+        let one = Play::new(1, 1, vec![(build.clone(), 0.0)], 0, false);
+        let mut two = Play::remote(2, 1, vec![build.clone(), build], 0);
+        let was = two.now.clone();
+        let mut f = Frame::of(&one.now, &[]);
+        f.time = 9.0;
+        two.receive(&f);
+        two.receive(&Frame::default());
+        assert_eq!(two.now, was);
     }
 }

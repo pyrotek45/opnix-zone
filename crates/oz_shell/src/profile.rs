@@ -1,12 +1,17 @@
-//! Where a frame's time goes: `cargo run -p hush --features profile` with `OPNIX_PROFILE=5`
-//! prints, every five seconds, what each system, render pass and wait took of each frame.
+//! Where a frame's time goes, in any game: `cargo run --release -p opnix_zone --features profile
+//! -- slipstone` with `OPNIX_PROFILE=5` prints, every five seconds, what each system, render pass
+//! and wait took of each frame. `OPNIX_PROFILE_TOP=n` prints only the first n of them.
+//!
+//! The first line also says what all processors together spent on a frame. Without a graphics
+//! card (lavapipe) that is the number to compare: it counts the drawing too, and hardly minds
+//! what else the computer is doing.
 //!
 //! Bevy marks these for itself when it is built with `trace`; this adds them up, so nothing
 //! else has to be installed. Times are of the wall clock, and systems run beside one another:
 //! they do not add up to a frame.
 
-use bevy::{log::{BoxedLayer, tracing::{Subscriber, field::{Field, Visit}, span::{Attributes, Id}}, tracing_subscriber::{Layer, layer::Context, registry::LookupSpan}}, prelude::*};
-use std::{cell::RefCell, collections::HashMap, sync::Mutex, time::Instant};
+use bevy::{log::{BoxedLayer, LogPlugin, tracing::{Subscriber, field::{Field, Visit}, span::{Attributes, Id}}, tracing_subscriber::{Layer, layer::Context, registry::LookupSpan}}, prelude::*};
+use std::{cell::RefCell, collections::HashMap, sync::{Mutex, OnceLock}, time::Instant};
 
 /// What it is called; how often it ran, and for how long in all and at worst.
 static SPENT: Mutex<Option<HashMap<String, (u32, f64, f64)>>> = Mutex::new(None);
@@ -62,11 +67,35 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Clock {
     }
 }
 
-/// For `LogPlugin::custom_layer`.
-pub fn layer(app: &mut App) -> Option<BoxedLayer> {
+/// What the game itself wants to hear of the log.
+static GAMES_OWN: OnceLock<fn(&mut App) -> Option<BoxedLayer>> = OnceLock::new();
+
+/// The same log, with the profiler listening too.
+pub(crate) fn listen(log: LogPlugin) -> LogPlugin {
+    let _ = GAMES_OWN.set(log.custom_layer);
+    LogPlugin { custom_layer: |app| {
+        let both: Vec<BoxedLayer> = [GAMES_OWN.get().and_then(|own| own(app)), layer(app)].into_iter().flatten().collect();
+        (!both.is_empty()).then(|| Box::new(both) as BoxedLayer)
+    }, ..log }
+}
+
+/// Milliseconds all processors together have spent on this program so far (nought where the
+/// system does not say).
+pub fn work() -> f32 {
+    /// Linux counts in hundredths of a second.
+    const TICK_MS: f32 = 10.0;
+    /// Where the time spent in the program and in the system for it are, after the name.
+    const USER_TIME: usize = 11;
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    let after = stat.rsplit(')').next().unwrap_or_default();
+    after.split_whitespace().skip(USER_TIME).take(2).filter_map(|n| n.parse::<f32>().ok()).sum::<f32>() * TICK_MS
+}
+
+fn layer(app: &mut App) -> Option<BoxedLayer> {
     let every: f32 = std::env::var("OPNIX_PROFILE").ok()?.parse().ok()?;
     // `OPNIX_ONE=Update,PostUpdate`: those schedules on one thread, to see what sharing them costs.
     let one = std::env::var("OPNIX_ONE").unwrap_or_default();
+    let top: usize = std::env::var("OPNIX_PROFILE_TOP").ok().and_then(|n| n.parse().ok()).unwrap_or(70);
     app.add_systems(Startup, move |mut all: ResMut<Schedules>| {
         for (label, schedule) in all.iter_mut() {
             if one.split(',').any(|o| format!("{label:?}") == o) {
@@ -74,23 +103,26 @@ pub fn layer(app: &mut App) -> Option<BoxedLayer> {
             }
         }
     });
-    app.add_systems(Last, move |time: Res<Time<Real>>, mut gpu: ResMut<bevy::diagnostic::DiagnosticsStore>, mut n: Local<(u32, f32)>| {
-        n.0 += 1;
-        n.1 += time.delta_secs();
-        if n.1 < every {
+    app.add_systems(Last, move |mut gpu: ResMut<bevy::diagnostic::DiagnosticsStore>, mut since: Local<Option<(Instant, f32, u32)>>| {
+        // (Not Bevy's clock: a script that takes pictures sets that as it likes.)
+        let (began, worked, frames) = since.get_or_insert_with(|| (Instant::now(), work(), 0));
+        *frames += 1;
+        let secs = began.elapsed().as_secs_f32();
+        if secs < every {
             return;
         }
-        let (frames, secs) = std::mem::take(&mut *n);
+        let (frames, worked) = (*frames, work() - *worked);
+        *since = None;
         let mut all: Vec<_> = SPENT.lock().ok().and_then(|mut s| s.take()).unwrap_or_default().into_iter().collect();
         all.sort_by(|a, b| b.1.1.total_cmp(&a.1.1));
-        println!("PROFILE {frames} frames, {:.2} ms each", secs * 1000.0 / frames as f32);
+        println!("PROFILE {frames} frames, {:.2} ms each, {:.2} ms of work", secs * 1000.0 / frames as f32, worked / frames as f32);
         let mut passes: Vec<_> = gpu.iter().filter(|d| d.path().as_str().ends_with("elapsed_gpu") && d.measurement().is_some_and(|m| m.time.elapsed().as_secs_f32() < 1.0)).filter_map(|d| Some((d.average()?, d.path().to_string()))).collect();
         gpu.iter_mut().for_each(bevy::diagnostic::Diagnostic::clear_history);
         passes.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (took, name) in passes.into_iter().take(14) {
             println!("PROFILE {took:8.3} ms on the graphics card  {name}");
         }
-        for (name, (runs, took, worst)) in all.into_iter().take(70) {
+        for (name, (runs, took, worst)) in all.into_iter().take(top) {
             println!("PROFILE {:8.3} ms {worst:8.2} worst {:6.1}x  {name}", took / f64::from(frames), f64::from(runs) / f64::from(frames));
         }
     });

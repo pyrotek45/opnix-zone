@@ -9,7 +9,7 @@
 pub(crate) mod hazards;
 
 use crate::{
-    combat::{Solid, clear_shot},
+    combat::{clear_shot},
     nav::{Nav, NavBudget, NavScratch},
     net::NetIds,
     player::{Arsenal, Health, Loadout, Player, PlayerInput, ReloadMode, apply_loadout, buttons, stance},
@@ -643,14 +643,56 @@ pub struct Noises(pub Vec<Noise>);
 
 /// Does a line of sight pass through leaves? Leaves around the looker do not count:
 /// you can see out of the bush you are hiding in.
-pub fn leaves_between(foliage: &[(Vec3, f32)], from: Vec3, to: Vec3) -> bool {
+pub fn leaves_between<'a>(foliage: impl IntoIterator<Item = &'a (Vec3, f32)>, from: Vec3, to: Vec3) -> bool {
     let span = to - from;
     let length = span.length();
     if length < 1e-3 {
         return false;
     }
     let dir = span / length;
-    foliage.iter().any(|(center, radius)| center.distance(from) > *radius && crate::combat::ray_sphere(from, dir, *center, *radius).is_some_and(|d| d < length))
+    foliage.into_iter().any(|(center, radius)| center.distance(from) > *radius && crate::combat::ray_sphere(from, dir, *center, *radius).is_some_and(|d| d < length))
+}
+
+/// Crowns and bushes by where they are, so that a forest of them can be asked about.
+#[derive(Default)]
+struct Thicket {
+    squares: bevy::platform::collections::HashMap<(i32, i32), Vec<(Vec3, f32)>>,
+}
+
+impl Thicket {
+    /// How wide its squares are: more than any crown reaches.
+    const SQUARE: f32 = 12.0;
+
+    fn of(leaves: impl IntoIterator<Item = (Vec3, f32)>) -> Self {
+        let mut squares = bevy::platform::collections::HashMap::<(i32, i32), Vec<(Vec3, f32)>>::default();
+        for (at, radius) in leaves {
+            squares.entry(Self::key(at.xz())).or_default().push((at, radius));
+        }
+        Self { squares }
+    }
+
+    fn key(p: Vec2) -> (i32, i32) {
+        ((p.x / Self::SQUARE).floor() as i32, (p.y / Self::SQUARE).floor() as i32)
+    }
+
+    fn about(&self, p: Vec2) -> impl Iterator<Item = &(Vec3, f32)> {
+        let (x, z) = Self::key(p);
+        (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| (x + dx, z + dz))).filter_map(|key| self.squares.get(&key)).flatten()
+    }
+
+    /// See [`leaves_between`].
+    fn between(&self, from: Vec3, to: Vec3) -> bool {
+        if self.squares.is_empty() {
+            return false;
+        }
+        let steps = (from.xz().distance(to.xz()) / Self::SQUARE).ceil().max(1.0) as i32;
+        let mut last = None;
+        (0..=steps).any(|k| {
+            let p = from.lerp(to, k as f32 / steps as f32).xz();
+            let key = Self::key(p);
+            last.replace(key) != Some(key) && leaves_between(self.about(p), from, to)
+        })
+    }
 }
 
 /// How far footsteps carry for a given stance and speed.
@@ -692,11 +734,19 @@ impl Bot {
 }
 
 /// First player id used by bots; humans stay below it.
-pub const FIRST_BOT_ID: u8 = 200;
+///
+/// Half of the numbers are people's, and half are bots': enough for two teams of 64 however many
+/// of them are bots. The last number of all is nobody's (`objective::NOBODY`).
+pub const FIRST_BOT_ID: u8 = 128;
+pub const LAST_BOT_ID: u8 = 254;
 /// (As many as two full armies, so nobody in a battle shares one.)
-const NAMES: [&str; 32] = [
-    "VEGA", "ONYX", "RIGGS", "HALO", "DUSK", "MOTH", "KITE", "BRASS", "ECHO", "FLINT", "NOVA", "WREN", "ROOK", "SABLE", "TANGO", "PIKE", "COBALT", "JUNO", "HAWK", "ASH", "MACK", "ORION", "PEPPER", "QUILL", "RUST",
-    "SPARK", "TALON", "UMBRA", "VOLT", "WASP", "YETI", "ZINC",
+const NAMES: [&str; 127] = [
+    "VEGA", "ONYX", "RIGGS", "HALO", "DUSK", "MOTH", "KITE", "BRASS", "ECHO", "FLINT", "NOVA", "WREN", "ROOK", "SABLE", "TANGO", "PIKE", "COBALT", "JUNO", "HAWK", "ASH", "MACK", "ORION", "PEPPER",
+    "QUILL", "RUST", "SPARK", "TALON", "UMBRA", "VOLT", "WASP", "YETI", "ZINC", "AMBER", "ANVIL", "BADGER", "BASALT", "BIRCH", "BISON", "BOLT", "BRIAR", "BUCK", "CEDAR", "CINDER", "CLOVE", "COMET",
+    "COPPER", "CORAL", "CRANE", "CRICKET", "CROW", "DAGGER", "DELTA", "DINGO", "DRIFT", "EMBER", "FABLE", "FALCON", "FERN", "FINCH", "FLARE", "FOX", "FROST", "GALE", "GARNET", "GINGER", "GRANITE",
+    "GRAVEL", "GULL", "HAZEL", "HERON", "HICKORY", "HORNET", "INDIGO", "IRIS", "IVORY", "JACKAL", "JASPER", "JAY", "KELP", "LARK", "LATCH", "LIME", "LOTUS", "LYNX", "MAGPIE", "MANGO", "MAPLE",
+    "MARLIN", "MICA", "MINT", "MOSS", "NEEDLE", "NETTLE", "NIMBUS", "OAK", "OTTER", "OWL", "PEBBLE", "PISTON", "PLUM", "PUMA", "RAVEN", "REED", "RIDGE", "RIVET", "ROBIN", "SAGE", "SALT", "SLATE",
+    "SLEET", "SMOKE", "SORREL", "SPRUCE", "STORK", "SUMAC", "SWIFT", "TEMPO", "THISTLE", "TOPAZ", "TROUT", "TUNDRA", "VIPER", "VOLE", "WALNUT", "WILLOW", "YARROW", "ZEPHYR",
 ];
 
 /// Spawns a bot on `team` with a random class and random attachments.
@@ -921,8 +971,8 @@ struct Body {
 
 #[derive(Default)]
 pub(crate) struct BotMapSenses {
-    foliage: Vec<(Vec3, f32)>,
-    bushes: Vec<(Vec3, f32)>,
+    foliage: Thicket,
+    bushes: Thicket,
     ladders: Vec<Vec3>,
 }
 
@@ -1342,7 +1392,7 @@ pub(crate) fn drive_bots(
     mut rng: ResMut<SimRng>,
     mut players: Query<(Entity, Option<&mut Bot>, &Player, &Transform, &mut PlayerInput, &Health, &Arsenal, Option<&mut crate::combat::Stunned>, &crate::player::Mover)>,
     mut noises: ResMut<Noises>,
-    solids: Query<(&Transform, &Solid), (crate::combat::Barriers, Without<Player>)>,
+    solids: crate::around::Solids<(crate::combat::Barriers, Without<Player>)>,
     (smokes, pickups, mut shots, mut orders): (Query<(&Transform, &crate::combat::SmokeCloud), Without<Player>>, Query<(&Transform, &crate::loot::Pickup), Without<Player>>, MessageReader<FxEvent>, MessageWriter<CommandEvent>),
     (mut senses, mut contacts, mut attack, mut frame): (Local<BotMapSenses>, Local<Vec<(Entity, Vec3, f32)>>, Local<BombAttack>, Local<BotContacts>),
     (mut intel, signals): (Local<TeamIntel>, Res<crate::comms::TeamSignals>),
@@ -1356,11 +1406,10 @@ pub(crate) fn drive_bots(
     }
     let dt = sim_dt(&time);
     if map.is_changed() {
-        senses.foliage = map.foliage();
-        senses.bushes = map.props.iter()
+        senses.foliage = Thicket::of(map.foliage());
+        senses.bushes = Thicket::of(map.props.iter()
             .filter(|prop| prop.kind == oz_core::worldgen::PropKind::Bush)
-            .map(|prop| (prop.pos, (0.75 * prop.scale + 0.25).powi(2)))
-            .collect();
+            .map(|prop| (prop.pos, (0.75 * prop.scale + 0.25).powi(2))));
         senses.ladders = map.ladders.iter().flat_map(|ladder| [ladder.foot, Vec3::new(ladder.foot.x, ladder.top, ladder.foot.z)]).collect();
     }
     let foliage = &senses.foliage;
@@ -1427,7 +1476,7 @@ pub(crate) fn drive_bots(
         let mut radius = footstep_radius(input.stance, mover.speed) * crate::player::footstep_volume(&content, player.perk);
         // Pushing through a bush rustles: it carries much further than a footstep.
         let at = transform.translation;
-        if radius > 0.0 && senses.bushes.iter().any(|(pos, reach)| pos.xz().distance_squared(at.xz()) < *reach && (pos.y - at.y).abs() < 1.2) {
+        if radius > 0.0 && senses.bushes.about(at.xz()).any(|(pos, reach)| pos.xz().distance_squared(at.xz()) < *reach && (pos.y - at.y).abs() < 1.2) {
             radius = radius.max(18.0);
         }
         if radius > 0.0 {
@@ -1683,7 +1732,7 @@ pub(crate) fn drive_bots(
                 distance < sight
                     && clear_shot(&map, &statics, &solids, from, chest)
                     && !crate::combat::smoke_between(smokes, from, chest)
-                    && (distance < 4.0 || !leaves_between(foliage, from, chest))
+                    && (distance < 4.0 || !foliage.between(from, chest))
             };
             let (sentry, alert) = (bot.sentry, bot.alert > 0.0);
             let facing_dir = Vec2::new(-input.yaw.sin(), -input.yaw.cos());
@@ -2484,12 +2533,12 @@ mod tests {
         use crate::objective::{Point, bomb, kind};
         let mut plan = BombAttack::default();
         let mut objective = Objective {
-            kind: kind::BOMB, bomb: bomb::CARRIED, round: 1, carrier: 200,
+            kind: kind::BOMB, bomb: bomb::CARRIED, round: 1, carrier: FIRST_BOT_ID,
             points: vec![Point::new(Vec3::ZERO), Point::new(Vec3::new(-42.0, 0.0, 0.0))],
             ..default()
         };
         let bodies = [
-            Body { team: 0, id: 200, at: Vec3::new(18.0, 0.0, 12.0), bot: true },
+            Body { team: 0, id: FIRST_BOT_ID, at: Vec3::new(18.0, 0.0, 12.0), bot: true },
             Body { team: 0, id: 201, at: Vec3::new(9.0, 0.0, 12.0), bot: true },
         ];
         let defenders = Vec3::new(4.0, 0.0, 0.0);

@@ -56,6 +56,10 @@ pub struct Pad {
     /// Where the focus was: pages are often made again.
     spot: Option<Vec2>,
     sliding: bool,
+    /// The arrow keys choose in the menu, until the mouse is moved again.
+    keyed: bool,
+    /// Enter holds the chosen button down.
+    entered: bool,
     families: HashMap<Entity, Family>,
     moved: Vec<(KeyCode, KeyCode)>,
 }
@@ -417,8 +421,23 @@ fn read(
                 keys.release(k);
             }
         }
+        // In menus the arrow keys and Enter do what a controller does.
+        if std::mem::take(&mut pad.entered) {
+            mouse.release(MouseButton::Left);
+        }
+        let paged = in_menu && menu.page.is_some();
+        let arrows = [KeyCode::ArrowUp, KeyCode::ArrowDown, KeyCode::ArrowLeft, KeyCode::ArrowRight].map(|k| paged && keys.pressed(k));
+        menu.step = pad.repeat.step(arrows, Vec2::ZERO, dt);
+        pad.keyed = paged && (menu.step.is_some() || pad.keyed && motion.delta == Vec2::ZERO && mouse.get_just_pressed().next().is_none());
+        menu.keyed = pad.keyed;
+        // (Where something is being typed, Enter ends that. A search ends in what was chosen.)
+        if pad.keyed && matches!(menu.typing, None | Some(crate::menu::Field::Search)) && keys.clear_just_pressed(KeyCode::Enter) {
+            mouse.press(MouseButton::Left);
+            pad.entered = true;
+        }
         return;
     }
+    (pad.keyed, menu.keyed) = (false, false);
     let Device::Pad(e) = pad.device else { return };
     let Ok((_, p, _)) = pads.get(e) else { return };
     let way = if in_menu { Way::Menu } else if me.arcade.is_some() { Way::Arcade } else if me.desk.is_some() { Way::Desk } else if let Some(id) = me.play {
@@ -507,7 +526,7 @@ fn focus(
     if std::mem::take(&mut pad.sliding) {
         mouse.release(MouseButton::Left);
     }
-    if !pad.device.is_pad() || !menu.busy() || menu.page.is_none() {
+    if !(pad.device.is_pad() || pad.keyed) || !menu.busy() || menu.page.is_none() {
         (pad.focus, pad.spot) = (None, None);
         return;
     }

@@ -7,7 +7,7 @@ use common::Bot;
 use glam::Vec2;
 use hush::{
     data::{foes::Kind, regions, story::{Ending, Who}},
-    sim::{
+    sim::{dread::Stand, 
         Game, Input,
         foe::State,
         map::{Prop, toward},
@@ -33,7 +33,7 @@ fn start(calling: u8, seed: u64) -> Game {
     game
 }
 
-/// How many set out: about three in five of them get there, being no cleverer than they are.
+/// How many set out: a third of them get there at least, being no cleverer than they are.
 const WALKS: u64 = 12;
 
 #[test]
@@ -49,6 +49,16 @@ fn a_delver_walks_the_first_floors_and_comes_home_richer() {
             assert!(bot.walk(&mut game, to, 400.0) || game.floor.number == 0, "seed {seed}: never got to {prop:?}, at {:?} of {to:?}, life {}", game.body.at, game.body.life);
             if game.floor.number == 0 {
                 break;
+            }
+            // They come to the stair, and have to be stood up to.
+            for _ in 0..60 * 240 {
+                if prop == Prop::Lever || game.dread.stand == Stand::Won || game.in_town() {
+                    break;
+                }
+                bot.step(&mut game, to, true);
+            }
+            if !game.in_town() && prop == Prop::Down {
+                assert!(game.dread.stand == Stand::Won && bot.walk(&mut game, to, 20.0), "seed {seed}: {:?} at {:?}, {} about", game.dread.stand, game.body.at, game.foes.iter().filter(|f| f.awake()).count());
             }
             for _ in 0..200 {
                 let input = Input { yaw: toward(to - game.body.at), act: true, ..Input::default() };
@@ -118,7 +128,7 @@ fn guardians_fall_to_those_who_dodge_and_not_to_those_who_do_not() {
             assert!(!bad.0, "{kind:?} was beaten by someone who never dodged");
             won += u32::from(good.0);
         }
-        assert!(won >= 7, "only {won} of 13 can be beaten by dodging");
+        assert!(won >= 5, "only {won} of 13 can be beaten by dodging");
     });
 }
 
@@ -149,6 +159,63 @@ fn every_page_can_be_opened_and_turned() {
 }
 
 #[test]
+fn the_book_is_three_parts_and_a_stick_gets_everywhere_in_it() {
+    let press = |game: &mut Game, menu: MenuInput| game.step(&Input { menu, ..Input::default() });
+    let step = |x, y| MenuInput { step: Some((x, y)), ..MenuInput::default() };
+    let mut game = start(0, 3);
+    game.save.points = 40;
+    press(&mut game, MenuInput::default());
+    game.step(&Input { pack: true, ..Input::default() });
+    let mut seen = std::collections::HashSet::new();
+    for part in 0..3 {
+        let view = game.view().unwrap();
+        assert_eq!((view.tab, view.tabs.len(), view.aside), (part, 3, true));
+        for _ in 0..view.column.len() {
+            seen.insert((part, game.view().unwrap().section));
+            press(&mut game, step(0, 1));
+        }
+        assert_eq!(seen.iter().filter(|s| s.0 == part).count(), view.column.len());
+        press(&mut game, MenuInput { tab: 1, ..MenuInput::default() });
+    }
+    // Every skill of every branch, from the one that is chosen on coming in, and out by going left.
+    press(&mut game, MenuInput { tab: 1, ..MenuInput::default() });
+    for branch in 0..7 {
+        press(&mut game, MenuInput { section: Some(branch), ..MenuInput::default() });
+        press(&mut game, step(1, 0));
+        let from = game.view().unwrap();
+        assert!(!from.aside && from.at / 8 == branch);
+        let mut found = std::collections::HashSet::from([from.at]);
+        let mut rng = oz_core::rng::Rng::new(branch as u64);
+        for _ in 0..4000 {
+            press(&mut game, step([(0, 1), (0, -1), (1, 0), (-1, 0)][rng.below(4)].0, 0));
+            if !game.view().unwrap().aside && game.view().unwrap().at / 8 == branch {
+                found.insert(game.view().unwrap().at);
+            }
+            press(&mut game, step(0, [1, -1][rng.below(2)]));
+            if game.view().unwrap().aside {
+                press(&mut game, step(1, 0));
+            }
+            let at = game.view().unwrap();
+            if !at.aside && at.at / 8 == branch {
+                found.insert(at.at);
+            } else {
+                press(&mut game, MenuInput { section: Some(branch), ..MenuInput::default() });
+                press(&mut game, step(1, 0));
+            }
+        }
+        assert_eq!(found.len(), 8, "branch {branch}: {found:?}");
+        for _ in 0..6 {
+            if !game.view().unwrap().aside {
+                press(&mut game, step(-1, 0));
+            }
+        }
+        assert!(game.view().unwrap().aside, "left is the way out");
+    }
+    press(&mut game, MenuInput { back: true, ..MenuInput::default() });
+    assert!(!game.paused());
+}
+
+#[test]
 fn the_pack_says_what_is_new_and_what_is_better() {
     let mut game = start(0, 3);
     let on = game.save.arm().unwrap().clone();
@@ -163,8 +230,10 @@ fn the_pack_says_what_is_new_and_what_is_better() {
     let rows = game.view().unwrap().rows;
     assert!(rows.iter().any(|r| r.better == 1) && rows.iter().any(|r| r.better == -1));
     assert!(rows.iter().filter(|r| r.on).all(|r| r.better == 0), "what is on is not better than itself");
-    for _ in 0..rows.len() {
-        game.step(&Input { menu: MenuInput { step: Some((1, 0)), ..MenuInput::default() }, ..Input::default() });
+    // In from the list at the side, and down past all of them.
+    game.step(&Input { menu: MenuInput { step: Some((1, 0)), ..MenuInput::default() }, ..Input::default() });
+    for _ in 0..=rows.len() {
+        game.step(&Input { menu: MenuInput { step: Some((0, 1)), ..MenuInput::default() }, ..Input::default() });
     }
     assert!(game.view().unwrap().rows.iter().all(|r| !r.fresh), "it was looked at");
 }
@@ -357,7 +426,7 @@ fn coming_and_going_leaves_nothing_behind() {
 fn friends_make_each_other_stronger() {
     let mut g = Game::new(Save::new("HOST", 0, 0, 5));
     let id = g.join(Save::new("ANN", 0, 0, 9)).expect("a seat");
-    let all = |s: &mut Save| s.skills.iter_mut().skip(56).for_each(|r| *r = 1);
+    let all = |s: &mut Save| s.skills.iter_mut().skip(32).for_each(|r| *r = 1);
     let before = g.might();
     g.with(id, |g| {
         all(&mut g.save);

@@ -11,6 +11,7 @@ use oz_sim::{
     net,
     prelude::*,
     state::CustomOrder,
+    war::{WarOrder, vehicle::Kind},
 };
 use std::{
     sync::Arc,
@@ -435,6 +436,94 @@ fn pads_throw_lift_and_teleport() {
     assert!(!app.world().get::<Health>(me).unwrap().alive(), "a kill field kills");
 }
 
+/// Vehicles marked in Forge stand there, are driven by whoever gets in, and go back to being
+/// anybody's; one that is lost comes back when its timer says so.
+#[test]
+fn vehicles_placed_in_forge_are_driven_and_come_back() {
+    let mut map = yard();
+    for (id, x, team, timer) in [("park_jeep", -6.0, 2, 0), ("park_tank", 8.0, 1, 7)] {
+        let mut o = object(id, Vec3::new(x, 0.0, 26.0));
+        o.id = map.free_id().unwrap();
+        (o.team, o.timer) = (team, timer);
+        map.objects.push(o);
+    }
+    let mut rules = Rules { team_size: 1, no_bots: true, ..custom_rules(3) };
+    Variant::default().apply(&mut rules);
+    rules.recipe = map.recipe;
+    rules.forge = Some(Arc::new(map));
+    let mut app = app();
+    start(&mut app, MatchSetup::offline(rules, "TESTER"));
+    kick_off(&mut app);
+    let (me, _, team) = local(&mut app);
+    let jeep = |app: &App| state(app).war.vehicles[0].clone();
+    assert_eq!(state(&app).war.vehicles.iter().map(|v| (v.kind, v.team)).collect::<Vec<_>>(), [(Kind::Jeep, 2), (Kind::Tank, 1)]);
+    app.world_mut().get_mut::<Transform>(me).unwrap().translation = jeep(&app).pos + Vec3::new(-1.6, 0.1, 0.4);
+    let id = jeep(&app).id;
+    order(&mut app, PlayerCommand::War(WarOrder::Enter(id)));
+    run(&mut app, 0.2);
+    assert_eq!((jeep(&app).seats.contains(&0), jeep(&app).team), (true, team), "in it, and it is ours");
+    let from = jeep(&app).pos;
+    app.world_mut().get_mut::<PlayerInput>(me).unwrap().movement = Vec2::Y;
+    run(&mut app, 1.5);
+    assert!(jeep(&app).pos.distance(from) > 4.0, "it drives");
+    app.world_mut().get_mut::<PlayerInput>(me).unwrap().movement = Vec2::ZERO;
+    order(&mut app, PlayerCommand::War(WarOrder::Leave));
+    run(&mut app, 1.0);
+    assert_eq!((jeep(&app).crewed(), jeep(&app).team), (false, 2), "anybody's again");
+    // Both are lost: the jeep is back after its ten seconds (and the wreck before that), the
+    // tank stays gone.
+    for v in &mut app.world_mut().resource_mut::<MatchState>().war.vehicles {
+        v.hp = 0.0;
+    }
+    assert!(until(&mut app, 40.0, |app| jeep(app).hp > 0.0 && jeep(app).pos.distance(from) < 1.0).is_some(), "the jeep never came back");
+    run(&mut app, 30.0);
+    assert!(state(&app).war.vehicles[1].hp <= 0.0);
+}
+
+/// The option for ordinary maps: wherever there is room, each side has the same, out in the
+/// open; and nobody gets any with it off.
+#[test]
+fn a_custom_game_brings_vehicles_to_any_map_with_room() {
+    let mut with = Vec::new();
+    for choice in 0..oz_sim::versus::MAPS {
+        let layout = oz_sim::versus::choice_layout(choice);
+        let mut rules = Rules { team_size: 1, no_bots: true, ..custom_rules(3) };
+        variant(Game::TeamBattle, &[(Opt::Vehicles, "ALL KINDS")]).apply(&mut rules);
+        rules.recipe = oz_sim::versus::map_recipe(choice, 5, rules.recipe.biome);
+        let mut app = app();
+        start(&mut app, MatchSetup::offline(rules, "TESTER"));
+        let places = &app.world().resource::<oz_sim::war::parking::Motors>().places;
+        let side = |team: u8| places.iter().filter(|p| p.team == team).count();
+        println!("{layout:?}: {} and {}", side(0), side(1));
+        if side(0) > 0 && side(1) > 0 {
+            with.push(choice);
+        }
+    }
+    assert!(with.len() * 2 >= oz_sim::versus::MAPS as usize, "only {} maps have room", with.len());
+}
+
+/// Bots get in and drive where there are places to take, in ordinary games too; and nothing
+/// breaks where everyone is on their own.
+#[test]
+fn bots_drive_in_custom_games() {
+    let map = || oz_core::forge::starters::starters().pop().expect("the last starter map has vehicles");
+    let mut app = bots(variant(Game::Domination, &[(Opt::Vehicles, "AS ON THE MAP")]), Some(map()), 6);
+    assert_eq!(state(&app).war.vehicles.len(), 8);
+    let mut ridden = std::collections::HashSet::new();
+    let mut far = 0.0f32;
+    for _ in 0..(120.0 / FRAME) as usize {
+        app.update();
+        for v in state(&app).war.vehicles.iter().filter(|v| v.crewed()) {
+            ridden.insert(v.id);
+            far = far.max(v.home.map_or(0.0, |h| h.0.distance(v.pos)));
+        }
+    }
+    assert!(ridden.len() >= 2 && far > 20.0, "{ridden:?} went {far} m at most");
+    let mut app = bots(variant(Game::FreeForAll, &[(Opt::Vehicles, "ALL KINDS")]), Some(map()), 4);
+    assert!(state(&app).war.vehicles.len() > 8 && state(&app).war.vehicles.iter().all(|v| v.team == 2));
+    run(&mut app, 60.0);
+}
+
 /// Host and guest over a real socket: the guest gets the map, builds on it, both agree; then
 /// both play on it.
 #[test]
@@ -675,4 +764,28 @@ fn a_saved_game_brings_its_map_to_any_lobby() {
         std::thread::sleep(Duration::from_millis(1));
         assert!(from.elapsed() < Duration::from_secs(20), "{:?} {:?} {}", state(&app).phase, state(&app).countdown, app.world().resource::<Rules>().forge.is_some());
     }
+}
+
+/// Ember Hollow has lava and no vehicles: what runs there burns all the same.
+#[test]
+fn lava_burns_where_there_are_no_vehicles() {
+    use oz_core::worldgen::{Biome, Weather, WorldRecipe};
+    let mut app = app();
+    let recipe = WorldRecipe::preset(Layout::EmberHollow, Biome::IronShoals, Weather::Clear);
+    let mut rules = deathmatch_rules(0);
+    rules.recipe = recipe;
+    start(&mut app, MatchSetup::offline(rules, "SOMEBODY"));
+    kick_off(&mut app);
+    let hot = {
+        let map = app.world().resource::<Map>();
+        let reach = map.arena as i32;
+        (-reach..reach).flat_map(|z| (-reach..reach).map(move |x| Vec2::new(x as f32, z as f32))).find_map(|p| map.molten(p).filter(|top| map.height(p.x, p.y) < top - 0.2).map(|_| map.ground(p.x, p.y))).expect("no lava")
+    };
+    let mut players = app.world_mut().query::<(&mut Transform, &Health)>();
+    let (mut at, health) = players.iter_mut(app.world_mut()).next().unwrap();
+    at.translation = hot;
+    let before = health.hp;
+    run(&mut app, 0.5);
+    let after = players.iter(app.world()).next().unwrap().1.hp;
+    assert!(after < before - 10.0, "{before} -> {after}");
 }

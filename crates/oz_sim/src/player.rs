@@ -3,7 +3,6 @@
 
 use crate::{
     bots::Bot,
-    combat::Solid,
     session::{Content, Map, Statics},
     sim_dt,
     state::{FxEvent, MatchState, Phase, Rules},
@@ -1037,7 +1036,7 @@ impl Arsenal {
 }
 
 /// Can a body of `height` with its feet at `feet` stand at (x, z)?
-pub fn can_stand(map: &GameMap, statics: &StaticWorld, solids: &Query<(&Transform, &Solid), Without<Player>>, x: f32, z: f32, feet: f32, height: f32) -> bool {
+pub fn can_stand(map: &GameMap, statics: &StaticWorld, solids: &crate::around::Solids<Without<Player>>, x: f32, z: f32, feet: f32, height: f32) -> bool {
     let ground = map.height(x, z);
     // Walking further out to sea is blocked, walking back up the beach never is; where the
     // water is deadly, anybody may fall in.
@@ -1053,15 +1052,14 @@ pub fn afloat(map: &GameMap, statics: &StaticWorld, feet: Vec3) -> bool {
 }
 
 /// Whether nothing solid is in the way of a body there, however deep the water.
-fn has_room(map: &GameMap, statics: &StaticWorld, solids: &Query<(&Transform, &Solid), Without<Player>>, x: f32, z: f32, feet: f32, height: f32) -> bool {
+fn has_room(map: &GameMap, statics: &StaticWorld, solids: &crate::around::Solids<Without<Player>>, x: f32, z: f32, feet: f32, height: f32) -> bool {
     if !map.in_bounds(x, z) {
         return false;
     }
     if statics.blocked(x, z, feet, height, BODY_RADIUS) {
         return false;
     }
-    solids.iter().all(|(transform, solid)| {
-        let b = solid.aabb(transform);
+    solids.near(Vec2::new(x, z), BODY_RADIUS).all(|b| {
         !(feet + height > b.bottom() && feet + oz_core::collide::STEP < b.top() && b.touches(x, z, BODY_RADIUS))
     })
 }
@@ -1069,19 +1067,25 @@ fn has_room(map: &GameMap, statics: &StaticWorld, solids: &Query<(&Transform, &S
 /// If a body at `feet` overlaps a solid (a door leaf that just swung onto it, say), the
 /// nearest spot just clear of that solid's faces where it can stand. `None` when it is
 /// already free (or there is nowhere better).
-pub fn depenetrate(map: &GameMap, statics: &StaticWorld, solids: &Query<(&Transform, &Solid), Without<Player>>, feet: Vec3, height: f32) -> Option<Vec3> {
+pub fn depenetrate(map: &GameMap, statics: &StaticWorld, solids: &crate::around::Solids<Without<Player>>, feet: Vec3, height: f32) -> Option<Vec3> {
     let mut candidates: Vec<Vec3> = Vec::new();
-    for (transform, solid) in solids.iter() {
-        // (A turned one is a shut horde door: it never swings onto anybody.)
-        if solid.yaw != 0.0 || !crate::breakables::body_overlaps(feet, height, BODY_RADIUS, transform.translation, solid.half) {
+    for solid in solids.near(feet.xz(), BODY_RADIUS) {
+        // (One standing at an angle: worked out as if it were square, and turned back.)
+        let c = solid.center;
+        let turn = |p: Vec3, yaw: f32| {
+            let d = oz_core::collide::turned(Vec2::new(p.x - c.x, p.z - c.z), yaw);
+            Vec3::new(c.x + d.x, p.y, c.z + d.y)
+        };
+        let feet = turn(feet, -solid.yaw);
+        if !crate::breakables::body_overlaps(feet, height, BODY_RADIUS, c - Vec3::Y * solid.half.y, solid.half) {
             continue;
         }
-        let c = solid.center(transform);
         for extra in [0.03, 0.3, 0.6] {
             let (dx, dz) = (solid.half.x + BODY_RADIUS + extra, solid.half.z + BODY_RADIUS + extra);
-            candidates.extend([Vec3::new(c.x - dx, feet.y, feet.z), Vec3::new(c.x + dx, feet.y, feet.z), Vec3::new(feet.x, feet.y, c.z - dz), Vec3::new(feet.x, feet.y, c.z + dz)]);
+            let beside = [Vec3::new(c.x - dx, feet.y, feet.z), Vec3::new(c.x + dx, feet.y, feet.z), Vec3::new(feet.x, feet.y, c.z - dz), Vec3::new(feet.x, feet.y, c.z + dz)];
             // Round the corners, for a body with a wall on its other side.
-            candidates.extend([(-dx, -dz), (dx, -dz), (-dx, dz), (dx, dz)].map(|(x, z)| Vec3::new(c.x + x, feet.y, c.z + z)));
+            let corners = [(-dx, -dz), (dx, -dz), (-dx, dz), (dx, dz)].map(|(x, z)| Vec3::new(c.x + x, feet.y, c.z + z));
+            candidates.extend(beside.into_iter().chain(corners).map(|p| turn(p, solid.yaw)));
         }
     }
     if candidates.is_empty() {
@@ -1151,7 +1155,7 @@ pub fn enforce_headroom(statics: Res<Statics>, mut players: Query<(&Transform, &
 pub const BODY_GAP: f32 = BODY_RADIUS * 2.0 + 0.06;
 
 /// Robots are solid to one another: the ones this machine moves are eased apart from every
-/// other standing robot they overlap (never into a wall), so squadmates no longer walk into,
+/// other standing robot they overlap (never into a wall or a cliff), so squadmates no longer walk into,
 /// through or on top of each other. Bots give way fully; a player is only nudged.
 pub fn separate_robots(
     time: Res<Time>,
@@ -1196,7 +1200,8 @@ pub fn separate_robots(
         // Along each axis on its own, so a body against a wall slides along it.
         for axis in [Vec2::new(step.x, 0.0), Vec2::new(0.0, step.y)] {
             let to = transform.translation + Vec3::new(axis.x, 0.0, axis.y);
-            if map.in_bounds(to.x, to.z) && !statics.blocked(to.x, to.z, to.y, 1.0, BODY_RADIUS * 0.9) {
+            // (Nor up into the rock: nobody is shoved through the foot of a cliff.)
+            if map.in_bounds(to.x, to.z) && !statics.blocked(to.x, to.z, to.y, 1.0, BODY_RADIUS * 0.9) && !map.cliff_stops(transform.translation.xz(), to.xz(), to.y) {
                 transform.translation = to;
             }
         }
@@ -1209,7 +1214,7 @@ pub fn move_players(
     statics: Res<Statics>,
     content: Res<Content>,
     mut players: Query<(&mut Transform, &mut PlayerInput, &mut Mover, &Health, &Player, &Arsenal), Or<(With<LocalPlayer>, With<Bot>)>>,
-    solids: Query<(&Transform, &Solid), Without<Player>>,
+    solids: crate::around::Solids<Without<Player>>,
     state: Res<MatchState>,
     perches: Option<Res<Perches>>,
     rules: Res<Rules>,
@@ -1394,7 +1399,10 @@ pub fn move_players(
         let step = if swims {
             let at = transform.translation;
             let deep = map.water - map.height(at.x, at.z);
-            let pull = map.ashore(at.xz()) * (0.7 + 3.0 * ((deep - 4.0) / 5.0).clamp(0.0, 1.0)) * dt;
+            // (Round the great islands the sea goes on for half a kilometre: a strong current there.)
+            const CURRENT: f32 = 7.0;
+            let far = ((map.offshore(at.xz()) - 10.0) / 100.0).clamp(0.0, 1.0);
+            let pull = map.ashore(at.xz()) * (0.7 + 3.0 * ((deep - 4.0) / 5.0).clamp(0.0, 1.0) + CURRENT * far) * dt;
             step * 0.5 + Vec3::new(pull.x, 0.0, pull.y)
         } else {
             step
@@ -1407,13 +1415,13 @@ pub fn move_players(
             Some(along) => Vec3::new(along.x, 0.0, along.y),
             None => step,
         };
-        let can_stand = |map: &GameMap, statics: &StaticWorld, solids: &Query<(&Transform, &Solid), Without<Player>>, x: f32, z: f32, feet: f32, height: f32| {
+        let can_stand = |map: &GameMap, statics: &StaticWorld, solids: &crate::around::Solids<Without<Player>>, x: f32, z: f32, feet: f32, height: f32| {
             !map.cliff_stops(before.xz(), Vec2::new(x, z), feet) && (can_stand(map, statics, solids, x, z, feet, height) || swims && has_room(map, statics, solids, x, z, feet, height))
         };
         // Along a wall that stands at an angle...
         let mut slid = false;
         if !can_stand(&map, &statics, &solids, pos.x + step.x, pos.z + step.z, pos.y, height) {
-            let near: Vec<_> = solids.iter().filter(|(_, s)| s.yaw != 0.0).map(|(t, s)| s.aabb(t)).filter(|b| b.touches(pos.x, pos.z, 1.5)).collect();
+            let near: Vec<_> = solids.near(pos.xz(), 1.5).filter(|b| b.yaw != 0.0 && b.touches(pos.x, pos.z, 1.5)).collect();
             if let Some(along) = statics.slide(pos.xz(), step.xz(), pos.y, height, BODY_RADIUS, &near)
                 && can_stand(&map, &statics, &solids, pos.x + along.x, pos.z + along.y, pos.y, height)
             {
@@ -1600,7 +1608,7 @@ pub fn vitals(
     mut noises: ResMut<crate::bots::Noises>,
     statics: Res<crate::session::Statics>,
     (nav, mut spawn_history, mut rng): (Res<crate::nav::Nav>, ResMut<crate::spawning::SpawnHistory>, ResMut<crate::state::SimRng>),
-    solids: Query<(&Transform, &Solid), Without<Player>>,
+    solids: crate::around::Solids<Without<Player>>,
 ) {
     let dt = sim_dt(&time);
     let now = time.elapsed_secs();
@@ -1837,7 +1845,7 @@ pub fn spawn_point(map: &GameMap, id: u8, team: Option<u8>) -> Vec3 {
         return map.spawn_feet(p);
     }
     // Horde maps start everyone close together in the first zone (bots have big ids).
-    let slot = if map.horde.is_none() { id as f32 } else if id >= 200 { (id - 200) as f32 + 5.0 } else { (id % 4) as f32 + 1.0 };
+    let slot = if map.horde.is_none() { id as f32 } else if id >= crate::bots::FIRST_BOT_ID { (id - crate::bots::FIRST_BOT_ID) as f32 + 5.0 } else { (id % 4) as f32 + 1.0 };
     let offset = Vec2::from_angle(slot * 2.4) * (1.2 * slot.sqrt()).min(if map.horde.is_some() { 3.5 } else { f32::MAX });
     let p = map.spawn + offset;
     map.ground(p.x, p.y)

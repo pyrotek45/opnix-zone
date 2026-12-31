@@ -372,6 +372,10 @@ pub struct PartDef {
     pub lift: f32,
     /// Area that catches air, facing local y.
     pub sail: f32,
+    /// How far the sail leans forward (radians): then speed presses it down.
+    pub pitch: f32,
+    /// A fin that bends as it is swung: how much it drives forwards (along local x), compared with what it pushes aside.
+    pub flex: f32,
     /// Cloth: holds back movement in any direction.
     pub drag: f32,
     /// Replaces the material's bounce when above 0.
@@ -384,11 +388,23 @@ pub struct PartDef {
     pub tough: f32,
     /// Which of its own axes it looks the same along both ways; used by the mirror tool.
     pub symmetric: usize,
+    /// A bare shaft: it turns in the hole of a beam when something is on the other side.
+    pub axle: bool,
 }
 
 impl PartDef {
     /// Can the player pick what it is made of?
     pub fn material_choice(&self) -> bool {
         self.density.is_none()
+    }
+
+    /// A bare shaft?
+    pub fn is_axle(&self) -> bool {
+        self.axle
+    }
+
+    /// Has holes from side to side (along local z) that an axle can turn in?
+    pub fn is_holed(&self) -> bool {
+        self.family == Family::Beams && self.nodes == 1 && self.looks.iter().any(|l| matches!(l.prim, Prim::Holed(_)))
     }
 }

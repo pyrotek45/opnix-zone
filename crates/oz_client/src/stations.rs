@@ -14,9 +14,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use oz_core::arsenal::MOD_MAX_LEVEL;
-use oz_sim::{orders::{BUILD_REACH, DRILL_SNAP}, prelude::*, structures::snap_yaw};
-
-const STATION_REACH: f32 = 3.4;
+use oz_sim::{orders::{BUILD_REACH, DRILL_SNAP}, prelude::*, session::STATION_REACH, structures::snap_yaw};
 
 /// The station the local player can currently use, as (entity, kind).
 #[derive(Resource, Default)]

@@ -25,6 +25,7 @@ use crate::data::{
     gear::{Slot, Trait, What},
     lords::Feat,
     magic::Spell,
+    story::Who,
 };
 use glam::{IVec2, Vec2};
 use serde::{Deserialize, Serialize};
@@ -168,6 +169,8 @@ pub enum Want {
     Sprung(usize),
     Pick { page: Page, at: usize, alt: bool },
     Home,
+    /// Marks a place on the map, or takes the mark away.
+    Flag(Option<Vec2>),
     /// Pours a tonic into somebody.
     Nurse(u8),
     /// Reads the scroll that opens a door to the town.
@@ -176,6 +179,8 @@ pub enum Want {
     Crawl(f32),
     /// A spell of theirs heals whoever is near them.
     Share(f32),
+    /// An art of theirs brings those near them nearer to one of their own.
+    Duet,
     /// An art of theirs gets those up who are down within so many metres.
     Raise(f32),
     /// And this one has everything within so many metres after them, for so many seconds.
@@ -221,6 +226,8 @@ pub struct Gift {
     pub spells: Vec<Spell>,
     pub things: Vec<(What, u8, Vec<Trait>, Option<u8>, u8)>,
     pub deeds: Vec<u8>,
+    /// Goals of the vigil they have met.
+    pub vows: Vec<u8>,
     pub felled: Vec<(Kind, u32)>,
     pub life: f32,
     pub spirit: f32,
@@ -258,6 +265,18 @@ pub enum Happen {
     Left(Vec<super::held::Left>),
     /// The floor where everybody's place is kept.
     Kept(Option<u16>),
+    /// How the vigil goes.
+    Vigil(super::vigil::Watch),
+    /// The doors: which they went through, how that goes, and what is settled about the next.
+    Ways(super::doors::Ways),
+    /// How the way on is held.
+    Dread(super::dread::Stand),
+    /// Every place on the map that somebody has marked.
+    Flags(Vec<super::flag::Flag>),
+    /// The streak went on, was cut short, or is over.
+    Glory(super::glory::Glory),
+    /// The vigil begins anew, and they with it.
+    Fresh(Box<Save>),
     /// They have agreed: these things and this much gold are no longer theirs.
     Settled(Vec<u32>, u32),
 }
@@ -487,6 +506,7 @@ impl Gift {
             g.uses = (0..b.uses.len()).filter(|i| b.uses[*i] != a.uses[*i]).map(|i| (i as u8, i16::from(b.uses[i]) - i16::from(a.uses[i]))).collect();
             g.spells = b.spells.iter().filter(|s| !a.spells.contains(s)).copied().collect();
             g.deeds = b.deeds.iter().filter(|d| !a.deeds.contains(d)).copied().collect();
+            g.vows = b.vows.iter().filter(|v| !a.vows.contains(v)).copied().collect();
             g.things = b.pack.iter().filter(|t| t.id >= a.next_id).map(|t| (t.what, t.tier, t.traits.clone(), t.named, t.plus)).collect();
             g.felled = b.felled.iter().map(|(k, n)| (*k, n - a.felled.iter().find(|(j, _)| j == k).map_or(0, |(_, m)| *m).min(*n))).filter(|(_, n)| *n > 0).collect();
         }
@@ -542,6 +562,13 @@ pub struct Hosting {
     lands: Vec<Land>,
     trades: Vec<super::trade::Trade>,
     left: usize,
+    watch: super::vigil::Watch,
+    ways: super::doors::Ways,
+    stand: super::dread::Stand,
+    flags: Vec<super::flag::Flag>,
+    glory: super::glory::Glory,
+    /// Seconds since that was told.
+    glory_age: f32,
 }
 
 impl Hosting {
@@ -581,6 +608,13 @@ impl Hosting {
         for peril in &game.perils {
             self.seats[n].out.push(Happen::Peril(*peril));
         }
+        if let Some(vigil) = &game.vigil {
+            self.seats[n].out.push(Happen::Vigil(vigil.watch.clone()));
+        }
+        self.seats[n].out.push(Happen::Ways(game.ways.clone()));
+        self.seats[n].out.push(Happen::Dread(game.dread.stand));
+        self.seats[n].out.push(Happen::Flags(game.flags.clone()));
+        self.seats[n].out.push(Happen::Glory(game.glory));
         if game.call.is_some() {
             self.seats[n].out.push(Happen::Call(game.call.clone()));
         }
@@ -611,6 +645,14 @@ impl Hosting {
         let Some(o) = game.others.iter().find(|o| o.id == s.id) else { return };
         if let Some(gift) = Gift::between(&s.known, o) {
             s.out.push(Happen::Gift(Box::new(Gift { life: 0.0, spirit: 0.0, pace: Vec2::ZERO, lock: None, ..gift })));
+        }
+    }
+
+    /// They are as they were on their first day.
+    fn renew(&mut self, game: &Game, n: usize) {
+        let s = &mut self.seats[n];
+        if let Some(o) = game.others.iter().find(|o| o.id == s.id) {
+            s.out.push(Happen::Fresh(Box::new(o.save.clone())));
         }
     }
 
@@ -651,12 +693,14 @@ impl Hosting {
                 }
             }
             Up::Save(save) => {
-                if save.is_whole() && let Some(o) = game.others.iter_mut().find(|o| o.id == id) {
+                // What they had in the run before this one is gone, even if word of it comes late.
+                let late = game.vigil.as_ref().is_some_and(|v| save.nights != v.run);
+                if save.is_whole() && !late && let Some(o) = game.others.iter_mut().find(|o| o.id == id) {
                     // What was given them this moment is told before it is written over.
                     if let Some(gift) = Gift::between(&self.seats[n].known, o) {
                         self.seats[n].out.push(Happen::Gift(Box::new(gift)));
                     }
-                    let mut save = *save;
+                    let mut save = save.made_sound();
                     // The story stays the host's.
                     o.save.trade_tale(&mut save);
                     o.save = save;
@@ -734,6 +778,7 @@ impl Hosting {
                     game.with(id, |g| g.heal_near(share.clamp(0.0, 0.5)));
                 }
             }
+            Want::Duet => game.with(id, Game::duet),
             Want::Raise(reach) => {
                 if reach.is_finite() {
                     game.with(id, |g| g.raise_near(reach.clamp(0.0, 20.0)));
@@ -764,9 +809,12 @@ impl Hosting {
                 let open = match page {
                     // The row may have moved since they saw it: only what is asked of the host.
                     Page::Talk(who) => game.is_quest(who, at),
-                    Page::Event { prop, .. } => game.floor.props.get(prop).is_some_and(|p| !p.used),
-                    Page::MaeChoice | Page::EndChoice | Page::Pause => false,
-                    _ => true,
+                    Page::Event { event, prop } => game.floor.props.get(prop).is_some_and(|p| !p.used && p.prop == super::map::Prop::Event(event)),
+                    // Only who is still held down there, and only where they are.
+                    Page::Free(who) => matches!(who, Who::Rook | Who::Vex | Who::Orin) && game.floor.find(|p| p == super::map::Prop::Person(who)).is_some(),
+                    // These are in the town and nowhere else.
+                    Page::Rope | Page::Sleep => game.in_town(),
+                    _ => page.is_the_hosts(),
                 };
                 if open {
                     game.with(id, |g| {
@@ -779,7 +827,13 @@ impl Hosting {
                     game.with(id, |g| g.note("SOMEBODY WAS THERE BEFORE YOU."));
                 }
             }
-            Want::Leave(left) => game.with(id, |g| g.leave_here(left)),
+            Want::Leave(left) => {
+                let left = match left {
+                    super::held::Left::Thing(t) => super::held::Left::Thing(t.made_sound()),
+                    left => left,
+                };
+                game.with(id, |g| g.leave_here(left));
+            }
             Want::Climb => game.with(id, Game::climb),
             Want::Return => game.with(id, Game::go_back),
             Want::Trade(say) => game.with(id, |g| g.trade_said(say)),
@@ -788,10 +842,11 @@ impl Hosting {
                 let to = if game.ids().contains(&to) && !game.hushed.contains(&to) { to } else { id };
                 let at = game.bodies().find(|(who, ..)| *who == to).map(|(_, b, _)| b.at);
                 if let Some(at) = at {
-                    game.with(id, |g| g.hand_over(to, at, loot));
+                    game.with(id, |g| g.hand_over(to, at, loot.made_sound()));
                 }
             }
             Want::Home => game.with(id, |g| g.swallow(crate::data::gear::Use::Bellcord)),
+            Want::Flag(at) => game.with(id, |g| g.set_flag(at)),
             Want::Nurse(to) => game.with(id, |g| g.tend(to)),
             Want::Portal => game.with(id, |g| g.swallow(crate::data::gear::Use::Portal)),
             Want::Hatch => {
@@ -799,17 +854,26 @@ impl Hosting {
                     game.enter_hatch();
                 }
             }
-            Want::Crawl(secs) => game.crawl = game.crawl.max(secs.min(1.0)),
+            Want::Crawl(secs) => {
+                if secs.is_finite() {
+                    game.crawl = game.crawl.max(secs.min(1.0));
+                }
+            }
             Want::Gone(shot) => {
                 game.shots.retain(|s| s.id != shot);
             }
             Want::Shot(mut shot) => {
-                (shot.theirs, shot.whose) = (false, id);
-                game.shots.push(shot);
+                let numbers = [shot.at.x, shot.at.y, shot.way.x, shot.way.y, shot.high, shot.rise, shot.harm, shot.shake, shot.left, shot.blast];
+                if numbers.iter().all(|n| n.is_finite()) {
+                    (shot.theirs, shot.whose) = (false, id);
+                    game.shots.push(shot);
+                }
             }
             Want::Field(mut field) => {
-                (field.theirs, field.whose, field.id) = (false, id, 0);
-                game.fields.push(field);
+                if [field.at.x, field.at.y, field.radius, field.harm, field.left, field.tick].iter().all(|n| n.is_finite()) {
+                    (field.theirs, field.whose, field.id) = (false, id, 0);
+                    game.fields.push(field);
+                }
             }
             Want::Dealt(seq, all) => {
                 self.seats[n].heard = seq;
@@ -820,7 +884,9 @@ impl Hosting {
                     }
                 });
             }
-            Want::Fx(all) => {
+            Want::Fx(mut all) => {
+                // What there is to see and hear, and nothing that says what the world does.
+                all.retain(|fx| fx.is_shared() && !matches!(fx, Fx::Enter | Fx::Changed | Fx::Saved));
                 for o in game.others.iter_mut().filter(|o| o.id != id) {
                     o.fx.extend(all.iter().cloned());
                     o.shared = o.fx.len();
@@ -903,12 +969,42 @@ impl Hosting {
         if entered {
             self.learn_floor(game);
             self.shots.clear();
+            // Nothing of what they had is theirs any more: there is no difference to tell.
+            let renewed = game.vigil.as_mut().is_some_and(|v| std::mem::take(&mut v.renewed));
             for n in 0..self.seats.len() {
-                self.settle_up(game, n);
+                if renewed {
+                    self.renew(game, n);
+                } else {
+                    self.settle_up(game, n);
+                }
                 self.show_floor(game, n);
             }
         } else {
             self.tell_floor(game);
+        }
+        if self.ways != game.ways {
+            self.ways.clone_from(&game.ways);
+            self.tell_all(&Happen::Ways(self.ways.clone()));
+        }
+        if self.stand != game.dread.stand {
+            self.stand = game.dread.stand;
+            self.tell_all(&Happen::Dread(self.stand));
+        }
+        if self.flags != game.flags {
+            self.flags.clone_from(&game.flags);
+            self.tell_all(&Happen::Flags(self.flags.clone()));
+        }
+        // Theirs runs down by itself, as this does.
+        let expected = self.glory.left - self.glory_age;
+        if self.glory.streak != game.glory.streak || (game.glory.left - expected).abs() > 0.5 {
+            (self.glory, self.glory_age) = (game.glory, 0.0);
+            self.tell_all(&Happen::Glory(self.glory));
+        } else {
+            self.glory_age += game.flowing;
+        }
+        if let Some(watch) = game.vigil.as_ref().map(|v| &v.watch).filter(|w| **w != self.watch) {
+            self.watch.clone_from(watch);
+            self.tell_all(&Happen::Vigil(watch.clone()));
         }
         let story = tale(&game.save);
         if self.tale.as_deref() != Some(&story) {
@@ -1085,7 +1181,8 @@ impl Game {
         let Some(i) = self.foes.iter().position(|f| f.id == d.id) else { return };
         let me = self.me;
         let foe = &mut self.foes[i];
-        if !foe.solid() || foe.ally || !d.life.is_finite() || !d.shove.is_finite() {
+        let numbers = [d.life, d.stance, d.burn, d.chill, d.bleed, d.toll, d.shove.x, d.shove.y, d.slow.map_or(0.0, |s| s.0 + s.1)];
+        if !foe.solid() || foe.ally || !numbers.iter().all(|n| n.is_finite()) {
             return;
         }
         if d.woke {
@@ -1104,7 +1201,9 @@ impl Game {
         foe.bleed += d.bleed;
         foe.toll += d.toll;
         foe.shove += d.shove;
-        foe.loot = foe.loot.max(d.loot);
+        if d.loot > foe.loot {
+            (foe.loot, foe.robbed) = (d.loot, me);
+        }
         foe.cracked |= d.cracked;
         if d.fence {
             foe.fence = 2.4;
@@ -1209,11 +1308,27 @@ impl Guest {
         (guest, game)
     }
 
+    /// Sits down to somebody's vigil: `run` is who one is for as long as it lasts, and `home`
+    /// stays as it was.
+    pub fn on_vigil(home: Save, run: Save, id: u8) -> (Self, Game) {
+        let (mut guest, mut game) = Self::new(run, id);
+        guest.home = home;
+        game.save.errands.clear();
+        game.vigil = Some(Default::default());
+        (guest, game)
+    }
+
     /// The delver as they are to be written down: what they carry, and their own story.
     pub fn save(&self, game: &Game) -> Save {
-        let (mut save, mut home) = (game.save.clone(), self.home.clone());
+        if game.vigil.is_some() {
+            // Only how deep they came, and what they won, is kept of a vigil.
+            return self.home.after_the_vigil(&game.save);
+        }
+        let (mut save, mut home) = (game.as_written(), self.home.clone());
         save.trade_tale(&mut home);
-        (save.life, save.spirit) = (game.body.life.max(1.0), game.body.spirit);
+        if game.dying.is_none() {
+            (save.life, save.spirit) = (game.body.life.max(1.0), game.body.spirit);
+        }
         save
     }
 
@@ -1267,6 +1382,7 @@ impl Guest {
         }
         game.crawl -= STEP;
         game.time += STEP;
+        game.glory_step(on);
         let lands = self.show(game, on);
         // From here on, what changes about a foe was done by this delver.
         let before: Vec<Before> = game.foes.iter().map(|f| Before { id: f.id, life: f.life, stance: f.stance, burn: f.burn, chill: f.chill, bleed: f.bleed, toll: f.toll, slow: f.slow, shove: f.shove, loot: f.loot, cracked: f.cracked, fence: f.fence, awake: f.awake(), state: f.state }).collect();
@@ -1482,7 +1598,7 @@ impl Guest {
     fn speak(&mut self, game: &mut Game, act_held: bool) {
         let shown = Shown::of(&game.body, &game.save, game.down);
         // Their things, when they have changed and stayed so a moment, or are needed now.
-        let needs = game.wants.iter().any(|w| matches!(w, Want::Act(_) | Want::Pick { .. } | Want::Home));
+        let needs = game.wants.iter().any(|w| matches!(w, Want::Act(_) | Want::Pick { .. } | Want::Home | Want::Trade(_) | Want::Portal));
         if needs || self.step - self.sent_for > 30 {
             self.sent_for = self.step;
             let old = self.sent.as_ref();
@@ -1517,6 +1633,10 @@ impl Guest {
                 self.landed.clear();
                 // What lay about for them where they were is there when they come back.
                 let place = |f: &super::map::Floor| (f.number, f.w, f.h, f.start.to_array().map(f32::to_bits));
+                if game.vigil.is_some() {
+                    // There is no coming back for it.
+                    game.gather_up();
+                }
                 let lay = std::mem::take(&mut game.drops);
                 if !game.in_town() {
                     self.lay = Some((place(&game.floor), lay));
@@ -1537,9 +1657,26 @@ impl Guest {
                 game.walk_flow();
                 if game.in_town() {
                     game.restock();
+                } else if game.vigil.is_some() {
+                    game.arrive();
                 }
                 game.fx.push(Fx::Enter);
                 game.fx.push(Fx::Saved);
+            }
+            Happen::Vigil(watch) => {
+                if let Some(vigil) = &mut game.vigil {
+                    vigil.watch = watch;
+                }
+            }
+            Happen::Ways(ways) => game.ways = ways,
+            Happen::Dread(stand) => game.dread.stand = stand,
+            Happen::Flags(flags) => game.flags = flags,
+            Happen::Glory(glory) => game.glory = glory,
+            Happen::Fresh(save) => {
+                game.save = *save;
+                game.drops.clear();
+                (game.body.art, self.sent) = (0.0, None);
+                game.tally();
             }
             Happen::Place { placed, at } => {
                 self.placed = placed;
@@ -1627,9 +1764,12 @@ impl Guest {
     }
 }
 
+/// More than this do not fall in one telling.
+const MOST_AT_ONCE: u32 = 1000;
+
 fn take_gift(game: &mut Game, g: &Gift) {
     let s = &mut game.save;
-    let add = |n: u32, more: i64| (i64::from(n) + more).max(0) as u32;
+    let add = |n: u32, more: i64| i64::from(n).saturating_add(more).clamp(0, u32::MAX.into()) as u32;
     (s.level, s.points, s.gold) = (add(s.level, g.level).max(1), add(s.points, g.points), add(s.gold, g.gold));
     s.lesson = add(s.lesson, g.lesson);
     s.given += g.given;
@@ -1666,8 +1806,13 @@ fn take_gift(game: &mut Game, g: &Gift) {
             s.deeds.push(*deed);
         }
     }
+    for vow in &g.vows {
+        if !s.vows.contains(vow) {
+            s.vows.push(*vow);
+        }
+    }
     for (kind, n) in &g.felled {
-        for _ in 0..*n {
+        for _ in 0..(*n).min(MOST_AT_ONCE) {
             s.fell(*kind);
         }
     }

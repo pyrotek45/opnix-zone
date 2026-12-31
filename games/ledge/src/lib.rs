@@ -27,6 +27,7 @@ pub static GAME: Game = Game {
     tagline: "LATE AGAIN. ONE ROBOT, ONE BRIEFCASE, AND NOT ONE BUS",
     port: 27_672,
     version: 1,
+    endless: false,
     most: 8,
     accent: Vec3::new(1.0, 0.76, 0.25),
     common: &oz_arcade::controls::COMMON,

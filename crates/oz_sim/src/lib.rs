@@ -29,6 +29,7 @@
 //!
 //! A game mode is "a catalog + rules + a director plugin" (see `games/iron_town`).
 
+pub mod around;
 pub mod bots;
 pub mod breakables;
 pub mod combat;
@@ -49,6 +50,7 @@ pub mod objective;
 pub mod orders;
 pub mod player;
 mod profile;
+pub mod referee;
 pub mod replay;
 pub mod revival;
 pub mod session;
@@ -65,6 +67,7 @@ use bevy::prelude::*;
 
 pub mod prelude {
     pub use crate::bots::Bot;
+    pub use crate::around::Solids;
     pub use crate::combat::{Grid, Hit, Mine, Projectile, SmokeCloud, Solid, smoke_between, smoke_scale};
     pub use crate::enemy::{Enemy, spawn_enemy};
     pub use crate::net::{NetId, NetLink};
@@ -79,7 +82,7 @@ pub mod prelude {
         economy::*,
         model::*,
         rng::Rng,
-        synth::Sfx,
+        synth::{Sfx, Voice},
         worldgen::{Biome, World as GameMap, WorldRecipe},
     };
 }
@@ -138,6 +141,10 @@ impl Plugin for SimPlugin {
             .add_message::<breakables::Trace>()
             .add_message::<combat::Burst>()
             .add_message::<fire::Ignition>()
+            .init_resource::<around::SolidGrid>()
+            .init_resource::<war::parking::Motors>()
+            .add_systems(Update, war::parking::find_places.after(session::start_pending_match).before(SimSet::Receive).run_if(in_state(Active)))
+            .add_systems(Update, around::track_solids.before(SimSet::Receive).after(session::start_pending_match).run_if(in_state(Active)))
             .init_resource::<breakables::Blasts>()
             .init_resource::<bots::Noises>()
             .init_resource::<comms::TeamSignals>()
@@ -206,12 +213,13 @@ impl Plugin for SimPlugin {
             .add_systems(Update, combat::tick_smoke.run_if(in_state(Active)))
             // Battlefield: works and vehicles.
             .add_systems(Update, war::sync_works.before(SimSet::Receive).run_if(in_state(Active)).run_if(war::battle))
-            .add_systems(Update, war::vehicle::drive_vehicles.after(player::separate_robots).after(player::move_players).after(net::apply_observer_gear).before(SimSet::Orders).run_if(in_state(Active)).run_if(war::battle))
-            .add_systems(Update, war::war_orders.in_set(SimSet::Orders).after(orders::process_commands).run_if(war::battle))
-            .add_systems(Update, war::crew::crew_bots.in_set(SimSet::Logic).after(bots::drive_bots).after(bots::hazards::evade).before(player::enforce_headroom).run_if(war::battle))
-            .add_systems(Update, war::vehicle::fire_guns.in_set(SimSet::Logic).after(weapons::fire_weapons).before(combat::fly_projectiles).run_if(war::battle))
-            .add_systems(Update, war::crush.in_set(SimSet::Resolve).after(breakables::collect_blasts).before(breakables::break_things).run_if(war::battle))
-            .add_systems(Update, (war::vehicle::wear_vehicles, war::run_war, war::vehicle::set_down).chain().in_set(SimSet::Resolve).after(combat::resolve_hits).before(versus::update_roster).run_if(war::battle))
+            .add_systems(Update, war::vehicle::drive_vehicles.after(player::separate_robots).after(player::move_players).after(net::apply_observer_gear).before(SimSet::Orders).run_if(in_state(Active)).run_if(war::motorised))
+            .add_systems(Update, war::war_orders.in_set(SimSet::Orders).after(orders::process_commands).run_if(war::motorised))
+            .add_systems(Update, war::crew::crew_bots.in_set(SimSet::Logic).after(bots::drive_bots).after(bots::hazards::evade).before(player::enforce_headroom).run_if(war::motorised))
+            .add_systems(Update, war::vehicle::fire_guns.in_set(SimSet::Logic).after(weapons::fire_weapons).before(combat::fly_projectiles).run_if(war::motorised))
+            .add_systems(Update, war::crush.in_set(SimSet::Resolve).after(breakables::collect_blasts).before(breakables::break_things).run_if(war::motorised))
+            .add_systems(Update, war::burn.in_set(SimSet::Resolve).after(combat::resolve_hits).before(war::run_war).before(versus::update_roster).run_if(in_state(Active)).run_if(authority))
+            .add_systems(Update, (war::vehicle::wear_vehicles, war::run_war, war::vehicle::set_down).chain().in_set(SimSet::Resolve).after(combat::resolve_hits).before(versus::update_roster).run_if(war::motorised))
             .add_systems(OnExit(Active), (replay::archive::close, session::cleanup_match).chain());
         profile::install(app);
     }

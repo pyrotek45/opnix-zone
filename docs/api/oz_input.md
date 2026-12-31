@@ -91,6 +91,37 @@ pub const KEYS: &[(KeyCode, &str)];
 Keys that can be bound, with their names.
 
 
+## `oz_input::chord`
+
+A key or mouse button together with Ctrl, Shift or Alt: "CTRL+SHIFT+Z". For editors, which
+have more shortcuts than there are keys.
+
+```rust
+pub struct Held {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+```
+
+Which of the holding keys are down. Either side counts, and so does the Mac's command key as Ctrl.
+
+* `pub fn now(keys: &ButtonInput<KeyCode>) -> Self` - What is held right now.
+
+```rust
+pub struct Chord {
+    pub bind: Bind,
+    pub held: Held,
+}
+```
+
+One key or button, and what has to be held with it.
+
+* `pub fn name(self) -> String` - As saved and shown: "CTRL+Z".
+* `pub fn parse(text: &str) -> Option<Self>` - The other way round. None for what is no key.
+* `pub fn listen(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>) -> Option<Self>` - What the player has just pressed, for a screen that asks for a new shortcut. Ctrl, Shift and Alt wait for a key to go with them, and count by themselves when let go alone.
+
+
 ## `oz_input::device`
 
 Which device the player is using right now, for prompts, the cursor and rumble.

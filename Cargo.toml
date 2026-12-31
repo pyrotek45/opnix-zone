@@ -17,7 +17,7 @@ oz_rack = { path = "crates/oz_rack" }
 oz_shell = { path = "crates/oz_shell" }
 oz_sim = { path = "crates/oz_sim" }
 oz_sound = { path = "crates/oz_sound" }
-oz_engine = { path = "crates/oz_engine" }
+oz_engine = { path = "crates/oz_engine", default-features = false }
 oz_client = { path = "crates/oz_client" }
 oz_arcade = { path = "crates/oz_arcade", default-features = false }
 oz_brick = { path = "crates/oz_brick" }

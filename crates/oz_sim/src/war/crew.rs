@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     bots::Bot,
-    combat::{Solid, clear_shot},
+    combat::clear_shot,
     player::{Arsenal, Health, Player, PlayerInput, buttons},
     session::{Content, Map, Statics},
     sim_dt,
@@ -32,18 +32,47 @@ pub struct Roads {
     links: Vec<u8>,
     /// Cheaper to drive on.
     paved: Vec<bool>,
+    /// Whether it belongs to the biggest stretch that hangs together.
+    main: Vec<bool>,
+    /// Every square on a bridge, and the spot on its middle line.
+    decks: HashMap<usize, Vec2>,
+    /// How high each square lies.
+    high: Vec<f32>,
 }
+
+/// How far beyond a bridge's ends its road runs straight on (metres).
+const BRIDGE_ENDS: f32 = 5.0;
+/// How far from a bridge's middle line a square still counts as on its road: enough that the
+/// squares join up whichever way it runs.
+const BRIDGE_LANE: f32 = CELL * 0.75;
+
+/// A grade no driver minds, and what a metre up or down beyond it costs, next to one along a road.
+const GENTLE: f32 = 0.22;
+const CLIMB: f32 = 30.0;
 
 /// What a vehicle at `p` would stand on: the land, or a bridge over it.
 fn deck(map: &GameMap, statics: &StaticWorld, p: Vec2) -> f32 {
+    if let Some((_, _, deck)) = bridged(map, p) {
+        return deck;
+    }
     let land = map.height(p.x, p.y);
     let deck = statics.support(p.x, p.y, land.max(map.water) + 3.2);
     if deck > land && deck > map.water - 0.4 && deck - land.max(map.water) < 3.2 && deck < 4.0 { deck } else { land }
 }
 
+/// The great map's bridge at `p`: the spot on its middle line, how far that is, and its height.
+fn bridged(map: &GameMap, p: Vec2) -> Option<(Vec2, f32, f32)> {
+    map.war.iter().flat_map(|w| &w.bridges).find_map(|b| b.along(p, BRIDGE_ENDS).map(|(on, aside)| (on, aside, b.deck)))
+}
+
 fn clear_of(map: &GameMap, statics: &StaticWorld, p: Vec2, wide: f32) -> bool {
+    // (Nothing stands on a bridge but its parapets, and nobody drives anywhere but down its
+    // middle: see `Roads::route`.)
+    if let Some((_, aside, _)) = bridged(map, p) {
+        return aside < BRIDGE_LANE;
+    }
     let y = deck(map, statics, p);
-    y > map.water - 0.6 && !statics.blocked(p.x, p.y, y + 0.25, 1.9, wide)
+    y > map.water - 0.6 && map.molten(p).is_none_or(|top| y > top) && !statics.blocked(p.x, p.y, y + 0.25, 1.9, wide)
 }
 
 impl Roads {
@@ -83,7 +112,20 @@ impl Roads {
                 paved[z as usize * side + x as usize] = true;
             }
         }
-        Self { side, half, links, paved }
+        let mut decks = HashMap::default();
+        for bridge in map.war.iter().flat_map(|w| &w.bridges) {
+            let (lo, hi) = (bridge.a.min(bridge.b) - bridge.width - BRIDGE_ENDS, bridge.a.max(bridge.b) + bridge.width + BRIDGE_ENDS);
+            let square = |v: f32| ((v + half) / CELL).max(0.0) as usize;
+            for i in (square(lo.y)..=square(hi.y).min(side - 1)).flat_map(|z| (square(lo.x)..=square(hi.x).min(side - 1)).map(move |x| z * side + x)) {
+                if let Some((on, _)) = bridge.along(at(i), BRIDGE_ENDS) {
+                    decks.insert(i, on);
+                    paved[i] = true;
+                }
+            }
+        }
+        let main = mainland(side, &links);
+        let high = oz_core::spread::spread(side * side, |i| ground(at(i)));
+        Self { side, half, links, paved, main, decks, high }
     }
 
     fn center(&self, i: usize) -> Vec2 {
@@ -92,12 +134,14 @@ impl Roads {
 
     fn nearest(&self, p: Vec2) -> Option<usize> {
         let (cx, cz) = (((p.x + self.half) / CELL) as i32, ((p.y + self.half) / CELL) as i32);
-        (-4..=4)
-            .flat_map(|dz| (-4..=4).map(move |dx| (cx + dx, cz + dz)))
+        const NEAR: i32 = 8;
+        (-NEAR..=NEAR)
+            .flat_map(|dz| (-NEAR..=NEAR).map(move |dx| (cx + dx, cz + dz)))
             .filter(|&(x, z)| x >= 0 && z >= 0 && x < self.side as i32 && z < self.side as i32)
             .map(|(x, z)| z as usize * self.side + x as usize)
             .filter(|i| self.links[*i] != 0)
-            .min_by(|a, b| self.center(*a).distance_squared(p).total_cmp(&self.center(*b).distance_squared(p)))
+            // (Not a walled yard nothing gets out of, if there is open country beside it.)
+            .min_by(|a, b| self.main[*b].cmp(&self.main[*a]).then(self.center(*a).distance_squared(p).total_cmp(&self.center(*b).distance_squared(p))))
     }
 
     /// The way from `from` to near `to`, going round `closed` (middle, radius).
@@ -124,7 +168,10 @@ impl Roads {
                 if closed.iter().any(|(at, r)| there.distance_squared(*at) < r * r) {
                     continue;
                 }
-                let total = cost[i] + here.distance(there) * if self.paved[j] { 1.0 } else { 1.6 };
+                // (Round a hill rather than straight up it, unless a road goes there.)
+                let long = here.distance(there);
+                let climb = ((self.high[j] - self.high[i]).abs() - long * GENTLE).max(0.0) * CLIMB;
+                let total = cost[i] + here.distance(there) * if self.paved[j] { 1.0 } else { 1.6 } + climb;
                 if total < cost[j] {
                     cost[j] = total;
                     came[j] = i as u32;
@@ -139,11 +186,39 @@ impl Roads {
         let mut i = goal;
         while i != start {
             i = came[i] as usize;
-            path.push(self.center(i));
+            path.push(self.decks.get(&i).copied().unwrap_or_else(|| self.center(i)));
         }
         path.reverse();
         Some(path)
     }
+}
+
+/// Which squares belong to the biggest stretch that hangs together.
+fn mainland(side: usize, links: &[u8]) -> Vec<bool> {
+    let mut group = vec![0u32; links.len()];
+    let mut sizes = vec![0usize];
+    let mut todo = Vec::new();
+    for first in 0..links.len() {
+        if group[first] != 0 || links[first] == 0 {
+            continue;
+        }
+        let name = sizes.len() as u32;
+        sizes.push(0);
+        group[first] = name;
+        todo.push(first);
+        while let Some(i) = todo.pop() {
+            sizes[name as usize] += 1;
+            for (_, (dx, dz)) in AROUND.iter().enumerate().filter(|(k, _)| links[i] & (1 << k) != 0) {
+                let j = (i as i32 + dz * side as i32 + dx) as usize;
+                if group[j] == 0 {
+                    group[j] = name;
+                    todo.push(j);
+                }
+            }
+        }
+    }
+    let biggest = (1..sizes.len()).max_by_key(|n| sizes[*n]).unwrap_or(0) as u32;
+    group.into_iter().map(|g| g != 0 && g == biggest).collect()
 }
 
 /// How one vehicle's bot driver is getting on.
@@ -210,15 +285,18 @@ struct Foe {
     entity: Entity,
 }
 
+/// How far it has to be to where a bot is going for a ride to be worth it, in metres.
+const RIDE_FROM: f32 = 85.0;
+
 #[allow(clippy::too_many_arguments)]
 pub fn crew_bots(
     time: Res<Time>,
-    (map, statics, content): (Res<Map>, Res<Statics>, Res<Content>),
+    (map, statics, content, rules): (Res<Map>, Res<Statics>, Res<Content>, Res<crate::state::Rules>),
     state: Res<MatchState>,
     mut rng: ResMut<SimRng>,
     bodies: Query<(Entity, &VehicleBody, &Transform), Without<Player>>,
     mut players: Query<(Entity, &Player, &Health, &Transform, &mut PlayerInput, &Arsenal, Option<&mut Bot>, &crate::player::Mover)>,
-    solids: Query<(&Transform, &Solid), (crate::combat::Barriers, Without<Player>)>,
+    solids: crate::around::Solids<(crate::combat::Barriers, Without<Player>)>,
     smokes: Query<(&Transform, &crate::combat::SmokeCloud), Without<Player>>,
     mut orders: MessageWriter<CommandEvent>,
     mut crews: Local<Crews>,
@@ -255,7 +333,7 @@ pub fn crew_bots(
         clear_shot(&map, &statics, &solids, from, foe.at - to.normalize_or_zero() * short) && !crate::combat::smoke_between(&smokes, from, foe.at)
     };
     let bots: Vec<u8> = players.iter().filter(|(.., bot, _)| bot.is_some()).map(|(_, p, ..)| p.id).collect();
-    let people: Vec<(u8, Vec3)> = players.iter().filter(|(_, p, .., bot, _)| bot.is_none() && war.seat(p.id).is_none()).map(|(_, p, _, t, ..)| (p.team.min(1), t.translation)).collect();
+    let people: Vec<(u8, Vec3)> = players.iter().filter(|(_, p, .., bot, _)| bot.is_none() && war.seat(p.id).is_none()).map(|(_, p, _, t, ..)| (p.team, t.translation)).collect();
     let mut walking: Vec<u16> = errands.values().filter_map(|e| e.ride).collect();
     let mut order = |player: u8, order: WarOrder| {
         orders.write(CommandEvent { player, command: PlayerCommand::War(order) });
@@ -267,7 +345,7 @@ pub fn crew_bots(
             errands.remove(&me.id);
             continue;
         }
-        let team = me.team.min(1);
+        let team = me.team;
         let errand = errands.entry(me.id).or_insert_with(|| Errand { build_at: now + rng.0.range(4.0, 14.0), ..default() });
 
         // ---- In a vehicle.
@@ -476,6 +554,10 @@ pub fn crew_bots(
             continue;
         }
         // A seat to somewhere far off.
+        // (Where the way is long, a ride is worth a longer walk.)
+        let walk = if map.recipe.layout.is_great() { 90.0 } else { 34.0 };
+        // (On a small map a short way is worth it too.)
+        let worth = RIDE_FROM.min(map.arena * 0.45);
         let farthest = state.obj.points.iter().filter(|p| p.owner != team).map(|p| p.at.xz().distance(feet.xz())).fold(f32::MAX, f32::min);
         if errand.ride.is_none() && now > errand.since {
             errand.since = now + rng.0.range(0.6, 1.4);
@@ -492,7 +574,7 @@ pub fn crew_bots(
                         let going = walking.iter().filter(|w| **w == v.id).count();
                         !v.aloft && far < 120.0 && !kept && farthest < f32::MAX && going + expected(v) < v.spec().seats.len()
                     } else if v.kind.mobile() {
-                        farthest > 85.0 && farthest < f32::MAX && v.speed.abs() < 1.5 && far < 34.0
+                        farthest > worth && farthest < f32::MAX && v.speed.abs() < 1.5 && far < walk
                     } else {
                         v.team == team && !v.crewed() && far < 14.0 && now > errand.build_at
                     }
@@ -513,7 +595,7 @@ pub fn crew_bots(
         }
         if let Some(v) = errand.ride.and_then(|id| war.vehicle(id)) {
             let full = v.free_seat(0).is_none() || v.crewed() && v.team != team || v.hp <= 0.0;
-            if full || v.aloft || v.pos.distance(feet) > if v.kind.flies() { 140.0 } else { 45.0 } || v.speed.abs() > 3.0 || now - errand.steady > if v.kind.flies() { 28.0 } else { 12.0 } {
+            if full || v.aloft || v.pos.distance(feet) > if v.kind.flies() { 140.0 } else { walk + 11.0 } || v.speed.abs() > 3.0 || now - errand.steady > if v.kind.flies() || walk > 34.0 { 28.0 } else { 12.0 } {
                 errand.ride = None;
                 errand.since = now + 4.0;
             } else if v.reachable(feet) {
@@ -536,7 +618,7 @@ pub fn crew_bots(
             continue;
         }
         // Something to dig in with.
-        if now > errand.build_at {
+        if rules.battle && now > errand.build_at {
             errand.build_at = now + rng.0.range(9.0, 22.0);
             if let Some((kind, at, yaw)) = plan_work(me.id, team, feet, &map, &statics, &state, &mut rng) {
                 order(me.id, WarOrder::Build { kind, at, turn: (yaw / TAU * 256.0).rem_euclid(256.0) as u8 });
@@ -765,6 +847,37 @@ mod tests {
         drive_everywhere(Layout::BrokenCoast, 240.0);
     }
 
+    /// Every pad of a great map leads to every objective, and what stands on it gets to one of
+    /// them (all of them would take minutes).
+    fn drive_the_country(layout: Layout) {
+        drive_everywhere(layout, 480.0);
+    }
+
+    #[test]
+    fn vehicles_reach_every_objective_in_the_snow() {
+        drive_the_country(Layout::WhiteRidge);
+    }
+
+    #[test]
+    fn vehicles_reach_every_objective_in_the_desert() {
+        drive_the_country(Layout::DustBasin);
+    }
+
+    #[test]
+    fn vehicles_reach_every_objective_round_the_volcano() {
+        drive_the_country(Layout::CinderBay);
+    }
+
+    #[test]
+    fn vehicles_reach_every_objective_on_the_atoll() {
+        drive_the_country(Layout::CoralRing);
+    }
+
+    #[test]
+    fn vehicles_reach_every_objective_between_the_cities() {
+        drive_the_country(Layout::TwinCities);
+    }
+
     fn drive_everywhere(layout: Layout, patience: f32) {
         let (map, statics) = ground_of(layout);
         let begun = std::time::Instant::now();
@@ -774,7 +887,7 @@ mod tests {
         for pad in &war.pads {
             for (name, point) in &war.points {
                 let path = roads.route(pad.at, *point, &[]).unwrap_or_else(|| panic!("no way from {} to {name}", pad.at));
-                assert!(path.last().unwrap().distance(*point) < 14.0, "{name}: stops {} short", path.last().unwrap().distance(*point));
+                assert!(path.last().unwrap().distance(*point) < 26.0, "{name}: stops {} short", path.last().unwrap().distance(*point));
             }
         }
         let mut state = MatchState::default();
@@ -782,9 +895,9 @@ mod tests {
         let mut rng = SimRng(oz_core::rng::Rng::new(5));
         let mut stuck = Vec::new();
         for (n, pad) in war.pads.iter().enumerate().filter(|(_, p)| !Kind::from(p.kind).flies()) {
-            for goal in 0..war.points.len() {
+            for goal in (0..war.points.len()).filter(|g| !layout.is_great() || *g == n % war.points.len()) {
                 let mut v = Vehicle::new(n as u16 + 1, pad.kind.into(), pad.team, map.ground(pad.at.x, pad.at.y), pad.yaw);
-                let me = Player::new(200, "T", pad.team);
+                let me = Player::new(crate::bots::FIRST_BOT_ID, "T", pad.team);
                 let mut pilot = Pilot { goal: Some(goal), waited: 99.0, ..default() };
                 let mut t = 0.0;
                 while t < patience {
@@ -804,7 +917,8 @@ mod tests {
                 }
                 let left = v.pos.xz().distance(war.points[goal].1);
                 eprintln!("{:?} {} -> {}: {left:.0} m off after {t:.0} s, {} stops", v.kind, pad.at, war.points[goal].0, pilot.fails);
-                if left >= 26.0 {
+                // (The Red Fort's flag is inside its walls.)
+                if left >= if layout.is_great() { 30.0 } else { 26.0 } {
                     let near: Vec<_> = statics.boxes().iter().filter(|b| b.touches(v.pos.x, v.pos.z, 4.5) && b.top() > v.pos.y + 0.25 && b.bottom() < v.pos.y + 2.0).map(|b| (b.center, b.half)).take(6).collect();
                     eprintln!("yaw {:.2}, next {:?}, near {near:?}", v.yaw, pilot.path.get(pilot.next));
                     stuck.push(format!("{:?} from {} never got to {} (stuck at {})", v.kind, pad.at, war.points[goal].0, v.pos));

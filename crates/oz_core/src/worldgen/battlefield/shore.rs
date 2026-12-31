@@ -31,15 +31,19 @@ pub(super) fn outline(p: Vec2, pieces: &[(f32, f32, f32)], melt: f32) -> f32 {
     melt * sum.max(1e-30).ln()
 }
 
+/// How far inland the coast shapes the land (metres).
+pub(super) const BLUFFS: f32 = 90.0;
+
 /// How much the shore here is a bluff (1) and not a beach (0).
 fn steep(seed: u64, p: Vec2) -> f32 {
     smooth(noise::fbm(seed ^ 0x51, p.x * 0.0085, p.y * 0.0085, 2) * 2.6 + 0.25)
 }
 
-/// The land `h`, brought down to the sea.
-pub(super) fn fall(seed: u64, p: Vec2, inside: f32, h: f32, stacks: &[Stack]) -> f32 {
+/// The land `h`, brought down to the sea. `deep` is how much of the open sea's depth there is
+/// here, `bluff` how much of a bluff there may be.
+pub(super) fn fall(seed: u64, p: Vec2, inside: f32, h: f32, deep: f32, stacks: &[Stack], bluff: f32) -> f32 {
     use crate::worldgen::WATER_LEVEL as SEA;
-    if inside > 90.0 {
+    if inside > BLUFFS {
         return h;
     }
     let steep = steep(seed, p);
@@ -48,7 +52,7 @@ pub(super) fn fall(seed: u64, p: Vec2, inside: f32, h: f32, stacks: &[Stack]) ->
         let ragged = 1.0 + 0.45 * noise::fbm(seed ^ 0x52, p.x * 0.07, p.y * 0.07, 2);
         // (Where a river comes out there is neither bluff nor beach.)
         let dry = smooth((h - SEA) / 2.2);
-        let rise = dry * 7.5 * steep * ragged * smooth(inside / 14.0) * (1.0 - smooth((inside - 22.0) / 60.0));
+        let rise = bluff * dry * 7.5 * steep * ragged * smooth(inside / 14.0) * (1.0 - smooth((inside - 22.0) / 60.0));
         let (foot, run) = (mix(0.0, 3.2, steep), mix(30.0, 8.5, steep));
         let up = smooth((inside - foot) / run);
         // (A beach does not begin flat: it comes up out of the water.)
@@ -56,7 +60,7 @@ pub(super) fn fall(seed: u64, p: Vec2, inside: f32, h: f32, stacks: &[Stack]) ->
         mix(h.min(SEA), h + rise, up) + beach
     } else {
         let out = -inside;
-        h.min(SEA) - (out * 0.115).min(2.2) - 8.0 * smooth((out - 12.0) / 50.0)
+        h.min(SEA) - (out * 0.115).min(2.2) - 8.0 * deep * smooth((out - 12.0) / 50.0)
     };
     if inside < 14.0 {
         for s in stacks {
@@ -73,7 +77,7 @@ pub(super) fn fall(seed: u64, p: Vec2, inside: f32, h: f32, stacks: &[Stack]) ->
 }
 
 /// The rocks and islets off a coast: about `n` lots of them, one to three together.
-pub(super) fn stacks(seed: u64, shore: fn(Vec2) -> f32, n: usize, half: f32) -> Vec<Stack> {
+pub(super) fn stacks(seed: u64, shore: &dyn Fn(Vec2) -> f32, n: usize, half: f32) -> Vec<Stack> {
     let mut rng = Rng::new(seed ^ 0x57ac);
     let mut out: Vec<Stack> = Vec::new();
     for i in 0..n {
@@ -96,20 +100,20 @@ pub(super) fn stacks(seed: u64, shore: fn(Vec2) -> f32, n: usize, half: f32) -> 
 }
 
 /// The ground's colour by the sea: `turf` inland, `y` above the water, on a slope of normal `up`.
-pub(super) fn color(seed: u64, p: Vec2, inside: f32, y: f32, up: f32, turf: Vec3) -> Vec3 {
+pub(super) fn color(seed: u64, of: &Palette, p: Vec2, inside: f32, y: f32, up: f32, turf: Vec3) -> Vec3 {
     let steep = steep(seed, p);
     let ragged = noise::fbm(seed ^ 0x54, p.x * 0.09, p.y * 0.09, 2);
     let fine = noise::value(seed ^ 0x55, p.x * 0.7, p.y * 0.7);
     // Dry sand up to the turf, darker where the water has been, shingle under the bluffs.
-    let sand = Vec3::new(0.80, 0.71, 0.52).lerp(Vec3::new(0.70, 0.61, 0.44), 0.5 + 0.5 * fine);
-    let shingle = Vec3::new(0.50, 0.47, 0.42) * (1.0 + 0.12 * fine);
+    let sand = Vec3::from(of.sand[0]).lerp(Vec3::from(of.sand[1]), 0.5 + 0.5 * fine);
+    let shingle = Vec3::from(of.shingle) * (1.0 + 0.12 * fine);
     let beach = sand.lerp(shingle, steep);
     let wet = beach * Vec3::new(0.66, 0.64, 0.62);
     let beach = wet.lerp(beach, smooth((y - 0.12 + 0.12 * ragged) / 0.35));
     let bare = if inside > 0.0 { 1.0 - smooth((inside + 7.0 * ragged - mix(15.0, 7.0, steep)) / 6.0) } else { 1.0 - smooth((y - 1.5 + ragged) / 0.7) };
     // A bluff's face is banded rock.
     let band = noise::value(seed ^ 0x56, y * 1.3, p.x * 0.02 + p.y * 0.02);
-    let rock = Vec3::new(0.52, 0.48, 0.42) * (0.95 + 0.16 * band);
+    let rock = Vec3::from(of.bluff) * (0.95 + 0.16 * band);
     let c = turf.lerp(beach, bare);
     c.lerp(rock, smooth((0.86 - up) / 0.12) * smooth((y - 0.4) / 0.8))
 }
@@ -118,7 +122,7 @@ impl World {
     /// Along the whole coast: rocks in the surf, the defences of the beaches, landing craft that
     /// were left there, driftwood, and out in the deep a ring of lit buoys.
     pub(super) fn dress_shore(&mut self, rng: &mut Rng) {
-        let shore = land(self.recipe.layout).shore;
+        let shore = &land(self.recipe.layout).shore;
         let (seed, half) = (land(self.recipe.layout).seed, self.recipe.half_extent);
         let spot = |round: Vec2, inside: f32| {
             // (From the edge of the map in, so a cove is found and not the lake behind it.)
@@ -150,13 +154,24 @@ impl World {
             let rocks = if steep > 0.5 { 3 } else { usize::from(rng.chance(0.3)) };
             for _ in 0..rocks {
                 let p = edge + along * rng.range(-6.0, 6.0) + out * rng.range(-2.0, 6.0);
-                self.props.push(Prop { kind: PropKind::Rock, pos: self.at(p) - Vec3::Y * 0.25, yaw: rng.range(0.0, TAU), scale: rng.range(0.9, 2.6) });
+                let rock = Prop { kind: PropKind::Rock, pos: self.at(p) - Vec3::Y * 0.25, yaw: rng.range(0.0, TAU), scale: rng.range(0.9, 2.6) };
+                if self.recipe.layout.is_great() || !self.occupied(p, 0.6 * rock.scale) && self.props.iter().rev().take(4000).all(|o| Vec2::new(o.pos.x, o.pos.z).distance(p) > 0.7 * rock.scale + 0.4) {
+                    self.props.push(rock);
+                }
             }
             if steep > 0.25 {
                 continue;
             }
             // The beaches: obstacles at the water's edge, wire behind them.
-            if noise::value(seed ^ 0x58, i as f32 * 0.16, 0.5) > -0.1 {
+            if self.recipe.layout.is_wild() {
+                // (Nobody ever landed here but fishermen.)
+                if i % 6 == 1 && !self.occupied(edge - out * 3.0, 3.0) {
+                    // (Along the beach, where it is level.)
+                    let yaw = f32::atan2(along.x, along.y) + rng.range(-0.3, 0.3);
+                    self.sight(theatre::wild::Sight::Boat, edge - out * 3.0, yaw, rng);
+                    continue;
+                }
+            } else if noise::value(seed ^ 0x58, i as f32 * 0.16, 0.5) > -0.1 {
                 for k in 0..3 {
                     let p = edge + along * ((k as f32 - 1.0) * 3.9 + rng.range(-0.5, 0.5)) - out * if k == 1 { 1.0 } else { 4.2 };
                     if !self.occupied(p, 0.8) {
@@ -238,7 +253,7 @@ mod tests {
                 assert!(wet > 10, "{layout:?}: land runs to the edge at {edge}");
             }
             // Not a square, nor anything near one: how far off the coast is changes all the way round.
-            let shore = super::land(layout).shore;
+            let shore = &super::land(layout).shore;
             let reach: Vec<f32> = (0..72).map(|k| {
                 let round = Vec2::from_angle(k as f32 / 72.0 * std::f32::consts::TAU);
                 (0..1200).map(|m| half * 1.4 - m as f32).find(|far| shore(round * *far) > 0.0).expect("land")

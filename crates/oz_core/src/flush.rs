@@ -17,6 +17,9 @@ pub const MODEL_GAP: f32 = 0.0004;
 /// The same for a map, seen from much further away.
 pub const WORLD_GAP: f32 = 0.0012;
 
+/// What a depth may be off by for how big a number it is.
+const ROUNDING: f32 = 2.5e-7;
+
 /// Overlaps narrower than this do not show.
 const SLIVER: f32 = 0.0008;
 
@@ -179,7 +182,8 @@ pub fn separate(parts: &mut [Part], gap: f32) {
         // the most anything asks of it.
         let mut wanted: HashMap<(u32, u8, bool), (f32, Face)> = HashMap::new();
         for (under, over) in &found {
-            let step = under.depth + gap - over.depth;
+            // (A little more far from the middle of a map, where a position is only so exact.)
+            let step = under.depth + gap + under.depth.abs() * ROUNDING - over.depth;
             let slot = wanted.entry((over.part, over.axis, over.out > 0.0)).or_insert((0.0, *over));
             slot.0 = slot.0.max(step);
         }
@@ -249,7 +253,7 @@ mod tests {
         use crate::worldgen::{Biome, Layout, Weather, World, WorldRecipe};
         let mut maps: Vec<WorldRecipe> = Layout::VERSUS.into_iter().map(|l| WorldRecipe::preset(l, Biome::IronShoals, Weather::Clear)).collect();
         maps.extend(Layout::HORDE.into_iter().map(WorldRecipe::horde));
-        maps.push(WorldRecipe::metropolis(5, Weather::Clear));
+        maps.extend(Layout::EXTRACT.into_iter().map(|l| WorldRecipe::extraction(l, 5, Weather::Clear)));
         maps.extend((1..5).map(|seed| WorldRecipe::town(seed, Biome::IronShoals)));
         maps.extend(Layout::WAR.into_iter().map(|l| WorldRecipe::war(l, Biome::IronShoals, Weather::Clear)));
         for recipe in maps {

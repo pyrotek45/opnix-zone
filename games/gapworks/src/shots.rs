@@ -101,7 +101,7 @@ fn shoot(
         let focus = snap.focus[0];
         let at = focus + album.from;
         let look = focus + vec3(12.0, 0.0, -8.0);
-        let eye = scene::eye(&mut b, &scenery::mood(level.place), Quality { bloom: 1.0, miniature: 1.0, shade: true }, at.distance(focus));
+        let eye = scene::eye(&mut b, &scenery::mood(level.place), Quality { bloom: 1.0, miniature: 1.0 }, at.distance(focus));
         commands.spawn((Stage, Camera3d::default(), Projection::Perspective(PerspectiveProjection { fov: 0.78, near: 0.5, far: 5000.0, ..default() }), Transform::from_translation(at).looking_at(look, Vec3::Y), eye));
         album.snap = snap;
     }
@@ -118,7 +118,8 @@ fn shoot(
             if let Err(e) = std::fs::write(&path, out) { error!("{path}: {e}") }
         });
     }
-    if album.taken && album.wait > 9 {
+    // GAPWORKS_STAY: looks at the first one for good (for measuring).
+    if album.taken && album.wait > 9 && std::env::var_os("GAPWORKS_STAY").is_none() {
         album.at += 1;
         album.taken = false;
         album.wait = 0;

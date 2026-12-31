@@ -276,7 +276,7 @@ pub fn want(foe: &Foe, m: &mut Mind, doll: &mut Puppet, s: &Seen) -> Pose {
         State::Feat { feat, t, .. } => show::feat(&mut p, foe, feat, t, s.now + seed),
         State::Idle if foe.kind.is_lord() => show::waits(&mut p, foe, s.now + seed),
         State::Dead { t } if !show::dies(&mut p, foe, t, s.now) => {
-            fall(&mut p, foe, body, fallen(foe, t), seed);
+            fall(&mut p, foe, body, fallen(foe, t), doll.back, seed);
         },
         _ => {}
     }
@@ -761,122 +761,41 @@ fn rise(p: &mut Pose, upright: bool, t: f32, seed: f32) {
     (p.fast, p.firm, p.plant) = (11.0, 0.5, true);
 }
 
-/// The last of it.
-fn fall(p: &mut Pose, foe: &Foe, body: Body, t: f32, seed: f32) {
-    let sink = (t - 1.3).max(0.0) * foe.tall() * 0.8;
-    *p = Pose { fast: 9.0, firm: 0.42, ..Pose::default() };
-    match body {
-        Body::Man | Body::Robe | Body::Hole | Body::Child => {
-            // The knees first. Then whichever way it was going.
-            let knees = smooth(t / 0.28);
-            let over = smooth((t - 0.20) / 0.38);
-            let limp = (t * 9.0).sin() * (-t * 4.0).exp();
-            let way = (seed * 7.3).sin();
-            // Some of it has not been told yet.
-            let late = (t - 0.75).max(0.0);
-            let jump = if (seed * 3.1).sin() > -0.2 { (late * 38.0).sin() * (late * 7.0).min(1.0) * (-late * 5.0).exp() } else { 0.0 };
-            p.leg(0, 0.55 * knees * (1.0 - over * 0.5), 1.75 * knees * (1.0 - over * 0.55), -0.18);
-            p.leg(1, 0.30 * knees * (1.0 - over * 0.8), 1.55 * knees * (1.0 - over * 0.35), 0.22);
-            p.plant = over < 0.98;
-            if way.abs() < 0.3 {
-                // Down where it stands, and then slowly over on its side.
-                let over = smooth((t - 0.42) / 0.55);
-                let m = if way > 0.0 { 1.0 } else { -1.0 };
-                p.leg(0, 1.05 * knees, 2.25 * knees, -0.12);
-                p.leg(1, 0.95 * knees, 2.20 * knees, 0.16);
-                p.set(WAIST, -0.30 * knees, 0.0, m * 0.16 * over);
-                p.set(CHEST, -0.42 * knees + limp * 0.2, 0.0, m * 0.20 * over);
-                p.set(NECK, -0.50 * knees, 0.0, m * 0.35 * knees);
-                p.set(HEAD, -0.40 * knees + limp * 0.3, 0.3 * m, m * 0.35 * knees);
-                p.arm(0, 0.25, 0.0, -0.12, 0.45, 0.6);
-                p.arm(1, 0.35, 0.0, 0.15, 0.65, 0.6);
-                p.tip = Vec2::new(-0.10 * over, m * 1.30 * over);
-            } else if way > 0.0 {
-                // On its face.
-                p.set(WAIST, -0.35 * knees * (1.0 - over), 0.15, 0.1);
-                p.set(CHEST, -0.40 * knees * (1.0 - over * 0.7) + limp * 0.2, 0.2 * way, 0.12);
-                p.set(NECK, -0.3 + over * 0.5, 0.6 * way.signum(), 0.2);
-                p.set(HEAD, -0.3 + over * 0.4, 0.7 * way.signum(), 0.2);
-                p.arm(0, 0.3 + over * 1.7, 0.0, -0.45, 0.5, 0.5);
-                p.arm(1, 0.1 + over * 0.2, 0.0, 0.40, 0.35, 0.4);
-                p.tip = Vec2::new(-1.42 * over, way * 0.2 * over);
-            } else {
-                // Back, with an arm under it.
-                p.set(WAIST, 0.25 * knees, 0.0, 0.12);
-                p.set(CHEST, 0.35 * knees * (1.0 - over * 0.6), 0.25, 0.1);
-                p.set(NECK, 0.45, 0.35, 0.3);
-                p.set(HEAD, 0.40, 0.45, 0.3);
-                p.arm(0, 0.6 - over * 0.8, 0.0, -0.95, 0.65, 0.5);
-                p.arm(1, 0.7 - over * 0.5, 0.0, 0.75, 1.10, 0.6);
-                p.tip = Vec2::new(1.42 * over, 0.15 * over);
-            }
-            p.turn[LEG[0] + 1].x -= jump * 0.5;
-            p.turn[ARM[1] + 1].x += jump * 0.7;
-            p.turn[ARM[1] + 2].x += jump * 0.9;
-            p.turn[HEAD].z += jump * 0.25;
-            p.set(JAW, -0.62, 0.0, 0.0);
-            p.shift.y = 0.05 * over;
-        }
-        Body::Beast | Body::Stag => {
-            let down = smooth(t / 0.4);
-            p.tip = Vec2::new(0.0, 1.35 * down * if (seed * 5.0).sin() > 0.0 { 1.0 } else { -1.0 });
-            for a in [ARM[0], ARM[1], LEG[0], LEG[1]] {
-                p.set(a, 0.5 + (t * 13.0 + a as f32).sin() * 0.25 * (-t * 2.4).exp(), 0.0, 0.0);
-                p.set(a + 1, -0.6, 0.0, 0.0);
-            }
-            p.set(NECK, 0.35, 0.2, 0.0);
-            p.set(HEAD, 0.4, 0.3, 0.2);
-            p.set(JAW, -0.7, 0.0, 0.0);
-            p.shift.y = 0.10 * down;
-        }
-        Body::Moth | Body::Wisp => {
-            // Out of the air, turning.
-            let drop = (t * t * 4.5).min(foe.tall() * 0.72);
-            p.shift.y = -drop / 1.0;
-            p.tip = Vec2::new(0.0, (t * 3.2).min(1.2));
-            for (a, m) in [(ARM[0], -1.0f32), (ARM[1], 1.0)] {
-                p.set(a, 0.0, 0.0, m * (0.9 - t.min(0.5) * 0.4));
-                p.set(a + 1, 0.0, 0.0, m * 0.5);
-                p.set(a + 2, 0.0, 0.0, m * 0.5);
-            }
-            p.set(TAIL, -0.8, 0.0, 0.5);
-            p.set(TAIL2, -0.8, 0.0, 0.6);
-            p.set(JAW, -0.6, 0.0, 0.0);
-        }
-        Body::Crab => {
-            // It folds up, as they do.
-            let k = smooth(t / 0.6);
-            for (i, m) in [(0, -1.0f32), (1, 1.0)] {
-                for n in 0..4 {
-                    p.set(LEG[i] + n, 0.0, (n as f32 - 1.5) * 0.25 * k * m, -m * 1.1 * k + (t * 24.0 + n as f32).sin() * 0.10 * (1.0 - k));
-                }
-                p.set(ARM[i], -0.3 * k, 0.6 * m * k, 0.0);
-            }
-            p.tip = Vec2::new(0.0, 0.25 * k);
-            p.shift.y = -0.26 * k;
-        }
-        Body::Chest => {
-            p.set(HEAD, 1.9, 0.0, 0.2);
-            p.set(TAIL, 0.1, 0.4, 0.0);
-            p.shift.y = -0.05;
-        }
+/// The crawling are knocked over onto their backs, and fold up there, as they do. The rest have no
+/// say in how they come down: see [`super::ends`].
+fn fall(p: &mut Pose, foe: &Foe, body: Body, t: f32, high: f32, seed: f32) {
+    *p = Pose { fast: 26.0, firm: 0.9, ..p.clone() };
+    if body != Body::Crab {
+        return;
     }
-    p.shift.y -= 0.0;
-    p.tip.y += 0.0;
-    p.shift.y -= if matches!(body, Body::Crab | Body::Moth | Body::Wisp | Body::Chest) { sink / foe.tall().max(0.5) } else { 0.0 };
+    /// Seconds in the air, and how high the hop is, in its own height.
+    const OVER: f32 = 0.42;
+    const HOP: f32 = 0.55;
+    let k = (t / OVER).min(1.0);
+    let over = smooth(k);
+    let side = if (seed * 5.0).sin() > 0.0 { 1.0 } else { -1.0 };
+    // It rocks on its shell, less and less.
+    let rock = (t * 11.0).sin() * 0.30 * (-(t - OVER).max(0.0) * 3.2).exp() * over;
+    p.tip = Vec2::new(rock * 0.4, side * (std::f32::consts::PI * over + rock));
+    // Tipped right over, down is up: what lifts it off its feet is taken off again.
+    p.shift.y = -high * over + (k * std::f32::consts::PI).sin() * high * HOP * if over < 0.5 { 1.0 } else { -1.0 } * (1.0 - over * (1.0 - over) * 4.0).max(0.0);
+    let fold = smooth((t - OVER * 0.6) / 0.75);
+    let last = (t * 31.0).sin() * 0.16 * smooth((t - OVER) * 5.0) * (-(t - OVER).max(0.0) * 2.6).exp();
+    for (i, m) in [(0, -1.0f32), (1, 1.0)] {
+        for n in 0..4 {
+            let each = n as f32;
+            p.set(LEG[i] + n, 0.0, (each - 1.5) * 0.22 * fold * m, m * (0.9 * over * (1.0 - fold) - 1.25 * fold + last * (each * 1.7 + foe.id as f32).sin()));
+        }
+        p.set(ARM[i], 0.9 * fold, 0.6 * m * fold, 0.0);
+        p.set(ARM[i] + 1, 1.0 * fold + last, 0.0, 0.0);
+        p.set(ARM[i] + 2, 0.6 * fold, 0.0, 0.0);
+    }
+    p.set(JAW, -0.5, 0.0, 0.0);
 }
 
 /// Seconds since it began to fall. A guardian takes its time about that.
 fn fallen(foe: &Foe, t: f32) -> f32 {
     if foe.kind.is_lord() { t - crate::data::lords::BURST } else { t }
-}
-
-/// How far the whole of it has gone into the floor.
-pub fn gone(foe: &Foe) -> f32 {
-    match foe.state {
-        State::Dead { t } if !matches!(foe.kind.facts().body, Body::Crab | Body::Moth | Body::Wisp | Body::Chest) => (fallen(foe, t) - 1.3).max(0.0) * 0.55,
-        _ => 0.0,
-    }
 }
 
 /// Caught in the act, each in its own.

@@ -178,7 +178,7 @@ fn replay_records_equipped_state_and_keeps_clips_after_lobby_reset() {
         (arsenal.current, arsenal.state().unwrap().equipped)
     };
     let shot = FxEvent::Shot {
-        by: 0, sound: 0, from: Vec3::ZERO, to: Vec3::Z, beam: false, tracer: Paint::Glow, quiet: false, muzzle_flash: 25, local: false,
+        by: 0, sound: Voice::Pistol, from: Vec3::ZERO, to: Vec3::Z, beam: false, tracer: Paint::Glow, quiet: false, muzzle_flash: 25, local: false,
     };
     app.world_mut().write_message(shot.clone());
     app.world_mut().write_message(FxEvent::TeamSignal { team: 0, by: 0, signal: Signal::Follow, at: Vec3::ZERO });

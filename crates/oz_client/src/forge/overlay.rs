@@ -39,7 +39,7 @@ fn text(size: f32, color: Color) -> impl Bundle {
 pub fn spawn(mut commands: Commands) {
     let across = |top: Val, bottom: Val| Node { position_type: PositionType::Absolute, top, bottom, width: Val::Percent(100.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(5.0), ..default() };
     let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-    commands.spawn((MatchEntity, Line::Root, full, GlobalZIndex(-40), Visibility::Hidden)).with_children(|root| {
+    commands.spawn((MatchEntity, Line::Root, full, GlobalZIndex(crate::layers::HUD), Visibility::Hidden)).with_children(|root| {
         root.spawn(across(Val::Px(14.0), Val::Auto)).with_children(|top| {
             top.spawn((Line::Name, text(22.0, ui::TEXT)));
             top.spawn((Node { width: Val::Px(BAR), height: Val::Px(7.0), border: UiRect::all(Val::Px(1.0)), ..default() }, BackgroundColor(Color::srgba(0.1, 0.14, 0.17, 0.75)), BorderColor::all(Color::srgba(0.8, 0.85, 0.85, 0.5))))

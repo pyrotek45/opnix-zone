@@ -3,6 +3,7 @@
 
 use crate::{
     bench::{Bench, Note, Tool},
+    controls::{self, Controls, Job, SLOTS},
     net::{Match, Online, Phase, Say},
     maker::{Make, Maker, OWN, next_place},
     play::{Pilot, Play, Trace, may_start},
@@ -150,6 +151,12 @@ pub enum Act {
     ErasePiece(usize),
     Undo,
     Redo,
+    /// Shows or hides every step of the machine or level, with all its branches.
+    History,
+    /// To one of those steps.
+    Travel(u64),
+    /// Removes the part or piece under the pointer.
+    RemoveHere,
     Copy,
     Paste,
     Duplicate,
@@ -204,6 +211,12 @@ pub enum Act {
     Slide(Slide, f32),
     Nudge(Slide, i32),
     BindKey(Ctl),
+    /// Waits for a new key, mouse button or controller button for a job.
+    BindJob(Job, usize),
+    ClearJob(Job),
+    ResetJob(Job),
+    /// Which of the lists of keys is shown: 0 is the machine's own.
+    KeyPage(usize),
     Defaults,
     // Typing
     Type(Field),
@@ -360,6 +373,13 @@ pub struct Game {
     /// Wait until everything is let go before listening.
     pub armed: bool,
     pub bind: Option<Ctl>,
+    /// The job and slot that waits for a key.
+    pub hear: Option<(Job, usize)>,
+    pub key_page: usize,
+    /// The history is open beside the bench or the course.
+    pub history: bool,
+    /// `settings.jobs`, ready to be asked.
+    pub controls: Controls,
     pub lesson: Option<usize>,
     pub looked: f32,
     pub find: String,
@@ -404,13 +424,13 @@ pub struct Game {
 
 impl Game {
     pub fn new(settings: Settings) -> Self {
-        let camera = settings.camera;
+        let (camera, controls) = (settings.camera, Controls::of(&settings));
         Self {
             sport: Sport::Laps, ride: 1, quick: false, wrong: 0.0, stood: Default::default(),
             screens: vec![Screen::Title], mode: Mode::Story, settings, stories: (0..save::SLOTS).map(save::load_story).collect(), current: None,
             puzzles: save::load_puzzles(),
             creative: { let mut b = Bench::default(); if let Some(last) = save::load_creative() { b.build = last } b }, bench: Bench::default(), garage: save::load_garage(), level: 1, play: None, demo: None, result: None, best: HashMap::new(), tries: 0, online: None, plans: save::load_plans(), maker: Maker::default(), course: None, stage: OWN, winner: None, trying: false,
-            ask: None, field: Field::BuildName, text: String::new(), capitals: true, tab: 0, page: 0, listen: None, armed: false, bind: None, lesson: None, looked: 0.0, find: String::new(), toasts: Vec::new(), sounds: Vec::new(),
+            ask: None, field: Field::BuildName, text: String::new(), capitals: true, tab: 0, page: 0, listen: None, armed: false, bind: None, hear: None, key_page: 0, history: false, controls, lesson: None, looked: 0.0, find: String::new(), toasts: Vec::new(), sounds: Vec::new(),
             fresh: Vec::new(), version: 1, plays: 0, quit: false, dev: false, dev_panel: false, shake: 0.0, pops: Vec::new(), hurt: 0.0, lying: 0.0, focus: false, see: None, pieces: save::load_pieces(), camera, pad: Pad::default(), palette: false, clock: 0.0, saved: 0, since_save: 0.0, slide: None, since_slide: 1.0,
             online_level: 0, countdown: 0, clip: String::new(), last_best: None, heard: 0, recent: Vec::new(), watching: None,
         }
@@ -464,19 +484,19 @@ impl Game {
         if self.screen() != s {
             self.screens.push(s);
         }
-        (self.listen, self.bind) = (None, None);
+        (self.listen, self.bind, self.hear) = (None, None, None);
         self.version += 1;
     }
 
     /// Straight to a screen, with nothing but the title behind it.
     fn jump(&mut self, path: &[Screen]) {
         self.screens = std::iter::once(Screen::Title).chain(path.iter().copied()).collect();
-        (self.listen, self.bind) = (None, None);
+        (self.listen, self.bind, self.hear) = (None, None, None);
         self.version += 1;
     }
 
     fn back(&mut self) {
-        if self.listen.take().is_some() || self.bind.take().is_some() {
+        if self.listen.take().is_some() | self.bind.take().is_some() | self.hear.take().is_some() {
             self.version += 1;
             return;
         }
@@ -512,7 +532,7 @@ impl Game {
 
     pub fn save(&mut self) {
         if self.mode == Mode::Story {
-            let build = self.bench.build.clone();
+            let build = self.bench.kept().clone();
             if let Some(i) = self.current && let Some(s) = self.stories[i].as_mut() {
                 s.bench = Some(build);
                 save::save_story(i, s);
@@ -520,10 +540,10 @@ impl Game {
         }
         if self.mode == Mode::Creative {
             if is_puzzle(self.level) {
-                self.puzzles.entry(levels::number(self.level).name.to_string()).or_default().build = Some(self.bench.build.clone());
+                self.puzzles.entry(levels::number(self.level).name.to_string()).or_default().build = Some(self.bench.kept().clone());
                 save::save_puzzles(&self.puzzles);
             } else {
-                self.creative.build = self.bench.build.clone();
+                self.creative.build = self.bench.kept().clone();
                 save::save_creative(&self.creative.build);
             }
         }
@@ -569,6 +589,7 @@ impl Game {
     fn note(&mut self, n: Note) {
         match n {
             Note::OneSided => { self.note(Note::Placed); self.say("The other side has nothing to hold on to there. Is the yellow line in the middle?") }
+            Note::Loose => { self.note(Note::Placed); self.say("Both its halves touch there, so it is not held. Turn it, or put it on something else too.") }
             Note::Placed => { self.sound(Snd::Place); if let Some(s) = self.slot_mut() { s.placed += 1 } }
             Note::Removed => self.sound(Snd::Remove),
             Note::Clicked => self.sound(if self.bench.tool == Tool::Wire { Snd::Wire } else { Snd::Press }),
@@ -619,6 +640,7 @@ impl Game {
             Act::Quit => { if !self.maker.saved && self.screens.contains(&Screen::Maker) { self.act(Act::Make(crate::maker::Make::Save)) } self.save(); save::save_settings(&self.settings); self.online = None; self.quit = true }
             Act::Ask(text, yes) => { self.ask = Some((text, *yes)); self.go(Screen::Confirm) }
             Act::Yes => {
+                if self.screen() != Screen::Confirm { return }
                 self.screens.pop();
                 if let Some((_, yes)) = self.ask.take() { self.act(yes) }
             }
@@ -715,6 +737,14 @@ impl Game {
             Act::Piece(i) => if let Some(p) = crate::pieces::ALL.get(i) { self.take_piece(&(p.make)()) },
             Act::OwnPiece(i) => if let Some(b) = self.pieces.get(i).cloned() { self.take_piece(&b) },
             Act::ErasePiece(i) => if i < self.pieces.len() { self.pieces.remove(i); save::save_pieces(&self.pieces); self.sound(Snd::Remove) },
+            Act::History => { self.sound(Snd::Press); self.history = !self.history }
+            Act::Travel(step) => {
+                let went = if self.making() { self.maker.go_back_to(step) } else { self.bench.go_back_to(step) };
+                self.sound(if went { Snd::Press } else { Snd::Refuse });
+            }
+            Act::RemoveHere => if self.making() {
+                match self.maker.remove_here() { Ok(()) => self.sound(Snd::Remove), Err(e) => self.say(e) }
+            } else { let n = self.bench.remove_here(); self.note(n) },
             Act::Undo => if self.bench.undo() { self.sound(Snd::Back) } else { self.sound(Snd::Refuse) },
             Act::Redo => if self.bench.redo() { self.sound(Snd::Press) } else { self.sound(Snd::Refuse) },
             Act::Copy => { let n = self.bench.copy(); if n == Note::Clicked { self.say("Copied") } self.note(n) }
@@ -818,7 +848,7 @@ impl Game {
             }
             // ---------------------------------------------------------------- garage
             Act::Save => {
-                let b = self.bench.build.clone();
+                let b = self.bench.kept().clone();
                 if b.parts.is_empty() { return self.say("There is nothing on the mat to save") }
                 save::save_build(&b);
                 self.garage.retain(|g| g.name != b.name);
@@ -842,7 +872,7 @@ impl Game {
                 if let Some(b) = self.garage.get(i).cloned() { self.hand_out(&b) }
             }
             Act::ShareThis => {
-                let b = self.bench.build.clone();
+                let b = self.bench.kept().clone();
                 if b.parts.is_empty() { return self.say("There is nothing on the mat to share") }
                 self.hand_out(&b);
             }
@@ -859,12 +889,16 @@ impl Game {
                 None => { self.sound(Snd::Refuse); self.say("No blueprint code on the clipboard. Copy the whole code first.") }
             },
             // ---------------------------------------------------------------- settings
-            Act::Tab(t) => { self.sound(Snd::Press); self.tab = t; self.bind = None }
+            Act::Tab(t) => { self.sound(Snd::Press); self.tab = t; (self.bind, self.hear) = (None, None) }
+            Act::KeyPage(i) => { self.sound(Snd::Press); self.key_page = i; (self.bind, self.hear) = (None, None) }
             Act::Flip(i) => { self.sound(Snd::Press); if let Some(RowKind::Toggle(at)) = save::rows().get(i).map(|r| &r.kind) { let v = at(&mut self.settings); *v = !*v } self.apply() }
             Act::Cycle(i, by) => { self.sound(Snd::Press); if let Some(RowKind::Pick(at, names)) = save::rows().get(i).map(|r| &r.kind) { let v = at(&mut self.settings); *v = (*v as i32 + by).rem_euclid(names.len() as i32) as u8 } self.apply() }
             Act::Slide(s, f) => self.slide(s, f),
             Act::Nudge(s, by) => { let f = self.fraction(s); let step = self.step(s); self.sound(Snd::Hover); self.slide(s, (f + step * by as f32).clamp(0.0, 1.0)) }
-            Act::BindKey(c) => { self.sound(Snd::Press); self.bind = Some(c); self.armed = false }
+            Act::BindKey(c) => { self.sound(Snd::Press); self.bind = Some(c); (self.hear, self.armed) = (None, false) }
+            Act::BindJob(j, slot) => { self.sound(Snd::Press); self.hear = Some((j, slot)); (self.bind, self.armed) = (None, false) }
+            Act::ClearJob(j) => { self.sound(Snd::Remove); for slot in 0..SLOTS { controls::bind(&mut self.settings, j, slot, ""); } self.rebound() }
+            Act::ResetJob(j) => { self.sound(Snd::Press); controls::reset(&mut self.settings, j); self.rebound() }
             Act::Defaults => { let name = self.settings.name.clone(); self.settings = Settings { name, ..Settings::default() }; self.sound(Snd::Press); self.apply() }
             // ---------------------------------------------------------------- typing
             Act::Type(f) => {
@@ -927,11 +961,11 @@ impl Game {
                 // An empty bench has nothing to offer.
                 if self.ride == 0 && self.bench.build.receiver().is_none() { self.ride = if by > 0 { 1 } else { n as usize - 1 } }
             }
-            Act::Rivals(by) => { self.sound(Snd::Press); self.settings.rivals = (self.settings.rivals as i32 + by).clamp(i32::from(!matches!(self.sport, Sport::Laps | Sport::Gold)), 7) as u8 }
+            Act::Rivals(by) => { self.sound(Snd::Press); self.settings.rivals = (self.settings.rivals as i32 + by).clamp(i32::from(!matches!(self.sport, Sport::Laps | Sport::Gold)), save::MOST_RIVALS as i32) as u8 }
             Act::Skill(by) => { self.sound(Snd::Press); self.settings.skill = (self.settings.skill as i32 + by).clamp(0, 2) as u8 }
-            Act::Laps(by) => { self.sound(Snd::Press); self.settings.laps = (self.settings.laps as i32 + by).clamp(1, 9) as u8 }
+            Act::Laps(by) => { self.sound(Snd::Press); self.settings.laps = (self.settings.laps as i32 + by).clamp(1, save::MOST_LAPS as i32) as u8 }
             Act::Quick => {
-                let b = if self.ride == 0 { self.bench.build.clone() } else { let mut b = racers::ready(self.sport, self.ride - 1); dress(&mut b, self.ride as u64); b };
+                let b = if self.ride == 0 { self.bench.kept().clone() } else { let mut b = racers::ready(self.sport, self.ride - 1); dress(&mut b, self.ride as u64); b };
                 if let Err(why) = may_start(&b, self.here()) { self.sound(Snd::Refuse); return self.say(why) }
                 save::save_settings(&self.settings);
                 self.sound(Snd::Go);
@@ -1182,7 +1216,7 @@ impl Game {
         let same = |a: &Build| save::share(a) == save::share(&b);
         if !self.garage.iter().any(same) {
             let name = b.name.clone();
-            let taken = |n: &str| self.garage.iter().any(|g| save::same_file(&g.name, n));
+            let taken = |n: &str| self.garage.iter().any(|g| g.name.eq_ignore_ascii_case(n));
             if let Some(n) = std::iter::once(name.clone()).chain((2..).map(|i| format!("{name} {i}"))).find(|n| !taken(n)) { b.name = n }
             save::save_build(&b);
             self.garage.push(b.clone());
@@ -1199,17 +1233,37 @@ impl Game {
         if took { while self.screen() != Screen::Bench && self.screens.len() > 1 { self.screens.pop(); } }
     }
 
+    /// A key, mouse button or controller button for the job that waits for one.
+    pub fn heard(&mut self, to: &str) {
+        let Some((job, slot)) = self.hear.take() else { return };
+        self.sound(Snd::Press);
+        if let Some(other) = controls::bind(&mut self.settings, job, slot, to) {
+            let left = controls::bound(&self.settings, other, slot).to_string();
+            self.say(if left.is_empty() { format!("\"{}\" had that. It has none now.", other.name()) } else { format!("\"{}\" had that. They changed places.", other.name()) });
+        }
+        self.rebound();
+    }
+
+    fn rebound(&mut self) {
+        self.controls = Controls::of(&self.settings);
+        self.version += 1;
+        save::save_settings(&self.settings);
+    }
+
     fn apply(&mut self) {
         self.settings.tidy();
+        self.controls = Controls::of(&self.settings);
         self.camera = self.settings.camera;
         (self.bench.auto_turn, self.bench.keep_part) = (self.settings.auto_turn, self.settings.keep_part);
     }
 
     fn enter(&mut self) {
+        if self.screen() != Screen::Typing { return }
         let text = std::mem::take(&mut self.text);
         self.screens.pop();
         self.sound(Snd::Press);
-        let clean = text.trim().to_string();
+        // Names go through files and over the network, and have to be readable everywhere.
+        let clean = oz_client::settings::sanitize(text.trim(), 2000).trim().to_string();
         match self.field {
             Field::JoinCode => if !clean.is_empty() { self.join(&clean) },
             Field::Chat => if !clean.is_empty() && let Some(o) = &mut self.online { o.say(Say::Chat(clean)) },
@@ -1223,8 +1277,8 @@ impl Game {
                 if old != self.maker.plan.name && self.plans.iter().any(|p| p.name == old) { save::erase_plan(&old); self.plans.retain(|p| p.name != old) }
                 self.make(Make::Save);
             }
-            Field::BuildName => self.bench.change(|b| b.name = clean.chars().take(24).collect()),
-            Field::SaveAs => { self.bench.change(|b| b.name = clean.chars().take(24).collect()); self.act(Act::Save) }
+            Field::BuildName => self.bench.change(|b| b.name = clean.chars().take(24).collect::<String>().trim().to_string()),
+            Field::SaveAs => { self.bench.change(|b| b.name = clean.chars().take(24).collect::<String>().trim().to_string()); self.act(Act::Save) }
             Field::PlayerName => { self.settings.name = clean; self.settings.tidy(); save::save_settings(&self.settings) }
             Field::PieceName => if let Some(b) = self.bench.piece(&clean.chars().take(20).collect::<String>()) {
                 self.pieces.retain(|p| p.name != b.name);
@@ -1233,7 +1287,7 @@ impl Game {
                 save::save_pieces(&self.pieces);
                 self.say("Kept with your pieces");
             },
-            Field::ChannelName(c) => self.bench.change(|b| b.channels[c as usize].name = clean.chars().take(16).collect()),
+            Field::ChannelName(c) => self.bench.change(|b| b.channels[c as usize].name = clean.chars().take(16).collect::<String>().trim().to_string()),
         }
     }
 
@@ -1692,12 +1746,12 @@ impl Game {
     fn ready(&mut self) {
         let Some(o) = &self.online else { return };
         let build = o.room.phase == Phase::Build;
-        if build && let Err(why) = may_start(&self.bench.build, self.here()) {
+        if build && let Err(why) = may_start(self.bench.kept(), self.here()) {
             self.sound(Snd::Refuse);
             return self.say(why);
         }
         self.sound(Snd::Press);
-        let b = build.then(|| self.bench.build.clone());
+        let b = build.then(|| self.bench.kept().clone());
         if let Some(o) = &mut self.online { o.say(Say::Ready(b)) }
     }
 
@@ -1706,7 +1760,7 @@ impl Game {
         let before = (o.room.phase, o.room.round);
         let mut old = o.room.clone();
         let mine = o.mine().is_some_and(|p| p.ready);
-        let draft = (!mine && may_start(&self.bench.build, self.here()).is_ok()).then_some(&self.bench.build);
+        let draft = (!mine && may_start(self.bench.kept(), self.here()).is_ok()).then_some(self.bench.kept());
         o.update(dt, pad, draft, &self.settings);
         // The seconds going by are drawn on their own.
         old.left = o.room.left;
@@ -1765,7 +1819,7 @@ impl Game {
                 Phase::Build => {
                     self.play = None;
                     self.watching = None;
-                    let keep = self.bench.build.clone();
+                    let keep = self.bench.kept().clone();
                     let owned = self.owned();
                     self.open_bench(if keep.parts.iter().all(|p| p.def().unlock <= owned) { keep } else { Bench::default().build });
                     self.jump(&[Screen::Room, Screen::Bench]);
@@ -1991,6 +2045,25 @@ mod tests {
     }
 
     #[test]
+    fn any_job_can_be_given_another_key() {
+        let mut g = game();
+        for job in Job::all() { for slot in 0..SLOTS {
+            g.act(Act::BindJob(job, slot));
+            assert_eq!(g.hear, Some((job, slot)));
+            let to = if slot == crate::controls::PAD_SLOT { "PAD Y" } else { "CTRL+F9" };
+            let to = if oz_input::bind::Bind::parse(to).is_some() || slot != crate::controls::PAD_SLOT { to } else { "" };
+            g.heard(to);
+            assert_eq!(g.hear, None);
+            assert_eq!(controls::bound(&g.settings, job, slot), to, "{}", job.name());
+            g.act(Act::ClearJob(job));
+            assert!((0..SLOTS).all(|s| controls::bound(&g.settings, job, s).is_empty()));
+            g.act(Act::ResetJob(job));
+        } }
+        g.act(Act::Defaults);
+        assert!(g.settings.jobs.is_empty(), "as it came: {:?}", g.settings.jobs);
+    }
+
+    #[test]
     fn a_slide_is_one_undo_step() {
         let mut g = game();
         g.act(Act::Creative);
@@ -2150,5 +2223,38 @@ mod tests {
         assert!(g.settings.best_laps.values().all(|t| *t > 5.0) && g.settings.best_laps.len() == 1);
         g.act(Act::ToBench);
         assert!(g.building() && !g.bench.build.parts.is_empty(), "the machine that was driven is on the bench");
+    }
+
+    #[test]
+    fn what_is_in_hand_belongs_to_the_machine() {
+        let mut g = Game::new(Settings { public_lobby: false, ..Settings::default() });
+        g.act(Act::Creative);
+        g.act(Act::Starter);
+        let whole = g.bench.build.clone();
+        g.act(Act::SelectAll);
+        g.act(Act::Lift);
+        assert!(g.bench.build.parts.is_empty(), "all of it is in hand");
+        // Lifting again, a second press in a hurry, used to be the end of the game.
+        g.act(Act::Lift);
+        g.save();
+        assert_eq!(g.creative.build, whole, "saved whole");
+        g.act(Act::Save);
+        assert_eq!(g.garage.last().map(|b| b.parts.len()), Some(whole.parts.len()));
+        g.act(Act::Test);
+        assert!(g.driving());
+        assert_eq!(g.play.as_ref().unwrap().builds[0].parts.len(), whole.parts.len());
+    }
+
+    #[test]
+    fn names_can_be_read_everywhere() {
+        let mut g = Game::new(Settings::default());
+        g.act(Act::Creative);
+        for typed in ["Zoë's 日本 car", "\u{202e}\n\t", "   ", "a name that goes on and on and on and on"] {
+            g.act(Act::Type(Field::BuildName));
+            g.text = typed.into();
+            g.act(Act::Enter);
+            let n = &g.bench.build.name;
+            assert!(!n.is_empty() && n.len() <= 24 && n.trim() == n && n.is_ascii(), "{n:?}");
+        }
     }
 }

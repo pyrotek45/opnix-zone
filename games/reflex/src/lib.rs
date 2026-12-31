@@ -34,6 +34,7 @@ pub static GAME: Game = Game {
     tagline: "EIGHTEEN KEEPERS TOOK THE LAMPS. YOU HAVE A MIRROR",
     port: 27_671,
     version: 1,
+    endless: false,
     most: 4,
     accent: Vec3::new(1.0, 0.66, 0.2),
     common: &oz_arcade::controls::COMMON,

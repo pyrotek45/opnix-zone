@@ -13,6 +13,9 @@
 //! * **Duskfall Pyramid** - a burial valley in the desert at dusk, its canyons winding round a stepped pyramid
 //!   with a passage through its base and the reforge on its summit.
 //!
+//! * **Hollowmoon Fair** - a travelling fair left standing in an autumn wood (see `fairground`).
+//! * **Whiteout Lodge** - a mountain hotel cut off by snow, round a frozen lake (see `lodge`).
+//!
 //! Each is a set of separate buildings, at angles of their own, joined by winding paths cut
 //! through the land (see `sites` and [`super::land`]). There is always a way round: a squad can
 //! lead husks in a loop instead of backing into a dead end.
@@ -29,8 +32,10 @@ use crate::{collide::Aabb, kit::gun, model::Paint, rng::Rng};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::f32::consts::TAU;
 
+mod fairground;
 mod hospital;
 mod island;
+mod lodge;
 mod sites;
 
 /// Wall thickness.
@@ -88,7 +93,7 @@ impl HordeZone {
     }
 
     /// Is `p` in one of its rooms?
-    fn roofed(&self, p: Vec2) -> bool {
+    pub fn roofed(&self, p: Vec2) -> bool {
         self.rooms.iter().any(|(rect, pose)| outside(*rect, pose.plan(p)) <= 0.0)
     }
 
@@ -281,6 +286,25 @@ impl HordeLayout {
         best.map(|(_, i)| i)
     }
 
+    /// Whether a point is well inside an area whose way in is still closed, with doors `open`.
+    pub fn shut_off(&self, p: Vec3, open: u64) -> bool {
+        /// (Doorways and shared edges belong to both sides.)
+        const EDGE: f32 = 0.6;
+        let zones = self.open_zones(open);
+        let mut inside = false;
+        for (i, z) in self.zones.iter().enumerate().filter(|(_, z)| z.on_level(p.y)) {
+            let d = z.distance(p.xz());
+            if zones & (1 << i) != 0 {
+                if d <= EDGE {
+                    return false;
+                }
+            } else {
+                inside |= d < -EDGE;
+            }
+        }
+        inside
+    }
+
     /// The zone a point is in, storey and all.
     pub fn zone_of(&self, p: Vec3) -> Option<u8> {
         self.find(p.xz(), |z| z.on_level(p.y))
@@ -332,6 +356,8 @@ pub(super) fn ground(layout: Layout) -> f32 {
         Layout::Blackfen => FEN_GROUND,
         Layout::Necropolis => NECRO_GROUND,
         Layout::Isle => island::ISLE_GROUND,
+        Layout::HollowFair => fairground::FAIR_GROUND,
+        Layout::WhiteoutLodge => lodge::LODGE_GROUND,
         Layout::Hospital => hospital::HOSPITAL_GROUND,
         _ => FOUNDRY_GROUND,
     }
@@ -2117,6 +2143,43 @@ mod tests {
                 assert!(!s.blocked(c.x, c.z, floor, 1.7, 0.3), "{what}: door {i} is walled up");
                 assert!(door.price >= 500);
             }
+        }
+    }
+
+    /// Draws each horde map's plan from above (zones in colours, walls dark, windows red, doors
+    /// green, machines white), to look at:
+    /// `OPNIX_HORDE_DUMP=dir [OZ_MAP=HollowFair] cargo test -p oz_core draw_horde_plans -- --ignored`.
+    #[test]
+    #[ignore]
+    fn draw_horde_plans() {
+        const DOTS: i32 = 1000;
+        let Ok(dir) = std::env::var("OPNIX_HORDE_DUMP") else { return };
+        for layout in Layout::horde_maps() {
+            let w = World::generate(WorldRecipe::preset(layout, Biome::IronShoals, Weather::Clear));
+            let (lay, s) = (w.horde.as_ref().unwrap(), statics(&w));
+            let half = 118.0;
+            let mut out = format!("P6 {DOTS} {DOTS} 255\n").into_bytes();
+            for i in 0..DOTS * DOTS {
+                let p = (Vec2::new((i % DOTS) as f32, (i / DOTS) as f32) / DOTS as f32 * 2.0 - 1.0) * half;
+                let near = |q: Vec2, r: f32| q.distance(p) < r;
+                let dot = if lay.windows.iter().any(|x| near(x.center.xz(), 0.9)) {
+                    [230, 40, 40]
+                } else if lay.windows.iter().any(|x| near(x.spawn.xz(), 0.7)) {
+                    [255, 150, 150]
+                } else if lay.doors.iter().any(|d| near(d.aabb.center.xz(), 1.1)) {
+                    [30, 230, 60]
+                } else if lay.machines().any(|m| near(m.pos.xz(), 0.6)) {
+                    [255; 3]
+                } else if s.blocked(p.x, p.y, lay.ground + 0.4, 1.4, 0.05) {
+                    [20; 3]
+                } else if let Some(z) = lay.zone_at(p) {
+                    [(90 + z as u32 * 67 % 130) as u8, (90 + z as u32 * 41 % 130) as u8, (110 + z as u32 * 97 % 130) as u8]
+                } else {
+                    [(70.0 - w.rock(p).clamp(0.0, 12.0) * 3.0) as u8; 3]
+                };
+                out.extend(dot);
+            }
+            std::fs::write(format!("{dir}/{layout:?}.ppm"), out).unwrap();
         }
     }
 

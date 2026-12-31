@@ -151,10 +151,10 @@ impl Plugin for WarPlugin {
                     .after(crate::input::ReadDevices)
                     .before(crate::menu::MenuActions)
                     .run_if(in_state(MatchPhase::Active))
-                    .run_if(oz_sim::war::battle),
+                    .run_if(oz_sim::war::motorised),
             )
-            .add_systems(Update, reloading.in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)).run_if(oz_sim::war::battle))
-            .add_systems(Update, (dress_vehicles, move_parts, dress_works, ghost_look, chute::fly, ruts::press).chain().in_set(ClientSet::Present).after(crate::killcam::Rewind).run_if(in_state(MatchPhase::Active)).run_if(oz_sim::war::battle))
+            .add_systems(Update, reloading.in_set(ClientSet::Present).run_if(in_state(MatchPhase::Active)).run_if(oz_sim::war::motorised))
+            .add_systems(Update, (dress_vehicles, move_parts, dress_works, ghost_look, chute::fly, ruts::press).chain().in_set(ClientSet::Present).after(crate::killcam::Rewind).run_if(in_state(MatchPhase::Active)).run_if(oz_sim::war::motorised))
             .add_plugins((hud::WarHudPlugin, menu::WarMenuPlugin));
     }
 }
@@ -495,7 +495,8 @@ pub fn assemble(commands: &mut Commands, art: &Art, surfaces: &Surfaces, meshes:
 fn dress_vehicles(mut commands: Commands, art: Res<Art>, surfaces: Res<Surfaces>, mut meshes: ResMut<Assets<Mesh>>, mut garage: ResMut<Garage>, state: Res<MatchState>, bodies: Query<(Entity, &VehicleBody, Option<&Machine>)>) {
     for (entity, body, has) in &bodies {
         let machine = has;
-        let look = (body.team, body.hp <= 0.0);
+        // (Where everyone is on their own nobody has colours: as one that is anybody's.)
+        let look = (body.team.min(oz_sim::objective::NEUTRAL), body.hp <= 0.0);
         if machine.is_some_and(|m| m.look == look) {
             continue;
         }

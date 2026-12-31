@@ -71,8 +71,11 @@ const QUARREL_REST: f32 = 0.7;
 const GREAT_LIFE: f32 = 2.3;
 const GREAT_HARM: f32 = 1.15;
 const QUARREL_BITE: f32 = 0.10;
+/// Seconds the dead lie where they fell, and seconds in which they are gone from there.
+pub const LIES: f32 = 1.5;
+pub const WEARS: f32 = 1.2;
 /// The same of a guardian, over what its table says.
-const LORD_LIFE: f32 = 1.08;
+const LORD_LIFE: f32 = 1.1;
 const LORD_HARM: f32 = 1.1;
 /// How much of its usual openings a guardian leaves in each part of its fight, and the least
 /// seconds between the end of one string of blows and the next.
@@ -122,6 +125,8 @@ pub struct Foe {
     pub loot: u32,
     /// It has no quarrel with anybody, until somebody has one with it.
     pub tame: bool,
+    /// Whose gold it has run off with.
+    pub robbed: u8,
     /// Another of them it has a quarrel with, and is busy with.
     pub(super) quarrel: Option<u32>,
     /// It is on the delvers' side. Nothing they do harms it.
@@ -139,11 +144,16 @@ pub struct Foe {
     pub(super) smug: u8,
     /// Seconds until a guardian does the next of its feats, and how many it has in this part.
     pub(super) feat_wait: f32,
+    /// Seconds until the roof comes down on them again, in the last of a fight.
+    pub(super) storm: f32,
     pub(super) feats: usize,
     circle: f32,
     lost: f32,
     tick: f32,
 }
+
+/// What a blow of any but a guardian is multiplied by: a room of them is to be taken seriously.
+const FOE_HARM: f32 = 1.15;
 
 /// Those who go down are better dressed the deeper they are, and what waits for them has seen it.
 fn hardened(level: f32) -> f32 {
@@ -156,12 +166,12 @@ impl Foe {
     pub fn new(id: u32, kind: Kind, at: Vec2, yaw: f32, level: f32) -> Self {
         let f = kind.facts();
         let max = f.hits * usual_harm(level) * hardened(level) * if kind.is_lord() { LORD_LIFE } else { 1.0 };
-        let bite = f.bite * if kind.is_lord() { LORD_HARM } else { 1.0 };
+        let bite = f.bite * if kind.is_lord() { LORD_HARM } else { FOE_HARM };
         Self {
             id, kind, at, yaw, home: at, pace: Vec2::ZERO, life: max, max, harm: bite / 100.0 * usual_life(level) * hardened(level), level, stance: f.sturdy, stance_wait: 0.0,
             state: State::Idle, next: 0, part: 0, wait: 0.6, struck: 9.0, burn: 0.0, chill: 0.0, bleed: 0.0, toll: 0.0, slow: (1.0, 0.0), shove: Vec2::ZERO,
-            fence: 0.0, cracked: false, stone: kind.can(Able::Stone), hidden: kind.can(Able::Hides), risen: false, small: false, great: false, loot: 0, tame: false, quarrel: None, ally: false, blink: 2.0, whom: 0, sore: 0, dared: (0, 0.0), ended: None,
-            smug: 0, feat_wait: lords::FIRST_FEAT, feats: 0, circle: if id.is_multiple_of(2) { 1.0 } else { -1.0 }, lost: 0.0, tick: 0.0,
+            fence: 0.0, cracked: false, stone: kind.can(Able::Stone), hidden: kind.can(Able::Hides), risen: false, small: false, great: false, loot: 0, robbed: 0, tame: false, quarrel: None, ally: false, blink: 2.0, whom: 0, sore: 0, dared: (0, 0.0), ended: None,
+            smug: 0, feat_wait: lords::FIRST_FEAT, storm: 2.0, feats: 0, circle: if id.is_multiple_of(2) { 1.0 } else { -1.0 }, lost: 0.0, tick: 0.0,
         }
     }
 
@@ -280,6 +290,9 @@ impl Foe {
     }
 }
 
+/// How much more there is on a thief who is caught with somebody's gold, for everyone.
+const CAUGHT: f32 = 4.0;
+
 impl Game {
     pub(super) fn foes_step(&mut self, dt: f32) {
         for i in 0..self.foes.len() {
@@ -293,11 +306,12 @@ impl Game {
             self.with(whom, |g| g.foe_step(i, dt));
         }
         self.part_them();
-        self.foes.retain(|f| !matches!(f.state, State::Dead { t } if t > if f.kind.is_lord() { lords::GONE } else { 2.2 }));
+        self.foes.retain(|f| !matches!(f.state, State::Dead { t } if t > if f.kind.is_lord() { lords::GONE } else { LIES + WEARS + 0.1 }));
     }
 
     fn foe_step(&mut self, i: usize, dt: f32) {
         self.foe_ails(i, dt);
+        self.storm_step(i, dt);
         let hero = self.body.at;
         let rolling = matches!(self.body.now, super::hero::Do::Dodge { .. });
         let foe = &mut self.foes[i];
@@ -632,7 +646,7 @@ impl Game {
         }
         self.make_entrance(i);
         // The door of the hall shuts, if this is whose hall it is.
-        if let Some((middle, gate)) = self.floor.hall.filter(|(middle, _)| middle.distance(at) < 24.0) {
+        if let Some((middle, gate)) = self.floor.hall.filter(|(middle, _)| middle.distance(at) < super::build::HALL_REACH) {
             self.floor.set(gate, Tile::Gate);
             self.draw_in(at, middle);
             self.fx.push(Fx::Changed);
@@ -644,6 +658,11 @@ impl Game {
     pub fn lord_shows(&self) -> Option<(&Foe, Act, f32, f32)> {
         let f = self.lord.and_then(|id| self.foes.iter().find(|f| f.id == id))?;
         if let State::Show { act, t, long } = f.state { Some((f, act, t, long)) } else { None }
+    }
+
+    /// A guardian that has had its last wound, and how long ago, until what was in it is out.
+    pub fn lord_ends(&self) -> Option<(&Foe, f32)> {
+        self.foes.iter().filter(|f| f.kind.is_lord()).find_map(|f| if let State::Dead { t } = f.state { (t < lords::BURST + lords::SEEN_OUT).then_some((f, t)) } else { None })
     }
 
     /// It lets itself be seen first: at length, unless they have met before.
@@ -712,7 +731,7 @@ impl Game {
     /// The bowls in its hall take fire two by two, from the door to the back of it, as it gets up.
     fn light_the_hall(&mut self, was: f32, now: f32) {
         /// The part of an entrance in which they do.
-        const LIT: std::ops::Range<f32> = 0.10..0.88;
+        const LIT: std::ops::Range<f32> = 0.05..0.44;
         let Some((middle, gate)) = self.floor.hall else { return };
         let way = (middle - Floor::middle(gate)).normalize_or(Vec2::Y);
         let mut bowls: Vec<(i32, usize)> = (0..self.floor.props.len()).filter(|n| self.floor.props[*n].prop == Prop::Brazier).map(|n| ((self.floor.props[n].at.dot(way) * 2.0).round() as i32, n)).collect();
@@ -1075,7 +1094,7 @@ impl Game {
             if kind.can(Able::Steals) {
                 let tenth = (self.save.gold / 10).max(1).min(self.save.gold);
                 self.save.gold -= tenth;
-                self.foes[i].loot = tenth.max(1);
+                (self.foes[i].loot, self.foes[i].robbed) = (tenth.max(1), self.me);
                 self.foes[i].state = State::Hunt;
                 self.note(format!("THE TAXMAN TOOK {tenth} GOLD. CATCH HIM."));
             }
@@ -1306,7 +1325,7 @@ impl Game {
         }
         if kind.can(Able::Splits) && !self.foes[i].small {
             for side in [-0.6, 0.6] {
-                let to = self.floor.slide(at + Vec2::new(side, 0.2), 0.4, false);
+                let to = self.floor.go(at, Vec2::new(side, 0.2), 0.4, false);
                 let id = self.add_foe(kind, to, level);
                 if let Some(foe) = self.foes.iter_mut().find(|f| f.id == id) {
                     (foe.small, foe.state, foe.wait) = (true, State::Flinch { t: 0.5 }, 0.8);
@@ -1317,7 +1336,14 @@ impl Game {
         }
         let small = self.foes[i].small;
         let stolen = if kind.can(Able::Steals) { self.foes[i].loot } else { 0 };
-        self.foe_leaves(kind, at, level, small, stolen);
+        self.foe_leaves(kind, at, level, small, stolen > 0);
+        if stolen > 0 {
+            // Theirs again, and nobody else's: what the others get for catching him is no part of it.
+            let whose = self.foes[i].robbed;
+            if self.bodies().any(|(id, ..)| id == whose) {
+                self.drop_for(whose, at, Loot::Gold(stolen));
+            }
+        }
         if self.foes[i].great {
             let name = self.foes[i].name();
             self.banner("", format!("{name} IS DEAD. IT HAD BEEN KEEPING SOMETHING."));
@@ -1329,17 +1355,20 @@ impl Game {
             self.teach(kind.facts().hits * 9.0 * (1.0 + 0.25 * (level - 1.0)));
         }
         self.felled(kind);
+        self.way_felled();
+        self.glory_felled(kind, at);
         self.omen_felled();
         if kind.is_lord() {
             self.lord_falls(kind, at);
         }
     }
 
-    fn foe_leaves(&mut self, kind: Kind, at: Vec2, level: f32, small: bool, stolen: u32) {
+    /// `thief`: it had somebody's gold on it.
+    fn foe_leaves(&mut self, kind: Kind, at: Vec2, level: f32, small: bool, thief: bool) {
         let size = kind.facts().hits * if small { 0.3 } else { 1.0 };
         self.teach(size * 4.0 * (1.0 + 0.25 * (level - 1.0)) * if kind.is_lord() { 1.6 } else { 1.0 });
-        let gold = (size * (0.8 + level * 0.32) * self.rng.range(0.7, 1.3) * if self.strange() == Some(super::omen::Strange::RedHour) { 2.0 } else { 1.0 }) as u32 + stolen * 3 / 2;
-        if gold > 0 && (kind.is_lord() || stolen > 0 || self.rng.chance(0.65)) {
+        let gold = (size * (0.8 + level * 0.32) * self.rng.range(0.7, 1.3) * if self.strange() == Some(super::omen::Strange::RedHour) { 2.0 } else { 1.0 } * if thief { CAUGHT } else { 1.0 }) as u32;
+        if gold > 0 && (kind.is_lord() || thief || self.rng.chance(0.65)) {
             for _ in 0..if kind.is_lord() { 6 } else { 1 } {
                 self.drop_loot(at, Loot::Gold(gold.max(1) / if kind.is_lord() { 3 } else { 1 }));
             }
@@ -1379,7 +1408,7 @@ impl Game {
                     let (fi, fj) = (self.foes[i].flies(), self.foes[j].flies());
                     self.foes[i].at = self.floor.go(self.foes[i].at, push, wi, fi);
                     if self.foes[j].kind != Kind::Straw && !self.foes[j].hidden {
-                        self.foes[j].at = self.floor.slide(self.foes[j].at - push, wj, fj);
+                        self.foes[j].at = self.floor.go(self.foes[j].at, -push, wj, fj);
                     }
                 }
             }
@@ -1414,24 +1443,30 @@ impl Game {
         }
         // It throws you clear, and that is all it does.
         self.everyone(|g| g.body.pace += (g.body.at - at).normalize_or(Vec2::Y) * 9.0 * f32::from(u8::from(g.down.is_none())));
+        // Some of its own get up with it: those it is known for, or whoever lives about there.
+        let known = kind.facts().able.iter().find_map(|a| if let Able::Rings(small) = a { Some(*small) } else { None });
+        let raised = match known {
+            Some(_) => 2 + part,
+            None if self.nearness().is_some() => 1 + self.others.len() / 2,
+            None => 0,
+        };
+        for n in 0..raised {
+            let small = known.unwrap_or_else(|| self.local());
+            let way = Vec2::from_angle(n as f32 * 2.2 + 0.4) * 4.5;
+            let to = self.floor.go(at, way, 0.5, false);
+            if self.floor.tile_at(to).walks() {
+                let id = self.add_foe(small, to, level);
+                if let Some(foe) = self.foes.iter_mut().find(|f| f.id == id) {
+                    foe.wake();
+                    (foe.wait, foe.risen) = (1.6, true);
+                    foe.life = foe.life.min(usual_harm(level) * 3.0);
+                    foe.max = foe.life;
+                }
+                self.fx.push(Fx::Wave { at: to, radius: 1.0, element: Element::None });
+            }
+        }
         for able in kind.facts().able {
             match able {
-                Able::Rings(small) => {
-                    for n in 0..2 + part {
-                        let way = Vec2::from_angle(n as f32 * 2.2 + 0.4) * 4.5;
-                        let to = self.floor.slide(at + way, 0.5, false);
-                        if self.floor.tile_at(to).walks() {
-                            let id = self.add_foe(*small, to, level);
-                            if let Some(foe) = self.foes.iter_mut().find(|f| f.id == id) {
-                                foe.wake();
-                                (foe.wait, foe.risen) = (1.6, true);
-                                foe.life = foe.life.min(usual_harm(level) * 3.0);
-                                foe.max = foe.life;
-                            }
-                            self.fx.push(Fx::Wave { at: to, radius: 1.0, element: Element::None });
-                        }
-                    }
-                }
                 Able::Darkens if part == 2 => self.everyone(|g| {
                     if !g.sum.has(Perk::Lastlight) {
                         g.save.lamp = false;

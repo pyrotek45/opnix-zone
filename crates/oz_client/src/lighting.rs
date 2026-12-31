@@ -117,7 +117,7 @@ fn light_lamps(
 pub(crate) fn occlusion() -> impl Bundle {
     (
         bevy::pbr::ScreenSpaceAmbientOcclusion {
-            quality_level: bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Medium,
+            quality_level: bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Low,
             constant_object_thickness: 0.4,
             ..default()
         },

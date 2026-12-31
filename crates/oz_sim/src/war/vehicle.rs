@@ -6,6 +6,7 @@
 //! at the wheel runs the same driving code on its own copy and is eased towards the host's, so
 //! steering answers at once.
 
+use oz_core::synth::Voice;
 use crate::{
     breakables::Trace,
     combat::{Burst, Impact, Projectile, Solid, blast_players, ray_sphere, spawn_projectile},
@@ -333,6 +334,24 @@ pub struct Vehicle {
     pub leaving: Vec<u8>,
     #[serde(skip)]
     pub home: Option<(Vec3, f32, u8)>,
+    /// The objective it goes with: whoever holds that has it.
+    #[serde(skip)]
+    pub post: Option<u8>,
+    /// Anybody's while nobody is in it: one parked for no team.
+    #[serde(skip)]
+    pub open: bool,
+    /// Seconds from its end until another stands in its place.
+    #[serde(skip)]
+    pub again: f32,
+}
+
+impl Vehicle {
+    /// Is there nothing about it that others have to be told of, since it was like `self`?
+    pub(crate) fn looks_like(&self, now: &Vehicle) -> bool {
+        let of = |v: &Vehicle| (v.id, v.kind, v.team, v.seats, v.shots, v.roof_shots, v.work, v.aloft);
+        let how = |v: &Vehicle| ([v.pos, v.vel], v.nose, [v.yaw, v.speed, v.turret, v.pitch, v.hp, v.loaded, v.power, v.flares]);
+        of(self) == of(now) && how(self) == how(now)
+    }
 }
 
 pub fn ahead(yaw: f32) -> Vec3 {
@@ -357,27 +376,46 @@ pub fn attitude(map: &GameMap, statics: &StaticWorld, half: Vec3, pos: Vec3, yaw
 }
 
 /// What is under foot in the middle of a vehicle at `p`: the mean of its two axles, so it rides
-/// over a ditch narrower than itself.
+/// over a ditch narrower than itself, but never lower than what is under its belly: on a crest
+/// or half over the edge of a deck it does not sink into it.
 fn ride(map: &GameMap, statics: &StaticWorld, spec: &Spec, p: Vec2, yaw: f32, near: f32) -> (f32, f32) {
     let y = |z: f32| {
         let q = p + turned(Vec2::new(0.0, z), yaw);
         ground_under(map, statics, q.x, q.y, near + STEP_UP)
     };
     let (front, back) = (y(-spec.half.z * 0.75), y(spec.half.z * 0.75));
-    ((front + back) * 0.5, (front - back) / (spec.half.z * 1.5))
+    (((front + back) * 0.5).max(y(0.0)), (front - back) / (spec.half.z * 1.5))
 }
+
+/// How near its own spot a vehicle still counts as parked at its post (metres).
+const AT_POST: f32 = 12.0;
+/// How much of itself a vehicle standing in lava loses in a second.
+const MELTING: f32 = 0.22;
 
 /// The steepest anything drives up (rise over run).
 const STEEPEST: f32 = 0.85;
 /// ...and the tallest kerb.
 const STEP_UP: f32 = 0.6;
 
+/// How much of its true width a machine is taken to have: against what is built, and against
+/// other machines and loose things.
+type Squeeze = [f32; 2];
+
+/// How much of a machine's width is solid: it brushes past things with the rest.
+const SKIN: f32 = 0.92;
+
 impl Vehicle {
     pub fn new(id: u16, kind: Kind, team: u8, pos: Vec3, yaw: f32) -> Self {
         Self {
             id, kind, team, pos, yaw, speed: 0.0, turret: yaw, pitch: 0.0, hp: kind.spec().hp, seats: [EMPTY; SEATS], shots: 0, roof_shots: 0, work: 0, loaded: 1.0, vel: Vec3::ZERO, nose: Vec2::ZERO, aloft: false, power: 0.0, flares: 0.0, crash: 0.0, rounds: kind.spec().seats[0].gun.magazine().map_or(0, |m| m.0),
-            cooldown: [0.0; SEATS], idle: 0.0, burning: 0.0, calm: 99.0, ramming: 0.0, jam: 0.0, stood: pos, roomy: [Some((pos, yaw)), None], fall: 0.0, hurt_by: EMPTY, leaving: Vec::new(), home: Some((pos, yaw, team)),
+            cooldown: [0.0; SEATS], idle: 0.0, burning: 0.0, calm: 99.0, ramming: 0.0, jam: 0.0, stood: pos, roomy: [Some((pos, yaw)), None], fall: 0.0, hurt_by: EMPTY, leaving: Vec::new(), home: Some((pos, yaw, team)), post: None, open: false, again: kind.spec().replace,
         }
+    }
+
+    /// The same one as new, back where it belongs.
+    fn renewed(&self) -> Option<Self> {
+        let (home, yaw, team) = self.home?;
+        Some(Self { post: self.post, open: self.open, again: self.again, ..Self::new(self.id, self.kind, team, home, yaw) })
     }
 
     pub fn spec(&self) -> &'static Spec {
@@ -420,41 +458,74 @@ impl Vehicle {
         (0..seats.len()).filter(|s| self.seats[*s] == EMPTY).min_by(|a, b| seats[*a].at.xz().distance(from).total_cmp(&seats[*b].at.xz().distance(from)))
     }
 
+    /// Its body as a row of circles, one in the very middle, close enough together that no post
+    /// slips in between two of them.
     fn circles(spec: &Spec) -> impl Iterator<Item = f32> {
-        let n = (spec.half.z / spec.half.x).ceil() as usize + 1;
+        let n = (spec.half.z / spec.half.x).ceil() as usize * 2 + 1;
         let reach = spec.half.z - spec.half.x;
         (0..n).map(move |k| -reach + 2.0 * reach * k as f32 / (n - 1) as f32)
     }
 
     /// Ground it could stand on at `p`: in the map, not out in the river, no step up too tall.
     fn footing(&self, map: &GameMap, statics: &StaticWorld, p: Vec2, yaw: f32, y: f32) -> bool {
-        let spec = self.spec();
+        self.dry(map, statics, p, yaw, y) && self.level(map, statics, p, yaw, y)
+    }
+
+    /// In the map, and not out in the river.
+    fn dry(&self, map: &GameMap, statics: &StaticWorld, p: Vec2, yaw: f32, y: f32) -> bool {
         let edge = map.recipe.half_extent - 15.0;
-        Self::circles(spec).all(|z| {
+        Self::circles(self.spec()).all(|z| {
             let q = p + turned(Vec2::new(0.0, z), yaw);
-            q.abs().max_element() < edge
-                && map.height(q.x, q.y).max(statics.support(q.x, q.y, y + STEP_UP)) > map.water - 0.9
-                && ground_under(map, statics, q.x, q.y, y + STEP_UP) - y < 1.5
+            q.abs().max_element() < edge && map.height(q.x, q.y).max(statics.support(q.x, q.y, y + STEP_UP)) > map.water - 0.9
         })
     }
 
-    /// Nothing solid in the way of its body there, taken as `squeeze` of its true width.
-    fn clear(&self, map: &GameMap, statics: &StaticWorld, others: &[Aabb], p: Vec2, yaw: f32, y: f32, squeeze: f32) -> bool {
+    /// No step up under it too tall to take.
+    fn level(&self, map: &GameMap, statics: &StaticWorld, p: Vec2, yaw: f32, y: f32) -> bool {
+        Self::circles(self.spec()).all(|z| {
+            let q = p + turned(Vec2::new(0.0, z), yaw);
+            ground_under(map, statics, q.x, q.y, y + STEP_UP) - y < 1.5
+        })
+    }
+
+    /// Nothing solid in the way of its body there, taken as `squeeze` of its true width: for what
+    /// is built, and for other machines and loose things. (One each, or being bumped by another
+    /// machine would let it be pushed into a wall.)
+    fn clear(&self, map: &GameMap, statics: &StaticWorld, others: &[Aabb], p: Vec2, yaw: f32, y: f32, squeeze: Squeeze) -> bool {
         let spec = self.spec();
-        let wide = spec.half.x * 0.92 * squeeze;
+        let wide = spec.half.x * SKIN * squeeze[0];
         // Up to its roof, or its riders' heads.
         let tall = (spec.half.y * 2.0).max(2.0);
         Self::circles(spec).all(|z| {
             let q = p + turned(Vec2::new(0.0, z), yaw);
             let ground = ground_under(map, statics, q.x, q.y, y + STEP_UP).max(y - 1.0);
             let feet = ground + 0.05;
-            !statics.blocked(q.x, q.y, feet, ground.max(y) + tall - feet, wide) && !others.iter().any(|b| b.touches(q.x, q.y, wide) && b.bottom() < y + 1.5 && b.top() > y + 0.5)
+            !statics.blocked(q.x, q.y, feet, ground.max(y) + tall - feet, wide)
+        }) && self.apart(others, p, yaw, y, squeeze[1])
+    }
+
+    /// The part of [`Self::clear`] about other machines and loose things.
+    fn apart(&self, others: &[Aabb], p: Vec2, yaw: f32, y: f32, squeeze: f32) -> bool {
+        let spec = self.spec();
+        let wide = spec.half.x * SKIN * squeeze;
+        others.is_empty() || Self::circles(spec).all(|z| {
+            let q = p + turned(Vec2::new(0.0, z), yaw);
+            !others.iter().any(|b| b.touches(q.x, q.y, wide) && b.bottom() < y + 1.5 && b.top() > y + 0.5)
         })
     }
 
-    #[cfg(test)]
+    /// Coming off an edge or a slope at `p` it drops: is there room for it down there as well?
+    /// Up here it may still be over the top of what it would come down into.
+    fn lands_clear(&self, map: &GameMap, statics: &StaticWorld, others: &[Aabb], p: Vec2, yaw: f32, squeeze: Squeeze) -> bool {
+        /// A drop smaller than this changes nothing (metres).
+        const DROP: f32 = 0.05;
+        let (ground, _) = ride(map, statics, self.spec(), p, yaw, self.pos.y);
+        ground > self.pos.y - DROP || self.clear(map, statics, others, p, yaw, ground, squeeze)
+    }
+
+    /// Could it stand there?
     pub(super) fn fits(&self, map: &GameMap, statics: &StaticWorld, others: &[Aabb], p: Vec2, yaw: f32, y: f32) -> bool {
-        self.footing(map, statics, p, yaw, y) && self.clear(map, statics, others, p, yaw, y, 1.0)
+        self.footing(map, statics, p, yaw, y) && self.clear(map, statics, others, p, yaw, y, [1.0; 2])
     }
 
     /// One step of driving. Runs on the host, and on the machine of the guest at the wheel.
@@ -478,11 +549,16 @@ impl Vehicle {
         // Overlapping something already (a fence it slid down against, a wall that has just gone
         // up): it may move, but never further in, and it is eased back out.
         const SQUEEZE: [f32; 6] = [1.0, 0.85, 0.7, 0.5, 0.3, 0.1];
-        let tight = |v: &Self, p: Vec2| SQUEEZE.iter().position(|k| v.clear(map, statics, others, p, v.yaw, v.pos.y, *k)).unwrap_or(SQUEEZE.len());
+        let tight = |v: &Self, p: Vec2| {
+            let built = SQUEEZE.iter().position(|k| v.clear(map, statics, &[], p, v.yaw, v.pos.y, [*k; 2]));
+            let loose = SQUEEZE.iter().position(|k| v.apart(others, p, v.yaw, v.pos.y, *k));
+            [built, loose].map(|d| d.unwrap_or(SQUEEZE.len()))
+        };
+        let worst = |d: [usize; 2]| (d[0].max(d[1]), d[0] + d[1]);
         let mut depth = tight(self, self.pos.xz());
-        if depth > 0 {
-            let out = (0..8).map(|k| self.pos.xz() + Vec2::from_angle(k as f32 * std::f32::consts::FRAC_PI_4) * (0.12 + 1.5 * dt)).map(|p| (tight(self, p), p)).min_by_key(|(d, _)| *d);
-            if let Some((less, p)) = out.filter(|(d, p)| *d < depth && self.footing(map, statics, *p, self.yaw, self.pos.y)) {
+        if worst(depth).0 > 0 {
+            let out = (0..8).map(|k| self.pos.xz() + Vec2::from_angle(k as f32 * std::f32::consts::FRAC_PI_4) * (0.12 + 1.5 * dt)).map(|p| (tight(self, p), p)).min_by_key(|(d, _)| worst(*d));
+            if let Some((less, p)) = out.filter(|(d, p)| worst(*d) < worst(depth) && d[0] <= depth[0] && self.footing(map, statics, *p, self.yaw, self.pos.y)) {
                 (self.pos.x, self.pos.z) = (p.x, p.y);
                 depth = less;
             }
@@ -492,7 +568,7 @@ impl Vehicle {
         if self.pos.distance(self.stood) > 2.5 {
             (self.stood, self.jam) = (self.pos, 0.0);
             let far = self.roomy[0].is_none_or(|(p, _)| p.distance(self.pos) > 5.0);
-            if far && depth == 0 && self.fall == 0.0 && self.footing(map, statics, self.pos.xz(), self.yaw, self.pos.y) {
+            if far && depth == [0, 0] && self.fall == 0.0 && self.footing(map, statics, self.pos.xz(), self.yaw, self.pos.y) {
                 self.roomy = [Some((self.pos, self.yaw)), self.roomy[0]];
             }
         } else if throttle.abs() > 0.1 {
@@ -500,15 +576,17 @@ impl Vehicle {
         }
         if self.jam > 9.0 {
             self.jam = 3.0;
-            let free = |(p, yaw): (Vec3, f32)| p.distance(self.pos) > 2.5 && p.distance(self.pos) < 40.0 && self.clear(map, statics, others, p.xz(), yaw, p.y, 1.0);
+            let free = |(p, yaw): (Vec3, f32)| p.distance(self.pos) > 2.5 && p.distance(self.pos) < 40.0 && self.clear(map, statics, others, p.xz(), yaw, p.y, [1.0; 2]);
             if let Some((p, yaw)) = self.roomy.into_iter().flatten().find(|spot| free(*spot)) {
                 (self.pos, self.yaw, self.speed, self.jam) = (p, yaw, 0.0, 0.0);
                 return;
             }
         }
-        let squeeze = SQUEEZE.get(depth).copied().unwrap_or(0.0).min(if self.jam > 3.0 { 0.72 } else { 1.0 });
-        let lost = !self.footing(map, statics, self.pos.xz(), self.yaw, self.pos.y);
-        let fits = |v: &Self, p: Vec2, yaw: f32| (lost || v.footing(map, statics, p, yaw, v.pos.y)) && v.clear(map, statics, others, p, yaw, v.pos.y, squeeze);
+        let squeeze = depth.map(|d| SQUEEZE.get(d).copied().unwrap_or(0.0).min(if self.jam > 3.0 { 0.72 } else { 1.0 }));
+        // Somewhere it could not have driven to, it may drive out of. (One does not excuse the
+        // other: off a steep bank is no way into the river.)
+        let (sunk, steep) = (!self.dry(map, statics, self.pos.xz(), self.yaw, self.pos.y), !self.level(map, statics, self.pos.xz(), self.yaw, self.pos.y));
+        let fits = |v: &Self, p: Vec2, yaw: f32| (sunk || v.dry(map, statics, p, yaw, v.pos.y)) && (steep || v.level(map, statics, p, yaw, v.pos.y)) && v.clear(map, statics, others, p, yaw, v.pos.y, squeeze) && v.lands_clear(map, statics, others, p, yaw, squeeze);
         // A turn that swings a corner into something edges over to make room for it.
         let give = 1.5 * dt;
         if yaw != self.yaw {
@@ -665,7 +743,7 @@ pub fn drive_vehicles(
     mut commands: Commands,
     mut bodies: Query<(Entity, &mut VehicleBody, &mut Transform, &mut Solid), Without<Player>>,
     mut players: Query<(&mut Player, &Health, &mut Transform, &mut PlayerInput, Option<&mut Mover>, Option<&mut Remote>, Has<LocalPlayer>, Has<crate::bots::Bot>)>,
-    loose: Query<(&Transform, &Solid), (Loose, Without<VehicleBody>, Without<Player>)>,
+    loose: crate::around::Solids<(Loose, Without<VehicleBody>, Without<Player>)>,
 ) {
     let dt = sim_dt(&time);
     let host = *role != NetRole::Client;
@@ -677,7 +755,7 @@ pub fn drive_vehicles(
         let me = &vehicles[i];
         let reach = me.spec().half.z + 4.0;
         let mut out: Vec<Aabb> = vehicles.iter().enumerate().filter(|(k, v)| *k != i && v.hp >= 0.0 && v.pos.distance(me.pos) < reach + v.spec().half.z).map(|(_, v)| v.solid()).collect();
-        out.extend(loose.iter().filter(|(t, _)| t.translation.xz().distance(me.pos.xz()) < reach + 3.0).map(|(t, s)| s.aabb(t)));
+        out.extend(loose.near(me.pos.xz(), reach + 3.0).filter(|b| b.center.xz().distance(me.pos.xz()) < reach + 3.0));
         out
     };
     if host && !state.paused {
@@ -974,13 +1052,30 @@ pub fn wear_vehicles(
                 // Holed: it burns unless somebody sees to it.
                 v.hp -= spec.hp * 0.012 * dt;
             }
+            if v.hp > 0.0 && map.molten(v.pos.xz()).is_some_and(|top| v.pos.y < top) {
+                v.hp -= spec.hp * MELTING * dt;
+                v.calm = 0.0;
+            }
             v.idle = if v.crewed() { 0.0 } else { v.idle + dt };
-            if let Some((home, yaw, team)) = v.home
+            if v.open && !v.crewed() {
+                v.team = crate::objective::NEUTRAL;
+            }
+            // One at a post belongs to whoever holds the post, until it is driven off.
+            if let Some(owner) = v.post.and_then(|p| state.obj.points.get(usize::from(p))).map(|p| p.owner)
+                && let Some((home, yaw, _)) = v.home
+            {
+                v.home = Some((home, yaw, owner));
+                if v.team != owner && !v.crewed() && v.pos.distance(home) < AT_POST {
+                    v.team = owner;
+                }
+            }
+            if let Some((home, ..)) = v.home
+                && let Some(new) = v.renewed()
                 && v.kind.mobile()
                 && v.idle > 90.0
                 && v.pos.distance(home) > 12.0
             {
-                *v = Vehicle::new(v.id, v.kind, team, home, yaw);
+                *v = new;
             }
             if v.hp > 0.0 {
                 continue;
@@ -1001,13 +1096,13 @@ pub fn wear_vehicles(
         }
         if v.hp < 0.0
             && v.kind.mobile()
-            && v.idle > spec.replace
-            && let Some((home, yaw, team)) = v.home
+            && v.idle > v.again
+            && let Some((home, ..)) = v.home
+            && let Some(new) = v.renewed()
         {
             let blocked = state.war.vehicles.iter().any(|o| o.hp >= 0.0 && o.pos.distance(home) < 4.5);
             if !blocked {
-                let v = &mut state.war.vehicles[i];
-                *v = Vehicle::new(v.id, v.kind, team, home, yaw);
+                state.war.vehicles[i] = new;
             }
         }
     }
@@ -1098,10 +1193,10 @@ pub const BOMB_DROP: f32 = 14.0;
 const MACHINE_GUN: (f32, f32, f32) = (17.0, 0.095, 0.012);
 const MINIGUN: (f32, f32, f32) = (12.0, 0.055, 0.017);
 const AUTOCANNON: (f32, f32) = (34.0, 0.22);
-/// The sound of a mounted machine gun (an index of `WeaponDef::sound`).
-const MG_SOUND: u8 = 9;
-const AUTOCANNON_SOUND: u8 = 10;
-const ROCKET_SOUND: u8 = 11;
+/// The sound of a mounted machine gun.
+const MG_SOUND: Voice = Voice::HeavyMachineGun;
+const AUTOCANNON_SOUND: Voice = Voice::Autocannon;
+const ROCKET_SOUND: Voice = Voice::Missile;
 
 /// How far to raise a shell to land `far` metres away.
 pub fn loft(far: f32) -> f32 {
@@ -1119,7 +1214,7 @@ pub fn fire_guns(
     (mut ids, mut commands): (ResMut<NetIds>, Commands),
     bodies: Query<(&VehicleBody, &Transform), Without<Player>>,
     mut players: Query<(Entity, &mut Player, &mut Health, &Transform, &PlayerInput, Option<&ViewTime>)>,
-    solids: Query<(&Transform, &Solid), (crate::combat::Barriers, Without<Player>)>,
+    solids: crate::around::Solids<(crate::combat::Barriers, Without<Player>)>,
     mut noises: ResMut<crate::bots::Noises>,
     (mut traces, mut fx): (MessageWriter<Trace>, MessageWriter<FxEvent>),
 ) {
@@ -1271,12 +1366,12 @@ pub fn fire_guns(
                     let dir = (dir + jitter).normalize();
                     let mut reach = map.raycast(muzzle, dir, 320.0);
                     reach = statics.raycast(muzzle, dir, reach).map_or(reach, |(d, _)| d);
-                    for (t, solid) in &solids {
+                    for solid in solids.along(muzzle, dir, reach) {
                         // (Its own bodywork is under the barrel, not in the way.)
-                        if t.translation == place.translation {
+                        if solid.center.xz() == place.translation.xz() {
                             continue;
                         }
-                        reach = solid.aabb(t).ray(muzzle, dir, reach).map_or(reach, |(d, _)| d);
+                        reach = solid.ray(muzzle, dir, reach).map_or(reach, |(d, _)| d);
                     }
                     let rewind = view.filter(|_| !history.is_empty()).map(|view| history.clamp(now, view.0));
                     let victim = players
@@ -1309,6 +1404,48 @@ pub fn fire_guns(
             player.last_hit = part;
             damage_player(&mut health, &mut player, damage, Some((&name, team, by)), state, &mut fx);
             player.last_hit = part::TORSO;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oz_core::{rng::Rng, worldgen::{Biome, Layout, Weather, WorldRecipe}};
+
+    /// Decks to drive off, with boulders lying just beyond their edges: whatever is at the wheel,
+    /// nothing comes down into one. (From up there it is over the top of them.)
+    #[test]
+    fn nothing_comes_down_into_a_boulder() {
+        const DT: f32 = 1.0 / 30.0;
+        let map = GameMap::generate(WorldRecipe::preset(Layout::ProvingField, Biome::IronShoals, Weather::Clear));
+        let ground = map.ground(0.0, 0.0);
+        let deck = Aabb::new(ground + Vec3::Y * 0.6, Vec3::new(7.0, 0.6, 7.0));
+        let mut rng = Rng::new(9);
+        for kind in [Kind::Jeep, Kind::Carrier, Kind::Tank] {
+            for turn in 0..40 {
+                let mut statics = StaticWorld::new(map.recipe.half_extent);
+                statics.add(deck);
+                for _ in 0..26 {
+                    let half = Vec3::new(rng.range(0.25, 0.8), rng.range(0.55, 0.88), rng.range(0.25, 0.8));
+                    let (side, along) = (rng.range(7.9, 12.0), rng.range(-8.0, 8.0));
+                    let at = turned(Vec2::new(side, along), (rng.range(0.0, 4.0).floor()) * std::f32::consts::FRAC_PI_2);
+                    statics.add(Aabb::new(ground + Vec3::new(at.x, half.y, at.y), half));
+                }
+                let mut v = Vehicle::new(1, kind, 0, ground + Vec3::Y * 1.2, turn as f32 * 0.7);
+                let (mut throttle, mut steer) = (1.0, 0.0);
+                for step in 0..240 {
+                    if step % 40 == 39 {
+                        (throttle, steer) = (if rng.chance(0.7) { 1.0 } else { -1.0 }, rng.range(-1.0, 1.0));
+                    }
+                    v.drive(&map, &statics, &[], throttle, steer, false, DT);
+                    let inside = Vehicle::circles(v.spec()).any(|z| {
+                        let q = v.pos.xz() + turned(Vec2::new(0.0, z), v.yaw);
+                        statics.blocked(q.x, q.y, v.pos.y + 0.9, 0.8, v.spec().half.x * 0.5)
+                    });
+                    assert!(!inside, "{kind:?} is in a boulder at {} (yaw {:.2}, start {turn}, step {step})", v.pos, v.yaw);
+                }
+            }
         }
     }
 }

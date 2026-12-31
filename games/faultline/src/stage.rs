@@ -13,7 +13,7 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 use oz_arcade::{
-    easel::{Air, Surface, apart, around},
+    easel::{Air, Surface, around},
     prelude::*,
     sparks::Spark,
 };
@@ -76,6 +76,10 @@ pub struct Stage {
     living: bool,
     /// What each tile of the dark is now, on its way to what it should be: how dark, how grown.
     shade: Vec<[f32; 2]>,
+    /// The same as points of the picture that is laid over the ground.
+    ink: Vec<u8>,
+    /// Which pieces of the dark have any of it to show.
+    covers: Vec<bool>,
     stands: Option<Arc<Land>>,
     glows: Vec<Vec3>,
     /// Small things that lie and grow about, only to be looked at.
@@ -95,8 +99,9 @@ struct Litter {
     size: f32,
 }
 
+/// One piece of the dark, and which.
 #[derive(Component)]
-pub struct Veil;
+pub struct Veil(usize);
 
 impl Stage {
     /// Height of what is seen at a place.
@@ -207,7 +212,9 @@ fn mesh(positions: Vec<[f32; 3]>, normals: Vec<[f32; 3]>, colors: Vec<[f32; 4]>,
 }
 
 /// Tiles in one piece of ground, so that what is out of sight costs nothing.
-const PIECE: usize = 32;
+const PIECE: usize = 16;
+/// Tiles in one piece of the dark: where nothing is dark the piece is not drawn at all.
+const CLOTH: usize = 8;
 
 fn raise(easel: &mut Easel, stage: &mut Stage, land: &Arc<Land>) {
     let look = look(land.mood);
@@ -461,25 +468,39 @@ fn fire(lay: &Lay, look: &Look) -> Sculpt {
     s
 }
 
-/// The dark, laid over the ground as a thin sheet.
-fn sheet(stage: &Stage) -> Mesh {
+/// Pieces of the dark from one side of a map to the other.
+fn cloths(lay: &Lay) -> usize {
+    lay.wide.div_ceil(CLOTH)
+}
+
+/// The dark, laid over the ground as a thin sheet: the piece that begins at this tile.
+fn sheet(stage: &Stage, left: usize, top: usize) -> Mesh {
     let (lay, across) = (&stage.lay, stage.lay.wide * FINE + 1);
+    let (w, h) = ((lay.wide - left).min(CLOTH) * FINE, (lay.tall - top).min(CLOTH) * FINE);
     let (mut p, mut n, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for y in 0..=lay.tall * FINE {
-        for x in 0..=lay.wide * FINE {
+    for y in top * FINE..=top * FINE + h {
+        for x in left * FINE..=left * FINE + w {
             let (px, py) = (x as f32 / FINE as f32, y as f32 / FINE as f32);
             p.push([px, stage.heights[y * across + x].max(GLOW_AT) + 0.045, py]);
             n.push([0.0f32, 1.0, 0.0]);
             uv.push([px / lay.wide as f32, py / lay.tall as f32]);
         }
     }
-    for y in 0..lay.tall * FINE {
-        for x in 0..lay.wide * FINE {
-            let (i, w) = ((y * across + x) as u32, across as u32);
+    for y in 0..h {
+        for x in 0..w {
+            let (i, w) = ((y * (w + 1) + x) as u32, w as u32 + 1);
             idx.extend([i, i + w, i + 1, i + 1, i + w, i + w + 1]);
         }
     }
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default()).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, p).with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, n).with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv).with_inserted_indices(Indices::U32(idx))
+}
+
+/// Takes away the pieces of the dark that have nothing to show: they would cost as much as those
+/// that do.
+pub fn lift(stage: Res<Stage>, mut veils: Query<(&Veil, &mut Visibility)>) {
+    for (v, mut seen) in &mut veils {
+        seen.set_if_neq(if stage.covers.get(v.0) == Some(&true) { Visibility::Inherited } else { Visibility::Hidden });
+    }
 }
 
 /// Builds what is not built yet, once the map is known.
@@ -509,14 +530,19 @@ pub fn build(mut commands: Commands, mut easel: ResMut<Easel>, mut stage: ResMut
     }
     let n = stage.lay.wide * stage.lay.tall;
     stage.shade = vec![[1.0, 0.0]; n];
+    stage.ink = vec![0; n * 4];
+    stage.covers = vec![false; cloths(&stage.lay) * stage.lay.tall.div_ceil(CLOTH)];
     let size = Extent3d { width: stage.lay.wide as u32, height: stage.lay.tall as u32, depth_or_array_layers: 1 };
     let mut image = Image::new_fill(size, TextureDimension::D2, &[0, 0, 0, 0], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     image.sampler = ImageSampler::linear();
     let fog = images.add(image);
     let material = materials.add(StandardMaterial { base_color_texture: Some(fog.clone()), alpha_mode: AlphaMode::Blend, unlit: true, perceptual_roughness: 0.95, reflectance: 0.05, fog_enabled: false, depth_bias: 20.0, ..default() });
     stage.cloth = Some(material.clone());
-    for piece in apart(sheet(&stage), PIECE as f32) {
-        commands.spawn((Veil, Mesh3d(meshes.add(piece)), MeshMaterial3d(material.clone()), Transform::default(), NotShadowCaster));
+    for top in (0..stage.lay.tall).step_by(CLOTH) {
+        for left in (0..stage.lay.wide).step_by(CLOTH) {
+            let no = top / CLOTH * cloths(&stage.lay) + left / CLOTH;
+            commands.spawn((Veil(no), Mesh3d(meshes.add(sheet(&stage, left, top))), MeshMaterial3d(material.clone()), Transform::default(), Visibility::Hidden, NotShadowCaster));
+        }
     }
     stage.fog = Some(fog);
 }
@@ -526,12 +552,14 @@ const SEEN_BEFORE: f32 = 0.52;
 
 /// Draws the dark back where someone of ours stands, and closes it behind them.
 pub fn veil(stage: &mut Stage, images: &mut Assets<Image>, w: Option<&Battle>, team: Option<u8>, dt: f32) {
-    let Some(fog) = &stage.fog else { return };
-    let Some(mut image) = images.get_mut(fog) else { return };
-    let Some(data) = &mut image.data else { return };
-    let (wide, k) = (stage.lay.wide, (dt * 7.0).min(1.0));
-    stage.living = stage.shade.iter().any(|s| s[1] > 0.01);
-    for (i, s) in stage.shade.iter_mut().enumerate() {
+    /// So near to what it should be, it is there.
+    const THERE: f32 = 0.002;
+    let near = |from: f32, to: f32, k: f32| if (to - from).abs() < THERE { to } else { from + (to - from) * k };
+    let Stage { fog: Some(fog), shade, ink, covers, living, lay, .. } = stage else { return };
+    let (wide, k) = (lay.wide, (dt * 7.0).min(1.0));
+    *living = shade.iter().any(|s| s[1] > 0.01);
+    let mut changed = false;
+    for (i, s) in shade.iter_mut().enumerate() {
         let (dark, grown) = match w {
             None => (0.0, 0.0),
             Some(w) => {
@@ -539,15 +567,38 @@ pub fn veil(stage: &mut Stage, images: &mut Assets<Image>, w: Option<&Battle>, t
                 (if w.open { 0.0 } else { match seen { 0 => NEVER_SEEN, 1 => SEEN_BEFORE, _ => 0.0 } }, if team.map_or(w.growth[i] > 0, |t| w.knows_growth(t, i)) && seen > 0 { 1.0 } else { 0.0 })
             }
         };
-        s[0] += (dark - s[0]) * k;
-        s[1] += (grown - s[1]) * k * 0.4;
+        *s = [near(s[0], dark, k), near(s[1], grown, k * 0.4)];
         let (x, y) = ((i % wide) as f32, (i / wide) as f32);
         let growth = if s[1] < 0.01 { 0.0 } else { s[1] * (0.70 + 0.2 * fbm(6, x * 0.23, y * 0.23, 2)) };
         let vein = if growth > 0.0 { (0.5 + fbm(41, x * 0.17, y * 0.17, 2) * 1.4).clamp(0.0, 1.0) } else { 0.0 };
         let all = 1.0 - (1.0 - growth) * (1.0 - s[0]);
         let part = if all > 0.001 { growth * (1.0 - s[0]) / all } else { 0.0 };
         let c = Vec3::new(0.27 + vein * 0.17, 0.12 + vein * 0.05, 0.28 + vein * 0.05) * part;
-        data[i * 4..i * 4 + 4].copy_from_slice(&[(c.x * 255.0) as u8, (c.y * 255.0) as u8, (c.z * 255.0) as u8, (all * 255.0) as u8]);
+        let new = [(c.x * 255.0) as u8, (c.y * 255.0) as u8, (c.z * 255.0) as u8, (all * 255.0) as u8];
+        if ink[i * 4..i * 4 + 4] != new {
+            ink[i * 4..i * 4 + 4].copy_from_slice(&new);
+            changed = true;
+        }
+    }
+    // (Touching the picture sends it to the graphics card again: only when there is a reason.)
+    if !changed {
+        return;
+    }
+    covers.fill(false);
+    let across = cloths(lay);
+    for (i, _) in ink.iter().skip(3).step_by(4).enumerate().filter(|(_, a)| **a > 0) {
+        // (Its edge runs out over the tiles beside it.)
+        let (x, y) = (i % wide, i / wide);
+        for ty in y.saturating_sub(1)..=(y + 1).min(lay.tall - 1) {
+            for tx in x.saturating_sub(1)..=(x + 1).min(wide - 1) {
+                covers[ty / CLOTH * across + tx / CLOTH] = true;
+            }
+        }
+    }
+    if let Some(mut image) = images.get_mut(&*fog)
+        && let Some(data) = &mut image.data
+    {
+        data.copy_from_slice(ink);
     }
 }
 

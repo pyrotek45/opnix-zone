@@ -7,11 +7,12 @@ use crate::data::{
     gear::{Held, NAMED, Named, Slot, TRAITS, Thing, Trait, Use, What},
     charms::CHARMS,
     leaves,
-    magic::Spell,
+    magic::{SPELLS, Spell},
     people::{CALLINGS, Calling, PEOPLES, People},
     perks::{Perk, Sum},
     quests::Quest,
     regions,
+    vows::{self, Prize, Start},
     skills::{self, SKILLS},
     story::{Act, Ending, Who},
     suits::{self, Suit},
@@ -22,7 +23,9 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Raise it when an old file can no longer be read.
-const VERSION: u32 = 4;
+const VERSION: u32 = 7;
+/// Until this one there was another tree of skills.
+const NEW_TREE: u32 = 6;
 pub const SLOTS: usize = 3;
 /// How many things fit in the pack.
 pub const PACK: usize = 60;
@@ -39,6 +42,14 @@ pub const FAVOURS: [(Who, &str, &str, u8, u32); 4] = [
 const GLASS_LIFE: f32 = 2.0 / 3.0;
 pub const CHARMS_WORN: usize = 3;
 pub const SPELLS_READY: usize = 4;
+/// However much of it was given away.
+pub(super) const LEAST_LIFE: u32 = 12;
+/// More than anybody will ever come to. A delver that says more is damaged, or lies.
+const MOST_LEVEL: u32 = 9_999;
+pub const MOST_GOLD: u32 = 999_999_999;
+const MOST_GIVEN: i32 = 99_999;
+const MOST_TIMES: u32 = 999_999_999;
+const MOST_DEEP: u16 = 9_999;
 
 /// A quest that has been taken: which step, and how far along.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,7 +138,18 @@ pub struct Save {
     /// The most that was ever carried at once out of those hands.
     pub most_boons: u16,
     pub wardrobe: Wardrobe,
+    /// The deepest level of the endless vigil they ever stood on ([`super::vigil`]), for each of
+    /// [`vows::NIGHTS`].
+    pub best_vigil: [u16; vows::NIGHTS.len()],
+    /// Which of [`vows::GOALS`] they have met.
+    pub vows: Vec<u8>,
+    /// What they have called junk.
+    pub junk: Vec<u32>,
 }
+
+/// Gold and tonics to begin a vigil with: enough for a first look round the camp.
+const VIGIL_GOLD: u32 = 120;
+const VIGIL_TONICS: u8 = 4;
 
 impl Save {
     pub fn new(name: &str, people: u8, calling: u8, seed: u64) -> Self {
@@ -140,7 +162,7 @@ impl Save {
             uses: vec![0; Use::ALL.len()], ready_use: 0, spells: facts.spells.to_vec(), ready: facts.spells.to_vec(), ready_at: 0,
             seed, nights: 0, falls: 0, deepest: 0, beaten: Vec::new(), errands: Vec::new(), bells: Vec::new(), freed: Vec::new(),
             heartbell: false, knows: false, mae_spared: false, mae_met: false, ending: None, again: 0, met: Vec::new(), straw_hits: 0,
-            fifth_beaten: false, mire_beaten: false, felled: Vec::new(), tablets: Vec::new(), named_found: Vec::new(), second_wind: true, played: 0.0, off: [None; 2], deeds: Vec::new(), stocked: 0, favours: Vec::new(), looks: Default::default(), dive: 0, boons: Vec::new(), boons_of: 0, leaves: Vec::new(), answered: 0, most_boons: 0, wardrobe: Wardrobe::default(),
+            fifth_beaten: false, mire_beaten: false, felled: Vec::new(), tablets: Vec::new(), named_found: Vec::new(), second_wind: true, played: 0.0, off: [None; 2], deeds: Vec::new(), stocked: 0, favours: Vec::new(), looks: Default::default(), dive: 0, boons: Vec::new(), boons_of: 0, leaves: Vec::new(), answered: 0, most_boons: 0, wardrobe: Wardrobe::default(), best_vigil: [0; vows::NIGHTS.len()], vows: Vec::new(), junk: Vec::new(),
         };
         for (hand, weapon) in facts.arms.into_iter().enumerate() {
             let id = save.gain(What::Arm(weapon), 0, Vec::new(), None);
@@ -166,6 +188,71 @@ impl Save {
         save
     }
 
+    /// The same person at the start of a vigil: their name, face and calling, and nothing they
+    /// have won in the story. `run` is what makes this run unlike every other.
+    pub fn for_the_vigil(&self, run: u32) -> Self {
+        let mut save = Self::new(&self.name, self.people, self.calling, self.seed);
+        (save.nights, save.dive, save.boons_of) = (run, run, run);
+        (save.looks, save.wardrobe.dye, save.best_vigil, save.vows) = (self.looks, self.wardrobe.dye, self.best_vigil, self.vows.clone());
+        save.gold = VIGIL_GOLD;
+        // Down there she is only another guardian: she has nothing to say.
+        save.mae_met = true;
+        // There is no town to go to.
+        (save.uses[Use::Portal as usize], save.uses[Use::Bellcord as usize]) = (0, 0);
+        save.uses[Use::Tonic as usize] = VIGIL_TONICS;
+        for goal in self.vows.iter().filter_map(|v| vows::GOALS.get(usize::from(*v))) {
+            match goal.gives {
+                Prize::Thing(named) => {
+                    save.gain(NAMED[usize::from(named)].what, 0, Vec::new(), Some(named));
+                }
+                Prize::Dye(_) => {}
+                Prize::Start(Start::Tonics(n)) => {
+                    save.stock(Use::Tonic, n);
+                }
+                Prize::Start(Start::Firepots(n)) => {
+                    save.stock(Use::Firepot, n);
+                }
+                Prize::Start(Start::Gold(n)) => save.gold += n,
+                Prize::Start(Start::Points(n)) => save.points += n,
+            }
+        }
+        save
+    }
+
+    /// The delver of the story after a vigil: how deep they came, and what they won. Nothing
+    /// else of `run` is theirs.
+    pub fn after_the_vigil(&self, run: &Self) -> Self {
+        let mut save = self.clone();
+        for (best, came) in save.best_vigil.iter_mut().zip(run.best_vigil) {
+            *best = came.max(*best);
+        }
+        for vow in run.vows.iter().filter(|v| usize::from(**v) < vows::GOALS.len()) {
+            if save.vows.contains(vow) {
+                continue;
+            }
+            save.vows.push(*vow);
+            if let Prize::Thing(named) = vows::GOALS[usize::from(*vow)].gives {
+                save.gain(NAMED[usize::from(named)].what, save.tier_of_gifts(), Vec::new(), Some(named));
+            }
+        }
+        save
+    }
+
+    /// How strong a thing is that somebody gives them.
+    pub(super) fn tier_of_gifts(&self) -> u8 {
+        (self.deepest / 3).min(12) as u8 + 1
+    }
+
+    /// The deepest they came on any night.
+    pub fn best_of_vigils(&self) -> u16 {
+        self.best_vigil.into_iter().max().unwrap_or(0)
+    }
+
+    /// Whether they can use a dye: most can be had by anybody.
+    pub fn has_dye(&self, dye: u8) -> bool {
+        vows::goal_of_dye(dye).is_none_or(|goal| self.vows.contains(&goal))
+    }
+
     pub fn people(&self) -> &'static People {
         &PEOPLES[usize::from(self.people) % PEOPLES.len()]
     }
@@ -186,7 +273,8 @@ impl Save {
     pub fn gain(&mut self, what: What, tier: u8, traits: Vec<Trait>, named: Option<u8>) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
-        if let Some(named) = named {
+        // Put down and taken up again, it is no new find.
+        if let Some(named) = named.filter(|n| !self.named_found.contains(n)) {
             self.named_found.push(named);
         }
         self.wardrobe.learn(what);
@@ -341,7 +429,7 @@ impl Save {
     }
 
     pub fn max_life(&self, sum: &Sum) -> f32 {
-        let life = (4 * i32::from(self.favour(2)) + 60 + 5 * self.level as i32 + sum.get(Perk::Life) - self.given).max(12) as f32;
+        let life = (4 * i32::from(self.favour(2)) + 60 + 5 * self.level as i32 + sum.get(Perk::Life) - self.given).max(LEAST_LIFE as i32) as f32;
         if sum.has(Perk::Glass) { (life * GLASS_LIFE).floor() } else { life }
     }
 
@@ -355,7 +443,7 @@ impl Save {
 
     /// What the next level takes.
     pub fn needed(&self) -> u32 {
-        320 + 80 * (self.level - 1)
+        needed_at(self.level as f32) as u32
     }
 
     /// Learns; says how many levels it made.
@@ -424,6 +512,15 @@ impl Save {
         [Who::Rook, Who::Vex, Who::Orin].iter().all(|w| self.freed.contains(w)) && self.mae_spared && self.bells.len() >= regions::COUNT
     }
 
+    /// What a night down there costs whoever did not walk out of it: half their gold, or all of it
+    /// if they woke with nobody left to carry them.
+    pub(super) fn pay_for_a_fall(&mut self, carried: bool, alone: bool) {
+        self.second_wind = true;
+        if !carried {
+            self.gold -= if alone { self.gold } else { self.gold / 2 };
+        }
+    }
+
     pub fn fell(&mut self, kind: Kind) {
         match self.felled.iter_mut().find(|(k, _)| *k == kind) {
             Some((_, n)) => *n += 1,
@@ -435,7 +532,7 @@ impl Save {
     pub fn roll(&self, rng: &mut Rng, floor: u16, luck: u32) -> (What, u8, Vec<Trait>, Option<u8>) {
         let region = regions::of(floor) as u8 + 1;
         // Things past the ninth region are as strong as the floor is deep.
-        let tier = (f32::from(floor.max(1) - 1) / 3.0 + rng.range(-0.2, 0.75)).clamp(0.0, 30.0) as u8;
+        let tier = (f32::from(floor.max(1) - 1) / 3.0 + rng.range(-0.2, 0.75)).clamp(0.0, f32::from(crate::data::gear::MOST_TIER)) as u8;
         let luck = luck + self.sum().get(Perk::Find).max(0) as u32;
         let chance = |base: f32| base * (1.0 + luck as f32 * 0.35);
         if rng.chance(chance(0.045).min(0.5)) {
@@ -556,10 +653,80 @@ impl Save {
             save.off = [save.worn[0].take(); 2];
         }
         save.uses.resize(Use::ALL.len(), 0);
+        if version < NEW_TREE {
+            // What was learned is there to be spent again.
+            save.points += save.skills.iter().map(|n| u32::from(*n)).sum::<u32>();
+            save.skills.clear();
+        }
         save.skills.resize(SKILLS.len(), 0);
-        // One thing nobody has heard of is no reason to lose the rest.
-        save.pack.retain(is_known);
+        let save = save.made_sound();
         save.is_whole().then_some(save)
+    }
+
+    /// The same delver with nothing about them that cannot be: a file can be damaged, and a
+    /// guest's machine can say anything. Whoever is well is not changed by it.
+    pub fn made_sound(mut self) -> Self {
+        let or = |n: f32, else_: f32| if n.is_finite() { n } else { else_ };
+        (self.life, self.spirit, self.oil, self.played) = (or(self.life, 1.0), or(self.spirit, 1.0), or(self.oil, 1.0).clamp(0.0, 1.0), or(self.played, 0.0).max(0.0));
+        (self.people, self.calling) = (self.people % PEOPLES.len() as u8, self.calling % CALLINGS.len() as u8);
+        self.level = self.level.clamp(1, MOST_LEVEL);
+        self.lesson = self.lesson.min(self.needed() - 1);
+        self.given = self.given.clamp(0, MOST_GIVEN);
+        self.gold = self.gold.min(MOST_GOLD);
+        for count in [&mut self.points, &mut self.nights, &mut self.falls, &mut self.stocked, &mut self.answered, &mut self.again, &mut self.straw_hits] {
+            *count = (*count).min(MOST_TIMES);
+        }
+        self.deepest = self.deepest.min(MOST_DEEP);
+        for (rank, skill) in self.skills.iter_mut().zip(&SKILLS) {
+            *rank = (*rank).min(skill.ranks);
+        }
+        for (had, favour) in self.favours.iter_mut().zip(&FAVOURS) {
+            *had = (*had).min(favour.3);
+        }
+
+        // One thing nobody has heard of is no reason to lose the rest.
+        self.pack.retain(is_known);
+        let mut seen = std::collections::HashSet::new();
+        self.pack.retain(|t| t.id <= MOST_TIMES && seen.insert(t.id));
+        self.pack = self.pack.into_iter().map(Thing::made_sound).collect();
+        self.next_id = self.pack.iter().map(|t| t.id + 1).max().unwrap_or(1).max(self.next_id.min(MOST_TIMES));
+
+        // Nothing is on that is not there, or that does not go there.
+        self.hand %= 2;
+        let what = |id: Option<u32>| id.and_then(|id| self.pack.iter().find(|t| t.id == id)).map(|t| t.what);
+        self.hands = self.hands.map(|on| on.filter(|_| matches!(what(on), Some(What::Arm(_)))));
+        self.off = self.off.map(|on| on.filter(|_| what(on).is_some_and(What::fits_off)));
+        for slot in Slot::ALL {
+            let on = self.worn[slot as usize];
+            self.worn[slot as usize] = on.filter(|_| what(on).and_then(What::slot) == Some(slot));
+        }
+        for n in 0..CHARMS_WORN {
+            let kind = what(self.charms[n]);
+            let twin = kind.is_some() && self.charms[..n].iter().any(|c| what(*c) == kind);
+            self.charms[n] = self.charms[n].filter(|_| !twin && matches!(kind, Some(What::Charm(_))));
+        }
+
+        self.uses.resize(Use::ALL.len(), 0);
+        for thing in Use::ALL {
+            self.uses[thing as usize] = self.count(thing).min(thing.facts().3);
+        }
+        self.ready_use %= Use::ALL.len() as u8;
+        self.spells.retain(|s| usize::from(s.0) < SPELLS.len());
+        self.ready.retain(|s| self.spells.contains(s));
+        self.ready.truncate(SPELLS_READY);
+        self.ready_at = self.ready_at.min((self.ready.len() as u8).saturating_sub(1));
+
+        self.named_found.retain(|n| usize::from(*n) < NAMED.len());
+        self.boons.retain(|(_, b)| usize::from(*b) < BOONS.len());
+        self.leaves.retain(|l| usize::from(*l) < leaves::ALL);
+        self.bells.retain(|b| usize::from(*b) < regions::COUNT);
+        self.vows.retain(|v| usize::from(*v) < vows::GOALS.len());
+        self
+    }
+
+    /// Paid, or found. A purse has a bottom, and a top.
+    pub fn earn(&mut self, gold: u32) {
+        self.gold = self.gold.saturating_add(gold).min(MOST_GOLD);
     }
 
     /// Lists the rules walk by place must be as long as the tables, and what is named must
@@ -582,7 +749,18 @@ fn more_places(bytes: &mut Vec<u8>) -> Option<()> {
 }
 
 fn is_known(t: &Thing) -> bool {
-    !matches!(t.what, What::Charm(c) if usize::from(c) >= crate::data::charms::CHARMS.len())
+    let known = match t.what {
+        What::Charm(c) => usize::from(c) < CHARMS.len(),
+        // Suits have no shields.
+        What::Piece(_, slot) => slot != Slot::Shield,
+        _ => true,
+    };
+    known && t.named.is_none_or(|n| usize::from(n) < NAMED.len())
+}
+
+/// How many lessons somebody of a level needs for the next.
+pub fn needed_at(level: f32) -> f32 {
+    480.0 + 120.0 * (level - 1.0)
 }
 
 /// What a plain hit does to a foe, and all the life one has, at a level: what foes are
@@ -627,11 +805,15 @@ mod tests {
         save.favours = vec![1, 2, 0, 0];
         let now = when_there_were_five(&save);
         // All that came after the favours, the looks first.
-        let since = bincode::serialized_size(&(save.looks, save.dive, &save.boons, save.boons_of, &save.leaves, save.answered, save.most_boons, &save.wardrobe)).unwrap() as usize;
+        let since = bincode::serialized_size(&(save.looks, save.dive, &save.boons, save.boons_of, &save.leaves, save.answered, save.most_boons, &save.wardrobe, save.best_vigil, &save.vows, &save.junk)).unwrap() as usize;
         let mut old = 2u32.to_le_bytes().to_vec();
         old.extend(&now[..now.len() - since]);
         std::fs::write(Save::path(&dir, 0), old).unwrap();
-        assert_eq!(Save::read(&dir, 0).as_ref(), Some(&save));
+        // What they had learned of the old tree is theirs to spend again.
+        let mut back = save.clone();
+        back.points += back.skills.iter().map(|n| u32::from(*n)).sum::<u32>();
+        back.skills.fill(0);
+        assert_eq!(Save::read(&dir, 0).as_ref(), Some(&back));
         assert!(!save.looks.made);
         save.looks = crate::data::looks::Looks::of_seat(2);
         save.write(&dir, 0).unwrap();

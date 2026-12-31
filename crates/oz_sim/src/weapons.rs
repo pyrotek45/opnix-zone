@@ -2,7 +2,7 @@
 //! humans, remote clients and bots alike.
 
 use crate::{
-    combat::{Grid, Hit, Impact, Projectile, Solid, ray_sphere, spawn_projectile, splash, throw},
+    combat::{Grid, Hit, Impact, Projectile, ray_sphere, spawn_projectile, splash, throw},
     lagcomp::{LagHistory, ViewTime},
     net::NetIds,
     player::{Arsenal, Health, Player, PlayerInput, ReloadMode, buttons, damage_player, perk, stance},
@@ -154,10 +154,10 @@ impl Body {
 }
 
 /// How far a ray gets before something solid stops it.
-pub fn obstruction<F: bevy::ecs::query::QueryFilter>(map: &Map, statics: &StaticWorld, solids: &Query<(&Transform, &Solid), F>, origin: Vec3, dir: Vec3, range: f32) -> f32 {
+pub fn obstruction<F: bevy::ecs::query::QueryFilter + 'static>(map: &Map, statics: &StaticWorld, solids: &crate::around::Solids<F>, origin: Vec3, dir: Vec3, range: f32) -> f32 {
     let mut best = statics.raycast(origin, dir, range).map_or(range, |(distance, _)| distance);
-    for (transform, solid) in solids {
-        if let Some((d, _)) = solid.aabb(transform).ray(origin, dir, best) {
+    for solid in solids.along(origin, dir, best) {
+        if let Some((d, _)) = solid.ray(origin, dir, best) {
             best = best.min(d);
         }
     }
@@ -265,7 +265,7 @@ pub fn fire_weapons(
     mut ids: ResMut<NetIds>,
     mut commands: Commands,
     mut players: Query<(Entity, &mut Player, &Transform, &PlayerInput, &mut Arsenal, &mut Health, Option<&ViewTime>, Option<&crate::player::Mover>, Option<&crate::net::Remote>)>,
-    solids: Query<(&Transform, &Solid), (crate::combat::Barriers, Without<OreNode>)>,
+    solids: crate::around::Solids<(crate::combat::Barriers, Without<OreNode>)>,
     mut ores: Query<(&Transform, &mut OreNode)>,
     (mut hits, mut traces, mut noises, mut aircraft): (MessageWriter<Hit>, MessageWriter<crate::breakables::Trace>, ResMut<crate::bots::Noises>, Query<(Entity, &Transform, &mut crate::killstreak::Aircraft), Without<Player>>),
     (mut fx, mut ignite): (MessageWriter<FxEvent>, MessageWriter<crate::fire::Ignition>),
@@ -700,8 +700,7 @@ pub fn fire_weapons(
                 let spin = rng.0.range(0.0, std::f32::consts::TAU);
                 for pellet in 0..stats.pellets {
                     let dir = pellet_dir(look, spread, pellet, stats.pellets, spin, &mut rng);
-                    let boxes = solids.iter().map(|(transform, solid)| solid.aabb(transform));
-                    let path = bullet_path(&map, &statics, boxes, eye, dir, MAX_RANGE, stats.pierce);
+                    let path = bullet_path(&map, &statics, solids.along(eye, dir, MAX_RANGE), eye, dir, MAX_RANGE, stats.pierce);
                     let mut reach = path.reach;
                     let falloff = |d: f32| path.damage_scale(d) * range_falloff(def.class, stats.range, d);
                     // Enemy killstreak aircraft in the way take the round.

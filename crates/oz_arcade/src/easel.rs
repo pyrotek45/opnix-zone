@@ -4,24 +4,28 @@
 //! [`Eye`], and [`Easel::air`] says what sky, sun and haze it looks through.
 
 use crate::{
+    app::playing,
     save::Settings,
     sky::{SkyMaps, color, sky_maps, with_mips},
 };
 use bevy::{
     anti_alias::fxaa::Fxaa,
     asset::RenderAssetUsages,
-    camera::{Hdr, RenderTarget, visibility::NoFrustumCulling},
+    camera::Hdr,
     light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster, NotShadowReceiver, ShadowFilteringMethod, Skybox},
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
+    core_pipeline::prepass::{DepthPrepass, NormalPrepass},
+    pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
     post_process::bloom::Bloom,
     prelude::*,
     render::{
-        render_resource::{Extent3d, Face, TextureDimension, TextureFormat, TextureUsages},
+        render_resource::{Extent3d, Face, TextureDimension, TextureFormat},
         view::{ColorGrading, Tonemapping},
     },
     window::PrimaryWindow,
 };
 pub use oz_core::texture::Surface;
+use oz_engine::{frugal::FrugalPlugin, small::{Share, Small, SmallPlugin, keep_pace}, swift::{Light, SwiftPlugin, glow}};
 use std::{
     collections::HashMap,
     f32::consts::{PI, TAU},
@@ -29,6 +33,16 @@ use std::{
 };
 
 // ---- Shapes -------------------------------------------------------------------------------
+
+/// What a mesh is made of: the layer of its [`Surface`], that and [`WET`], or one of these.
+const SHINES: u32 = 99;
+const MIST: u32 = 98;
+const WET: u32 = 200;
+
+/// Whether it is light rather than a thing.
+fn airy(layer: u32) -> bool {
+    layer == SHINES || layer == MIST
+}
 
 #[derive(Default, Clone)]
 struct Skin {
@@ -44,7 +58,10 @@ pub struct Sculpt {
     /// By surface; the shining parts by themselves.
     solid: HashMap<u32, (Surface, Skin)>,
     shine: Skin,
+    /// Light that lies on things or hangs in the air.
+    mist: Skin,
     surface: Surface,
+    wet: bool,
     glow: f32,
     /// Seen from far away: what is small gets few corners.
     coarse: bool,
@@ -54,7 +71,7 @@ pub struct Sculpt {
 
 impl Default for Sculpt {
     fn default() -> Self {
-        Self { solid: HashMap::new(), shine: Skin::default(), surface: Surface::Plain, glow: 0.0, coarse: false, at: Transform::IDENTITY }
+        Self { solid: HashMap::new(), shine: Skin::default(), mist: Skin::default(), surface: Surface::Plain, wet: false, glow: 0.0, coarse: false, at: Transform::IDENTITY }
     }
 }
 
@@ -70,7 +87,12 @@ impl Sculpt {
 
     /// What follows is made of this.
     pub fn of(&mut self, surface: Surface) -> &mut Self {
-        (self.surface, self.glow) = (surface, 0.0);
+        (self.surface, self.glow, self.wet) = (surface, 0.0, false);
+        self
+    }
+    /// The same, but wet, or polished: lamps are mirrored in it.
+    pub fn wet(&mut self, surface: Surface) -> &mut Self {
+        self.of(surface).wet = true;
         self
     }
     /// What follows shines this many times as bright as white.
@@ -86,7 +108,7 @@ impl Sculpt {
     pub fn add(&mut self, mesh: Mesh, at: Transform, tint: Vec3) -> &mut Self {
         let m = self.at.to_matrix() * at.to_matrix();
         let turn = Mat3::from_mat4(m).inverse().transpose();
-        let skin = if self.glow > 0.0 { &mut self.shine } else { &mut self.solid.entry(self.surface.layer()).or_insert_with(|| (self.surface, Skin::default())).1 };
+        let skin = if self.glow > 0.0 { &mut self.shine } else { &mut self.solid.entry(self.surface.layer() + if self.wet { WET } else { 0 }).or_insert_with(|| (self.surface, Skin::default())).1 };
         let (Some(VertexAttributeValues::Float32x3(p)), Some(VertexAttributeValues::Float32x3(n))) = (mesh.attribute(Mesh::ATTRIBUTE_POSITION), mesh.attribute(Mesh::ATTRIBUTE_NORMAL)) else { return self };
         let first = skin.positions.len() as u32;
         skin.positions.extend(p.iter().map(|v| m.transform_point3(Vec3::from(*v)).to_array()));
@@ -110,6 +132,51 @@ impl Sculpt {
         if m.determinant() < 0.0 {
             skin.indices[start..].as_chunks_mut::<3>().0.iter_mut().for_each(|t| t.swap(1, 2));
         }
+        self
+    }
+
+    /// A soft patch of light on something: bright in the middle, nothing at the edge. It lies
+    /// across `normal`, and is `long` in one direction and `wide` in the other.
+    pub fn pool(&mut self, centre: Vec3, normal: Vec3, long: Vec3, wide: f32, tint: Vec3) -> &mut Self {
+        let side = normal.cross(long).normalize_or(Vec3::X) * wide;
+        const ROUND: usize = 20;
+        const STEPS: usize = 5;
+        let at = |step: usize, i: usize| {
+            let (r, a) = (step as f32 / STEPS as f32, i as f32 / ROUND as f32 * TAU);
+            (centre + (long * a.cos() + side * a.sin()) * r, tint * (1.0 - r).powi(2) * (1.0 + r * 2.0))
+        };
+        for step in 0..STEPS {
+            for i in 0..ROUND {
+                self.lit([at(step, i), at(step + 1, i), at(step + 1, i + 1), at(step, i + 1)]);
+            }
+        }
+        self
+    }
+    /// The light one sees in the air under a lamp, fading on its way.
+    pub fn shaft(&mut self, from: Vec3, to: Vec3, r0: f32, r1: f32, tint: Vec3) -> &mut Self {
+        let along = Quat::from_rotation_arc(Vec3::Y, (to - from).normalize_or(Vec3::Y));
+        const ROUND: usize = 14;
+        const STEPS: usize = 4;
+        let at = |step: usize, i: usize| {
+            let (k, a) = (step as f32 / STEPS as f32, i as f32 / ROUND as f32 * TAU);
+            (from.lerp(to, k) + along * Vec3::new(a.cos(), 0.0, a.sin()) * (r0 + (r1 - r0) * k), tint * (1.0 - k).powi(2))
+        };
+        for step in 0..STEPS {
+            for i in 0..ROUND {
+                self.lit([at(step, i), at(step + 1, i), at(step + 1, i + 1), at(step, i + 1)]);
+            }
+        }
+        self
+    }
+    /// A four-cornered piece of light, each corner as bright as it says.
+    pub fn lit(&mut self, corners: [(Vec3, Vec3); 4]) -> &mut Self {
+        let first = self.mist.positions.len() as u32;
+        for (p, c) in corners {
+            self.mist.positions.push(self.at.transform_point(p).to_array());
+            self.mist.normals.push([0.0, 1.0, 0.0]);
+            self.mist.colors.push([c.x, c.y, c.z, 1.0]);
+        }
+        self.mist.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
         self
     }
 
@@ -283,13 +350,15 @@ impl Sculpt {
 
     /// What it is made of so far as plain meshes, and which of them shine: to put it into another.
     pub fn pieces(&self) -> Vec<(Mesh, bool)> {
-        self.clone().meshes().into_iter().map(|(s, m)| (m, s.is_none())).collect()
+        self.clone().meshes().into_iter().map(|(s, m)| (m, airy(s))).collect()
     }
 
-    fn meshes(self) -> Vec<(Option<Surface>, Mesh)> {
-        let mut out: Vec<_> = self.solid.into_values().map(|(s, skin)| (Some(s), skin.mesh(s))).collect();
-        if !self.shine.positions.is_empty() {
-            out.push((None, self.shine.mesh(Surface::Plain)));
+    fn meshes(self) -> Vec<(u32, Mesh)> {
+        let mut out: Vec<_> = self.solid.into_iter().map(|(layer, (s, skin))| (layer, skin.mesh(s))).collect();
+        for (layer, skin) in [(SHINES, self.shine), (MIST, self.mist)] {
+            if !skin.positions.is_empty() {
+                out.push((layer, skin.mesh(Surface::Plain)));
+            }
         }
         out
     }
@@ -338,10 +407,10 @@ type Key = (u8, [i16; 3], u32);
 
 impl Paint {
     /// Colors are rounded so that few materials do for everything.
-    fn key(self, surface: Option<Surface>) -> Key {
+    fn key(self, layer: u32) -> Key {
         let q = |v: Vec3| v.to_array().map(|c| if c < 1.0 { (c * 24.0).round() as i16 } else { 24 + ((c - 1.0) * 5.0).round().min(600.0) as i16 });
-        let layer = surface.map_or(99, Surface::layer);
         match self {
+            _ if layer == MIST => (0, [24; 3], layer),
             Paint::Own => (0, [24; 3], layer),
             Paint::Tint(c) => (0, q(c), layer),
             Paint::Light(c) => (1, q(deep(c)), 0),
@@ -402,6 +471,9 @@ struct Drawn(Key);
 struct Lamp;
 
 #[derive(Component)]
+struct Beamer;
+
+#[derive(Component)]
 struct Sun;
 
 struct Lit {
@@ -411,7 +483,7 @@ struct Lit {
     reach: f32,
 }
 
-type Shapes = Vec<(Option<Surface>, Handle<Mesh>)>;
+type Shapes = Vec<(u32, Handle<Mesh>)>;
 
 /// Skies being made on another thread, and those that are ready.
 type Desk = Arc<Mutex<Option<(String, SkyMaps)>>>;
@@ -422,6 +494,9 @@ pub struct Easel {
     fresh: Vec<(String, Sculpt)>,
     queue: Vec<(String, Transform, Paint, bool)>,
     lamps: Vec<Lit>,
+    spots: Vec<(Lit, Vec3, f32)>,
+    /// Darkens corners and where things touch, at the highest quality.
+    pub corners: bool,
     building: Vec<Sculpt>,
     clearing: bool,
     materials: HashMap<Key, Handle<StandardMaterial>>,
@@ -442,8 +517,6 @@ pub struct Easel {
     pub aspect: f32,
     /// The eye is far from everything: no shadows are kept finer for what is right before it.
     pub aloof: bool,
-    /// How much has been given up to keep the frames coming: see `ease`.
-    strain: usize,
 }
 
 impl Easel {
@@ -470,6 +543,11 @@ impl Easel {
     /// This frame, light comes from here. The strongest near the camera are kept.
     pub fn lamp(&mut self, at: Vec3, color: Vec3, power: f32, reach: f32) {
         self.lamps.push(Lit { at, color, power, reach });
+    }
+    /// A floodlight that throws shadows, from here to there, `wide` in radians. The first two asked
+    /// for are lit.
+    pub fn spot(&mut self, at: Vec3, to: Vec3, color: Vec3, power: f32, reach: f32, wide: f32) {
+        self.spots.push((Lit { at, color, power, reach }, to, wide));
     }
     /// Takes down what was built before.
     pub fn clear(&mut self) {
@@ -498,7 +576,7 @@ impl Easel {
             return m.clone();
         }
         let c = color_of(key);
-        let grain = Surface::ALL.get(key.2 as usize).filter(|s| **s != Surface::Plain).map(|s| {
+        let grain = Surface::ALL.get(key.2 as usize % WET as usize).filter(|s| **s != Surface::Plain).map(|s| {
             self.grains
                 .entry(key.2)
                 .or_insert_with(|| {
@@ -509,10 +587,11 @@ impl Easel {
                 })
                 .clone()
         });
-        let shiny = matches!(Surface::ALL.get(key.2 as usize), Some(Surface::Tiles | Surface::Panel | Surface::Lino | Surface::Sheet | Surface::Tread | Surface::Asphalt));
-        let base = StandardMaterial { base_color: linear(c), base_color_texture: grain.as_ref().map(|g| g.0.clone()), normal_map_texture: grain.map(|g| g.1), perceptual_roughness: if shiny { 0.38 } else { 0.72 }, reflectance: 0.35, ..default() };
+        let shiny = matches!(Surface::ALL.get(key.2 as usize % WET as usize), Some(Surface::Tiles | Surface::Panel | Surface::Lino | Surface::Sheet | Surface::Tread | Surface::Asphalt));
+        let base = StandardMaterial { base_color: linear(c), base_color_texture: grain.as_ref().map(|g| g.0.clone()), normal_map_texture: grain.map(|g| g.1), perceptual_roughness: if key.2 >= WET { 0.16 } else if shiny { 0.38 } else { 0.72 }, reflectance: if key.2 >= WET { 0.75 } else { 0.35 }, ..default() };
         let m = materials.add(match (key.0, key.2) {
-            (0, 99) | (1, _) => StandardMaterial { base_color: linear(c), unlit: true, fog_enabled: false, ..default() },
+            (_, MIST) => StandardMaterial { unlit: true, fog_enabled: false, alpha_mode: AlphaMode::Add, cull_mode: None, ..default() },
+            (0, SHINES) | (1, _) => StandardMaterial { base_color: linear(c), unlit: true, fog_enabled: false, ..default() },
             (2, _) => StandardMaterial { base_color: linear(c), unlit: true, fog_enabled: false, alpha_mode: AlphaMode::Add, cull_mode: None, ..default() },
             (3, _) => StandardMaterial { metallic: 0.85, perceptual_roughness: 0.28, ..base },
             _ => StandardMaterial { cull_mode: Some(Face::Back), ..base },
@@ -565,7 +644,7 @@ fn hang(commands: &mut Commands, easel: &mut Easel, meshes: &mut Assets<Mesh>, m
             let material = easel.material(Paint::Own.key(surface), materials, images);
             for piece in apart(mesh, PIECE) {
                 let mut e = commands.spawn((Built, Mesh3d(meshes.add(piece)), MeshMaterial3d(material.clone()), Transform::default()));
-                if surface.is_none() {
+                if airy(surface) {
                     e.insert((NotShadowCaster, NotShadowReceiver));
                 }
             }
@@ -586,9 +665,10 @@ fn paint(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     old: Query<Entity, With<Built>>,
+    mut drawn: Query<(Entity, &Drawn, &Mesh3d, &mut Transform, &mut Visibility), (Without<Lamp>, Without<Eye>, Without<Beamer>)>,
+    mut lamps: Query<(&mut PointLight, &mut Transform), (With<Lamp>, Without<Eye>, Without<Beamer>)>,
+    mut beamers: Query<(&mut SpotLight, &mut Transform), (With<Beamer>, Without<Eye>)>,
     settings: Res<Settings>,
-    mut drawn: Query<(Entity, &Drawn, &Mesh3d, &mut Transform, &mut Visibility), (Without<Lamp>, Without<Eye>)>,
-    mut lamps: Query<(&mut PointLight, &mut Transform), (With<Lamp>, Without<Eye>)>,
     mut eyes: Query<&mut Transform, With<Eye>>,
 ) {
     hang(&mut commands, &mut easel, &mut meshes, &mut materials, &mut images, &old);
@@ -608,14 +688,14 @@ fn paint(
             }
             if let Some(e) = free.get_mut(&(mesh.id(), key)).and_then(Vec::pop) {
                 if let Ok((.., mut t, mut seen)) = drawn.get_mut(e) {
-                    *t = at;
+                    t.set_if_neq(at);
                     seen.set_if_neq(Visibility::Inherited);
                 }
                 continue;
             }
             let material = easel.material((key.0 & 127, key.1, key.2), &mut materials, &mut images);
             let mut e = commands.spawn((Drawn(key), Mesh3d(mesh), MeshMaterial3d(material), at));
-            if !shadow || surface.is_none() || matches!(how, Paint::Light(_) | Paint::Haze(_)) {
+            if !shadow || airy(surface) || matches!(how, Paint::Light(_) | Paint::Haze(_)) {
                 e.insert((NotShadowCaster, NotShadowReceiver));
             }
         }
@@ -648,11 +728,29 @@ fn paint(
             None => {}
         }
     }
+    let shadows = settings.on("shadows") && settings.pick("quality") > 1;
+    let mut spots = std::mem::take(&mut easel.spots).into_iter();
+    for (mut light, mut at) in &mut beamers {
+        match spots.next() {
+            Some((l, to, wide)) => {
+                *at = facing(l.at, to - l.at);
+                (light.color, light.intensity, light.range) = (linear(l.color), l.power * 1000.0, l.reach);
+                (light.outer_angle, light.inner_angle) = (wide, wide * 0.7);
+                if light.shadow_maps_enabled != shadows {
+                    light.shadow_maps_enabled = shadows;
+                }
+            }
+            None if light.intensity > 0.0 => (light.intensity, light.shadow_maps_enabled) = (0.0, false),
+            None => {}
+        }
+    }
 }
 
 const LAMPS: usize = 14;
 /// And how many of them burn, by QUALITY: every point near one pays for it.
 const LAMPS_AT: [usize; 4] = [4, 7, 10, LAMPS];
+/// Lights that throw shadows, besides the sun.
+const BEAMERS: usize = 2;
 
 /// Shapes every game has.
 fn basics(easel: &mut Easel) {
@@ -687,7 +785,7 @@ pub fn still(draw: impl FnOnce(&mut Easel), root: Entity, commands: &mut Command
         for (surface, mesh) in easel.shapes.get(&name).cloned().unwrap_or_default() {
             let material = easel.material(how.key(surface), materials, images);
             let mut e = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), at, ChildOf(root)));
-            if !shadow || surface.is_none() || matches!(how, Paint::Light(_) | Paint::Haze(_)) {
+            if !shadow || airy(surface) || matches!(how, Paint::Light(_) | Paint::Haze(_)) {
                 e.insert((NotShadowCaster, NotShadowReceiver));
             }
         }
@@ -700,7 +798,10 @@ fn set_up(mut commands: Commands, mut easel: ResMut<Easel>) {
     basics(&mut easel);
     commands.spawn((
         Eye,
+        Small,
         Camera3d::default(),
+        bevy::core_pipeline::prepass::DepthPrepass,
+        Msaa::Off,
         Hdr,
         Projection::Perspective(PerspectiveProjection { near: 0.05, far: 4_000.0, ..default() }),
         Tonemapping::AcesFitted,
@@ -712,6 +813,9 @@ fn set_up(mut commands: Commands, mut easel: ResMut<Easel>) {
     commands.spawn((Sun, DirectionalLight { shadow_depth_bias: 0.03, shadow_normal_bias: 1.4, illuminance: 0.0, ..default() }, Transform::default()));
     for _ in 0..LAMPS {
         commands.spawn((Lamp, PointLight { intensity: 0.0, radius: 0.1, ..default() }, Transform::default()));
+    }
+    for _ in 0..BEAMERS {
+        commands.spawn((Beamer, SpotLight { intensity: 0.0, radius: 0.1, shadow_depth_bias: 0.02, ..default() }, Transform::default()));
     }
 }
 
@@ -744,7 +848,7 @@ fn breathe(
         return;
     }
     let shadows = settings.on("shadows") && settings.pick("quality") > 0;
-    let state = Some((air.name.clone(), shadows, easel.strain > 2));
+    let state = Some((air.name.clone(), shadows, settings.pick("quality") > 2));
     if *had == state {
         return;
     }
@@ -761,7 +865,7 @@ fn breathe(
     for (e, mut light, mut at) in &mut suns {
         (light.color, light.illuminance, light.shadow_maps_enabled) = (color(air.sun), air.lux, shadows && air.lux > 50.0);
         *at = Transform::default().looking_to(-air.sun_from, if air.sun_from.y.abs() > 0.99 { Vec3::X } else { Vec3::Y });
-        let fine = settings.pick("quality") > 2 && easel.strain <= 2;
+        let fine = settings.pick("quality") > 2;
         if easel.aloof {
             let far = air.shadow_far * if fine { 1.0 } else { 0.75 };
             commands.entity(e).insert(CascadeShadowConfigBuilder { num_cascades: if fine { 2 } else { 1 }, minimum_distance: 4.0, maximum_distance: far, first_cascade_far_bound: if fine { far * 0.5 } else { far }, overlap_proportion: 0.15 }.build());
@@ -769,106 +873,6 @@ fn breathe(
         }
         commands.entity(e).insert(CascadeShadowConfigBuilder { num_cascades: if fine { 3 } else { 1 }, minimum_distance: 0.1, maximum_distance: if fine { air.shadow_far } else { air.shadow_far * 0.4 }, first_cascade_far_bound: if fine { air.shadow_far * 0.12 } else { air.shadow_far * 0.4 }, overlap_proportion: 0.2 }.build());
     }
-}
-
-/// Points in a picture from which on edges are smoothed the cheap way: more than 1920 x 1200.
-const HUGE: usize = 2_500_000;
-
-/// What each step gives up: the first the costly smoothing of edges, the others sharpness.
-const STRAINS: [f32; 5] = [1.0, 1.0, 0.85, 0.75, 0.65];
-
-/// How the frames came lately.
-#[derive(Default)]
-struct Pace {
-    /// Seconds and frames counted.
-    time: f32,
-    frames: u32,
-    /// Seconds a frame took before the last step and where that came from, if it was just taken.
-    before: Option<(f32, usize)>,
-    /// The last frame was very long.
-    hitch: bool,
-    /// Seconds it has been going well, and those for which nothing is tried.
-    well: f32,
-    rest: f32,
-    /// Steps back up that did not work out.
-    failed: [bool; STRAINS.len()],
-}
-
-/// KEEP IT SMOOTH: when frames come too slowly, the picture is made simpler step by step; when that
-/// does not help, it is not the picture, and it is made as it was.
-fn ease(mut easel: ResMut<Easel>, settings: Res<Settings>, windows: Query<&Window, With<PrimaryWindow>>, time: Res<Time<Real>>, mut p: Local<Pace>) {
-    /// Seconds looked at before anything is changed.
-    const LOOKS: f32 = 2.5;
-    if !settings.on("smooth") {
-        if easel.strain != 0 {
-            easel.strain = 0;
-        }
-        *p = default();
-        return;
-    }
-    let dt = time.delta_secs();
-    let Ok(window) = windows.single() else { return };
-    // (A window in the back gets few frames, and what loads makes one long one: neither counts.)
-    let hitch = std::mem::replace(&mut p.hitch, dt > 0.25);
-    if !window.focused || dt > 0.25 && !hitch || !easel.sky_ready() {
-        (p.time, p.frames) = (0.0, 0);
-        return;
-    }
-    (p.time, p.frames, p.rest) = (p.time + dt, p.frames + 1, p.rest - dt);
-    if p.time < LOOKS {
-        return;
-    }
-    let (each, long) = (p.time / p.frames as f32, p.time);
-    (p.time, p.frames) = (0.0, 0);
-    let now = easel.strain;
-    // (Where edges are smoothed the cheap way already there is nothing to win by the first step.)
-    let next = p.judge(each, long, now, costly(&settings, window));
-    if next != now {
-        info!("{:.0} ms a frame: the picture goes from step {now} to {next}", each * 1000.0);
-        easel.strain = next;
-    }
-}
-
-impl Pace {
-    /// Which step is right, when frames took `each` seconds for `long`, at the step `now`.
-    fn judge(&mut self, each: f32, long: f32, now: usize, costly: bool) -> usize {
-        /// Seconds of a frame that is too slow, and of one that is good.
-        const SLOW: f32 = 1.0 / 50.0;
-        const GOOD: f32 = 1.0 / 57.0;
-        /// What a step has to win, as a share of the frame, to be worth its looks.
-        const WINS: f32 = 0.94;
-        /// Seconds it has to go well before a step back up is tried.
-        const WELL: f32 = 40.0;
-        /// Seconds nothing is tried when it turned out not to be the picture.
-        const RESTS: f32 = 60.0;
-        if let Some((before, from)) = self.before.take()
-            && each > before * WINS
-            && now > 0
-        {
-            self.rest = RESTS;
-            return from;
-        }
-        self.well = if each < GOOD { self.well + long } else { 0.0 };
-        if each > SLOW && self.rest <= 0.0 && now + 1 < STRAINS.len() {
-            self.before = Some((each, now));
-            self.failed[now] = true;
-            return if now == 0 && !costly { 2 } else { now + 1 };
-        }
-        if self.well > WELL && now > 0 && !self.failed[now - 1] {
-            self.well = 0.0;
-            return now - 1;
-        }
-        if self.well > WELL * 6.0 {
-            // (A long time ago now: it may have been something else.)
-            (self.well, self.failed) = (0.0, default());
-        }
-        now
-    }
-}
-
-/// Whether edges are smoothed the costly way: at the best quality, unless the picture is very large.
-fn costly(settings: &Settings, window: &Window) -> bool {
-    settings.pick("quality") == 3 && window.physical_width() as usize * window.physical_height() as usize <= HUGE
 }
 
 /// The picture settings, as they are changed.
@@ -879,12 +883,11 @@ fn develop(
     mut eyes: Query<(Entity, &mut Projection, &mut ColorGrading), With<Eye>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut map: ResMut<DirectionalLightShadowMap>,
-    mut had: Local<Option<(usize, bool)>>,
+    mut light_by: ResMut<Light>,
+    mut had: Local<Option<bool>>,
 ) {
     let Ok(window) = windows.single() else { return };
     easel.aspect = window.width() / window.height().max(1.0);
-    // (Four looks at every point of a very large picture are more than most can bear, and it is fine enough.)
-    let huge = !costly(&settings, window);
     for (e, mut projection, mut grade) in &mut eyes {
         if let Projection::Perspective(p) = &mut *projection {
             // The setting is how wide a 16:9 screen sees; wider screens see more, not less.
@@ -900,8 +903,8 @@ fn develop(
         if grade.global.exposure != light {
             grade.global.exposure = light;
         }
-        if settings.is_changed() || *had != Some((easel.strain, huge)) {
-            *had = Some((easel.strain, huge));
+        if settings.is_changed() || *had != Some(easel.corners) {
+            *had = Some(easel.corners);
             let q = settings.pick("quality");
             grade.global.post_saturation = 1.1 * settings.get("color");
             if q > 0 {
@@ -910,59 +913,31 @@ fn develop(
                 commands.entity(e).remove::<Hdr>();
             }
             commands.entity(e).insert(if q > 1 { ShadowFilteringMethod::Gaussian } else { ShadowFilteringMethod::Hardware2x2 });
-            let four = !huge && easel.strain == 0;
-            commands.entity(e).insert((if four { Msaa::Sample4 } else { Msaa::Off }, Fxaa { enabled: q > 0 && !four, ..default() }));
+            // (Corners are darkened from what is seen, at the best quality only.)
+            let corners = easel.corners && q == 3;
+            commands.entity(e).insert(Fxaa { enabled: q > 0, ..default() });
+            if corners {
+                commands.entity(e).insert(ScreenSpaceAmbientOcclusion { quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Medium, ..default() });
+            } else {
+                commands.entity(e).remove::<(ScreenSpaceAmbientOcclusion, NormalPrepass)>();
+            }
+            // (The depth stays: what is hidden is then not lit, a tenth of the frame.)
+            commands.entity(e).insert(DepthPrepass);
             if q > 0 && settings.get("bloom") > 0.0 {
-                commands.entity(e).insert(Bloom { intensity: 0.17 * settings.get("bloom"), ..Bloom::NATURAL });
+                commands.entity(e).insert(glow(0.17 * settings.get("bloom")));
             } else {
                 commands.entity(e).remove::<Bloom>();
             }
             map.size = if q == 3 { 2048 } else { 1024 };
+            // (Without shadows there is little for the better light to do.)
+            light_by.set_if_neq(if q == 0 { Light::Short } else { Light::Swift });
         }
     }
 }
 
-#[derive(Component)]
-struct Canvas;
-
-/// Draws into a smaller picture when SHARPNESS says so; words stay sharp.
-fn shrink(
-    mut commands: Commands,
-    settings: Res<Settings>,
-    easel: Res<Easel>,
-    mut small: Local<Option<(Handle<Image>, UVec2)>>,
-    mut images: ResMut<Assets<Image>>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    mut eyes: Query<&mut RenderTarget, With<Eye>>,
-    overlay: Query<Entity, With<crate::ui::Overlay>>,
-    canvas: Query<Entity, With<Canvas>>,
-) {
-    let (Ok(window), Ok(overlay)) = (windows.single(), overlay.single()) else { return };
-    let (whole, scale) = (window.physical_size(), settings.get("sharpness") * STRAINS[easel.strain.min(STRAINS.len() - 1)]);
-    let want = (scale < 0.99 && whole.x > 16 && whole.y > 16).then(|| (whole.as_vec2() * scale).as_uvec2().max(UVec2::splat(16)));
-    if small.as_ref().map(|s| s.1) != want {
-        for e in &canvas {
-            commands.entity(e).despawn();
-        }
-        *small = want.map(|size| {
-            let mut image = Image::new_fill(Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 }, TextureDimension::D2, &[0; 4], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
-            image.texture_descriptor.usage |= TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
-            image.sampler = bevy::image::ImageSampler::linear();
-            let image = images.add(image);
-            commands.spawn((Canvas, ImageNode::new(image.clone()), Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(-1000), UiTargetCamera(overlay)));
-            (image, size)
-        });
-    }
-    for mut target in &mut eyes {
-        let now = match &*target {
-            RenderTarget::Image(i) => Some(i.handle.id()),
-            _ => None,
-        };
-        let want = small.as_ref().map(|s| s.0.clone());
-        if now != want.as_ref().map(Handle::id) {
-            *target = want.map_or_else(RenderTarget::default, |i| RenderTarget::Image(i.into()));
-        }
-    }
+/// How many pixels the world gets: SHARPNESS as it is set, and fewer while there is no time for them.
+fn pixels(settings: Res<Settings>, mut share: ResMut<Share>) {
+    share.set_if_neq(Share { chosen: settings.get("sharpness"), auto: settings.on("smooth") });
 }
 
 /// Says how much is drawn right now, and which shapes cost the most triangles: for `bench` in scripts.
@@ -975,7 +950,7 @@ pub(crate) fn tally(world: &mut World) {
     for (mesh, material) in &seen {
         materials.extend(*material);
         let triangles = meshes.get(*mesh).map_or(0, |m| m.indices().map_or(m.count_vertices(), |i| i.len()) / 3);
-        let cost = costs.entry(names.get(mesh).cloned().unwrap_or_else(|| "(standing)".into())).or_default();
+        let cost = costs.entry(names.get(mesh).cloned().unwrap_or_else(|| format!("(standing) {triangles} each"))).or_default();
         *cost = (cost.0 + 1, cost.1 + triangles);
     }
     let mut costs: Vec<_> = costs.into_iter().collect();
@@ -1012,43 +987,15 @@ impl Plugin for EaselPlugin {
         app.init_resource::<Easel>()
             .insert_resource(GlobalAmbientLight::NONE)
             .add_systems(Startup, set_up)
-            .add_systems(PreUpdate, (ease, shrink).chain())
+            .add_plugins((SwiftPlugin, SmallPlugin, FrugalPlugin))
+            .add_systems(PreUpdate, (pixels, keep_pace.run_if(playing)))
             .add_systems(PostUpdate, (breathe, develop, paint).before(TransformSystems::Propagate).before(bevy::asset::AssetEventSystems));
-        let _ = NoFrustumCulling;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Lets it judge until nothing changes, on a machine whose frames take this long at each step.
-    fn settle(takes: [f32; STRAINS.len()], costly: bool) -> usize {
-        let (mut p, mut now) = (Pace::default(), 0);
-        for _ in 0..12 {
-            now = p.judge(takes[now], 2.5, now, costly);
-        }
-        now
-    }
-
-    #[test]
-    fn the_picture_gives_up_only_what_helps() {
-        assert_eq!(settle([0.016; 5], true), 0, "nothing for a machine that keeps up");
-        assert_eq!(settle([0.030, 0.0165, 0.015, 0.014, 0.013], true), 1, "one step where one is enough");
-        assert_eq!(settle([0.030, 0.030, 0.0165, 0.014, 0.012], false), 2, "straight to the one that counts");
-        assert_eq!(settle([0.030; 5], true), 0, "and all of it back when the picture is not what is slow");
-    }
-
-    #[test]
-    fn it_comes_back_when_there_is_time_again() {
-        let mut p = Pace::default();
-        let now = p.judge(0.030, 2.5, 0, true);
-        let mut now = p.judge(0.012, 2.5, now, true);
-        for _ in 0..200 {
-            now = p.judge(0.010, 2.5, now, true);
-        }
-        assert_eq!(now, 0);
-    }
 
     #[test]
     fn cut_apart_a_mesh_keeps_every_triangle() {

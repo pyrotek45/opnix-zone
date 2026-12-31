@@ -23,7 +23,7 @@ impl Plugin for TagsPlugin {
 fn spawn_tags(mut commands: Commands) {
     for i in 0..POOL {
         commands
-            .spawn((MatchEntity, Tag(i), Node { position_type: PositionType::Absolute, width: Val::Px(220.0), margin: UiRect::left(Val::Px(-110.0)), justify_content: JustifyContent::Center, ..default() }, Visibility::Hidden, GlobalZIndex(-42)))
+            .spawn((MatchEntity, Tag(i), Node { position_type: PositionType::Absolute, width: Val::Px(220.0), margin: UiRect::left(Val::Px(-110.0)), justify_content: JustifyContent::Center, ..default() }, Visibility::Hidden, GlobalZIndex(crate::layers::NAMES)))
             .with_children(|tag| {
                 tag.spawn((Text::new(""), TextFont { font_size: FontSize::Px(13.0), ..default() }, TextColor(Color::WHITE), TextLayout::justify(Justify::Center)));
             });

@@ -14,6 +14,7 @@
 
 pub mod air;
 pub mod crew;
+pub mod parking;
 mod pilots;
 pub mod vehicle;
 
@@ -440,11 +441,17 @@ pub fn battle(rules: Option<Res<Rules>>) -> bool {
     rules.is_some_and(|r| r.battle)
 }
 
+/// Run condition: there may be vehicles in this match (every battle; elsewhere those the map
+/// or the custom game brings).
+pub fn motorised(motors: Res<parking::Motors>) -> bool {
+    motors.any()
+}
+
 /// Authority: what players ask for.
 #[allow(clippy::too_many_arguments)]
 pub fn war_orders(
     mut orders: MessageReader<CommandEvent>,
-    (map, statics, content): (Res<Map>, Res<Statics>, Res<Content>),
+    (map, statics, content, rules): (Res<Map>, Res<Statics>, Res<Content>, Res<Rules>),
     mut state: ResMut<MatchState>,
     mut players: Query<(&mut Player, &mut Health, &Transform, &mut Arsenal, &mut crate::player::PlayerInput, Has<crate::bots::Bot>)>,
     mut fx: MessageWriter<FxEvent>,
@@ -455,12 +462,18 @@ pub fn war_orders(
         if state.phase != Phase::Live {
             continue;
         }
+        if !rules.battle && !matches!(war, WarOrder::Enter(_) | WarOrder::Leave | WarOrder::Shift) {
+            continue;
+        }
         if let WarOrder::Deploy(choice) = war {
             state.war.deploy.retain(|(p, _)| *p != id);
             state.war.deploy.push((id, choice));
             continue;
         }
-        let Some((team, at, alive, bot)) = players.iter().find(|(p, ..)| p.id == id).map(|(p, h, t, _, _, bot)| (p.team.min(1), t.translation, h.alive(), bot)) else { continue };
+        let Some((team, at, alive, bot)) = players.iter().find(|(p, ..)| p.id == id).map(|(p, h, t, _, _, bot)| (p.team, t.translation, h.alive(), bot)) else { continue };
+        // (Where everyone is on their own, so is whoever drives.)
+        let own = team;
+        let team = team.min(1);
         if !alive || state.is_downed(id) {
             continue;
         }
@@ -476,7 +489,7 @@ pub fn war_orders(
                     deny("GET OUT TO BUILD");
                     continue;
                 }
-                if spot.distance(at) > def.foot.y + PLACE_AHEAD + 3.0 {
+                if !spot.is_finite() || spot.distance(at) > def.foot.y + PLACE_AHEAD + 3.0 {
                     continue;
                 }
                 let yaw = turn as f32 / 256.0 * std::f32::consts::TAU;
@@ -603,7 +616,7 @@ pub fn war_orders(
                 if !v.reachable(at) {
                     continue;
                 }
-                if v.crewed() && v.team != team {
+                if v.crewed() && v.team != own {
                     deny("ENEMIES ARE IN IT");
                     continue;
                 }
@@ -613,7 +626,7 @@ pub fn war_orders(
                     continue;
                 };
                 v.seats[seat] = id;
-                v.team = team;
+                v.team = own;
                 v.idle = 0.0;
                 fx.write(FxEvent::Sound { sfx: if v.kind.mobile() { Sfx::Hatch } else { Sfx::Cloth }, at: Some(v.pos + Vec3::Y) });
             }
@@ -637,6 +650,22 @@ pub fn war_orders(
     }
 }
 
+/// What standing in lava costs in a second.
+const LAVA_BURN: f32 = 70.0;
+
+/// Authority: nobody stands in lava for long, on whatever map it runs.
+pub fn burn(time: Res<Time>, map: Res<Map>, mut state: ResMut<MatchState>, mut players: Query<(&mut Player, &mut Health, &Transform)>, mut fx: MessageWriter<FxEvent>) {
+    if state.phase == Phase::Lobby {
+        return;
+    }
+    for (mut player, mut health, at) in &mut players {
+        if health.alive() && map.molten(at.translation.xz()).is_some_and(|top| at.translation.y < top) {
+            player.protect = 0.0;
+            crate::player::damage_player(&mut health, &mut player, LAVA_BURN * sim_dt(&time), None, &mut state, &mut fx);
+        }
+    }
+}
+
 /// What a bullet does to a work, against what it does to a person.
 const CHIP: f32 = 0.35;
 
@@ -644,7 +673,7 @@ const CHIP: f32 = 0.35;
 #[allow(clippy::too_many_arguments)]
 pub fn run_war(
     time: Res<Time>,
-    (map, content): (Res<Map>, Res<Content>),
+    (content, rules, motors): (Res<Content>, Res<Rules>, Res<parking::Motors>),
     mut state: ResMut<MatchState>,
     mut traces: MessageReader<Trace>,
     mut bursts: MessageReader<Burst>,
@@ -656,12 +685,11 @@ pub fn run_war(
     let state = &mut *state;
     // A new battle: nothing built, everything parked.
     if state.phase == Phase::Lobby || state.war.vehicles.is_empty() {
-        if state.war.vehicles.len() != map.war.as_ref().map_or(0, |w| w.pads.len()) || !state.war.works.is_empty() || !state.war.funds.is_empty() {
+        if state.war.vehicles.len() != motors.places.len() || !state.war.works.is_empty() || !state.war.funds.is_empty() {
             state.war = WarState::default();
-            for pad in map.war.iter().flat_map(|w| &w.pads) {
+            for place in &motors.places {
                 let id = state.war.next_id();
-                let at = map.ground(pad.at.x, pad.at.y);
-                state.war.vehicles.push(Vehicle::new(id, pad.kind.into(), pad.team, at, pad.yaw));
+                state.war.vehicles.push(place.vehicle(id));
             }
         }
         traces.clear();
@@ -676,7 +704,8 @@ pub fn run_war(
         work.owner = vehicle::EMPTY;
     }
     for (player, ..) in &players {
-        if !state.war.funds.iter().any(|(p, _)| *p == player.id) {
+        // (Supplies are for battles: elsewhere there is nothing to spend them on.)
+        if rules.battle && !state.war.funds.iter().any(|(p, _)| *p == player.id) {
             state.war.funds.push((player.id, START_FUNDS));
         }
     }

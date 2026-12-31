@@ -1,6 +1,7 @@
 //! What is always on the screen: what you look at and what can be done with it, how the studio
 //! is running, who is here, what they say. As little as possible, and none of it in a photo.
 
+use oz_shell::fit::{fit, set_scale};
 use crate::{
     app::Eye,
     hands::{self, Grip, Me},
@@ -109,6 +110,9 @@ fn seat_help(key: &str, pad: bool, b: impl Fn(GamepadButton) -> &'static str) ->
     }
 }
 
+/// What everything here is drawn for.
+const DRAWN_FOR: Vec2 = Vec2::new(1180.0, 760.0);
+
 /// Keeps all of it up to date.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn tell(
@@ -117,10 +121,7 @@ pub fn tell(
 ) {
     let _ = photo;
     if let Some(w) = windows.iter().next() {
-        let want = (w.height() / 760.0).min(w.width() / 1180.0).max(0.4) * settings.ui;
-        if (scale.0 - want).abs() > 0.001 {
-            scale.0 = want;
-        }
+        set_scale(&mut scale, fit(w, DRAWN_FOR) * settings.ui);
     }
     let now = time.elapsed_secs();
     for n in session.notes.drain(..) {

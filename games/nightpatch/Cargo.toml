@@ -14,6 +14,7 @@ oz_core.workspace = true
 oz_net.workspace = true
 oz_input.workspace = true
 oz_shell.workspace = true
+oz_engine = { workspace = true, features = ["ui"] }
 oz_rack.workspace = true
 # Iron Town's robots.
 serde.workspace = true

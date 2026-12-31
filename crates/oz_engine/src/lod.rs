@@ -22,8 +22,6 @@ pub struct LodPlugin;
 impl Plugin for LodPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Works>().init_resource::<Looked>().add_plugins(crate::frugal::FrugalPlugin);
-        #[cfg(feature = "profile")]
-        app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
     }
 }
 

@@ -257,7 +257,7 @@ pub fn heavens(look: &oz_core::worldgen::BiomeLook, map: &GameMap, day: f32, gre
     Heavens {
         zenith: at(Vec3::new(0.0022, 0.0048, 0.016), noon).extend(0.30 + 0.62 * grey),
         horizon: at(Vec3::new(0.010, 0.018, 0.040), band).extend(day),
-        water: at(Vec3::new(0.0016, 0.0055, 0.011), dim(linear(look.water)) * 0.85).extend(map.water),
+        water: (at(Vec3::new(0.0016, 0.0055, 0.011), dim(linear(look.water)) * 0.85) + Vec3::from(map.recipe.layout.water_glow())).extend(map.water),
         light: at(Vec3::new(0.040, 0.052, 0.085), lit).extend(grey),
         shade: at(Vec3::new(0.006, 0.009, 0.018), under).extend(map.recipe.half_extent),
         sun: sun.normalize().extend(map.water + CLOUD_HEIGHT),

@@ -91,6 +91,7 @@ pub fn follow_map(
     mut looks: ResMut<Looks>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut drawn: ResMut<Drawn>,
+    (surfaces, mut garage): (Res<crate::surfaces::Surfaces>, ResMut<crate::war::Garage>),
     lamps: Query<Entity, With<BuiltLamp>>,
     mut lit: Local<Vec<ForgeObject>>,
     mut shown: Query<&mut Visibility, With<Placed>>,
@@ -120,6 +121,9 @@ pub fn follow_map(
             let Some(baked) = looks.get(&art, &mut meshes, object) else { continue };
             let root = commands.spawn((MatchEntity, Placed, pose(object))).id();
             art.spawn(&mut commands, root, baked);
+            if let Some(Role::Vehicle(kind)) = object.prop().map(|p| p.role) {
+                crate::war::assemble(&mut commands, &art, &surfaces, &mut meshes, &mut garage, root, kind.into(), object.team, false);
+            }
             drawn.of.insert(object.id, (root, *object));
         }
         // Lights are few: when one changes, all are set out again.

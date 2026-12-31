@@ -25,9 +25,9 @@ pub struct Settings {
     pub pixel_size: u32,
     /// Share of the screen's resolution the world is drawn at, smoothly enlarged. Lower = faster.
     pub render_scale: f32,
-    /// Smooth the stair-steps off edges (FXAA).
     /// Draws the world with fewer pixels when frames come too slowly.
     pub auto_resolution: bool,
+    /// Smooth the stair-steps off edges (FXAA).
     pub antialias: bool,
     /// The graphics were chosen (by the player, or for this machine on its first run).
     pub graphics_chosen: bool,
@@ -70,6 +70,8 @@ pub struct Settings {
     pub minimap_zoom: u8,
     pub minimap_heading: bool,
     pub reduced_debris: bool,
+    /// How much grows underfoot on the battlefields: 0 (nothing) to [`Settings::UNDERGROWTH`]'s last.
+    pub undergrowth: u8,
     pub crosshair: u8,
     pub callsign: String,
     pub last_address: String,
@@ -96,6 +98,7 @@ pub struct Graphics {
     occlusion: bool,
     glow: bool,
     reduced_debris: bool,
+    undergrowth: u8,
     antialias: bool,
     /// Percent.
     render_scale: u32,
@@ -149,6 +152,7 @@ impl Default for Settings {
             minimap_zoom: 0,
             minimap_heading: false,
             reduced_debris: false,
+            undergrowth: 2,
             crosshair: 0,
             callsign: "OPERATOR".into(),
             last_address: "127.0.0.1".into(),
@@ -235,6 +239,7 @@ impl Settings {
                 "minimap_zoom" => s.minimap_zoom = value.parse::<u8>().unwrap_or(0).min(2),
                 "minimap_heading" => s.minimap_heading = flag,
                 "reduced_debris" => s.reduced_debris = flag,
+                "undergrowth" => s.undergrowth = value.parse::<u8>().unwrap_or(2).min(Self::UNDERGROWTH.len() as u8 - 1),
                 "crosshair" => s.crosshair = value.parse::<u8>().unwrap_or(0).min(3),
                 "callsign" => s.callsign = sanitize(value, NAME),
                 "last_address" => s.last_address = sanitize(value, 64),
@@ -309,8 +314,8 @@ impl Settings {
         let text = text + &format!("minimap_size={}\nminimap_zoom={}\nminimap_heading={}\nhud_margin={}\nblue_gold_markers={}\n",
             self.minimap_size, self.minimap_zoom, self.minimap_heading, self.hud_inset, self.blue_gold_markers);
         let text = text + &format!(
-            "move_deadzone={}\nlook_deadzone={}\ntoggle_aim={}\nvibration={}\nui_scale={}\nreduced_debris={}\ncrosshair={}\n",
-            self.move_deadzone, self.look_deadzone, self.toggle_aim, self.vibration, self.ui_scale, self.reduced_debris, self.crosshair,
+            "move_deadzone={}\nlook_deadzone={}\ntoggle_aim={}\nvibration={}\nui_scale={}\nreduced_debris={}\nundergrowth={}\ncrosshair={}\n",
+            self.move_deadzone, self.look_deadzone, self.toggle_aim, self.vibration, self.ui_scale, self.reduced_debris, self.undergrowth, self.crosshair,
         );
         let text = text + &format!("view_arms={}\nauto_resolution={}\n", self.view_arms, self.auto_resolution);
         let text = text + &format!("token={}\n", self.token) + &self.bindings.save_lines() + &self.pad.save_lines();
@@ -330,22 +335,25 @@ impl Settings {
         (ReloadMode::Manual, "manual", "MANUAL"),
     ];
 
+    /// What [`Settings::undergrowth`] is called, least first.
+    pub const UNDERGROWTH: [&'static str; 3] = ["OFF", "NEAR", "FULL"];
+
     /// The graphics presets, cheapest first.
     pub const GRAPHICS: [(&'static str, Graphics); 3] = [
-        ("LOW - FASTEST", Graphics { shadows: false, occlusion: false, glow: false, reduced_debris: true, antialias: false, render_scale: 65 }),
-        ("MEDIUM", Graphics { shadows: true, occlusion: false, glow: true, reduced_debris: false, antialias: true, render_scale: 100 }),
-        ("HIGH", Graphics { shadows: true, occlusion: true, glow: true, reduced_debris: false, antialias: true, render_scale: 100 }),
+        ("LOW - FASTEST", Graphics { shadows: false, occlusion: false, glow: false, reduced_debris: true, undergrowth: 0, antialias: false, render_scale: 65 }),
+        ("MEDIUM", Graphics { shadows: true, occlusion: false, glow: true, reduced_debris: false, undergrowth: 1, antialias: true, render_scale: 100 }),
+        ("HIGH", Graphics { shadows: true, occlusion: true, glow: true, reduced_debris: false, undergrowth: 2, antialias: true, render_scale: 100 }),
     ];
 
     /// The preset these settings amount to, if any.
     pub fn graphics(&self) -> Option<usize> {
-        let now = Graphics { shadows: self.shadows, occlusion: self.occlusion, glow: self.glow, reduced_debris: self.reduced_debris, antialias: self.antialias, render_scale: (self.render_scale * 100.0).round() as u32 };
+        let now = Graphics { shadows: self.shadows, occlusion: self.occlusion, glow: self.glow, reduced_debris: self.reduced_debris, undergrowth: self.undergrowth, antialias: self.antialias, render_scale: (self.render_scale * 100.0).round() as u32 };
         Self::GRAPHICS.iter().position(|(_, preset)| *preset == now)
     }
 
     pub fn set_graphics(&mut self, preset: usize) {
-        let Graphics { shadows, occlusion, glow, reduced_debris, antialias, render_scale } = Self::GRAPHICS[preset].1;
-        (self.shadows, self.occlusion, self.glow, self.reduced_debris) = (shadows, occlusion, glow, reduced_debris);
+        let Graphics { shadows, occlusion, glow, reduced_debris, undergrowth, antialias, render_scale } = Self::GRAPHICS[preset].1;
+        (self.shadows, self.occlusion, self.glow, self.reduced_debris, self.undergrowth) = (shadows, occlusion, glow, reduced_debris, undergrowth);
         (self.antialias, self.render_scale, self.graphics_chosen) = (antialias, render_scale as f32 / 100.0, true);
     }
 

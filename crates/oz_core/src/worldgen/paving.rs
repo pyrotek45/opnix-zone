@@ -268,6 +268,11 @@ impl World {
     /// Lays `paint` over the ground in a rectangle, `lift` above it, following every facet of
     /// the terrain exactly (each terrain cell is two flat triangles).
     pub(crate) fn drape(&mut self, lo: Vec2, hi: Vec2, lift: f32, paint: Paint) {
+        self.drape_within(lo, hi, &[], lift, paint);
+    }
+
+    /// The same, and no further than `rim` (corners in turn; anywhere, if there are none).
+    fn drape_within(&mut self, lo: Vec2, hi: Vec2, rim: &[Vec2], lift: f32, paint: Paint) {
         let (cell, half) = (self.recipe.cell, self.recipe.half_extent);
         let grid = |v: f32| (v + half) / cell;
         let (i0, i1) = (grid(lo.x).floor() as i32, grid(hi.x).ceil() as i32);
@@ -280,10 +285,16 @@ impl World {
                     continue;
                 }
                 let rect = [Vec2::new(x0, z0), Vec2::new(x1, z0), Vec2::new(x1, z1), Vec2::new(x0, z1)];
-                // The cell's two triangles meet on the diagonal gx + gz = i + j + 1.
-                let diagonal = (i + j + 1) as f32;
+                // The cell's two triangles meet on the diagonal gx + gz = i + j + 1, or on the other.
+                let inside = i >= 0 && j >= 0 && (i as usize) + 1 < self.side && (j as usize) + 1 < self.side;
+                let other = inside && self.leans(i as usize, j as usize);
+                let over = |p: Vec2| if other { grid(p.x) - grid(p.y) - (i - j) as f32 } else { grid(p.x) + grid(p.y) - (i + j + 1) as f32 };
                 for keep in [1.0, -1.0] {
-                    let poly = clip(&rect, |p| keep * (grid(p.x) + grid(p.y) - diagonal));
+                    let mut poly = clip(&rect, |p| keep * over(p));
+                    for (k, a) in rim.iter().enumerate() {
+                        let along = rim[(k + 1) % rim.len()] - *a;
+                        poly = clip(&poly, |p| (p - *a).perp_dot(along));
+                    }
                     if poly.len() < 3 {
                         continue;
                     }
@@ -439,11 +450,47 @@ impl World {
         }
     }
 
+    /// Hard standing with no straight edge to it: worn away at its corners and rounded, `half`
+    /// from the middle at the most.
+    pub(crate) fn ground_worn(&mut self, c: Vec2, half: Vec2, paint: Paint) {
+        /// Corners of its rim, and how square it is (2 would be an ellipse).
+        const CORNERS: usize = 28;
+        const SQUARE: f32 = 3.0;
+        let rim: Vec<Vec2> = (0..CORNERS)
+            .map(|k| {
+                let way = Vec2::from_angle(std::f32::consts::TAU * k as f32 / CORNERS as f32);
+                let out = (way.x.abs().powf(SQUARE) + way.y.abs().powf(SQUARE)).powf(-1.0 / SQUARE);
+                c + way * out * half
+            })
+            .collect();
+        let lift = GROUND_PAINT + 0.0015 * (self.painted % 6) as f32;
+        self.painted += 1;
+        self.drape_within(c - half, c + half, &rim, lift, paint);
+    }
+
     /// Paint over an area of ground (fields, yards, car parks), lying on it facet by facet.
     pub(crate) fn ground_paint(&mut self, x0: f32, x1: f32, z0: f32, z1: f32, paint: Paint) {
         // Each area a hair above the last, so where two overlap one is cleanly on top.
         let lift = GROUND_PAINT + 0.0015 * (self.painted % 6) as f32;
         self.painted += 1;
         self.drape(Vec2::new(x0, z0), Vec2::new(x1, z1), lift, paint);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::WorldRecipe;
+
+    /// Worn ground covers what it should: nearly all of its square, and nothing outside its rim.
+    #[test]
+    fn worn_ground_lies_within_its_rim() {
+        let mut w = World::generate(WorldRecipe::preset(super::super::Layout::GullCove, super::super::Biome::IronShoals, super::super::Weather::Clear));
+        w.paving.clear();
+        let (c, half) = (Vec2::new(3.0, -70.0), Vec2::new(12.0, 7.0));
+        w.ground_worn(c, half, Paint::Cobble);
+        let area: f32 = w.paving.iter().map(|(_, [a, b, c])| { let (u, v) = (*b - *a, *c - *a); (u.x * v.z - u.z * v.x).abs() * 0.5 }).sum();
+        let all = 4.0 * half.x * half.y;
+        assert!(area > all * 0.8 && area < all, "{area} of {all}");
     }
 }

@@ -17,7 +17,7 @@ games/
   iron_town    content + deathmatch director
   slipstone    a marble racing game of its own on oz_core, oz_net, oz_input, oz_shell and oz_arcade
   nightpatch   a shared music studio on oz_rack (its synthesizer), oz_core, oz_net, oz_input and oz_shell
-  reflex, ledge, starbreak   each: rules without a screen, a round that ties them to a room, a scene, a board, sounds
+  reflex, ledge, starbreak, ripcord   each: rules without a screen, a round that ties them to a room, a scene, a board, sounds
   faultline    real-time strategy on oz_arcade: an exact simulation run alike on every machine, bots, a map maker
   hush         a first-person co-op roguelike on oz_core, oz_sound, oz_input, oz_net, oz_shell and oz_engine
   gapworks     build a machine and drive it over the gap, on oz_brick, oz_net, oz_input and oz_shell
@@ -89,6 +89,15 @@ Listen-server model: the host owns the simulation and also plays.
   (movement is owner-authoritative so it always feels instant), and
   `PlayerCommand`s for shared-state changes. Buttons pressed between sends are
   latched into the next one, so a one-frame tap still arrives.
+* **The host takes nothing on trust** (`oz_sim::referee`): sticks are clamped, and a
+  position is only taken if a body could have got there - no teleports, no running
+  faster than possible, no walking through walls, no flying, no areas still closed.
+  What cannot be is answered with a `Warp` back to the last honest place. It is
+  generous about lag, falls, pads, vehicles and the sea: `games/iron_town/tests/cheats.rs`
+  shows it every step of bots in matches on every map, and not one may be turned down.
+  A new way to move (a grapple, say) has to be known to `Pace` or `Trail::accepts`.
+  Orders are checked where they are carried out (distance, price, alive, host only),
+  and nobody can send more than a few a second.
 * The host broadcasts quantised snapshots (`EntState`, 17 bytes each),
   stamped with the host clock. Fast entities go in every snapshot; slow ones
   only in periodic full snapshots or when the set changes.
@@ -152,6 +161,14 @@ if a road, base or trench ends up in the surf. `World::ashore` and `afloat` in `
 The sky and the sea are one shader, `oz_client/src/sky.wesl`, fed by `sky.rs`: clouds are cut
 through in slices at a height of their own, so they hold up from an aircraft, and sea and sky
 end in the same haze.
+
+The great battlefields, the wild maps and Extraction's open country are each a `Design` under
+`worldgen/battlefield/theatre` - a coast, hills, roads, places (`Kind`) and what grows - which
+`build.rs` and `settle.rs` turn into a world. Buildings that stand at an angle are built square on
+a plot of their own and turned as they are set down (`turn.rs`). What lies on the ground is
+`cover.rs`. `World::undergrowth` answers what grows underfoot in a square, the same every time, so
+the client grows it round the camera and keeps none of it; `yards.rs` does so for towns and
+horde maps, and plants the thickets there.
 
 Buildings come from `worldgen` as a list of `Block`s - walls cut around doors
 and windows, floor slabs with stairwells, stairs, railings, furniture, roofs
@@ -224,6 +241,22 @@ On the client `forge/mod.rs` is what the hands do, `draw.rs` keeps the world's m
 with the map, `menus.rs` has the screens and `files.rs` the saved maps and rules. Maps come from
 strangers: `ForgeMap::sane` makes any of them safe before it is used.
 
+### Vehicles outside Battlefield
+
+`oz_sim::war::parking::Motors` lists where vehicles stand in the match at hand, whatever the
+game: the pads of a battlefield, the `Role::Vehicle` props of a forged map, or a few beside each
+base when a custom game asks for them (`Opt::Vehicles`). Every system that drives, draws or shoots
+vehicles runs while that list has anything in it, not while the mode is Battlefield. What only
+Battlefield has (supplies, building works, the board of objectives) asks `rules.battle`.
+
+## A hundred and twenty-eight players
+
+`oz_sim::around` sorts bodies and walls into squares once a tick, so that asking "who is near?"
+does not go through everyone; use its `Solids` wherever something asks that for every player.
+Bots think in turns and have a budget for finding their way. Snapshots go out less often the
+more there are to tell of (`SNAPSHOT_EVERY`, `_BUSY`, `_SWARM`), and vehicles only when they
+have changed.
+
 ## Sharing games and maps
 
 `oz_sim::share::Creation` is a game's rules, a forged map, or both; it is what a saved game
@@ -279,26 +312,52 @@ are part of `steel::weapon` before equipment effects are applied.
 coat panels. Adjacent cells share vertices. The row tangent crossed with the
 column tangent gives the outward normal, so reverse one axis for a lining.
 
+## Menus and HUDs
+
+How screens are to look, answer and be checked is in [`UI_UX.md`](UI_UX.md). What all of them share:
+`oz_input` (moving, prompts), `oz_shell::fit` (the size, in any window), `oz_core::legible` (whether
+writing can be read; every kit has a test that uses it). In the shooters, what lies over what has a
+name in `oz_client::layers`.
+
 ## Drawing smoothly, at any size of screen
 
-These parts of `oz_engine` keep a game quick on a weak machine and on a very
-wide screen. HUSH uses them. The shooter still has its own way of doing this in `oz_client`.
+These parts of `oz_engine` keep a game quick on a weak machine and on a very wide screen. How to
+measure, what each thing costs and what was learned is in [`PERFORMANCE.md`](PERFORMANCE.md).
+
+There are two ways to go. HUSH takes all of the picture into its own hands (`present`, `lean`,
+`retro`, `lod`). Every other game is drawn with Bevy's cameras and `StandardMaterial`, and gets
+`swift`, `small`, `turns` and `frugal`:
+
+* **`swift`**: puts a quicker function in the place of Bevy's `apply_pbr_lighting`, which every
+  `StandardMaterial` and every material that extends one goes through. The picture is the same.
+  `Light::Short` is a plainer one for the lowest quality. `swift::glow` is bloom for less.
+* **`small`**: the world drawn with fewer pixels than the window, and Bevy's UI over it sharp. A
+  world camera carries `Small`, the UI belongs to a camera made with `small::words`, `Share` says
+  how small, and `keep_pace` lets the machine decide. Pointer and world still speak of the same
+  places; a `Viewport` has to be counted in `small::Pixels`. The shooters do the same in `oz_client::view`, with their own picture and `pace::Pace`.
+* **`turns`**: a lamp's shadows are drawn only when something moved in its light, and only `Turns`
+  lamps in each frame. For lamps, not for suns.
+
+These are HUSH's, or for both:
 
 * **`present`**: the world is drawn to a small image, and that image and what
   lies over it go on the screen in a single pass, so each screen pixel is
   written once. `PresentPlugin` is for a game that draws its own sheet of words
   (HUSH): `Picture::lay` sends only the rows that have changed.
-  `PresentOverPlugin` is for one whose words are Bevy UI (Iron
-  Town): `present::over` makes the camera the UI belongs to.
+  `PresentOverPlugin` is for one whose words are Bevy UI (none so far:
+  they use `small`): `present::over` makes the camera the UI belongs to.
 * **`pace`**: `Worth::watch` is told how long each frame took. When a machine
   falls behind what its screen can show it lowers the level of detail, then
   makes the pixels larger; it goes back up warily once there is time to spare.
+  `Pace` never touches the detail, only the number of pixels, and stops when
+  that does not help: this is what `small` and the shooters follow.
 * **`lod`**: each mesh gets plainer copies of itself, made on other threads,
   and is drawn with the one that suits how large it is on the screen. What is
   smaller than a pixel is not drawn. Meshes that are rewritten as the game runs
   must carry `AsItIs`.
 * **`frugal`**: draws directly and sorts lights on the processor, which is
-  cheaper than Bevy's way for scenes of this size. `LodPlugin` adds it.
+  cheaper than Bevy's way for scenes of this size. `LodPlugin` adds it; every
+  other game adds it itself.
 * **`warmup`**: says when every pipeline has been made, so that nothing is
   shown, photographed or timed too soon.
 * **`lod`, for whoever makes the meshes**:
@@ -315,6 +374,23 @@ wide screen. HUSH uses them. The shooter still has its own way of doing this in 
 * **`retro`**: put a `Palette` in as a resource to hold the picture to a few
   colours. The nearest of them to every colour is worked out once, on loading.
 
-To see where a frame goes, build a game with `--features profile` and run it with
+To see where a frame goes, build with `--features profile` and run any game with
 `OPNIX_PROFILE=5`: every five seconds it prints what each system and each pass
-on the graphics card took (`oz_engine::profile`).
+on the graphics card took (`oz_shell::profile`). `tools/bench.sh` does that for all games.
+
+## Filming a trailer
+
+`oz_client::reel` turns a match into film without a fast machine: every picture is a thirtieth of a
+second of the game, however long it takes to draw. A list says where the camera is in each shot
+(a flight, beside a tank, through somebody's eyes, round the hottest fight); the pictures come out
+numbered, with a sound file of what was heard. The format stands at the top of `reel.rs`.
+
+```bash
+OPNIX_AUTOSTART=1 OPNIX_REEL=shots.txt OPNIX_REEL_DIR=/tmp/film OPNIX_SIZE=1920x1080 OPNIX_HOUR=1 \
+  cargo run -p iron_town -- --solo --mode 8 --map "BROKEN COAST" --teams 64 --seed 7
+```
+
+Try a list with `OPNIX_REEL_DRAFT=10` first. The same list with the same seed gives the same fight, so
+what is not wanted can then be marked `skip=1` or `only=40-90` and the rest drawn in full. What a shot
+stages: whoever is followed cannot fall, `wreck=` blows a vehicle up on time, and
+`build=` lets a Forge map go up piece by piece.

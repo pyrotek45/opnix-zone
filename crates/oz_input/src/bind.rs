@@ -150,4 +150,6 @@ pub const KEYS: &[(KeyCode, &str)] = &[
     (KeyCode::Numpad7, "NUM7"),
     (KeyCode::Numpad8, "NUM8"),
     (KeyCode::Numpad9, "NUM9"),
+    (KeyCode::NumpadAdd, "NUM+"),
+    (KeyCode::NumpadSubtract, "NUM-"),
 ];

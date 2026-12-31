@@ -139,7 +139,7 @@ impl World {
         // Nothing overlapping anything else.
         for (i, a) in self.clutter.iter().enumerate() {
             for b in &self.clutter[i + 1..] {
-                if (a.pos.y - b.pos.y).abs() < 1.0 && rects_overlap(footprint(a), footprint(b), 0.05) {
+                if (a.pos.y - b.pos.y).abs() < 1.0 && crate::collide::Aabb::new(a.center(), a.half() - 0.025).turned(a.yaw).overlaps(&crate::collide::Aabb::new(b.center(), b.half() - 0.025).turned(b.yaw)) {
                     flag("overlap", Vec2::new(a.pos.x, a.pos.z), format!("a {:?} and a {:?} stand in each other", a.kind, b.kind));
                 }
             }
@@ -265,7 +265,7 @@ impl World {
                     let _ = across;
                     let at = if along_x { Vec2::new(p.x.clamp(lo.x + 2.5, hi.x - 2.5), to) } else { Vec2::new(to, p.y.clamp(lo.y + 2.5, hi.y - 2.5)) };
                     let turned = if c.kind == ClutterKind::Car { along_x } else { !along_x };
-                    tries.push(Clutter { kind: c.kind, pos: Vec3::new(at.x, self.height(at.x, at.y), at.y), turned });
+                    tries.push(Clutter { kind: c.kind, pos: Vec3::new(at.x, self.height(at.x, at.y), at.y), turned, yaw: 0.0 });
                 }
             }
             tries.sort_by(|a, b| a.pos.distance_squared(c.pos).total_cmp(&b.pos.distance_squared(c.pos)));
@@ -311,5 +311,5 @@ impl World {
 
 /// The footprint of a clutter item at `pos`, for placing it.
 pub(crate) fn half_at(kind: ClutterKind, turned: bool) -> Vec3 {
-    Clutter { kind, pos: Vec3::ZERO, turned }.half()
+    Clutter { kind, pos: Vec3::ZERO, turned, yaw: 0.0 }.half()
 }

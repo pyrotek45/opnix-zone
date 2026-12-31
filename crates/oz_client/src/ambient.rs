@@ -54,7 +54,7 @@ fn dress_world(mut commands: Commands, map: Res<Map>, rules: Res<Rules>, art: Re
             grass.blade(at, lean, height, paint);
         }
     }
-    grass.spawn(&art, &mut commands, &mut meshes, &art.lit, &art.unlit);
+    grass.spawn(&art, &mut commands, &mut meshes, &art.lit, &art.unlit, map.recipe.layout.is_great());
 
     // Flags on their poles.
     for (i, top) in map.flags.iter().enumerate() {
@@ -228,7 +228,7 @@ mod tests {
         for door in &map.doors {
             // Just inside or outside every door: whichever side is under a ceiling is dry.
             for side in [-1.5f32, 1.5] {
-                let at = door.center + if door.along_x { Vec3::Z } else { Vec3::X } * side;
+                let at = door.center + door.ways().1 * side;
                 let roofed = map.blocks.iter().any(|b| b.aabb.min().y > at.y + 2.0 && b.aabb.min().x < at.x - 0.6 && b.aabb.max().x > at.x + 0.6 && b.aabb.min().z < at.z - 0.6 && b.aabb.max().z > at.z + 0.6);
                 if roofed {
                     rooms += 1;

@@ -15,13 +15,14 @@
 //! step with that state; only the authority changes it.
 
 use crate::{
-    combat::{Grid, Solid, blast_players, ray_box, splash},
+    around::{Cells, SolidGrid, squares_of},
+    combat::{Grid, Solid, blast_players, splash},
     player::{Health, Player},
     session::{Content, Map, MatchEntity},
     state::{CommandEvent, FxEvent, MatchState, PlayerCommand},
 };
 use bevy::prelude::*;
-use oz_core::{synth::Sfx, worldgen::DoorSpec};
+use oz_core::{collide::Aabb, synth::Sfx, worldgen::DoorSpec};
 
 pub mod door {
     pub const CLOSED: u8 = 0;
@@ -77,7 +78,15 @@ pub struct Trace {
 }
 
 /// Where a door panel sits (bottom centre) and its half extents, closed or swung open.
+///
+/// (The panel is turned with the building it is in, by [`DoorSpec::yaw`].)
 pub fn door_pose(spec: &DoorSpec, open: bool) -> (Vec3, Vec3) {
+    let (at, half) = square_pose(spec, open);
+    (spec.placed(at), half)
+}
+
+/// The same as if the building stood square to the world.
+fn square_pose(spec: &DoorSpec, open: bool) -> (Vec3, Vec3) {
     let along = if spec.along_x { Vec3::X } else { Vec3::Z };
     let across = if spec.along_x { Vec3::Z } else { Vec3::X };
     let w = spec.width * 0.5;
@@ -94,15 +103,20 @@ pub fn door_pose(spec: &DoorSpec, open: bool) -> (Vec3, Vec3) {
 /// Where a door panel sits and its half extents for a door state: closed across the doorway,
 /// or swung a quarter turn to whichever side it opened to.
 pub fn door_leaf(spec: &DoorSpec, status: u8) -> (Vec3, Vec3) {
+    let (at, half) = square_leaf(spec, status);
+    (spec.placed(at), half)
+}
+
+fn square_leaf(spec: &DoorSpec, status: u8) -> (Vec3, Vec3) {
     match status {
         door::OPEN_BACK => {
-            let (at, half) = door_pose(spec, true);
+            let (at, half) = square_pose(spec, true);
             // The mirror image of the forward swing, through the doorway's centre line.
             let across = if spec.along_x { Vec3::Z } else { Vec3::X };
             let out = (at - spec.center).dot(across);
             (at - across * 2.0 * out, half)
         }
-        status => door_pose(spec, status == door::OPEN),
+        status => square_pose(spec, status == door::OPEN),
     }
 }
 
@@ -119,10 +133,11 @@ pub fn body_overlaps(feet: Vec3, height: f32, radius: f32, bottom: Vec3, half: V
 /// [`crate::player::move_players`]).
 pub fn swing_for(spec: &DoorSpec, from: Vec3, bodies: &[Vec3]) -> u8 {
     let across = if spec.along_x { Vec3::Z } else { Vec3::X };
+    let (from, bodies) = (spec.squared(from), bodies.iter().map(|b| spec.squared(*b)).collect::<Vec<_>>());
     let away = if (from - spec.center).dot(across) <= 0.0 { door::OPEN } else { door::OPEN_BACK };
     let other = if away == door::OPEN { door::OPEN_BACK } else { door::OPEN };
     let clear = |status: u8| {
-        let (at, half) = door_leaf(spec, status);
+        let (at, half) = square_leaf(spec, status);
         // A little margin: nobody should end up brushing the leaf either.
         !bodies.iter().any(|b| body_overlaps(*b, 1.8, crate::player::BODY_RADIUS + 0.1, at, half))
     };
@@ -142,13 +157,13 @@ pub fn spawn_breakables(mut commands: Commands, map: Res<Map>, mut state: ResMut
     }
     for (index, spec) in map.doors.iter().enumerate() {
         let (at, half) = door_pose(spec, false);
-        commands.spawn((MatchEntity, Door { index, hp: DOOR_HEALTH }, Solid::new(half), Transform::from_translation(at)));
+        commands.spawn((MatchEntity, Door { index, hp: DOOR_HEALTH }, Solid { half, yaw: spec.yaw }, Transform::from_translation(at)));
     }
     for (index, spec) in map.windows.iter().enumerate() {
         commands.spawn((MatchEntity, Pane { index }, Transform::from_translation(spec.center)));
     }
     for (index, piece) in map.clutter.iter().enumerate() {
-        commands.spawn((MatchEntity, ClutterPiece { index, hp: piece.kind.health(), fuse: None }, Solid::new(piece.half()), Transform::from_translation(piece.pos)));
+        commands.spawn((MatchEntity, ClutterPiece { index, hp: piece.kind.health(), fuse: None }, Solid { half: piece.half(), yaw: piece.yaw }, Transform::from_translation(piece.pos)));
     }
 }
 
@@ -159,10 +174,15 @@ pub fn sync_breakables(
     state: Res<MatchState>,
     mut doors: Query<(Entity, &Door, &mut Transform, Option<&mut Solid>), Without<ClutterPiece>>,
     clutter: Query<(Entity, &ClutterPiece), With<Solid>>,
+    added: Query<(), Or<(Added<Door>, Added<ClutterPiece>)>>,
+    mut last: Local<(Vec<u8>, Vec<u8>)>,
 ) {
-    if !state.is_changed() {
+    // (A large map has thousands of them: only when one has changed.)
+    if !state.is_changed() || added.is_empty() && last.0 == state.doors && last.1 == state.clutter {
         return;
     }
+    last.0.clone_from(&state.doors);
+    last.1.clone_from(&state.clutter);
     for (entity, door, mut transform, solid) in &mut doors {
         let Some(spec) = map.doors.get(door.index) else {
             continue;
@@ -182,7 +202,7 @@ pub fn sync_breakables(
                     Some(mut solid) if solid.half != half => solid.half = half,
                     Some(_) => {}
                     None => {
-                        commands.entity(entity).insert(Solid::new(half));
+                        commands.entity(entity).insert(Solid { half, yaw: spec.yaw });
                     }
                 }
             }
@@ -195,6 +215,32 @@ pub fn sync_breakables(
     }
 }
 
+/// The doors and windows of the map by where they are: neither ever moves.
+#[derive(Default)]
+pub struct Openings {
+    source: usize,
+    doors: Cells<u32>,
+    panes: Cells<u32>,
+}
+
+impl Openings {
+    /// Sorts them anew for another map.
+    fn follow(&mut self, map: &Map) {
+        let source = std::sync::Arc::as_ptr(&map.0) as usize;
+        if self.source == source {
+            return;
+        }
+        *self = Self { source, ..default() };
+        for (i, d) in map.doors.iter().enumerate() {
+            self.doors.insert(squares_of(&Aabb::new(d.center, Vec3::splat(d.width * 0.5)), 1.0), i as u32);
+        }
+        for (i, w) in map.windows.iter().enumerate() {
+            let (at, half) = w.hit_box(&map.clutter);
+            self.panes.insert(squares_of(&Aabb::new(at, half).turned(w.yaw), 0.0), i as u32);
+        }
+    }
+}
+
 /// Authority: Use on a door near you opens or closes it; bots push through closed doors.
 pub fn work_doors(
     map: Res<Map>,
@@ -202,7 +248,9 @@ pub fn work_doors(
     mut orders: MessageReader<CommandEvent>,
     players: Query<(&Player, &Transform, &Health, Has<crate::bots::Bot>)>,
     mut fx: MessageWriter<FxEvent>,
+    mut openings: Local<Openings>,
 ) {
+    openings.follow(&map);
     // Everyone standing, for picking the side a door swings to.
     let bodies: Vec<Vec3> = players.iter().filter(|(_, _, h, _)| h.alive()).map(|(_, t, ..)| t.translation).collect();
     let toggle = |index: usize, from: Vec3, state: &mut MatchState, fx: &mut MessageWriter<FxEvent>| {
@@ -225,7 +273,7 @@ pub fn work_doors(
             continue;
         };
         let index = index as usize;
-        let near = players.iter().find(|(p, t, h, _)| p.id == order.player && h.alive() && map.doors.get(index).is_some_and(|d| d.center.distance(t.translation) < DOOR_REACH + 0.6));
+        let near = players.iter().find(|(p, t, h, _)| p.id == order.player && h.alive() && !state.is_downed(p.id) && map.doors.get(index).is_some_and(|d| d.center.distance(t.translation) < DOOR_REACH + 0.6));
         if let Some((_, from, ..)) = near {
             toggle(index, from.translation, &mut state, &mut fx);
         }
@@ -238,8 +286,9 @@ pub fn work_doors(
         // Anywhere against the leaf, not just square in the middle of it: a bot pushing at
         // the edge of a closed door would otherwise stand there forever.
         let at = transform.translation;
-        let close = map.doors.iter().enumerate().position(|(i, d)| {
-            let (along, across) = if d.along_x { (Vec3::X, Vec3::Z) } else { (Vec3::Z, Vec3::X) };
+        let close = openings.doors.near(at.xz(), 0.5).map(|i| i as usize).find(|&i| {
+            let d = &map.doors[i];
+            let (along, across) = d.ways();
             let off = at - d.center;
             state.doors.get(i) == Some(&door::CLOSED) && off.dot(across).abs() < 1.0 && off.dot(along).abs() < d.width * 0.5 + 0.35 && (d.center.y - at.y).abs() < 1.0
         });
@@ -273,7 +322,9 @@ pub fn break_things(
     mut players: Query<(&Transform, &mut Health, &mut Player), (Without<crate::combat::Projectile>, Without<crate::structures::Structure>, Without<Door>, Without<ClutterPiece>)>,
     mut hits: MessageWriter<crate::combat::Hit>,
     mut fx: MessageWriter<FxEvent>,
+    (solids, mut openings): (Res<SolidGrid>, Local<Openings>),
 ) {
+    openings.follow(&map);
     let blasts = std::mem::take(&mut pending.0);
     let mut chain: Vec<(Vec3, f32, f32, u8)> = Vec::new();
     let hurt_clutter = |piece: &mut ClutterPiece, amount: f32, by: u8, state: &mut MatchState, fx: &mut MessageWriter<FxEvent>, _chain: &mut Vec<(Vec3, f32, f32, u8)>| {
@@ -322,22 +373,26 @@ pub fn break_things(
 
     // Bullets: shatter glass along the way, and damage the door or clutter they stop on.
     for trace in traces.read() {
-        for (index, spec) in map.windows.iter().enumerate() {
+        for index in openings.panes.along(trace.origin.xz(), trace.dir.xz(), trace.reach + 0.05).map(|i| i as usize) {
+            let spec = &map.windows[index];
             if state.panes.get(index) != Some(&0) {
                 continue;
             }
             let center = spec.center + Vec3::Y * spec.height * 0.5;
             let (at, half) = spec.hit_box(&map.clutter);
-            if ray_box(trace.origin, trace.dir, at, half, trace.reach + 0.05).is_some() {
+            if Aabb::new(at, half).turned(spec.yaw).ray(trace.origin, trace.dir, trace.reach + 0.05).is_some() {
                 state.panes[index] = 1;
                 fx.write(FxEvent::Sound { sfx: Sfx::Shatter, at: Some(center) });
             }
         }
         let end = trace.origin + trace.dir * trace.reach;
-        let near_end =
-            |center: Vec3, half: Vec3| ray_box(trace.origin, trace.dir, center, half, trace.reach + 0.1).is_some_and(|d| d >= trace.reach - 0.15) || (end - center).abs().cmple(half + 0.1).all();
-        for (mut door, transform, solid) in &mut doors {
-            if state.doors.get(door.index) == Some(&door::BROKEN) || !near_end(solid.center(transform), solid.half) {
+        let near_end = |b: Aabb| {
+            b.ray(trace.origin, trace.dir, trace.reach + 0.1).is_some_and(|(d, _)| d >= trace.reach - 0.15) || b.touches(end.x, end.z, 0.1) && end.y > b.bottom() - 0.1 && end.y < b.top() + 0.1
+        };
+        let met = solids.along(trace.origin, trace.dir, trace.reach);
+        for entity in &met {
+            let Ok((mut door, transform, solid)) = doors.get_mut(*entity) else { continue };
+            if state.doors.get(door.index) == Some(&door::BROKEN) || !near_end(solid.aabb(transform)) {
                 continue;
             }
             door.hp -= trace.damage;
@@ -346,8 +401,9 @@ pub fn break_things(
                 fx.write(FxEvent::Sound { sfx: Sfx::DoorBreak, at: Some(solid.center(transform)) });
             }
         }
-        for (mut piece, transform, solid) in &mut clutter {
-            if near_end(solid.center(transform), solid.half) {
+        for entity in &met {
+            let Ok((mut piece, transform, solid)) = clutter.get_mut(*entity) else { continue };
+            if near_end(solid.aabb(transform)) {
                 hurt_clutter(&mut piece, trace.damage, trace.by, &mut state, &mut fx, &mut chain);
             }
         }
@@ -359,13 +415,15 @@ pub fn break_things(
             continue;
         }
         let body = transform.translation + Vec3::Y * 0.5;
-        for (index, spec) in map.windows.iter().enumerate() {
+        for index in openings.panes.near(body.xz(), 0.5).map(|i| i as usize) {
+            let spec = &map.windows[index];
             if state.panes.get(index) != Some(&0) || spec.vehicle.is_some() {
                 continue;
             }
             let center = spec.center + Vec3::Y * spec.height * 0.5;
-            let half = if spec.along_x { Vec3::new(spec.width * 0.5, spec.height * 0.5 + 0.4, 0.35) } else { Vec3::new(0.35, spec.height * 0.5 + 0.4, spec.width * 0.5) };
-            if (body - center).abs().cmple(half).all() {
+            let (along, across) = spec.ways();
+            let off = body - center;
+            if off.dot(along).abs() < spec.width * 0.5 && off.y.abs() < spec.height * 0.5 + 0.4 && off.dot(across).abs() < 0.35 {
                 state.panes[index] = 1;
                 fx.write(FxEvent::Sound { sfx: Sfx::Shatter, at: Some(center) });
             }
@@ -374,12 +432,17 @@ pub fn break_things(
 
     // Blasts: everything in reach takes a beating; glass goes for metres around.
     for (at, radius) in blasts {
-        for (index, spec) in map.windows.iter().enumerate() {
+        for index in openings.panes.near(at.xz(), radius * 1.4).map(|i| i as usize) {
+            let spec = &map.windows[index];
             if state.panes.get(index) == Some(&0) && (spec.center + Vec3::Y).distance(at) < radius * 1.4 {
                 state.panes[index] = 1;
             }
         }
-        for (mut door, transform, solid) in &mut doors {
+        // (Its middle may be further off than its nearest side.)
+        const LONGEST: f32 = 6.0;
+        let met = solids.near(at, radius + LONGEST);
+        for entity in &met {
+            let Ok((mut door, transform, solid)) = doors.get_mut(*entity) else { continue };
             let distance = solid.center(transform).distance(at);
             if distance < radius && state.doors.get(door.index) != Some(&door::BROKEN) {
                 door.hp -= 160.0 * (1.0 - distance / radius);
@@ -389,7 +452,8 @@ pub fn break_things(
                 }
             }
         }
-        for (mut piece, transform, solid) in &mut clutter {
+        for entity in &met {
+            let Ok((mut piece, transform, solid)) = clutter.get_mut(*entity) else { continue };
             let distance = solid.center(transform).distance(at);
             if distance < radius + solid.half.max_element() {
                 hurt_clutter(&mut piece, 150.0 * (1.0 - (distance / (radius + 1.0)).min(1.0)), 255, &mut state, &mut fx, &mut chain);
@@ -433,7 +497,7 @@ mod tests {
 
     #[test]
     fn doors_swing_about_their_hinge() {
-        let spec = DoorSpec { center: Vec3::new(10.0, 0.0, 5.0), along_x: true, width: 1.7, height: 2.35 };
+        let spec = DoorSpec { center: Vec3::new(10.0, 0.0, 5.0), along_x: true, width: 1.7, height: 2.35, yaw: 0.0 };
         let (closed, closed_half) = door_pose(&spec, false);
         let (open, open_half) = door_pose(&spec, true);
         assert_eq!(closed, spec.center);
@@ -450,7 +514,7 @@ mod tests {
 
     #[test]
     fn doors_swing_away_from_the_opener_and_never_into_someone() {
-        let spec = DoorSpec { center: Vec3::new(0.0, 0.0, 0.0), along_x: true, width: 1.7, height: 2.35 };
+        let spec = DoorSpec { center: Vec3::new(0.0, 0.0, 0.0), along_x: true, width: 1.7, height: 2.35, yaw: 0.0 };
         // Opened from the -z side with nobody about: it swings away, to +z.
         let opener = Vec3::new(0.0, 0.0, -0.8);
         assert_eq!(swing_for(&spec, opener, &[opener]), door::OPEN);

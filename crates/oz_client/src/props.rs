@@ -159,13 +159,15 @@ fn dress(
     map: Res<Map>,
     mut meshes: ResMut<Assets<Mesh>>,
     doors: Query<Entity, Added<Door>>,
+    doors_turned: Query<&Door>,
     panes: Query<(Entity, &Pane), Added<Pane>>,
     clutter: Query<(Entity, &ClutterPiece), Added<ClutterPiece>>,
     mut models: Local<bevy::platform::collections::HashMap<(ClutterKind, Option<Paint>), (Baked, crate::lod::Lod)>>,
 ) {
     for entity in &doors {
+        let turn = doors_turned.get(entity).ok().and_then(|d| map.doors.get(d.index)).map_or(0.0, |d| d.yaw);
         commands.entity(entity).insert(Visibility::Inherited).with_children(|door| {
-            door.spawn((DoorPanel, Mesh3d(art.primitive(Shape::Cube)), MeshMaterial3d(art.paint(Paint::Wood)), Transform::IDENTITY));
+            door.spawn((DoorPanel, Mesh3d(art.primitive(Shape::Cube)), MeshMaterial3d(art.paint(Paint::Wood)), Transform::from_rotation(Quat::from_rotation_y(turn))));
         });
     }
     for (entity, pane) in &panes {
@@ -173,7 +175,7 @@ fn dress(
         let size = if spec.along_x { Vec3::new(spec.width, spec.height, 0.03) } else { Vec3::new(0.03, spec.height, spec.width) };
         commands.entity(entity).insert(Visibility::Inherited).with_children(|p| {
             let material = if spec.vehicle.is_some() { glass.tinted.clone() } else { glass.pane.clone() };
-            p.spawn((GlassPane, Mesh3d(art.primitive(Shape::Cube)), MeshMaterial3d(material), Transform::from_translation(Vec3::Y * spec.height * 0.5).with_scale(size), NotShadowCaster));
+            p.spawn((GlassPane, Mesh3d(art.primitive(Shape::Cube)), MeshMaterial3d(material), Transform::from_translation(Vec3::Y * spec.height * 0.5).with_rotation(Quat::from_rotation_y(spec.yaw)).with_scale(size), NotShadowCaster));
         });
     }
     for (entity, piece) in &clutter {
@@ -187,7 +189,7 @@ fn dress(
             levels.extend([0.06, 0.2].into_iter().filter_map(|least| Some((least, art.bake_plain(&model, least, &mut meshes)?))));
             (Baked { lit: None, ..baked }, crate::lod::Lod { levels, now: 0 })
         });
-        let model = commands.spawn((ClutterModel, Transform::from_rotation(Quat::from_rotation_y(if spec.turned { std::f32::consts::FRAC_PI_2 } else { 0.0 })), Visibility::Inherited, ChildOf(entity))).id();
+        let model = commands.spawn((ClutterModel, Transform::from_rotation(Quat::from_rotation_y(spec.yaw + if spec.turned { std::f32::consts::FRAC_PI_2 } else { 0.0 })), Visibility::Inherited, ChildOf(entity))).id();
         let (baked, lod) = baked;
         art.spawn(&mut commands, model, baked);
         if let Some((_, whole)) = lod.levels.first() {
@@ -266,7 +268,7 @@ fn breakage(
             && let Some(spec) = map.windows.get(p.index) {
                 // A house pane breaks into shards; a car's safety glass into a shower of crumbs.
                 let (pieces, size) = if spec.vehicle.is_some() { (18, 0.035) } else { (12, 0.05) };
-                let along = if spec.along_x { Vec3::X } else { Vec3::Z };
+                let along = spec.ways().0;
                 for _ in 0..pieces {
                     let at = spec.center + along * random() * spec.width * 0.45 + Vec3::Y * spec.height * (0.5 + random() * 0.45);
                     fragment(&mut commands, &art, Shape::Shard, if random() > 0.0 { Paint::Aether } else { Paint::White }, at, Vec3::splat(size * (1.0 + random() * 0.4)), Vec3::new(random() * 2.0, random() + 0.4, random() * 2.0), 1.6);

@@ -174,7 +174,7 @@ numbers that cannot be. What the rules say on what is not a matter of taste:
 
 ## Filming it
 
-`OZ_SCRIPT` (see `oz_arcade::script`) with `roll name` and `cut` around what should be filmed. On top of
+`OZ_SCRIPT` (see `oz_arcade::script`) with `film name` and `cut` around what should be filmed. On top of
 that `staging.rs` knows: `stage` (an empty field), `put kind owner many x y`, `go`, `charge` and `cast` for
 one side's units, `project`, `hurt`, `begun`, `mend`, `eye x y far tilt turn` and `glide … seconds` for
 the camera, `bare` for a picture without panels, `auto level plan` (a bot plays the first seat, with its panels

@@ -26,7 +26,9 @@ fn every_prop_is_whole() {
         assert!(p.lamps.iter().all(|l| l.intensity > 0.0 && l.range > 1.0));
     }
     for category in Category::ALL {
-        assert!(props.iter().filter(|p| p.category == category).count() >= 10, "{category:?}");
+        // (Of vehicles there is one for each kind that drives or flies.)
+        let least = if category == Category::Vehicles { 7 } else { 10 };
+        assert!(props.iter().filter(|p| p.category == category).count() >= least, "{category:?}");
     }
 }
 

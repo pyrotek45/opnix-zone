@@ -26,9 +26,11 @@ pub enum Shown {
 }
 
 /// What cloth can be dyed, and with what. The first is no dye at all.
-pub const DYES: [(&str, Option<u32>); 12] = [
+pub const DYES: [(&str, Option<u32>); 16] = [
     ("AS IT CAME", None), ("GRAVE BLACK", Some(0x10_10_14)), ("OLD BLOOD", Some(0x5e_10_10)), ("RUST", Some(0x7a_3a_18)), ("MUSTARD", Some(0x8a_6a_1c)), ("MOSS", Some(0x34_44_1c)), ("DEEP WATER", Some(0x14_46_48)),
     ("LAST LIGHT", Some(0x24_38_66)), ("BRUISE", Some(0x44_24_50)), ("MOTH", Some(0x7c_70_58)), ("ASH", Some(0x62_62_66)), ("BONE", Some(0xb8_ae_94)),
+    // Won on the endless vigil ([`crate::data::vows`]).
+    ("LIVE COAL", Some(0xd8_4a_12)), ("CLOTH OF GOLD", Some(0xd8_a0_28)), ("GHOST LIGHT", Some(0x58_e0_c8)), ("STARLIGHT", Some(0x9c_7c_f0)),
 ];
 
 /// How somebody chose to look.
@@ -248,7 +250,7 @@ impl Game {
             }
             Some(Peg::HangUp(_)) => vec![("EVERYTHING THAT IS ON, BOTH HANDS OF BOTH SETS AND THE CHARMS WITH IT.".into(), Tone::Plain)],
             Some(Peg::Best(_)) => vec![("FOR EVERY PLACE THE BEST YOU CARRY. PIECES OF A SUIT YOU ARE WEARING COUNT FOR MORE.".into(), Tone::Plain)],
-            Some(Peg::Dye) => vec![("CLOTH, CLOAKS AND LEATHER. METAL TAKES NO DYE. CHOOSE AGAIN FOR THE NEXT ONE.".into(), Tone::Plain)],
+            Some(Peg::Dye) => vec![("CLOTH, CLOAKS AND LEATHER. METAL TAKES NO DYE. CHOOSE AGAIN FOR THE NEXT ONE.".into(), Tone::Plain), ("THE BRIGHTEST ARE WON ON THE ENDLESS VIGIL.".into(), Tone::Dim)],
             _ => vec![("EVERY PLACE SHOWS WHAT IS REALLY ON IT AGAIN.".into(), Tone::Plain)],
         };
         v.detail.push((String::new(), Tone::Plain));
@@ -263,7 +265,10 @@ impl Game {
             Peg::PutOn(peg) => if !self.save.put_on(peg) { return self.sound(Snd::Deny) },
             Peg::HangUp(peg) => self.save.hang_up(peg),
             Peg::Best(weight) => self.save.dress_well(weight),
-            Peg::Dye => self.save.wardrobe.dye = (self.save.wardrobe.dye + 1) % DYES.len() as u8,
+            Peg::Dye => {
+                let all = DYES.len() as u8;
+                self.save.wardrobe.dye = (1..=all).map(|n| (self.save.wardrobe.dye + n) % all).find(|d| self.save.has_dye(*d)).unwrap_or(0);
+            }
             Peg::Plain => self.save.wardrobe.shown.clear(),
         }
         self.tally();

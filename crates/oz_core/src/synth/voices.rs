@@ -103,7 +103,7 @@ pub fn pounce(t: &mut Tape) {
 
 /// A swarmling's weapon: a spit of charge.
 pub fn zap(t: &mut Tape) {
-    super::guns::shot(t, 6, false);
+    super::guns::shot(t, super::Voice::Spark, false);
     t.thump(0.0, 420.0, 130.0, 0.04, 0.7);
     t.burst(0.0, 0.001, 0.03, &[band(700.0, 0.8)], 0.5);
 }

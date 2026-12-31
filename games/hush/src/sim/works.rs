@@ -49,7 +49,7 @@ impl Game {
 
     pub(super) fn cast(&mut self) {
         let Some(spell) = self.save.ready_spell() else { return };
-        let cost = self.spell_cost(spell);
+        let cost = if self.third_spell() { 0.0 } else { self.spell_cost(spell) };
         if self.body.spirit < cost {
             let blood = cost * 1.6;
             if !self.sum.has(Perk::Bloodink) || self.body.life <= blood + 1.0 {
@@ -77,7 +77,8 @@ impl Game {
         let facts = spell.facts();
         self.voice(facts.element);
         self.fx.push(Fx::Rumble(0.2, 0.5, 0.1));
-        self.work(facts.work, Say { element: facts.element, might: self.spell_harm(1.0) });
+        let louder = self.trick_spell(facts.element);
+        self.work(facts.work, Say { element: facts.element, might: self.spell_harm(louder) });
     }
 
     fn voice(&mut self, element: Element) {
@@ -106,11 +107,16 @@ impl Game {
 
     /// Something was done well: the art is so much nearer.
     pub(super) fn stir(&mut self, much: f32) {
+        self.stir_by(much * self.sum.more(Perk::Ready));
+    }
+
+    /// The same, whatever they have learned.
+    pub(super) fn stir_by(&mut self, much: f32) {
         if self.far || self.in_town() {
             return;
         }
         let was = self.body.art;
-        self.body.art = (was + much * self.sum.more(Perk::Ready)).min(1.0);
+        self.body.art = (was + much).min(1.0);
         if was < 1.0 && self.body.art >= 1.0 {
             self.sound(Snd::Ready);
         }
@@ -126,7 +132,7 @@ impl Game {
 
     pub(super) fn let_art_go(&mut self) {
         let art = self.art();
-        let say = Say { element: art.element, might: self.art_might() };
+        let say = Say { element: art.element, might: self.art_might() * self.finale_might() };
         self.voice(art.element);
         self.sound(Snd::Art);
         self.fx.push(Fx::Shake(0.7));
@@ -136,6 +142,7 @@ impl Game {
         for work in art.works {
             self.work(*work, say);
         }
+        self.trick_art();
     }
 
     /// Straight ahead and through everything, as far as there is floor.
@@ -229,7 +236,8 @@ impl Game {
                         self.harm_foe(i, hit(harm));
                         match say.element {
                             Element::Frost => self.foes[i].chill += 6.0,
-                            _ => self.foes[i].burn += 6.0,
+                            Element::Fire => self.foes[i].burn += 6.0,
+                            _ => {}
                         }
                     }
                 }
@@ -309,7 +317,7 @@ impl Game {
             }
             Work::Friend { secs } => self.friend = Some(Friend { at: at + way, left: secs, wait: 0.5 }),
             Work::Pull(reach) => {
-                for i in self.near(at, reach) {
+                for i in self.near_in_sight(at, reach) {
                     let foe = &mut self.foes[i];
                     if turn(self.body.yaw, toward(foe.at - at)).abs() < 0.9 {
                         let to = at - foe.at;

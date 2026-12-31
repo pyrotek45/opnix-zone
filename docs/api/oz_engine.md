@@ -21,13 +21,15 @@ Showing them, quickly:
 * [`eye`] - a camera that looks after its own size and detail.
 * [`present`] - a small picture of the world, and what lies over it, on the screen in one go.
 * [`lean`] - the light on everything; [`retro`] - few colours, grain and outlines.
+* [`swift`] - Bevy's own light for less, in every game that is drawn with `StandardMaterial`.
+* `small` (feature `ui`) - the world drawn with fewer pixels, under words that stay sharp.
 * [`lod`], [`pace`] - no more detail than can be seen, or than the machine can manage.
 * [`frugal`] - what the graphics card is spared; [`warmup`] - when everything can be drawn.
 
 And:
 * [`speaker`] - what `oz_sound` makes, to the ears.
 * [`files`], [`clipboard`] - what is the user's.
-* [`capture`], [`profile`] - pictures, timings, and where a frame goes.
+* [`capture`] - pictures and timings. Where a frame goes: `oz_shell`'s feature `profile`.
 
 
 ## `oz_engine::art`
@@ -222,6 +224,7 @@ pub struct Canvas {
 * `pub fn fit(&mut self, w: i32, h: i32)`
 * `pub fn dot(&mut self, x: i32, y: i32, ink: Ink)` - Lays ink over what is there.
 * `pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, ink: Ink)`
+* `pub fn lay(&mut self, other: &Canvas, (x, y): (i32, i32))` - Lays another sheet over this one, with its corner there.
 * `pub fn frame(&mut self, x: i32, y: i32, w: i32, h: i32, ink: Ink)`
 * `pub fn plate(&mut self, x: i32, y: i32, w: i32, h: i32, ink: Ink, edge: Ink)` - A dark plate with a thin edge and its corners cut.
 * `pub fn line(&mut self, (x0, y0): (i32, i32), (x1, y1): (i32, i32), ink: Ink)`
@@ -243,7 +246,8 @@ unless it is asked for:
 
 * `OPNIX_SHOT=file.png` takes a picture and closes. `OPNIX_FRAMES=40,60,80` says after how many
   frames, and may name several; each frame is then a thirtieth of a second of the game, however
-  long it takes to draw.
+  long it takes to draw. `40-400` is every one of them, for a film, and `OPNIX_FPS=60` makes each a
+  sixtieth. With `OPNIX_HEAR=film.wav` what is heard meanwhile is written down, in step with them.
 * `OPNIX_BENCH=60` times that many frames, prints what was in them and closes. With
   `OPNIX_BENCH_WHO=1` it says what weighs most.
 * `OPNIX_SIZE=1920x1080` is how large the window begins.
@@ -266,6 +270,18 @@ pub fn save_ppm(path: String) -> impl FnMut(On<ScreenshotCaptured>)
 
 Saves a screenshot as a plain PPM (no image encoders needed); `path` ends in `.png` for
 readability and is written as `.ppm` beside it.
+
+```rust
+pub struct Rolling(pub bool);
+```
+
+Whether a film is being made just now: from its first picture to its last.
+
+```rust
+pub fn pictures_a_second() -> f64
+```
+
+How many frames of the game make a second while pictures are taken.
 
 
 ## `oz_engine::clipboard`
@@ -504,6 +520,9 @@ How much a machine can be asked to draw, found out by watching it.
 for less: first for less detail, and when that is not enough, for larger pixels. One that
 has kept up easily for a good while is asked for more, more warily each time it was wrong.
 
+[`Pace`] is the other way to go about it: what is drawn stays as it was chosen, and only the
+number of pixels follows the machine, for as long as that helps. ([`crate::small`] draws so.)
+
 ```rust
 pub struct Worth {
     pub level: usize,
@@ -521,6 +540,26 @@ How much is worth drawing just now: nought is least and two is most.
 * `pub fn lamp_shadows(&self) -> bool` - The hand lamp's shadows are what makes a corridor frightening. They go last.
 * `pub fn mist(&self) -> usize`
 * `pub fn watch(&mut self, ask: Option<usize>, dt: f32) -> bool` - `ask` is what somebody has chosen, 0 to 2; with nothing chosen the frame decides. Says whether anything is different.
+
+```rust
+pub struct Pace {
+    pub share: f32,
+    // and private fields
+}
+```
+
+The share of the wanted resolution the world is drawn at, each way.
+
+* `pub fn fit(&mut self, size: f32)` - A window of `size` pixels, all told.
+* `pub fn rest(&mut self)` - Nothing worth measuring is drawn just now: a pause, or another window in front.
+* `pub fn frame(&mut self, dt: f32, goal: f32)` - One frame that took `dt` seconds, when `goal` seconds would do.
+
+```rust
+pub fn goal(monitors: &Query<&Monitor>) -> f32
+```
+
+Seconds a frame may take: as many frames as the screen shows, within reason. (The least of
+several screens': the window may be on any of them.)
 
 
 ## `oz_engine::present`
@@ -597,22 +636,6 @@ pub struct PresentOverPlugin;
 ```
 
 The same, for a game with an [`Over`] camera and no sheet.
-
-
-## `oz_engine::profile`
-
-Where a frame's time goes: `cargo run -p hush --features profile` with `OPNIX_PROFILE=5`
-prints, every five seconds, what each system, render pass and wait took of each frame.
-
-Bevy marks these for itself when it is built with `trace`; this adds them up, so nothing
-else has to be installed. Times are of the wall clock, and systems run beside one another:
-they do not add up to a frame.
-
-```rust
-pub fn layer(app: &mut App) -> Option<BoxedLayer>
-```
-
-For `LogPlugin::custom_layer`.
 
 
 ## `oz_engine::retro`
@@ -739,6 +762,7 @@ pub struct Skin { /* private fields */ }
 
 * `pub fn is_empty(&self) -> bool`
 * `pub fn places(&self) -> impl Iterator<Item = (Vec3, bool)> + '_` - Every corner of it, and whether it is held.
+* `pub fn faces(&self) -> impl Iterator<Item = [u32; 3]> + '_` - The three corners of each face, by their place in [`Skin::places`].
 * `pub fn skinned(&self, by: &[[(usize, f32); 4]]) -> Option<Mesh>`
 
 ```rust
@@ -752,6 +776,7 @@ pub struct Shape {
 Something finished: what takes the light, and what gives it.
 
 * `pub fn bake(&self, meshes: &mut Assets<Mesh>) -> Baked`
+* `pub fn rim(&self, thick: f32, meshes: &mut Assets<Mesh>) -> Option<Handle<Mesh>>` - An outline for it, `thick` metres wide, to be drawn in one bright colour that takes no light.
 * `pub fn join(&mut self, other: &Shape, by: Transform)`
 * `pub fn carried(&self) -> Shape` - The same, marked as something carried rather than grown.
 * `pub fn moved(&self, by: Transform) -> Shape`
@@ -814,6 +839,40 @@ Soft forms, one after another: each pressed onto, or cut out of, what was there.
 Bodies that bend. A sculpted rig is skinned over two dozen joints, every joint is a spring,
 and a [`Pose`] only says where the joints would like to be: weight, lag and follow-through
 come from the springs, and the feet find the floor by themselves.
+
+```rust
+pub enum Manner {
+    /// As flesh does: every joint gives, and the bones stay on each other.
+    Limp,
+    /// As bones, armour and stone do: every piece falls by itself. Wants a hide made to come
+    /// apart, see [`super::Hide::parts`].
+    Apart,
+    /// As shadows do: into the middle of itself, and gone.
+    Drawn,
+    /// It stays as it is, and is only worn away.
+    Still,
+}
+```
+
+How something ends.
+
+```rust
+pub type Thud = (Vec3, f32);
+```
+
+Something that landed: where (in the space of the body), and how hard in metres a second.
+
+```rust
+pub struct Fallen { /* private fields */ }
+```
+
+A body on its way down, and after.
+
+* `pub fn new(doll: &Puppet, manner: Manner, pace: Vec3, blow: Vec3, ground: f32, size: f32, seed: u32) -> Self` - Lets go of a body as it stands. `pace` is how it was moving and `blow` what it was given on top, both in metres a second as the body sees them (turned with it); `ground` is how far below its feet the floor is, and `size` how much larger the world sees it than it was made.
+* `pub fn age(&self) -> f32` - The seconds since it was let go.
+* `pub fn middle(&self) -> Vec3` - Where its middle is now, in the space of the body.
+* `pub fn go(&mut self, dt: f32, open: impl Fn(Vec3) -> bool, thuds: &mut Vec<Thud>)` - Goes on for `dt` seconds. `open` says whether a place, in the space of the body, is not inside a wall. What landed hard is put into `thuds`.
+* `pub fn put(&self, doll: &Puppet, worn: f32, edges: &mut Vec<Vec3>, mut put: impl FnMut(Entity, Transform))` - Puts the joints where they are. `worn` from 0 to 1 is how much of it is no longer there: the ends of it go first. Where it is going just now is put into `edges`.
 
 ```rust
 pub const JOINTS: usize = 24;
@@ -888,11 +947,17 @@ Where the joints of a body are, standing at rest.
 ```rust
 pub struct Hide {
     pub scale: f32,
+    /// How high its back is, in metres before it is scaled: what it would lie on, turned over.
+    pub back: f32,
+    /// The same skin cut at the joints, lit and glowing, for what comes apart: see [`Hide::cut`].
+    pub parts: Option<[Option<Handle<Mesh>>; 2]>,
     // and private fields
 }
 ```
 
 A rig with its skin on, shared by everyone who looks like that.
+
+* `pub fn cut(mut self, rig: &Rig, meshes: &mut Assets<Mesh>) -> Self` - Makes the skin that comes apart too: every face of it goes with one joint alone.
 
 ```rust
 pub fn hide(
@@ -935,6 +1000,8 @@ pub struct Puppet {
     pub root: Entity,
     pub skins: Vec<(Entity, bool)>,
     pub scale: f32,
+    /// As [`Hide::back`].
+    pub back: f32,
     // and private fields
 }
 ```
@@ -967,10 +1034,85 @@ pub fn check(rig: &Rig, body: Body)
 Panics where some of its skin hangs on nothing. For the tests of games that sculpt their own.
 
 
+## `oz_engine::small`
+
+The world drawn smaller than the window, and the words over it still sharp.
+
+What a pixel costs is most of a frame on a weak graphics card, and the world bears being drawn
+with fewer of them far better than words do. For games with Bevy's UI: put [`Small`] on the
+cameras that draw the world and [`Words`] on the 2D camera the UI belongs to ([`words`] makes
+one), and set [`Share`]. At a share of one the cameras draw straight to the window, and nothing
+of this costs anything.
+
+The small picture is said to be as large as the window, only coarser. So `world_to_viewport`
+and `viewport_to_world` go on speaking of the same places as the pointer and the UI, and no
+game has to know how small its world is just now.
+
+[`keep_pace`] changes the share by itself, for as long as the frames come too slowly.
+`OPNIX_SHARE=0.5` draws every game's world so, whatever is set: to look at it, and to measure.
+
+```rust
+pub struct Small;
+```
+
+A camera that draws the world, and may draw it small.
+
+```rust
+pub struct Words;
+```
+
+The camera the UI belongs to.
+
+```rust
+pub struct Share {
+    /// What somebody chose.
+    pub chosen: f32,
+    /// Fewer pixels while the machine cannot keep up. Off: always as chosen.
+    pub auto: bool,
+}
+```
+
+How large the world is drawn, each way, against the window.
+
+```rust
+pub struct Pixels(pub UVec2);
+```
+
+How many pixels the world has just now, each way. For games that share it out among several
+cameras: a `Viewport` counts in these, not in the window's.
+
+```rust
+pub fn words(order: isize) -> impl Bundle
+```
+
+A camera for the UI, over whatever other cameras draw on the window. (With a picture of its own
+that is blended over theirs, so theirs may be smoothed and hers need not.)
+
+```rust
+pub fn keep_pace(
+    time: Res<Time<Real>>,
+    curtain: Option<Res<oz_shell::curtain::Curtain>>,
+    share: Res<Share>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    monitors: Query<&Monitor>,
+    mut pace: ResMut<Pace>,
+)
+```
+
+Watches the frames, and draws fewer pixels while there is no time for all of them. A game runs
+this only while it is being played: a loading level says nothing about pixels. (Behind the
+curtain it waits by itself.)
+
+```rust
+pub struct SmallPlugin;
+```
+
+
 ## `oz_engine::speaker`
 
 `oz_sound` to the ears: [`start`] the mixer once and tell it everything through the channel it
-gives.
+gives. With `OPNIX_HEAR=film.wav` it goes into that file instead, in step with the pictures
+[`crate::capture`] takes.
 
 ```rust
 pub struct SpeakerPlugin;
@@ -1079,6 +1221,80 @@ UV for a terrain vertex: rippled sand in the desert, earth everywhere else.
 ```rust
 pub struct SurfacesPlugin;
 ```
+
+
+## `oz_engine::swift`
+
+Bevy's own light, without the work nobody sees.
+
+Every lit surface in every game goes through one function of Bevy's, `apply_pbr_lighting`:
+`StandardMaterial` and every material that extends it. It looks up the shadow of a lamp before it
+asks whether the lamp reaches, and works out the highlight of a sun that is behind the wall. This
+puts another in its place that comes to the same picture ([`Light::Swift`], for every quality),
+or a plainer and quicker one ([`Light::Short`], for computers with hardly a graphics card).
+
+Unlike [`crate::lean`], which draws less, this keeps everything a `StandardMaterial` can have:
+normal and roughness pictures, skies that light the scene, baked light, occlusion. What few
+things have (clear coats, glass, brushed metal, light maps) still goes through Bevy's own.
+
+What it knows nothing of, because no game has it: rectangular lights, pictures thrown by a lamp,
+contact shadows. A game that wants one of those sets [`Light::Whole`].
+
+It is done on the text of Bevy's shader. Should a new Bevy have changed that, nothing is put in
+place, a warning says so, and all that is lost is speed; the tests here say so sooner.
+
+```rust
+pub enum Light {
+    /// As Bevy does it, to compare with.
+    Whole,
+    /// The same picture for less work.
+    Swift,
+    /// No shadows, and highlights only on what is smooth: about half the work again.
+    Short,
+}
+```
+
+How the light on things is worked out. Change it whenever; what is drawn with it is made anew.
+
+```rust
+pub fn glow(strength: f32) -> Bloom
+```
+
+The soft shine around what glows, for less: made of a third fewer lines, which nobody can tell
+from more of them, for it is all blur.
+
+```rust
+pub struct SwiftPlugin;
+```
+
+For every game that is drawn with `StandardMaterial`, or with something that extends it.
+(`OPNIX_LIGHT=whole` keeps Bevy's own, to compare pictures and times.)
+
+
+## `oz_engine::turns`
+
+Lamps draw their shadows only when these change, and then one after the other.
+
+Bevy draws everything a lamp shines on again for every shadow in every frame, though a room mostly
+stands still. With this, a lamp's shadows are drawn when something moves in its light, when it
+turns itself, and now and then in any case; and when many are due, only a few in each frame,
+those that have waited longest first. A shadow that comes a frame or two late is not seen.
+
+For round lamps and spots. A sun's shadows follow the eye, so they are new in every frame.
+Things that a shader moves (grass in the wind) are not noticed to have moved; with many of those
+in a lamp's light, do without this.
+
+```rust
+pub struct Turns(pub usize);
+```
+
+How many lamps may draw their shadows in one frame.
+
+```rust
+pub struct TurnsPlugin;
+```
+
+For games whose lamps throw shadows. [`Turns`] says how many in one frame.
 
 
 ## `oz_engine::typeface`

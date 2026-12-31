@@ -8,7 +8,7 @@ use crate::{
 };
 use bevy::{
     light::{CascadeShadowConfigBuilder, NotShadowCaster, NotShadowReceiver},
-    post_process::{bloom::Bloom, dof::{DepthOfField, DepthOfFieldMode}},
+    post_process::dof::{DepthOfField, DepthOfFieldMode},
     render::view::Tonemapping,
     pbr::{DistanceFog, FogFalloff, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
     platform::collections::HashMap,
@@ -184,6 +184,7 @@ impl Still {
         s.at(Transform::from_translation(x.at).with_rotation(x.rot));
         match x.prim {
             Prim::Block(size) => { s.block(size, 0.35); }
+            Prim::Ball(r) => { s.far_ball(r); }
             p => { s.prim(p); }
         }
     }
@@ -526,7 +527,7 @@ fn lights(commands: &mut Commands, mood: &Mood, set: &scenery::Set) {
     commands.spawn((
         Stage,
         DirectionalLight { color: hex(mood.sun).into(), illuminance: mood.lux * 0.8, shadow_maps_enabled: true, shadow_depth_bias: 0.06, shadow_normal_bias: 2.0, ..default() },
-        CascadeShadowConfigBuilder { num_cascades: 4, first_cascade_far_bound: 70.0, maximum_distance: 520.0, minimum_distance: 1.0, overlap_proportion: 0.2 }.build(),
+        CascadeShadowConfigBuilder { num_cascades: 3, first_cascade_far_bound: 70.0, maximum_distance: 520.0, minimum_distance: 1.0, overlap_proportion: 0.2 }.build(),
         Transform::default().looking_to(mood.towards, Vec3::Y),
     ));
     for (at, colour, strength, reach) in &set.lamps {
@@ -540,7 +541,6 @@ pub struct Quality {
     pub bloom: f32,
     /// How strongly things near and far go soft, as if it were all tiny.
     pub miniature: f32,
-    pub shade: bool,
 }
 
 /// The camera's own effects for a place.
@@ -551,12 +551,12 @@ pub fn eye(b: &mut Bench, mood: &Mood, q: Quality, distance: f32) -> impl Bundle
     (
         bevy::camera::Hdr,
         Tonemapping::AcesFitted,
-        Bloom { intensity: 0.16 * q.bloom, ..Bloom::NATURAL },
+        oz_engine::swift::glow(0.16 * q.bloom),
         EnvironmentMapLight { diffuse_map: b.images.add(diffuse), specular_map: b.images.add(specular), intensity: mood.fill * 0.72, ..default() },
         DistanceFog { color: hex(mood.air).into(), falloff: FogFalloff::Linear { start: mood.far * 0.35, end: mood.far * 2.6 }, ..default() },
-        DepthOfField { mode: DepthOfFieldMode::Bokeh, focal_distance: distance, aperture_f_stops: 0.0065 / q.miniature.max(0.05), max_circle_of_confusion_diameter: 24.0, ..default() },
+        DepthOfField { mode: DepthOfFieldMode::Gaussian, focal_distance: distance, aperture_f_stops: 0.0065 / q.miniature.max(0.05), max_circle_of_confusion_diameter: 24.0, ..default() },
         Msaa::Off,
-        ScreenSpaceAmbientOcclusion { quality_level: if q.shade { ScreenSpaceAmbientOcclusionQualityLevel::High } else { ScreenSpaceAmbientOcclusionQualityLevel::Low }, constant_object_thickness: 2.0, ..default() },
+        ScreenSpaceAmbientOcclusion { quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Low, constant_object_thickness: 2.0, ..default() },
     )
 }
 

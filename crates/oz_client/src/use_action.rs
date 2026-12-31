@@ -22,7 +22,7 @@ pub fn find(
     mates: Query<(&Player, &Transform), Without<LocalPlayer>>, items: Query<(Entity, &Transform, &Pickup, Option<&oz_sim::net::NetId>)>,
     door: Res<DoorPrompt>, station: Res<Nearby>, horde: Option<Res<Prompt>>, content: Res<Content>,
     placing: Res<crate::stations::Placement>, cam: Res<crate::killcam::KillCam>,
-    map: Res<Map>, statics: Res<Statics>, solids: Query<(&Transform, &oz_sim::combat::Solid)>,
+    map: Res<Map>, statics: Res<Statics>, solids: oz_sim::around::Solids,
 ) {
     *context = UseContext::default();
     let Ok((entity, player, body, hp, arsenal)) = me.single() else { return };
@@ -48,7 +48,7 @@ pub fn find(
         || (obj.bomb == objective::bomb::PLANTED && player.team != obj.attackers && feet.distance(obj.bomb_at) < objective::DEFUSE_REACH)) { UseTarget::Bomb }
     else if placing.active() { UseTarget::None }
     else if state.war.seat(player.id).is_some() { UseTarget::GetOut }
-    else if rules.battle && let Some(id) = crate::war::beside(&state, player, feet) { UseTarget::Vehicle(id) }
+    else if let Some(id) = crate::war::beside(&state, player, feet) { UseTarget::Vehicle(id) }
     else if let Some((e, _)) = station.0 { UseTarget::Station(e) }
     else if let Some((index, _)) = door.0 { UseTarget::Door(index) }
     else {

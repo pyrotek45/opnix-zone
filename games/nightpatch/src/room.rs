@@ -292,7 +292,7 @@ pub fn raise(commands: &mut Commands, room: &Room, looks: &Looks, meshes: &mut A
         trim.with(place, |s| {
             s.slab(Matte, Vec3::new(0.0, h - 0.1, 0.1), Vec3::new(long - 0.2, 0.05, 0.03), 0.006, ceiling * 1.3);
             if room.strip_light > 0.02 {
-                s.slab(Glow, Vec3::new(0.0, h - 0.055, 0.065), Vec3::new(long - 0.16, 0.012, 0.012), 0.0, glow * (0.3 + room.strip_light * 0.9));
+                s.slab(Glow, Vec3::new(0.0, h - 0.062, 0.065), Vec3::new(long - 0.16, 0.026, 0.012), 0.0, glow * (0.3 + room.strip_light * 0.9));
             }
         });
     }

@@ -54,7 +54,7 @@ fn paint(paint: Paint) -> u8 {
 
 /// Every starter map.
 pub fn starters() -> Vec<ForgeMap> {
-    vec![crosswind(), high_tide(), ring_road()]
+    vec![crosswind(), high_tide(), ring_road(), motor_vale()]
 }
 
 /// Two bases facing each other over a raised middle, for any team game.
@@ -183,5 +183,74 @@ fn ring_road() -> ForgeMap {
     m.both("container", [-12.0, 0.0, -9.0], 4, |_| {});
     m.both("weapon_pad", [-20.0, 0.0, 5.0], 0, |_| {});
     m.both("floodlight", [-20.0, 0.0, 14.0], 9, |_| {});
+    m.done()
+}
+
+/// Wide enough to drive: a village in a wood between two motor yards.
+fn motor_vale() -> ForgeMap {
+    let mut m = Lay::new("MOTOR VALE", Layout::Meadow);
+    m.add("windmill", [0.0, 0.0, 9.0], 4);
+    m.add("well", [0.0, 0.0, -6.0], 0);
+    m.add("hill", [0.0, 0.0, 0.0], 0);
+    m.add("core_stand", [0.0, 0.0, -1.5], 0);
+    m.add("power_pad", [0.0, 0.0, -22.0], 0);
+    // The village: houses at their own angles round the green, with walls and gardens between.
+    m.both("cottage", [-13.0, 0.0, 11.0], 3, |_| {});
+    m.both("log_cabin", [-16.0, 0.0, -5.0], 16, |_| {});
+    m.both("adobe_house", [-4.0, 0.0, 24.0], 14, |_| {});
+    m.both("stone_wall", [-8.0, 0.0, 3.5], 2, |_| {});
+    m.both("stone_wall", [-9.5, 0.0, -9.5], 9, |_| {});
+    m.both("stone_wall", [-20.5, 0.0, 3.0], 5, |_| {});
+    m.both("palisade", [-25.0, 0.0, -9.0], 5, |_| {});
+    m.both("palisade", [-25.6, 0.0, 7.5], 7, |_| {});
+    m.both("stone_lantern", [-6.0, 0.0, -3.0], 0, |_| {});
+    m.both("stone_lantern", [-10.0, 0.0, 17.5], 0, |_| {});
+    m.both("flowers", [-10.5, 0.0, 6.6], 3, |_| {});
+    // The yards: a hangar, fuel, and what is parked outside.
+    m.both("hangar", [-44.0, 0.0, -19.0], TURNS - QUARTER, |_| {});
+    m.both("park_tank", [-44.0, 0.05, -19.0], TURNS - QUARTER, |o| o.timer = 5);
+    m.both("park_jeep", [-37.0, 0.0, 9.0], TURNS - QUARTER, |o| o.timer = 3);
+    m.both("park_jeep", [-37.0, 0.0, 14.0], TURNS - QUARTER, |o| o.timer = 3);
+    m.both("park_scout", [-41.0, 0.0, 26.0], TURNS - QUARTER, |o| o.timer = 5);
+    m.both("fuel_pump", [-34.0, 0.0, 18.5], 1, |_| {});
+    m.both("flag_stand", [-40.0, 0.0, 0.0], 0, |_| {});
+    m.both("bomb_site", [-31.0, 0.0, -2.0], 0, |_| {});
+    for z in [-6.0, -3.0, 3.0, 6.0] {
+        m.both("spawn", [-46.0, 0.0, z], TURNS - QUARTER, |_| {});
+        m.both("spawn", [-49.0, 0.0, z], TURNS - QUARTER, |_| {});
+    }
+    m.both("floodlight", [-52.0, 0.0, 9.0], 20, |_| {});
+    m.both("weapon_pad", [-28.0, 0.0, 14.0], 0, |_| {});
+    m.both("health_pad", [-18.0, 0.0, 15.0], 0, |_| {});
+    m.both("ammo_pad", [-22.0, 0.0, -14.0], 0, |_| {});
+    // Woods all round, thick on the flanks and thinning into bushes and grass towards the
+    // green and the yards.
+    let trees = ["tree", "birch", "willow", "tree_big", "pine", "cypress"];
+    let low = ["fern", "tall_grass", "bush", "tall_grass", "rock_small", "log", "fern", "tall_grass", "reeds"];
+    // Kept open: what stands there already, and lanes wide enough for a tank. (x, z, metres)
+    let open = [
+        (0.0, 9.0, 6.0), (0.0, 0.0, 9.0), (-13.0, 11.0, 6.5), (-16.0, -5.0, 6.5), (-4.0, 24.0, 6.5), (-44.0, -19.0, 12.5), (-37.0, 9.0, 5.5), (-37.0, 14.0, 5.5),
+        (-41.0, 26.0, 8.5), (-34.0, 18.5, 2.5), (-40.0, 0.0, 5.0), (-31.0, -2.0, 6.0), (-47.5, 0.0, 9.0), (-28.0, 14.0, 5.0), (-18.0, 15.0, 3.0), (-22.0, -14.0, 3.5),
+        (-28.0, -19.0, 6.0), (-18.0, -21.0, 5.0), (-9.0, -16.0, 5.0), (0.0, -22.0, 5.0), (-28.0, 5.0, 5.0), (-20.0, 22.0, 4.5), (-13.0, 30.0, 4.5), (-29.0, 24.0, 5.0),
+    ];
+    for i in 0..230 {
+        let (a, r) = (i as f32 * 2.399_96, 4.4 * (i as f32).sqrt());
+        let (x, z) = (a.cos() * r, a.sin() * r * 0.78);
+        // (The half this side: the other side has the same.)
+        if x > 0.0 || x < -55.0 || z.abs() > 47.0 {
+            continue;
+        }
+        let room = open.iter().flat_map(|(ox, oz, wide)| [(x - ox).hypot(z - oz) - wide, (x + ox).hypot(z + oz) - wide]).fold(f32::MAX, f32::min);
+        if room < 0.0 {
+            continue;
+        }
+        let tall = room > 2.5 && (i % 3 != 0 || z.abs() > 34.0);
+        let id = if tall { trees[i % trees.len()] } else { low[i % low.len()] };
+        m.both(id, [x, 0.0, z], (i * 5 % 24) as u8, |_| {});
+        // Something at the foot of every other tree.
+        if tall && i % 2 == 0 {
+            m.both(low[(i / 2) % low.len()], [x + 1.5, 0.0, z - 1.1], (i * 7 % 24) as u8, |_| {});
+        }
+    }
     m.done()
 }

@@ -276,7 +276,7 @@ pub mod given {
     pub const GOOD_PAPER: u8 = 80;
 }
 
-pub static NAMED: [Named; 105] = [
+pub static NAMED: [Named; 114] = [
     n("SEXTON'S APOLOGY", Arm(Weapon::Mace), Some(1), &[(Shake, 40), (Feast, 5)], "SCRATCHED ON THE HAFT, SMALL: SORRY. SORRY. SORRY."),
     n("THE LONG GOODBYE", Arm(Weapon::Spear), Some(1), &[(Might, 14), (Bleed, 4)], "ROOK'S BROTHER CARRIED IT DOWN. ROOK CARRIED IT HALF WAY BACK."),
     n("HER OTHER SHOE", Worn(Slot::Boots), Some(1), &[(Nimble, 25), (Burst, 1)], "ONE BOOT. IT FITS EITHER FOOT. NOBODY COMES LOOKING."),
@@ -386,9 +386,55 @@ pub static NAMED: [Named; 105] = [
     n("NINE KNOTS", Piece(Suit::Hanged, Slot::Shoulders), Some(8), &[(Unheld, 1), (Nimble, 20), (Flow, 1)], "HE CAN SHOW YOU HOW TO GET OUT OF ALL OF THEM BUT ONE."),
     n("NOBODY'S CROWN", Piece(Suit::Quiet, Slot::Cap), Some(9), &[(Might, 20), (Reaper, 1), (Glass, 1)], "THERE IS A KINGDOM. YOU ARE STANDING IN ALL OF IT."),
     n("THE WEIGHT OF IT", Piece(Suit::Quiet, Slot::Shoulders), Some(9), &[(Armour, 10), (Quake, 1), (Stride, -4)], "SOMEBODY HAS TO CARRY IT. LOOK HOW WELL IT FITS."),
+    // Won on the endless vigil ([`super::vows`]), in the order of its goals.
+    n("WE WERE ALL THERE", Hold(Held::Relic), None, &[(Kin, 25), (Rally, 4), (Shoulder, 1)], "A LOCK OF HAIR FROM EACH OF YOU, IN ONE KNOT. NOBODY REMEMBERS CUTTING IT."),
+    n("NOT ONCE", Worn(Slot::Boots), None, &[(Rhythm, 1), (Nimble, 30), (Longshadow, 1)], "THERE IS NO MARK ON THEM. THERE IS NO MARK UNDER THEM, EITHER."),
+    n("NO TIME FOR THAT", Worn(Slot::Gloves), None, &[(Haste, 20), (Reaper, 1), (Stride, 8)], "THE FINGERS ARE ALREADY MOVING WHEN YOU PUT THEM ON."),
+    n("EMPTY HANDS", Hold(Held::Buckler), None, &[(Parry, 30), (Riposte, 50), (Bash, 1)], "IT OFFERED. YOU SAID NO. IT GAVE YOU THIS FOR THAT."),
+    n("THE TWO HUNDREDTH", Arm(Weapon::Axe), None, &[(Carrion, 1), (Bleed, 6), (Feast, 6)], "THE NOTCHES GO ROUND TWICE. THE LAST ONE IS STILL WET."),
+    n("THE LONG WATCH", Arm(Weapon::Halberd), None, &[(Thunder, 1), (Might, 22), (Execute, 35)], "WHOEVER HOLDS IT IS ON DUTY. NOBODY HAS EVER BEEN RELIEVED."),
+    n("COAT OF NO MOON", Worn(Slot::Coat), None, &[(Unbroken, 1), (Armour, 9), (Life, 35)], "HOLD IT UP TO THE LAMP. NOTHING. THE LAMP IS A LITTLE DIMMER."),
+    n("THE CROWN DOWNSTAIRS", Worn(Slot::Cap), None, &[(Encore, 1), (Blackheart, 1), (Might, 20), (Life, 25)], "THERE IS A THRONE, A LONG WAY DOWN. IT HAS BEEN EMPTY SINCE YOU PUT THIS ON."),
+    n("BOTTOMLESS", Arm(Weapon::Greatblade), None, &[(Ghostblow, 1), (Quake, 1), (Leech, 4), (Might, 28)], "DROP A STONE ALONG THE EDGE OF IT AND LISTEN. KEEP LISTENING."),
 ];
 
+/// As good as anything is ever made, how often the forge betters a thing, and how many traits one has.
+pub const MOST_TIER: u8 = 30;
+pub const MOST_PLUS: u8 = 9;
+pub const MOST_TRAITS: usize = 3;
+
+/// What something plain of a tier is worth.
+fn plain_worth(tier: f32) -> f32 {
+    let t = tier + 1.0;
+    12.0 * t * t + 18.0 * t
+}
+
+/// What a lucky find on a floor is worth on the average to somebody who buys, and rather more:
+/// no gamble that costs this can be lived on.
+pub fn worth_of_luck(floor: u16) -> u32 {
+    const RATHER_MORE: f32 = 1.2;
+    let tier = f32::from(floor.max(1) - 1) / 3.0 + 0.5;
+    (plain_worth(tier.min(f32::from(MOST_TIER))) * RATHER_MORE) as u32
+}
+
 impl Thing {
+    /// The same, as far as there can be such a thing. For what another machine says there is.
+    pub fn made_sound(mut self) -> Self {
+        if let What::Charm(c) = &mut self.what {
+            *c %= CHARMS.len() as u8;
+        }
+        // Suits have no shields.
+        if matches!(self.what, What::Piece(_, Slot::Shield)) {
+            self.what = What::Worn(Slot::Shield);
+        }
+        self.tier = self.tier.min(MOST_TIER);
+        self.plus = self.plus.min(MOST_PLUS);
+        self.traits.retain(|t| usize::from(t.0) < TRAITS.len());
+        self.traits.truncate(MOST_TRAITS);
+        self.named = self.named.filter(|n| usize::from(*n) < NAMED.len());
+        self
+    }
+
     pub fn name(&self) -> String {
         let plus = if self.plus > 0 { format!(" +{}", self.plus) } else { String::new() };
         if let Some(named) = self.named {
@@ -537,6 +583,6 @@ mod tests {
         assert_eq!(name(given::STRAW_CROWN), "STRAW CROWN");
         assert_eq!(name(given::WHAT_YOU_WERE), "WHAT YOU WERE");
         assert_eq!(name(given::MAES_KNIFE), "MAE'S KNIFE");
-        assert!(NAMED.iter().enumerate().all(|(i, n)| n.from.is_none() == ((24..30).contains(&i) || (54..FOUND_AGAIN).contains(&i))));
+        assert!(NAMED.iter().enumerate().all(|(i, n)| n.from.is_none() == ((24..30).contains(&i) || (54..FOUND_AGAIN).contains(&i) || i >= usize::from(super::super::vows::FIRST_THING))));
     }
 }

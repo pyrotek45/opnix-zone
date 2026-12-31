@@ -50,6 +50,50 @@ impl World {
         }
     }
 
+    /// The floor, walls (paints: wall, floor) and bought ways in of a building, with no roof on it yet.
+    pub(super) fn shell(&mut self, lay: &mut HordeLayout, rect: (f32, f32, f32, f32), h: f32, (wall, floor): (Paint, Paint), sides: Sides, ways: &[Way]) {
+        let g = lay.ground;
+        self.flat(rect.0, rect.1, rect.2, rect.3, g + 0.002, floor);
+        self.walls(lay, rect, h, sides, wall);
+        for &(at, along_x, zones, price, debris) in ways {
+            self.buy_door(lay, at, along_x, 2.4, zones, price, debris);
+        }
+    }
+
+    /// A pitched roof over `rect`, its ridge along the longer side, `rise` over the eaves at `y`,
+    /// open underneath to the rafters.
+    pub(super) fn gable(&mut self, rect: (f32, f32, f32, f32), y: f32, rise: f32, (roof, beam): (Paint, Paint)) {
+        /// How far it comes out past the walls, and how thick it is.
+        const EAVES: f32 = 0.9;
+        const THICK: f32 = 0.35;
+        let (x0, x1, z0, z1) = rect;
+        let long_x = x1 - x0 >= z1 - z0;
+        let (long, wide) = if long_x { ((x0, x1), (z0, z1)) } else { ((z0, z1), (x0, x1)) };
+        let at = |l: f32, w: f32, up: f32| if long_x { Vec3::new(l, y + up, w) } else { Vec3::new(w, y + up, l) };
+        let mid = (wide.0 + wide.1) * 0.5;
+        let slope = rise / (mid - wide.0);
+        for (edge, s) in [(wide.0, -1.0f32), (wide.1, 1.0)] {
+            let points = [long.0 - EAVES, long.1 + EAVES].into_iter().flat_map(|l| {
+                [at(l, edge + s * EAVES, -slope * EAVES), at(l, edge + s * EAVES, THICK - slope * EAVES), at(l, mid, rise), at(l, mid, rise + THICK)]
+            }).collect();
+            self.roofs.push(crate::worldgen::Hull { paint: roof, points, anim: crate::model::Anim::None });
+        }
+        // The gables, and what holds it all up.
+        for l in [long.0, long.1] {
+            let points = [l - 0.12, l + 0.12].into_iter().flat_map(|l| [at(l, wide.0, 0.0), at(l, wide.1, 0.0), at(l, mid, rise)]).collect();
+            self.roofs.push(crate::worldgen::Hull { paint: beam, points, anim: crate::model::Anim::None });
+        }
+        let n = ((long.1 - long.0) / 5.0).round().max(2.0);
+        for k in 1..n as usize {
+            let l = long.0 + (long.1 - long.0) * k as f32 / n;
+            self.trim_bar(at(l, wide.0, 0.1), at(l, wide.1, 0.1), 0.3, beam);
+            self.trim_bar(at(l, mid, 0.1), at(l, mid, rise), 0.24, beam);
+            for w in [wide.0, wide.1] {
+                self.trim_bar(at(l, w, 0.0), at(l, mid, rise - 0.12), 0.22, beam);
+            }
+        }
+    }
+
     /// A hall on its floor plan: floor, walls (paints: wall, floor, trim), bought ways in, and a
     /// roof (nothing climbs up there), flat or a lattice of glass.
     #[allow(clippy::too_many_arguments)]
@@ -541,6 +585,46 @@ impl World {
                 }
             }
         }
+    }
+}
+
+/// A striped tent roof over `rect`, its edge at `y` and two peaks `rise` over that.
+pub(super) fn rounded_tent(w: &mut World, rect: (f32, f32, f32, f32), y: f32, rise: f32, stripes: (Paint, Paint)) {
+    use crate::{model::Anim, worldgen::Hull};
+    /// Strips of cloth round it, how far its edge comes out past the walls, and how deep the
+    /// cloth hangs from it.
+    const STRIPS: usize = 40;
+    const OUT: f32 = 0.6;
+    const VALANCE: f32 = 0.55;
+    let (c, half) = (Vec2::new(rect.0 + rect.1, rect.2 + rect.3) * 0.5, Vec2::new(rect.1 - rect.0, rect.3 - rect.2) * 0.5 + OUT);
+    // Round the edge of the rectangle by the angle seen from the middle, and up to a ridge.
+    let rim = |k: usize| {
+        let way = Vec2::from_angle((k as f32 + 0.5) * TAU / STRIPS as f32);
+        way * (half.x / way.x.abs().max(1e-4)).min(half.y / way.y.abs().max(1e-4))
+    };
+    let ridge = half.x * 0.5;
+    let peak = |p: Vec2| Vec2::new(p.x.clamp(-ridge, ridge), 0.0);
+    for k in 0..STRIPS {
+        let paint = if k % 2 == 0 { stripes.0 } else { stripes.1 };
+        let (a, b) = (rim(k), rim(k + 1));
+        // (It sags halfway up, as cloth does.)
+        let at = |p: Vec2, t: f32| { let q = p.lerp(peak(p), t); Vec3::new(c.x + q.x, y + rise * (0.35 * t + 0.65 * t * t), c.y + q.y) };
+        for (s, t) in [(0.0, 0.4), (0.4, 0.72), (0.72, 1.0)] {
+            let mut points = vec![at(a, s), at(b, s), at(a, t), at(b, t)];
+            for i in 0..4 {
+                points.push(points[i] + Vec3::Y * 0.08);
+            }
+            w.roofs.push(Hull { paint, points, anim: Anim::None });
+        }
+        let (low_a, low_b) = (at(a, 0.0), at(b, 0.0));
+        let out = Vec3::new(a.x + b.x, 0.0, a.y + b.y).normalize_or(Vec3::X) * 0.05;
+        let tip = (low_a + low_b) * 0.5 - Vec3::Y * VALANCE;
+        w.roofs.push(Hull { paint: if k % 2 == 0 { stripes.1 } else { stripes.0 }, points: vec![low_a, low_b, tip, low_a + out, low_b + out, tip + out], anim: Anim::None });
+    }
+    for x in [-ridge, ridge] {
+        let top = Vec3::new(c.x + x, y + rise, c.y);
+        w.trim_rod(top, top + Vec3::Y * 1.6, 0.06, Paint::Oak);
+        w.flags.push(top + Vec3::Y * 1.6);
     }
 }
 

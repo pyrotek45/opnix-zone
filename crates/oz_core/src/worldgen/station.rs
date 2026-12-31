@@ -364,7 +364,7 @@ impl World {
             self.decor(Aabb::new(Vec3::new(core.x, g + h, core.y), Vec3::new(1.03, 0.04, 2.43)), Paint::Spark);
         }
         for p in [Vec2::new(16.0, -9.6), Vec2::new(28.0, -3.4)] {
-            self.clutter.push(Clutter { kind: ClutterKind::Barrel, pos: Vec3::new(p.x, g, p.y), turned: false });
+            self.clutter.push(Clutter { kind: ClutterKind::Barrel, pos: Vec3::new(p.x, g, p.y), turned: false, yaw: 0.0 });
         }
         self.console(Vec2::new(15.0, -4.0), Vec2::X, g);
         for (x, z) in [(16.5, 5.0), (16.5, 9.0), (27.5, 5.5), (27.5, 9.5), (19.5, 6.8)] {
@@ -461,7 +461,7 @@ impl World {
         for (dx, dz) in [(-2.0, -1.0), (2.5, 1.5)] {
             self.props.push(Prop { kind: PropKind::Crate, pos: Vec3::new(s * 70.0 + dx, g, cargo_z * 0.6 + dz), yaw: 0.0, scale: 1.0 });
         }
-        self.clutter.push(Clutter { kind: ClutterKind::Barrel, pos: Vec3::new(s * 61.0, g, -cargo_z * 0.2), turned: false });
+        self.clutter.push(Clutter { kind: ClutterKind::Barrel, pos: Vec3::new(s * 61.0, g, -cargo_z * 0.2), turned: false, yaw: 0.0 });
         // The catwalk along the back wall, a stair flight up to it, a rail along its edge.
         let deck = g + STOREY;
         let back = outer - s * WALL * 0.5;

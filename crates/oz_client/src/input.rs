@@ -686,7 +686,7 @@ fn drive_player(
         }), input.stance, controls.aim, dt, (look, controls.look.y));
 
     // Magnified optics sway settles when the operator braces the scope.
-    let scoped = controls.aim && stats.is_some_and(|s| s.scope > 0) && arsenal.reload <= 0.0;
+    let scoped = controls.aim && stats.is_some_and(|s| s.scope.magnifies()) && arsenal.reload <= 0.0;
     steady.cooldown = (steady.cooldown - dt).max(0.0);
     if scoped {
         if controls.sprint_pressed && steady.left <= 0.0 && steady.cooldown <= 0.0 {
@@ -702,7 +702,7 @@ fn drive_player(
         }
         let wanted = if steady.left > 0.0 { 1.0 } else { 0.0 };
         steady.hold += (wanted - steady.hold) * (1.0 - (-dt * 6.0).exp());
-        let amplitude = [0.012, 0.006, 0.0025][body.stance.min(2) as usize] * if stats.is_some_and(|s| s.scope == 1) { 0.5 } else { 1.0 };
+        let amplitude = [0.012, 0.006, 0.0025][body.stance.min(2) as usize] * if stats.is_some_and(|s| s.scope == oz_core::arsenal::Glass::Chevron) { 0.5 } else { 1.0 };
         // Slowing the sway's clock (rather than shrinking it) is what keeps the aim from moving.
         body.sway_time += dt * (1.0 - steady.hold);
         let t = body.sway_time;

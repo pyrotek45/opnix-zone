@@ -3,7 +3,8 @@
 //!
 //! * `OPNIX_SHOT=file.png` takes a picture and closes. `OPNIX_FRAMES=40,60,80` says after how many
 //!   frames, and may name several; each frame is then a thirtieth of a second of the game, however
-//!   long it takes to draw.
+//!   long it takes to draw. `40-400` is every one of them, for a film, and `OPNIX_FPS=60` makes each a
+//!   sixtieth. With `OPNIX_HEAR=film.wav` what is heard meanwhile is written down, in step with them.
 //! * `OPNIX_BENCH=60` times that many frames, prints what was in them and closes. With
 //!   `OPNIX_BENCH_WHO=1` it says what weighs most.
 //! * `OPNIX_SIZE=1920x1080` is how large the window begins.
@@ -14,8 +15,8 @@ use crate::warmup::Warmup;
 use bevy::{prelude::*, render::view::screenshot::{Screenshot, ScreenshotCaptured}, time::TimeUpdateStrategy};
 use std::time::Duration;
 
-/// How long a frame is while pictures are taken.
-const PICTURE_FRAME: Duration = Duration::from_micros(33_333);
+/// Frames in a second while pictures are taken, unless `OPNIX_FPS` says otherwise.
+const PICTURES_A_SECOND: f64 = 30.0;
 /// Frames that are not counted, while the first meshes and shaders come in.
 const SETTLE: u32 = 18;
 
@@ -24,7 +25,7 @@ pub struct CapturePlugin;
 impl Plugin for CapturePlugin {
     fn build(&self, app: &mut App) {
         if std::env::var_os("OPNIX_SHOT").is_some() {
-            app.insert_resource(TimeUpdateStrategy::ManualDuration(PICTURE_FRAME)).add_systems(Last, shoot);
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / pictures_a_second()))).init_resource::<Rolling>().add_systems(Last, shoot);
         }
         if std::env::var_os("OPNIX_BENCH").is_some() {
             app.add_systems(Last, bench);
@@ -50,16 +51,37 @@ pub fn save_ppm(path: String) -> impl FnMut(On<ScreenshotCaptured>) {
     }
 }
 
+/// Whether a film is being made just now: from its first picture to its last.
+#[derive(Resource, Default)]
+pub struct Rolling(pub bool);
+
+/// How many frames of the game make a second while pictures are taken.
+pub fn pictures_a_second() -> f64 {
+    std::env::var("OPNIX_FPS").ok().and_then(|n| n.parse().ok()).filter(|n: &f64| *n >= 1.0).unwrap_or(PICTURES_A_SECOND)
+}
+
+/// `40,60-80`: these frames, in order.
+fn frames_asked(text: &str) -> Vec<u32> {
+    text.split(',').flat_map(|part| {
+        let (from, to) = part.split_once('-').unwrap_or((part, part));
+        match (from.trim().parse::<u32>(), to.trim().parse::<u32>()) {
+            (Ok(from), Ok(to)) => from..to.saturating_add(1),
+            _ => 0..0,
+        }
+    }).collect()
+}
+
 /// Pictures, and then out.
-fn shoot(mut commands: Commands, warmup: Res<Warmup>, mut t: Local<u32>, mut exit: MessageWriter<AppExit>) {
+fn shoot(mut commands: Commands, warmup: Res<Warmup>, mut rolling: ResMut<Rolling>, mut t: Local<u32>, mut exit: MessageWriter<AppExit>) {
     let Ok(path) = std::env::var("OPNIX_SHOT") else { return };
     // Counted in frames: each is a thirtieth of a second, however long it takes to draw.
-    let frames: Vec<u32> = std::env::var("OPNIX_FRAMES").unwrap_or_else(|_| "40".into()).split(',').filter_map(|n| n.parse().ok()).collect();
+    let frames = frames_asked(&std::env::var("OPNIX_FRAMES").unwrap_or_else(|_| "40".into()));
     // Nothing is taken before there is something to see.
     if frames.contains(&(*t + 1)) && !warmup.is_done() {
         return;
     }
     *t += 1;
+    rolling.0 = frames.iter().min().is_some_and(|f| t.ge(f)) && frames.iter().max().is_some_and(|f| t.le(f));
     if let Some(n) = frames.iter().position(|f| f == &*t) {
         let path = if n == 0 { path } else { path.replace(".png", &format!("_{n}.png")) };
         commands.spawn(Screenshot::primary_window()).observe(save_ppm(path));
@@ -117,4 +139,15 @@ fn bench(time: Res<Time<Real>>, meshes: Res<Assets<Mesh>>, all: Query<(&Mesh3d, 
     n.2.sort_by(f32::total_cmp);
     println!("BENCH detail {} {:.1} ms a frame, {:.1} middling; {calls} of {} meshes drawn, {}k of {}k triangles, {} lights lit", worth.level, n.1 / many as f32 * 1000.0, n.2[many as usize / 2], all.iter().len(), seen / 1000, every / 1000, lights.iter().filter(|l| l.intensity > 0.0).count());
     exit.write(AppExit::Success);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_are_asked_for_one_by_one_or_by_the_run() {
+        assert_eq!(frames_asked("4,7-9, 12"), [4, 7, 8, 9, 12]);
+        assert!(frames_asked("soon").is_empty());
+    }
 }

@@ -177,9 +177,13 @@ A shape put together from simple ones, each with a color, a surface, or its own 
 * `pub fn new() -> Self`
 * `pub fn coarse() -> Self` - For games that look on from far above: small round things get only as many corners as can be told apart from there, which is a fraction of the work.
 * `pub fn of(&mut self, surface: Surface) -> &mut Self` - What follows is made of this.
+* `pub fn wet(&mut self, surface: Surface) -> &mut Self` - The same, but wet, or polished: lamps are mirrored in it.
 * `pub fn glow(&mut self, power: f32) -> &mut Self` - What follows shines this many times as bright as white.
 * `pub fn plain(&mut self) -> &mut Self` - What follows is plain and does not shine.
 * `pub fn add(&mut self, mesh: Mesh, at: Transform, tint: Vec3) -> &mut Self`
+* `pub fn pool(&mut self, centre: Vec3, normal: Vec3, long: Vec3, wide: f32, tint: Vec3) -> &mut Self` - A soft patch of light on something: bright in the middle, nothing at the edge. It lies across `normal`, and is `long` in one direction and `wide` in the other.
+* `pub fn shaft(&mut self, from: Vec3, to: Vec3, r0: f32, r1: f32, tint: Vec3) -> &mut Self` - The light one sees in the air under a lamp, fading on its way.
+* `pub fn lit(&mut self, corners: [(Vec3, Vec3); 4]) -> &mut Self` - A four-cornered piece of light, each corner as bright as it says.
 * `pub fn block(&mut self, centre: Vec3, size: Vec3, tint: Vec3) -> &mut Self`
 * `pub fn block_at(&mut self, at: Transform, size: Vec3, tint: Vec3) -> &mut Self`
 * `pub fn ball(&mut self, centre: Vec3, radii: Vec3, tint: Vec3) -> &mut Self`
@@ -246,6 +250,8 @@ Whatever belongs to the place being played in; goes when a new one is built.
 
 ```rust
 pub struct Easel {
+    /// Darkens corners and where things touch, at the highest quality.
+    pub corners: bool,
     pub air: Option<Air>,
     /// Where the camera is.
     pub eye: Transform,
@@ -269,6 +275,7 @@ pub struct Easel {
 * `pub fn put_light(&mut self, name: &str, at: Transform, paint: Paint)` - The same without a shadow, for small or bright things.
 * `pub fn beam(&mut self, from: Vec3, to: Vec3, thick: f32, paint: Paint)` - A bar of light between two points.
 * `pub fn lamp(&mut self, at: Vec3, color: Vec3, power: f32, reach: f32)` - This frame, light comes from here. The strongest near the camera are kept.
+* `pub fn spot(&mut self, at: Vec3, to: Vec3, color: Vec3, power: f32, reach: f32, wide: f32)` - A floodlight that throws shadows, from here to there, `wide` in radians. The first two asked for are lit.
 * `pub fn clear(&mut self)` - Takes down what was built before.
 * `pub fn build(&mut self, sculpt: Sculpt)` - Puts something up to stay.
 * `pub fn seen(&self, at: Vec3, size: f32) -> bool` - Whether something this large could be in the picture (or its shadow, with some room added).
@@ -319,37 +326,21 @@ pub struct EaselPlugin;
 
 ## `oz_arcade::film`
 
-Films made by a script: `roll name` keeps every frame from here on and `cut` ends it. The
-frames go to `name.rgb`, one after the other without a header (which may be a pipe that an
-encoder reads), and what the [`Speaker`] played goes to `name.wav`, frame for frame, however
-long each frame took to draw. Music is left out: it would jump at every cut.
-
-```rust
-pub const FRAMES: u32 = 30;
-```
-
-Frames in a second of film.
+Films a game from a script (see [`crate::script`]): `film name` writes every frame from then on
+to `name.rgb` and everything heard to `name.txt`, `cut` ends it, `caption WORDS` puts words over
+the picture. Frames are as many pixels as the window, three bytes each, thirty a second; a pipe
+of that name works too, so a film need not fit on the disk before it is made small.
 
 ```rust
 pub struct Film { /* private fields */ }
 ```
 
-What is being filmed.
+What is being filmed, and the words over it.
 
-* `pub fn roll(dir: &Path, name: &str) -> Self`
-* `pub fn shoot(&mut self, commands: &mut Commands)` - One more frame.
-* `pub fn cut(self) -> JoinHandle<()>` - Writes what was heard. The frames are all there when the thread this gives back is done.
-
-```rust
-pub fn listen(
-    film: Option<ResMut<Film>>,
-    speaker: Res<Speaker>,
-    easel: Res<Easel>,
-    settings: Res<Settings>,
-)
-```
-
-Writes down what the [`Speaker`] is about to play.
+* `pub fn rolling(&self) -> bool`
+* `pub fn roll(&mut self, dir: &Path, name: &str)` - Starts a film in this folder.
+* `pub fn cut(&mut self)`
+* `pub fn say(&mut self, words: String, size: f32)` - Words over the picture from now on; none takes them away.
 
 
 ## `oz_arcade::face`
@@ -408,6 +399,8 @@ pub struct Game {
     pub port: u16,
     /// Goes up when old and new games would not understand each other.
     pub version: u16,
+    /// The world goes on for good: there is no round to start again or to end from the pause menu.
+    pub endless: bool,
     /// Players in a room.
     pub most: usize,
     pub accent: Vec3,
@@ -492,6 +485,7 @@ pub struct Hud {
 }
 ```
 
+* `pub fn on_page(&mut self)` - What follows this frame belongs to the page that is open: it is shown with it, and is not made larger or fainter by the settings for the numbers.
 * `pub fn word(&mut self, at: At, off: Vec2, size: f32, ink: Vec3, text: impl Into<String>)`
 * `pub fn loud(&mut self, at: At, off: Vec2, size: f32, ink: Vec3, text: impl Into<String>)`
 * `pub fn write(&mut self, at: At, off: Vec2, size: f32, ink: Vec3, alpha: f32, text: impl Into<String>, loud: bool)`
@@ -508,6 +502,7 @@ pub struct Hud {
 * `pub fn toast(&mut self, text: impl Into<String>, ink: Vec3)` - A line that stays a few seconds in the middle of the screen.
 * `pub fn hush(&mut self)`
 * `pub fn find(&self, eye: &Transform, fov: f32, p: Vec3) -> Option<Vec2>` - Where a point of the world is on the screen, 0..1; none if it is behind.
+* `pub fn toward(&self, eye: &Transform, fov: f32, p: Vec3) -> (Vec2, bool)` - The same for something to walk to: where it is on the screen and true, or where at the rim one has to turn to and false.
 
 ```rust
 pub struct HudPlugin;
@@ -656,6 +651,12 @@ pub fn piece(easel: &mut Easel, piece: Piece, at: Transform, color: Vec3, shadow
 ```
 
 One loose piece, for hands seen by their owner.
+
+```rust
+pub fn crown(place: Transform, s: &Stance) -> Transform
+```
+
+The top of its head when it stands like that, for hats. Looks along -Z.
 
 ```rust
 pub fn draw(
@@ -878,6 +879,8 @@ pub enum Page {
     Settings(usize),
     HowTo,
     Pause,
+    /// Asks once more before something that cannot be taken back: see [`Shell::sure`].
+    Sure,
     /// One of the game's own.
     Game(u8),
 }
@@ -918,6 +921,8 @@ pub enum Act {
     Erase,
     Done,
     Quit,
+    /// What the page before asked about: yes.
+    Yes,
     /// One of the game's own, handed to [`crate::game::Game::act`].
     Own(u16),
 }
@@ -944,6 +949,8 @@ pub struct Shell {
 * `pub fn show(&mut self, pages: &[Page])` - These, one behind the other.
 * `pub fn back(&mut self)`
 * `pub fn say(&mut self, note: impl Into<String>)`
+* `pub fn sure(&mut self, question: impl Into<String>, about: impl Into<String>, act: Act)` - Asks before it does something that cannot be taken back: `act` is done after a yes.
+* `pub fn cursor(&self) -> usize` - Which thing on the page is under the cursor, so a page can say more about it.
 * `pub fn at(&self) -> usize` - Which choice of the page is marked: for pages that tell more about it.
 * `pub fn told(&self) -> String` - For scripts: where we are and what is on it.
 
@@ -985,6 +992,17 @@ pub const TAB_ACT: u16 = u16::MAX;
 
 A game's page with tabs hears of them as its act 65535: `by` is ±101 for the next or last, or
 the tab's number plus one.
+
+```rust
+pub const EXTRA_ACT: u16 = u16::MAX - 1;
+```
+
+A game's page whose `foot` names [`Menu::extra`] or [`Menu::other`] hears of those buttons as
+these acts; `by` is which thing is under the cursor.
+
+```rust
+pub const OTHER_ACT: u16 = u16::MAX - 2;
+```
 
 
 ## `oz_arcade::sky`
@@ -1280,8 +1298,10 @@ pub const INK: Vec3 = Vec3::ONE;
 ```
 
 ```rust
-pub const DIM: Vec3 = Vec3::new(0.42, 0.47, 0.55);
+pub const DIM: Vec3 = Vec3::new(0.67, 0.72, 0.79);
 ```
+
+What matters less, and what is locked. Still to be read (see the test).
 
 ```rust
 pub enum Shape {
@@ -1443,7 +1463,7 @@ pub fn overlay(mut commands: Commands)
 pub fn scale(windows: Query<&Window>, mut scale: ResMut<UiScale>)
 ```
 
-Everything is laid out for 1280 by 720 and grows with the window.
+Everything is laid out for [`DRAWN_FOR`] and grows with the window.
 
 ```rust
 pub fn paint(v: Vec3, a: f32) -> Color

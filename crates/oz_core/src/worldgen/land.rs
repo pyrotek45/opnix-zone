@@ -337,7 +337,8 @@ impl World {
     /// How far into the rock `p` is on a map cut into the land (0 or less on open ground, and
     /// everywhere on the other maps).
     pub fn rock(&self, p: Vec2) -> f32 {
-        if self.rock.is_empty() { 0.0 } else { self.lerp(&self.rock, p.x, p.y) }
+        // (Every square cut the same way: cut along the slope, a thin wall of rock gets gaps.)
+        if self.rock.is_empty() { 0.0 } else { self.lerp(&self.rock, p.x, p.y, |_, _| false) }
     }
 
     /// Is `p` up in the cliffs, where nobody walks?

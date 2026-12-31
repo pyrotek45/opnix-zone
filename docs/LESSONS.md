@@ -111,7 +111,7 @@ nothing below zero, nothing paid for nothing, no order left about somebody who i
   nothing about looks. Look at what you did *not* change, too: a shared crate changes every game on it.
 - **Do in a script what a newcomer would**, key for key, and read every picture as if you did not know what comes next.
 - **What cannot be scripted** (window focus, the frame rate of a real card) goes into a pure function that is told the facts and
-  gives the decision; test that. See `Pace::judge` in `easel.rs` and `called_away` in `shell.rs`.
+  gives the decision; test that. See `Pace` in `oz_engine` and `called_away` in `oz_arcade::shell`.
 - **When a test fails, first ask whether the test is right**, and look at the state before guessing. Print it.
 - **Say what was not tried.** A sound nobody heard and a pad nobody held are not "working".
 

@@ -294,7 +294,7 @@ fn mark_issue(
         TextColor(Color::srgb(1.0, 0.85, 0.3)),
         BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.7)),
         Node { position_type: PositionType::Absolute, top: Val::Px(12.0), left: Val::Px(12.0), padding: UiRect::all(Val::Px(6.0)), ..default() },
-        GlobalZIndex(90),
+        GlobalZIndex(crate::layers::DEBUG),
     ));
 }
 

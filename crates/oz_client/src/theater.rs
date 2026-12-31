@@ -619,7 +619,7 @@ pub(crate) fn build(
                 align_items: AlignItems::Center,
                 ..default()
             },
-            GlobalZIndex(20),
+            GlobalZIndex(crate::layers::TABLE),
         ))
         .with_children(|root| {
             root.spawn(ui::panel(640.0)).with_children(|panel| {

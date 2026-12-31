@@ -25,7 +25,7 @@
 use crate::{
     SimSet,
     bots::{Bot, FIRST_BOT_ID},
-    combat::{Grid, GridItem, Hit, Solid, clear_shot},
+    combat::{Grid, GridItem, Hit, clear_shot},
     nav::{Nav, NavScratch},
     net::NetIds,
     player::{AimRecoil, Arsenal, Health, LocalPlayer, Player, PlayerInput, ReloadMode, buttons, ground_under, stance},
@@ -1567,6 +1567,8 @@ pub fn curio_lines(map: &str) -> (&'static str, &'static str) {
         "BLACKFEN STATION" => ("SOMETHING CROAKS IN A JAR", "THE FEN GIVES UP ITS TREASURE"),
         "DUSKFALL PYRAMID" => ("A GOLDEN SCARAB SKITTERS AWAY", "THE PHARAOH'S BLESSING IS UPON YOU"),
         "HOLLOWMERE HOSPITAL" => ("A CHILD GIGGLES SOMEWHERE", "THE DOLLS ARE SLEEPING NOW"),
+        "HOLLOWMOON FAIR" => ("SOMEWHERE A CRANK TURNS BY ITSELF", "THE SHOW GOES ON: TAKE A BOW"),
+        "WHITEOUT LODGE" => ("IT SNOWS INSIDE THE GLASS", "THE MOUNTAIN LETS YOU BREATHE"),
         "WRAITHWATER ISLE" => ("A BELL TOLLS UNDER THE WAVES", "THE DROWNED CREW SALUTES YOU"),
         _ => ("SOMETHING STIRS", "THE MAP REMEMBERS"),
     }
@@ -1649,6 +1651,8 @@ pub fn blessing_line(map: &str) -> &'static str {
         "BLACKFEN STATION" => "THE FEN'S OLD THING SLEEPS AGAIN",
         "DUSKFALL PYRAMID" => "THE SUN KING RISES IN YOU",
         "HOLLOWMERE HOSPITAL" => "THE LAST PATIENT IS DISCHARGED",
+        "HOLLOWMOON FAIR" => "THE RINGMASTER TIPS HIS HAT TO YOU",
+        "WHITEOUT LODGE" => "THE LONG WINTER BREAKS",
         "WRAITHWATER ISLE" => "THE DROWNED CREW SAILS AT LAST",
         _ => "THE RITUAL IS DONE",
     }
@@ -3417,7 +3421,7 @@ fn horde_bots(
     mut bots: Query<(&Player, &Transform, &mut PlayerInput, &mut Arsenal, &Health, &mut HordeBot, Option<&mut crate::combat::Stunned>), With<Bot>>,
     people: Query<(&Player, &Transform, &Health), Without<HordeBot>>,
     husks: Query<(Entity, &Transform, &Enemy), With<Husk>>,
-    solids: Query<(&Transform, &Solid), (crate::combat::Barriers, Without<Player>)>,
+    solids: crate::around::Solids<(crate::combat::Barriers, Without<Player>)>,
     smokes: Query<(&Transform, &crate::combat::SmokeCloud), Without<Player>>,
     mut orders: MessageWriter<CommandEvent>,
 ) {

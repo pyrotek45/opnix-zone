@@ -82,7 +82,7 @@ fn set<T: PartialEq>(slot: &mut T, value: T) {
 
 fn spawn(mut commands: Commands) {
     let across = |top: Val| Node { position_type: PositionType::Absolute, top, width: Val::Percent(100.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(3.0), ..default() };
-    commands.spawn((MatchEntity, Part::Root, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(-39), Visibility::Hidden)).with_children(|root| {
+    commands.spawn((MatchEntity, Part::Root, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(crate::layers::MODE), Visibility::Hidden)).with_children(|root| {
         root.spawn(across(Val::Px(12.0))).with_children(|top| {
             top.spawn((Part::Leaders, Node { column_gap: Val::Px(6.0), ..default() })).with_children(|row| {
                 for i in 0..LEADERS as u8 {
@@ -112,7 +112,7 @@ fn spawn(mut commands: Commands) {
                 Part::Marker(i),
                 Node { position_type: PositionType::Absolute, width: Val::Px(120.0), margin: UiRect::new(Val::Px(-60.0), Val::ZERO, Val::Px(-14.0), Val::ZERO), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() },
                 Visibility::Hidden,
-                GlobalZIndex(-43),
+                GlobalZIndex(crate::layers::PLACES),
             ))
             .with_children(|marker| {
                 marker
@@ -689,7 +689,7 @@ fn table(
     shown.clone_from(&wanted);
     let Some(rows) = wanted else { return };
     let me = local.single().map_or(255, |p| p.id);
-    commands.spawn((MatchEntity, Table, Node { position_type: PositionType::Absolute, top: Val::Px(110.0), right: if results { Val::Px(24.0) } else { Val::Px(370.0) }, width: Val::Px(540.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), padding: UiRect::all(Val::Px(12.0)), ..default() }, BackgroundColor(Color::srgba(0.02, 0.04, 0.06, 0.88)), GlobalZIndex(20))).with_children(|list| {
+    commands.spawn((MatchEntity, Table, Node { position_type: PositionType::Absolute, top: Val::Px(110.0), right: if results { Val::Px(24.0) } else { Val::Px(370.0) }, width: Val::Px(540.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), padding: UiRect::all(Val::Px(12.0)), ..default() }, BackgroundColor(Color::srgba(0.02, 0.04, 0.06, 0.88)), GlobalZIndex(crate::layers::TABLE))).with_children(|list| {
         let line = |list: &mut ChildSpawnerCommands, cells: [String; 4], color: Color, edge: Color, own: bool| {
             list.spawn((Node { width: Val::Percent(100.0), padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)), border: UiRect::left(Val::Px(5.0)), ..default() }, BorderColor::all(edge), BackgroundColor(if own { Color::srgba(0.2, 0.26, 0.22, 0.95) } else { Color::NONE }))).with_children(|row| {
                 for (cell, width) in cells.into_iter().zip([46.0, 26.0, 14.0, 14.0]) {

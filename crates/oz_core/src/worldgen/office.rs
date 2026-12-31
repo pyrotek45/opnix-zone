@@ -414,7 +414,7 @@ impl World {
             for z in [-45.0, -33.0] {
                 if rng.chance(0.45) {
                     let p = Vec2::new(x + 2.4, z);
-                    self.clutter.push(Clutter { kind: ClutterKind::Car, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned: false });
+                    self.clutter.push(Clutter { kind: ClutterKind::Car, pos: Vec3::new(p.x, self.height(p.x, p.y), p.y), turned: false, yaw: 0.0 });
                 }
             }
         }
@@ -430,8 +430,8 @@ impl World {
         self.plaza_at(rng, Vec2::new(0.0, 40.0));
         for s in [-1.0f32, 1.0] {
             self.low_wall(Vec2::new(s * 14.0, 30.0), Vec2::new(s * 14.0, 50.0), COVER_HEIGHT, 0.6, Paint::Bone);
-            self.clutter.push(Clutter { kind: ClutterKind::Bench, pos: Vec3::new(s * 9.0, self.height(s * 9.0, 32.0), 32.0), turned: false });
-            self.clutter.push(Clutter { kind: ClutterKind::Bench, pos: Vec3::new(s * 9.0, self.height(s * 9.0, 48.0), 48.0), turned: false });
+            self.clutter.push(Clutter { kind: ClutterKind::Bench, pos: Vec3::new(s * 9.0, self.height(s * 9.0, 32.0), 32.0), turned: false, yaw: 0.0 });
+            self.clutter.push(Clutter { kind: ClutterKind::Bench, pos: Vec3::new(s * 9.0, self.height(s * 9.0, 48.0), 48.0), turned: false, yaw: 0.0 });
         }
         // Planters and hedges by the side doors and in front of the bases.
         for s in [-1.0f32, 1.0] {

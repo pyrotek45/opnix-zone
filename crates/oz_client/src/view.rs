@@ -60,6 +60,7 @@ pub(crate) fn glow() -> bevy::post_process::bloom::Bloom {
         high_pass_frequency: 0.8,
         prefilter: BloomPrefilter { threshold: 1.3, threshold_softness: 0.4 },
         composite_mode: BloomCompositeMode::Additive,
+        max_mip_dimension: 360,
         ..Bloom::NATURAL
     }
 }
@@ -202,7 +203,7 @@ pub struct ViewState {
     pub climb: f32,
     /// Scope overlay strength, 0..1 (0 = none, the HUD draws it).
     pub scoped: f32,
-    pub scope_kind: u8,
+    pub scope_kind: oz_core::arsenal::Glass,
     pub scope_power: Option<u8>,
 }
 
@@ -302,7 +303,7 @@ fn setup_presentation(mut commands: Commands, mut images: ResMut<Assets<Image>>)
         WorldImage,
         ImageNode::new(handle.clone()),
         Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
-        GlobalZIndex(-100),
+        GlobalZIndex(crate::layers::WORLD),
         Visibility::Hidden,
     ));
     commands.insert_resource(WorldTarget(handle));
@@ -412,7 +413,7 @@ pub fn spawn_camera(mut commands: Commands, map: Res<Map>, target: Res<WorldTarg
             Camera3d::default(),
             RenderTarget::Image(target.0.clone().into()),
             Camera { order: 0, ..default() },
-            Projection::Perspective(PerspectiveProjection { fov: BASE_FOV.to_radians(), near: 0.1, far: if map.recipe.half_extent > 500.0 { FAR * 2.9 } else if map.war.is_some() { FAR * 1.35 } else { FAR }, ..default() }),
+            Projection::Perspective(PerspectiveProjection { fov: BASE_FOV.to_radians(), near: 0.1, far: if map.recipe.layout.is_great() { FAR * 4.4 } else if map.recipe.half_extent > 500.0 { FAR * 2.9 } else if map.war.is_some() { FAR * 1.35 } else { FAR }, ..default() }),
             Msaa::Off,
             Tonemapping::Reinhard,
             Retro { enabled: f32::from(u8::from(settings.dither)), ..default() },
@@ -677,9 +678,9 @@ fn follow_player(
     };
     let handling = stats.map_or(1.0, |s| s.handling) * quick;
     view.ads += (aiming as u8 as f32 - view.ads) * (1.0 - (-dt * 15.0 * handling).exp());
-    view.scope_kind = stats.map_or(0, |s| s.scope);
+    view.scope_kind = stats.map_or_else(Default::default, |s| s.scope);
     view.scope_power = stats.and_then(|stats| stats.zoom_at(input.zoom_step)).map(|zoom| zoom.power);
-    view.scoped = if view.scope_kind > 0 { ((view.ads - 0.8) / 0.2).clamp(0.0, 1.0) } else { 0.0 };
+    view.scoped = if view.scope_kind.magnifies() { ((view.ads - 0.8) / 0.2).clamp(0.0, 1.0) } else { 0.0 };
 
     let ads_fov = stats.map_or(BASE_FOV, |s| s.ads_fov_at(input.zoom_step));
     if let Projection::Perspective(perspective) = &mut *projection {

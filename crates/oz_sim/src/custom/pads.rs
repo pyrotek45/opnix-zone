@@ -80,6 +80,32 @@ impl Pads {
         })
     }
 
+    /// The fastest any pad here sends anybody: along the ground, and up, in m/s.
+    pub fn fastest(&self) -> Vec2 {
+        let throw = |height: f32, power: f32| (2.0 * PULL * height * power).sqrt();
+        self.list.iter().map(|p| match p.role {
+            Role::JumpPad => Vec2::new(0.0, throw(JUMP_HEIGHT, p.power)),
+            Role::Cannon => Vec2::new(CANNON_SPEED * p.power.sqrt(), throw(CANNON_HEIGHT, p.power)),
+            Role::Lift => Vec2::new(0.0, LIFT_SPEED),
+            Role::Booster => Vec2::new(BOOST_SPEED * p.power, 0.0),
+            _ => Vec2::ZERO,
+        }).fold(Vec2::ZERO, Vec2::max)
+    }
+
+    /// Whether a teleporter near `from` leads to `to` (give or take a step on either side).
+    pub fn sends(&self, from: Vec3, to: Vec3) -> bool {
+        const STEP: f32 = 1.2;
+        self.list.iter().enumerate()
+            .filter(|(_, p)| p.role == Role::Teleporter && p.at.distance(from) < PAD_RADIUS + STEP)
+            .any(|(i, _)| self.exit(i).is_some_and(|out| out.at.distance(to) < PAD_RADIUS + STEP))
+    }
+
+    /// Whether a lift may be holding somebody up at `feet`.
+    pub fn holds_up(&self, feet: Vec3) -> bool {
+        const EDGE: f32 = 1.0;
+        self.list.iter().any(|p| p.role == Role::Lift && (feet - p.at).xz().length() < PAD_RADIUS + EDGE && (-EDGE..LIFT_HEIGHT * p.power + 3.0 * EDGE).contains(&(feet.y - p.at.y)))
+    }
+
     /// The teleporter one on `pad`'s channel leads to: the next in the list, round again.
     fn exit(&self, index: usize) -> Option<&Pad> {
         let here = &self.list[index];

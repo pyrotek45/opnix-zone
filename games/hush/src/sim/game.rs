@@ -75,6 +75,8 @@ pub enum Snd {
     /// A guardian draws itself together for something large; it, or the floor, is struck; and a
     /// light comes down where one was marked.
     Gather, Crash, Strike,
+    /// A page of the guide is turned.
+    Page,
 }
 
 impl Input {
@@ -93,6 +95,7 @@ impl Input {
             menu: MenuInput {
                 step: new.menu.step.or(old.menu.step), accept: old.menu.accept || new.menu.accept, back: old.menu.back || new.menu.back, tab: if new.menu.tab != 0 { new.menu.tab } else { old.menu.tab },
                 alt: old.menu.alt || new.menu.alt, point: new.menu.point.or(old.menu.point), click: old.menu.click || new.menu.click, close: old.menu.close || new.menu.close, drop: old.menu.drop || new.menu.drop,
+                section: new.menu.section.or(old.menu.section),
             },
             ..new
         }
@@ -120,6 +123,8 @@ pub enum Fx {
     Bleed(f32),
     /// Large words across the middle, and small ones under them.
     Banner(String, String),
+    /// This skill has just been learned.
+    Learned(usize),
     /// What is shouted with an art.
     Cry(String),
     /// A line at the side.
@@ -186,8 +191,27 @@ pub struct Field {
 pub enum Loot {
     Gold(u32),
     Use(Use),
-    Thing(What, u8, Vec<Trait>, Option<u8>),
+    /// What, its tier, its traits, its name, and how often the forge has bettered it.
+    Thing(What, u8, Vec<Trait>, Option<u8>, u8),
     Book(Spell),
+}
+
+impl Loot {
+    /// The most gold that is handed over at once.
+    const MOST_GOLD: u32 = 1_000_000;
+
+    /// The same, as far as there can be such a thing. For what another machine says there is.
+    pub(super) fn made_sound(self) -> Self {
+        match self {
+            Loot::Gold(gold) => Loot::Gold(gold.min(Self::MOST_GOLD)),
+            Loot::Thing(what, tier, traits, named, plus) => {
+                let t = crate::data::gear::Thing { id: 0, what, tier, plus, traits, named, fresh: false, kept: false }.made_sound();
+                Loot::Thing(t.what, t.tier, t.traits, t.named, t.plus)
+            }
+            Loot::Book(spell) => Loot::Book(crate::data::magic::Spell(spell.0 % crate::data::magic::SPELLS.len() as u8)),
+            Loot::Use(thing) => Loot::Use(thing),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -209,7 +233,7 @@ pub struct Friend {
 }
 
 /// How many more foes there are on a floor for each friend, and how much more life each has.
-const MORE_FOES: f32 = 0.45;
+const MORE_FOES: f32 = 0.52;
 
 /// The kinds that are never made more of.
 fn joins(kind: Kind) -> bool {
@@ -224,7 +248,7 @@ fn party_life(kind: Kind, others: usize) -> f32 {
 
 /// How much harder each of them hits.
 fn party_harm(others: usize) -> f32 {
-    1.0 + 0.07 * others.min(3) as f32
+    1.0 + 0.09 * others.min(3) as f32
 }
 
 /// The way friends come in, as far as a page has to know.
@@ -312,9 +336,11 @@ pub struct Game {
     pub dying: Option<f32>,
     /// What the shops have today.
     pub shelves: Vec<(story::Who, Vec<Goods>)>,
-    pub tab: Tab,
+    pub mark: super::menu::Bookmark,
     /// The player asked for the settings, which are not the rules' business.
     pub settings: bool,
+    /// Or for the guide, which is not either.
+    pub guide: bool,
     pub rules: Rules,
     /// Whose turn it is in hand, and everyone else ([`super::party`]).
     pub me: u8,
@@ -341,6 +367,8 @@ pub struct Game {
     /// Who is trading with whom, and what is on the table.
     pub trades: Vec<super::trade::Trade>,
     pub sitting: Option<super::trade::Sitting>,
+    /// This delver, on a machine that is not the host's, has agreed and not heard back.
+    pub(super) sworn: bool,
     /// Trades that are done, for the machines of those who gave: who, which things, how much gold.
     pub settled: Vec<(u8, Vec<u32>, u32)>,
     /// The floor that was left to go up for a while, as it was; and which it is.
@@ -351,6 +379,21 @@ pub struct Game {
     /// What the client knows of the door, and what was asked of it.
     pub door: Door,
     pub door_asks: Option<DoorAsk>,
+    /// The run they are on, if this is an endless vigil and not the story ([`super::vigil`]).
+    pub vigil: Option<super::vigil::Vigil>,
+    /// The streak they are on ([`super::glory`]), and how much of a life each had a step ago.
+    pub glory: super::glory::Glory,
+    /// Who has somebody walking beside them ([`crate::data::perks::Perk::Company`]), and which it is.
+    pub beside: Vec<(u8, u32)>,
+    pub(super) lives: Vec<(u8, f32)>,
+    /// The door they came through and the next one ([`super::doors`]), and seconds since the first
+    /// behind it fell.
+    pub ways: super::doors::Ways,
+    /// How near the guardian of these floors is, and what comes of that.
+    pub dread: super::dread::Dread,
+    /// Places on the map somebody has marked, by whose they are.
+    pub flags: Vec<super::flag::Flag>,
+    pub(super) way_secs: f32,
     /// Blows that came down since last told of.
     pub(super) lands: Vec<super::far::Land>,
 }
@@ -359,12 +402,7 @@ impl Game {
     /// Takes a delver up where they were left: always in the town.
     pub fn new(save: Save) -> Self {
         let floor = town::build(&save);
-        let sum = save.sum();
-        let mut game = Self {
-            body: Body::new(&save, &sum, floor.start, floor.start_yaw), rng: Rng::new(save.seed ^ 0x5eed), sum, floor, save, foes: Vec::new(), shots: Vec::new(),
-            fields: Vec::new(), perils: Vec::new(), drops: Vec::new(), friend: None, seen: Vec::new(), keys: 0, time: 0.0, hitstop: 0.0, crawl: 0.0, fx: Vec::new(), riddle: super::riddle::Riddle::default(), night: Default::default(), quiet: 0, pages: Vec::new(),
-            flow: Vec::new(), flow_from: glam::IVec2::MIN, lord: None, met: Vec::new(), ids: 1, leave: None, drafts: Vec::new(), dying: None, shelves: Vec::new(), tab: Tab::You, settings: false, rules: Rules::default(), me: 0, others: Vec::new(), crowded: 0, hushed: Vec::new(), missed: Vec::new(), down: None, call: None, shared: 0, world: 0.0, flowing: 0.0, far: false, away: false, wants: Vec::new(), trades: Vec::new(), sitting: None, settled: Vec::new(), place: None, kept: None, attic: Vec::new(), door: Door::default(), door_asks: None, lands: Vec::new(),
-        };
+        let mut game = Self::on(save, floor);
         if game.save.errands.is_empty() {
             let quest = crate::data::quests::Quest::Stair;
             game.save.errands.push(super::save::Errand { quest, step: 0, count: 0, done: false });
@@ -375,6 +413,16 @@ impl Game {
             game.say("", story::OPENING, Then::Nothing);
         }
         game
+    }
+
+    /// Stands a delver on a floor, and nothing more.
+    pub(super) fn on(save: Save, floor: Floor) -> Self {
+        let sum = save.sum();
+        Self {
+            body: Body::new(&save, &sum, floor.start, floor.start_yaw), rng: Rng::new(save.seed ^ 0x5eed), sum, floor, save, foes: Vec::new(), shots: Vec::new(),
+            fields: Vec::new(), perils: Vec::new(), drops: Vec::new(), friend: None, seen: Vec::new(), keys: 0, time: 0.0, hitstop: 0.0, crawl: 0.0, fx: Vec::new(), riddle: super::riddle::Riddle::default(), night: Default::default(), quiet: 0, pages: Vec::new(),
+            flow: Vec::new(), flow_from: glam::IVec2::MIN, lord: None, met: Vec::new(), ids: 1, leave: None, drafts: Vec::new(), dying: None, shelves: Vec::new(), mark: Default::default(), settings: false, guide: false, rules: Rules::default(), me: 0, others: Vec::new(), crowded: 0, hushed: Vec::new(), missed: Vec::new(), down: None, call: None, shared: 0, world: 0.0, flowing: 0.0, far: false, away: false, wants: Vec::new(), trades: Vec::new(), sitting: None, sworn: false, settled: Vec::new(), place: None, kept: None, attic: Vec::new(), door: Door::default(), door_asks: None, vigil: None, glory: Default::default(), beside: Vec::new(), lives: Vec::new(), ways: Default::default(), dread: Default::default(), flags: Vec::new(), way_secs: 0.0, lands: Vec::new(),
+        }
     }
 
     pub fn in_town(&self) -> bool {
@@ -398,16 +446,20 @@ impl Game {
 
     /// The level foes here are.
     pub fn level(&self) -> f32 {
-        if self.in_town() { 1.0 } else { regions::level(self.depth()) + self.save.again as f32 * 12.0 }
+        if self.in_town() { 1.0 } else { regions::level(self.floor.number) + self.save.again as f32 * 12.0 }
     }
 
     /// Goes to a floor (0 is the town).
     pub fn enter(&mut self, number: u16) {
+        if regions::vigil_level(number).is_some() {
+            return self.enter_vigil(number);
+        }
         if number > 0 && number != super::world::BARN {
             // One goes on from here: nobody holds the old rope.
             (self.place, self.kept) = (None, None);
         }
         self.everyone(Self::keep_body);
+        self.take_way();
         if number > 0 {
             self.everyone(|g| g.body.rose = None);
             if self.in_town() && number != super::world::BARN {
@@ -439,6 +491,7 @@ impl Game {
             self.banner("LOWMARCH", "");
         }
         self.foretell();
+        self.count_way();
         self.fx.push(Fx::Enter);
     }
 
@@ -448,6 +501,8 @@ impl Game {
         self.perils.clear();
         (self.keys, self.lord, self.crawl) = (0, None, 0.0);
         self.riddle = Default::default();
+        self.flags.clear();
+        self.dread_begins();
         self.seen = vec![self.in_town(); self.floor.tiles.len()];
         self.stand_all();
         self.drafts.clear();
@@ -457,8 +512,14 @@ impl Game {
         self.foes.clear();
         // There are more of them when there are more of you: here and there one has company.
         let more = self.others.len() as f32 * MORE_FOES;
+        // And as many more, or fewer, as the door has it.
+        let many = self.ways.now.many();
+        let more = more + (many - 1.0).max(0.0);
         let mut owed = 0.0;
         for (kind, at) in spawns {
+            if many < 1.0 && joins(kind) && !self.rng.chance(many) {
+                continue;
+            }
             self.add_foe(kind, at, level);
             if !joins(kind) {
                 continue;
@@ -470,6 +531,7 @@ impl Game {
             }
         }
         self.raise_great();
+        self.meet_company();
     }
 
     fn add_beside(&mut self, kind: Kind, at: Vec2, level: f32) {
@@ -482,10 +544,10 @@ impl Game {
     /// it has a name, and it has always kept something.
     fn raise_great(&mut self) {
         let number = self.floor.number;
-        if number < 2 || self.in_town() || number == super::world::BARN {
+        if number < 2 || self.in_town() || self.vigil.is_some() || number == super::world::BARN {
             return;
         }
-        for _ in 0..depths::at(self.depth()).great + self.others.len() / 2 {
+        for _ in 0..depths::at(self.depth()).great + self.others.len() / 2 + self.ways.now.greats() {
             let fit: Vec<usize> = (0..self.foes.len()).filter(|i| {
                 let f = &self.foes[*i];
                 !f.kind.is_lord() && !f.great && !f.hidden && !f.stone && f.kind != Kind::Straw && !f.kind.can(Able::Bursts) && !f.kind.can(Able::Splits) && f.at.distance(self.floor.start) > 24.0
@@ -507,6 +569,14 @@ impl Game {
         }
         foe.max *= party_life(kind, self.others.len());
         foe.harm *= party_harm(self.others.len());
+        if self.vigil.is_some() && !foe.practice() {
+            let night = crate::data::vows::night(self.night_of_vigil());
+            (foe.max, foe.harm) = (foe.max * night.life, foe.harm * night.harm);
+        }
+        if !foe.practice() && !kind.is_lord() {
+            let (life, harm) = self.ways.now.heft();
+            (foe.max, foe.harm) = (foe.max * life, foe.harm * harm);
+        }
         foe.life = foe.max;
         self.foes.push(foe);
         id
@@ -617,6 +687,12 @@ impl Game {
         self.perils_step(world);
         self.omen_step(world);
         self.riddle_step();
+        self.vigil_step(world);
+        self.company_step(world);
+        self.way_step(world);
+        self.dread_step(world);
+        self.flag_step();
+        self.glory_step(world);
         self.friend_step(STEP);
         self.drops_step(STEP);
         self.floor_step(STEP);
@@ -632,7 +708,12 @@ impl Game {
             self.sound(Snd::Accept);
             return true;
         }
-        let page = if input.pause { Page::Pause } else if input.pack { Page::Book(self.tab) } else if input.journal { Page::Book(Tab::Map) } else if input.say && !self.alone() { Page::Words } else { return false };
+        if input.pack && !input.pause {
+            self.open_book();
+            self.sound(Snd::Accept);
+            return true;
+        }
+        let page = if input.pause { Page::Pause } else if input.journal { Page::Book(Tab::Map) } else if input.say && !self.alone() { Page::Words } else { return false };
         self.open(page);
         self.sound(Snd::Accept);
         true
@@ -749,7 +830,7 @@ impl Game {
         let floor = self.depth();
         self.everyone(|g| {
             let (what, tier, traits, named) = g.save.roll(&mut g.rng, floor, luck);
-            g.drop_for(g.me, at, Loot::Thing(what, tier, traits, named));
+            g.drop_for(g.me, at, Loot::Thing(what, tier, traits, named, 0));
         });
     }
 
@@ -873,6 +954,7 @@ impl Game {
                 Tile::Locked if self.keys > 0 => "UNLOCK",
                 Tile::Locked => "LOCKED: FIND A KEY ON THIS FLOOR",
                 Tile::Gate if self.lord.is_some() => return None,
+                Tile::Gate if self.vigil.is_some() => "SHUT UNTIL ALL OF THEM ARE DEAD",
                 Tile::Gate => "SHUT: SOMETHING HERE RAISES IT",
                 Tile::Hidden if self.drafts.contains(&cell) => "PUSH",
                 _ => continue,

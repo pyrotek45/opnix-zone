@@ -1,7 +1,7 @@
 //! Authoritative surface fires. Their position and lifetime travel with match state.
 
 use crate::{
-    combat::{Grid, Hit, Solid},
+    combat::{Grid, Hit},
     player::{Health, Player},
     session::{Map, Statics},
     sim_dt,
@@ -80,7 +80,7 @@ pub(crate) fn tick(
     mut state: ResMut<MatchState>,
     mut ignitions: MessageReader<Ignition>,
     mut players: Query<(&Transform, &Health, &mut Player)>,
-    solids: Query<(&Transform, &Solid)>,
+    solids: crate::around::Solids,
     mut hits: MessageWriter<Hit>,
 ) {
     if state.phase == Phase::Lobby || state.over() {

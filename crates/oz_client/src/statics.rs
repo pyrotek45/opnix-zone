@@ -2,10 +2,12 @@
 //! skip. What is behind you, too far away to cover a pixel, or buried inside a wall costs
 //! nothing.
 //!
-//! Three savings, none of them visible:
+//! Four savings, none of them visible:
 //! - pieces are merged per [`TILE`] rather than all together, so frustum culling works;
 //! - pieces are sorted by how thick they are ([`Tier`]), and a tile of thin ones (grass,
 //!   cables, trims) is hidden once it is narrower than a pixel. Zooming in brings it back;
+//! - on the great battlefields, tiles of thin pieces are only built when somebody comes near
+//!   ([`Stored`]): all of them at once would fill a graphics card;
 //! - the faces of a block that lie inside another block or under the ground are never built.
 
 use crate::{
@@ -98,6 +100,21 @@ impl Piece {
     }
 }
 
+impl Piece {
+    /// A box (low, high corner) it surely fits in.
+    fn bounds(&self) -> (Vec3, Vec3) {
+        match self {
+            Self::Part(part, at) => {
+                let (c, r) = (at.transform_point(part.pos), Vec3::splat(part.size.length() * 0.5));
+                (c - r, c + r)
+            }
+            Self::Roof(hull) => hull.points.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(low, high), p| (low.min(*p), high.max(*p))),
+            Self::Flat([a, b, c], _) => (a.min(*b).min(*c), a.max(*b).max(*c)),
+            Self::Box(center, half, ..) => (*center - *half, *center + *half),
+        }
+    }
+}
+
 impl Statics {
     fn tile(&mut self, at: Vec3, size: Vec3, unlit: bool) -> &mut Vec<Piece> {
         let (tier, thickness) = Tier::of(size);
@@ -125,7 +142,10 @@ impl Statics {
     /// Road and painted ground: flat, so its thickness is its narrow side.
     pub fn paving(&mut self, triangle: [Vec3; 3], paint: Paint) {
         let at = (triangle[0] + triangle[1] + triangle[2]) / 3.0;
-        self.tile(at, Vec3::new(1.0, 0.0, 1.0), paint.unlit()).push(Piece::Flat(triangle, paint));
+        // (What glows, a river of lava say, is seen from as far as its light would be.)
+        // Roads and yards of some width likewise count as what they are part of.
+        let size = if paint.unlit() { (triangle[1] - triangle[0]).length() } else if paint == Paint::Bone { 1.0 } else { ROAD_WIDTH };
+        self.tile(at, Vec3::new(size, 0.0, size), paint.unlit()).push(Piece::Flat(triangle, paint));
     }
 
     /// A blade of grass: three narrow sides leaning to a point. Blades come in tufts, which are
@@ -163,8 +183,20 @@ impl Statics {
         }
     }
 
-    pub fn spawn<M: Material>(self, art: &Art, commands: &mut Commands, meshes: &mut Assets<Mesh>, lit: &Handle<M>, unlit: &Handle<StandardMaterial>) {
-        let tiles: Vec<_> = self.tiles.into_iter().collect();
+    pub fn spawn<M: Material>(self, art: &Art, commands: &mut Commands, meshes: &mut Assets<Mesh>, lit: &Handle<M>, unlit: &Handle<StandardMaterial>, vast: bool) {
+        let (later, tiles): (Vec<_>, Vec<_>) = self.tiles.into_iter().partition(|((tier, ..), _)| vast && matches!(tier, Tier::Tiny | Tier::Small | Tier::Medium | Tier::Stout));
+        for ((tier, glows, ..), tile) in later {
+            let (low, high) = tile.pieces.iter().map(Piece::bounds).fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+            let mut entity = commands.spawn((MatchEntity, tier, bevy::camera::primitives::Aabb::from_min_max(low, high), Transform::IDENTITY, Visibility::Hidden, Detail { thickness: tile.thickness }, Stored(tile.pieces)));
+            if glows {
+                entity.insert(MeshMaterial3d(unlit.clone()));
+            } else {
+                entity.insert(MeshMaterial3d(lit.clone()));
+            }
+            if glows || tier == Tier::Tiny {
+                entity.insert(NotShadowCaster);
+            }
+        }
         let built = oz_core::spread::spread(tiles.len(), |i| {
             let mut mesh = MeshBuilder::default();
             tiles[i].1.pieces.iter().for_each(|piece| piece.build(art, &mut mesh));
@@ -241,10 +273,61 @@ pub struct Detail {
     thickness: f32,
 }
 
+/// The pieces of a tile that is built when it comes into view and let go when it is well out of it.
+#[derive(Component)]
+pub struct Stored(Vec<Piece>);
+
+/// How wide the ground a piece of paving belongs to is taken to be.
+const ROAD_WIDTH: f32 = 3.0;
+/// How long a frame may be spent on building stored tiles, once there is something to see.
+const BUILDING_SECONDS: f32 = 0.0025;
+/// How much further off than it can be seen a tile is kept.
+const KEEP: f32 = 1.35;
+
+/// Builds the stored tiles that have come near, the nearest first, and lets the far ones go.
+fn unpack(
+    mut commands: Commands,
+    art: Res<Art>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    cameras: Query<(&Camera, &Transform, &Projection), With<WorldCamera>>,
+    tiles: Query<(Entity, &Detail, &Stored, &bevy::camera::primitives::Aabb, Has<Mesh3d>)>,
+) {
+    if tiles.is_empty() {
+        return;
+    }
+    let Ok((camera, eye, Projection::Perspective(lens))) = cameras.single() else { return };
+    let height = camera.physical_target_size().map_or(720.0, |s| s.y as f32);
+    // (As from the hip: a glance through a scope must not have half the map built.)
+    let (fov, least) = (lens.fov.max(0.7), crate::lod::leniency() * 0.7);
+    let mut wanted: Vec<(f32, Entity, &Stored)> = Vec::new();
+    for (entity, detail, stored, bounds, built) in &tiles {
+        let gap = (Vec3::from(bounds.center) - eye.translation).abs() - Vec3::from(bounds.half_extents);
+        let (far, range) = (gap.max(Vec3::ZERO).length(), detail_range(detail.thickness, fov, height, least));
+        if !built && far < range * 1.1 {
+            wanted.push((far, entity, stored));
+        } else if built && far > range * KEEP + 10.0 {
+            commands.entity(entity).remove::<Mesh3d>();
+        }
+    }
+    wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let from = std::time::Instant::now();
+    for (_, entity, stored) in wanted {
+        let mut mesh = MeshBuilder::default();
+        stored.0.iter().for_each(|piece| piece.build(&art, &mut mesh));
+        if let Some((mesh, _)) = mesh.build_fixed() {
+            commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
+        }
+        if from.elapsed().as_secs_f32() > BUILDING_SECONDS {
+            break;
+        }
+    }
+}
+
 pub struct StaticsPlugin;
 
 impl Plugin for StaticsPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(Update, unpack.run_if(in_state(MatchPhase::Active)));
         app.add_systems(PostUpdate, cull_detail.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate).run_if(in_state(MatchPhase::Active)));
     }
 }
@@ -254,7 +337,7 @@ fn detail_range(thickness: f32, fov: f32, height: f32, least: f32) -> f32 {
     thickness * height / (2.0 * (fov * 0.5).tan() * least)
 }
 
-fn cull_detail(cameras: Query<(&Camera, &Transform, &Projection), With<WorldCamera>>, mut tiles: Query<(&Detail, &bevy::camera::primitives::Aabb, &mut Visibility)>) {
+pub(crate) fn cull_detail(cameras: Query<(&Camera, &Transform, &Projection), With<WorldCamera>>, mut tiles: Query<(&Detail, &bevy::camera::primitives::Aabb, &mut Visibility)>) {
     let Ok((camera, eye, Projection::Perspective(lens))) = cameras.single() else { return };
     let height = camera.physical_target_size().map_or(720.0, |s| s.y as f32);
     let least = crate::lod::leniency() * 0.7;

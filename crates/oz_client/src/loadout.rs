@@ -87,9 +87,9 @@ fn build_parts(def: &WeaponDef, content: &Content, build: u8, open: impl Fn(usiz
         let common = ln(r.damage) - ln(r.interval) * 0.5 - ln(r.recoil) * 0.5 - ln(r.reload) * 0.3 + ln(f32::from(r.mag)) * 0.2 + (r.burn + r.frost) * 0.01;
         common
             + match build {
-                0 => ln(r.handling) * 2.6 - ln(r.spread) * 1.3 - if r.scope > 0 { 2.0 } else { 0.0 },
+                0 => ln(r.handling) * 2.6 - ln(r.spread) * 1.3 - if r.scope.magnifies() { 2.0 } else { 0.0 },
                 1 => ln(r.range) * 1.6 - ln(r.recoil) * 0.9 - ln(r.spread * r.ads_spread) * 0.8 + ln(r.handling) * 0.3 + if r.ads_fov < 45.0 && !matches!(def.class, oz_core::arsenal::GunClass::Pistol | oz_core::arsenal::GunClass::Shotgun) { 0.5 } else { 0.0 },
-                _ => ln(r.handling) * 1.4 - ln(r.recoil) * 0.4 + if r.quiet { 4.0 } else { 0.0 } - if r.scope > 0 { 0.6 } else { 0.0 },
+                _ => ln(r.handling) * 1.4 - ln(r.recoil) * 0.4 + if r.quiet { 4.0 } else { 0.0 } - if r.scope.magnifies() { 0.6 } else { 0.0 },
             }
     };
     for slot in 0..SLOT_COUNT {

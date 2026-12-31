@@ -31,6 +31,13 @@ pub struct Air {
 
 /// Nothing flies higher than this (above the water).
 pub const CEILING: f32 = 115.0;
+/// The same over the great battlefields, whose mountains stand higher than that.
+const HIGH_CEILING: f32 = 240.0;
+
+/// How high machines can climb on a map.
+pub fn ceiling(map: &GameMap) -> f32 {
+    if map.recipe.layout.is_great() { HIGH_CEILING } else { CEILING }
+}
 /// Below this speed a jet hangs on its nozzles.
 pub const STALL: f32 = 24.0;
 /// What it cruises at with the throttle left alone.
@@ -132,7 +139,7 @@ impl Vehicle {
                 self.nose.y += (0.3 - self.nose.y) * (1.0 - (-dt * 0.6).exp());
                 self.speed = self.vel.xz().length();
             }
-            Some(s) if air.jet => self.fly_jet(s, &air, height, half, dt),
+            Some(s) if air.jet => self.fly_jet(s, &air, height, (half, ceiling(map)), dt),
             Some(s) => {
                 let diff = wrap(s.yaw - self.yaw);
                 let turning = (diff * 3.2).clamp(-spec.turn, spec.turn);
@@ -141,7 +148,7 @@ impl Vehicle {
                 // (Right on the ground it only goes up.)
                 let free = (height / 1.5).clamp(0.0, 1.0);
                 let go = (fore * s.throttle * if s.throttle > 0.0 { spec.speed } else { spec.reverse } + right * s.side * air.slide) * free;
-                let up = if self.pos.y > CEILING { s.lift.min(-0.3) } else { s.lift } * air.climb;
+                let up = if self.pos.y > ceiling(map) { s.lift.min(-0.3) } else { s.lift } * air.climb;
                 let (flat, was) = (Vec3::new(go.x, 0.0, go.z), Vec3::new(self.vel.x, 0.0, self.vel.z));
                 // Letting go of the keys lets it coast; it never stops dead.
                 let grip = if s.throttle == 0.0 && s.side == 0.0 { 0.75 } else { 1.0 };
@@ -217,7 +224,7 @@ impl Vehicle {
         }
     }
 
-    fn fly_jet(&mut self, s: Stick, air: &Air, height: f32, half: f32, dt: f32) {
+    fn fly_jet(&mut self, s: Stick, air: &Air, height: f32, (half, ceiling): (f32, f32), dt: f32) {
         let spec = self.spec();
         // Out past the edge it is brought round, whatever the pilot wants.
         let out = self.pos.xz().abs().max_element() > half + OVERSHOOT && self.pos.xz().dot(ahead(self.yaw).xz()) > 0.0;
@@ -225,7 +232,7 @@ impl Vehicle {
         let wings = ((self.speed - STALL * 0.6) / (STALL * 0.6)).clamp(0.0, 1.0);
         let turning = (wrap(look - self.yaw) * 2.6).clamp(-spec.turn, spec.turn) * (0.8 + 0.2 * wings);
         self.yaw = (self.yaw + turning * dt).rem_euclid(std::f32::consts::TAU);
-        let above = self.pos.y > CEILING;
+        let above = self.pos.y > ceiling;
         let pitch = if above { s.pitch.min(-0.1) } else { s.pitch.clamp(-1.1, 0.9) };
         let tilt = ((pitch * wings - self.nose.x) * 3.0).clamp(-1.0, 1.0);
         self.nose.x += tilt * dt;
@@ -423,7 +430,7 @@ mod tests {
                 let was = v.pos;
                 v.fly(map, statics, &[], (!rng.chance(0.002)).then_some(stick), DT);
                 let half = map.recipe.half_extent + if air.jet { 61.0 } else { 0.0 };
-                assert!(v.pos.x.abs() < half && v.pos.z.abs() < half && v.pos.y < CEILING + 25.0, "{kind:?} out at {}", v.pos);
+                assert!(v.pos.x.abs() < half && v.pos.z.abs() < half && v.pos.y < ceiling(&field().0) + 25.0, "{kind:?} out at {}", v.pos);
                 assert!(v.pos.y >= map.height(v.pos.x, v.pos.z) - 0.05, "{kind:?} underground at {}", v.pos);
                 assert!(v.pos.distance(was) < if air.jet { 7.0 } else { 3.0 }, "{kind:?} jumped {}", v.pos.distance(was));
                 let inside = v.strikes(statics, &[], &air, v.pos);

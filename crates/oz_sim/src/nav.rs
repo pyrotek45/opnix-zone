@@ -16,6 +16,10 @@ use oz_core::{collide::StaticWorld, worldgen::World as GameMap};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 const CELL: f32 = 0.5;
+/// The same on the great battlefields, where half a metre would be a hundred million columns.
+const COARSE_CELL: f32 = 0.75;
+/// Maps wider than this (from the middle) get it.
+const COARSE_FROM: f32 = 1000.0;
 const CLEARANCE: f32 = 0.3;
 /// Tallest height change between neighbouring nodes: two stair steps can fall in one half-metre.
 const MAX_RISE: f32 = 0.65;
@@ -27,6 +31,8 @@ const MAX_EXPANDED: usize = 150_000;
 #[derive(Resource, Default)]
 pub struct Nav {
     half: f32,
+    /// How wide a column is.
+    cell: f32,
     side: usize,
     /// Nodes of column `c` are `start[c]..start[c + 1]`, lowest first.
     start: Vec<u32>,
@@ -65,6 +71,36 @@ struct Web {
     links: Vec<u8>,
 }
 
+impl Web {
+    /// Drops the waypoints that hang together with only a few others, a walled yard say: they
+    /// lead nowhere, and the way out of there is a short search.
+    fn forget_pockets(&mut self) {
+        const POCKET: usize = 60;
+        let mut seen = vec![false; self.node.len()];
+        for first in 0..self.node.len() {
+            if seen[first] || self.links[first] == 0 {
+                continue;
+            }
+            seen[first] = true;
+            let mut group = vec![first];
+            let mut next = 0;
+            while let Some(&i) = group.get(next) {
+                next += 1;
+                for (_, (dx, dz)) in NEIGHBOURS.iter().enumerate().filter(|(k, _)| self.links[i] & (1 << k) != 0) {
+                    let j = (i as i32 + dz * self.side as i32 + dx) as usize;
+                    if !seen[j] {
+                        seen[j] = true;
+                        group.push(j);
+                    }
+                }
+            }
+            if group.len() < POCKET {
+                group.into_iter().for_each(|i| self.links[i] = 0);
+            }
+        }
+    }
+}
+
 const WEB_CELL: f32 = 5.0;
 /// Maps wider than this (from the middle) get a [`Web`].
 const WEB_FROM: f32 = 200.0;
@@ -77,6 +113,7 @@ const NEIGHBOURS: [(i32, i32); 8] = [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (
 #[derive(Clone, Debug, Default)]
 pub struct ReachGrid {
     half: f32,
+    cell: f32,
     side: usize,
     /// Floors of column `c` are `floors[start[c]..start[c + 1]]`, lowest first.
     start: Vec<u32>,
@@ -85,9 +122,9 @@ pub struct ReachGrid {
 
 impl ReachGrid {
     fn columns_near(&self, p: Vec2, radius: f32) -> impl Iterator<Item = &[f32]> + '_ {
-        let r = if self.side == 0 { -1 } else { (radius / CELL).ceil() as i32 };
-        let cx = ((p.x + self.half) / CELL).floor() as i32;
-        let cz = ((p.y + self.half) / CELL).floor() as i32;
+        let r = if self.side == 0 { -1 } else { (radius / self.cell).ceil() as i32 };
+        let cx = ((p.x + self.half) / self.cell).floor() as i32;
+        let cz = ((p.y + self.half) / self.cell).floor() as i32;
         (-r..=r).flat_map(move |dz| (-r..=r).map(move |dx| (cx + dx, cz + dz))).filter(|&(x, z)| x >= 0 && z >= 0 && (x as usize) < self.side && (z as usize) < self.side).map(|(x, z)| {
                 let c = z as usize * self.side + x as usize;
                 &self.floors[self.start[c] as usize..self.start[c + 1] as usize]
@@ -122,24 +159,30 @@ pub struct NavScratch {
     open: BinaryHeap<Reverse<(u32, u32)>>,
 }
 
+/// Searches there are for a few bots, each frame.
+const SEARCHES: u32 = 3;
+
 /// Searches allowed this frame; refilled every frame.
 #[derive(Resource)]
 pub struct NavBudget(pub u32);
 
 impl Default for NavBudget {
     fn default() -> Self {
-        Self(3)
+        Self(SEARCHES)
     }
 }
 
-pub fn refill_budget(mut budget: ResMut<NavBudget>) {
-    budget.0 = 3;
+/// The more bots there are, the more searches they share: none waits long for its way.
+pub fn refill_budget(mut budget: ResMut<NavBudget>, bots: Query<(), With<crate::bots::Bot>>) {
+    const BOTS_A_SEARCH: u32 = 12;
+    budget.0 = (bots.iter().len() as u32).div_ceil(BOTS_A_SEARCH).max(SEARCHES);
 }
 
 impl Nav {
     pub fn build(map: &GameMap, statics: &StaticWorld) -> Nav {
         let half = map.recipe.half_extent - 4.0;
-        let side = (2.0 * half / CELL) as usize;
+        let cell = if half > COARSE_FROM { COARSE_CELL } else { CELL };
+        let side = (2.0 * half / cell) as usize;
         // Rows of the map at a time; a big map's are shared out over the cores.
         let survey = |rows: std::ops::Range<usize>| {
             let mut start = Vec::with_capacity(rows.len() * side + 1);
@@ -149,7 +192,7 @@ impl Nav {
             for z in rows {
                 for x in 0..side {
                     start.push(floor.len() as u32);
-                    let p = Vec2::new(-half + (x as f32 + 0.5) * CELL, -half + (z as f32 + 0.5) * CELL);
+                    let p = Vec2::new(-half + (x as f32 + 0.5) * cell, -half + (z as f32 + 0.5) * cell);
                     if !map.in_bounds(p.x, p.y) {
                         continue;
                     }
@@ -159,10 +202,12 @@ impl Nav {
                     let terrain = map.height(p.x, p.y);
                     let wade_limit = map.water - oz_core::worldgen::WADE_DEPTH;
                     heights.clear();
-                    if terrain >= wade_limit {
+                    // (Lava is not walked through; a bridge over it is.)
+                    let molten = map.molten(p).filter(|top| terrain < *top);
+                    if terrain >= wade_limit && molten.is_none() {
                         heights.push(terrain);
                     }
-                    heights.extend(statics.tops_at(p.x, p.y).into_iter().filter(|top| *top >= wade_limit && *top > terrain - 0.05));
+                    heights.extend(statics.tops_at(p.x, p.y).into_iter().filter(|top| *top >= wade_limit && *top > terrain - 0.05 && molten.is_none_or(|hot| *top > hot)));
                     if cliff {
                         heights.retain(|h| *h > terrain + 1.5);
                     }
@@ -200,7 +245,7 @@ impl Nav {
             column.extend(columns);
         }
         start.push(floor.len() as u32);
-        let mut nav = Nav { half, side, start, floor, column, links: Vec::new(), region: Vec::new(), linked: Vec::new(), reach: Default::default(), web: None, shut: Vec::new(), works: Vec::new() };
+        let mut nav = Nav { half, cell, side, start, floor, column, links: Vec::new(), region: Vec::new(), linked: Vec::new(), reach: Default::default(), web: None, shut: Vec::new(), works: Vec::new() };
         nav.shut = vec![false; nav.floor.len()];
         nav.region = nav.regions();
         for ladder in &map.ladders {
@@ -212,7 +257,7 @@ impl Nav {
             if let (Some(bottom), Some(top)) = (bottom, top)
                 && (nav.floor[bottom] - foot.y).abs() < 0.8
             {
-                let climb = ((ladder.top - foot.y).max(0.0) / CELL) as u32 * STRAIGHT * 2 + STRAIGHT;
+                let climb = ((ladder.top - foot.y).max(0.0) / cell) as u32 * STRAIGHT * 2 + STRAIGHT;
                 // Dropping back down is only sensible off a low roof.
                 let drop = ladder.top - foot.y < 4.5;
                 nav.links.push((bottom as u32, top as u32, climb, drop));
@@ -234,12 +279,12 @@ impl Nav {
             }
         }
         if half > WEB_FROM {
-            nav.web = Some(nav.weave());
+            nav.web = Some(nav.weave(map.war.as_ref().map_or(&[], |w| &w.bridges)));
         }
         nav
     }
 
-    fn weave(&self) -> Web {
+    fn weave(&self, bridges: &[oz_core::worldgen::battlefield::Bridge]) -> Web {
         let side = (2.0 * self.half / WEB_CELL) as usize;
         // The one big region is the outdoors.
         let mut sizes = std::collections::HashMap::<u32, usize>::new();
@@ -247,10 +292,16 @@ impl Nav {
             *sizes.entry(*r).or_default() += 1;
         }
         let home = sizes.into_iter().max_by_key(|(r, n)| (*n, *r)).map_or(0, |(r, _)| r);
-        let reach = (WEB_CELL / CELL * 0.4) as i32;
+        let reach = (WEB_CELL / self.cell * 0.4) as i32;
         let node: Vec<u32> = (0..side * side)
             .map(|i| {
                 let p = Vec2::new(-self.half + ((i % side) as f32 + 0.5) * WEB_CELL, -self.half + ((i / side) as f32 + 0.5) * WEB_CELL);
+                // (On a bridge they keep to its middle line, whichever way it runs.)
+                if let Some((deck, on)) = bridges.iter().find_map(|b| b.along(p, WEB_CELL * 2.0).map(|(on, _)| (b.deck, on)))
+                    && let Some(n) = self.column_at(on).and_then(|c| self.nodes(c).find(|n| self.region[*n] == home && (self.floor[*n] - deck).abs() < 0.5))
+                {
+                    return n as u32;
+                }
                 let Some(c) = self.column_at(p) else { return u32::MAX };
                 let (cx, cz) = ((c % self.side) as i32, (c / self.side) as i32);
                 let open = |x: i32, z: i32| {
@@ -275,6 +326,7 @@ impl Nav {
         for i in 0..web.node.len() {
             web.links[i] = self.web_links(&web, i);
         }
+        web.forget_pockets();
         web
     }
 
@@ -304,7 +356,7 @@ impl Nav {
         for (boxes, shut) in [(&before, false), (&after, true)] {
             for b in boxes.iter().filter(|b| shut || !after.contains(b)) {
                 touched.push(b.center.xz());
-                let r = ((b.reach().x.max(b.reach().z) + CLEARANCE) / CELL).ceil() as i32 + 1;
+                let r = ((b.reach().x.max(b.reach().z) + CLEARANCE) / self.cell).ceil() as i32 + 1;
                 let Some(c) = self.column_at(b.center.xz()) else { continue };
                 let (cx, cz) = ((c % self.side) as i32, (c / self.side) as i32);
                 for (x, z) in (-r..=r).flat_map(|dz| (-r..=r).map(move |dx| (cx + dx, cz + dz))) {
@@ -472,7 +524,7 @@ impl Nav {
             }
         }
         start[columns] = floors.len() as u32;
-        ReachGrid { half: self.half, side: self.side, start, floors }
+        ReachGrid { half: self.half, cell: self.cell, side: self.side, start, floors }
     }
 
 
@@ -485,8 +537,8 @@ impl Nav {
     }
 
     fn column_at(&self, p: Vec2) -> Option<usize> {
-        let x = ((p.x + self.half) / CELL).floor();
-        let z = ((p.y + self.half) / CELL).floor();
+        let x = ((p.x + self.half) / self.cell).floor();
+        let z = ((p.y + self.half) / self.cell).floor();
         (x >= 0.0 && z >= 0.0 && (x as usize) < self.side && (z as usize) < self.side).then(|| z as usize * self.side + x as usize)
     }
 
@@ -496,7 +548,7 @@ impl Nav {
 
     pub(crate) fn center(&self, node: usize) -> Vec3 {
         let c = self.column[node] as usize;
-        Vec3::new(-self.half + ((c % self.side) as f32 + 0.5) * CELL, self.floor[node], -self.half + ((c / self.side) as f32 + 0.5) * CELL)
+        Vec3::new(-self.half + ((c % self.side) as f32 + 0.5) * self.cell, self.floor[node], -self.half + ((c / self.side) as f32 + 0.5) * self.cell)
     }
 
     /// The node in `column` you can step to from height `from`, if any.
@@ -510,7 +562,7 @@ impl Nav {
     pub fn reaches(&self, from: Vec3, to: Vec3) -> bool {
         let (Some(start), Some(goal)) = (self.nearest(from), self.nearest(to)) else { return false };
         let at = self.center(goal);
-        at.xz().distance(to.xz()) < CELL * 1.5 && (self.floor[goal] - to.y).abs() < 0.6 && self.reachable(self.region[start], self.region[goal])
+        at.xz().distance(to.xz()) < self.cell * 1.5 && (self.floor[goal] - to.y).abs() < 0.6 && self.reachable(self.region[start], self.region[goal])
     }
 
     /// Is there a surface to stand on near this point (at about its height)?
@@ -548,7 +600,7 @@ impl Nav {
                 }
             }
             // Anything found within this ring beats anything further out.
-            if best.is_some_and(|(s, _)| s < ((radius + 1) as f32 * CELL).powi(2)) {
+            if best.is_some_and(|(s, _)| s < ((radius + 1) as f32 * self.cell).powi(2)) {
                 break;
             }
         }
@@ -560,7 +612,7 @@ impl Nav {
     pub fn line_clear(&self, a: Vec3, b: Vec3) -> bool {
         let Some(mut node) = self.nearest(a) else { return false };
         let span = b.xz() - a.xz();
-        let steps = (span.length() / (CELL * 0.35)).ceil().max(1.0) as usize;
+        let steps = (span.length() / (self.cell * 0.35)).ceil().max(1.0) as usize;
         for i in 1..=steps {
             let p = a.xz() + span * (i as f32 / steps as f32);
             let Some(column) = self.column_at(p) else { return false };
@@ -648,7 +700,7 @@ impl Nav {
             let c = self.column[node] as usize;
             let (dx, dz) = (((c % self.side) as i32 - goal_xz.0).unsigned_abs(), ((c / self.side) as i32 - goal_xz.1).unsigned_abs());
             // Changing floors costs at least the climb.
-            let climb = ((self.floor[node] - goal_y).abs() / CELL * STRAIGHT as f32 * 0.5) as u32;
+            let climb = ((self.floor[node] - goal_y).abs() / self.cell * STRAIGHT as f32 * 0.5) as u32;
             STRAIGHT * dx.max(dz) + (DIAGONAL - STRAIGHT) * dx.min(dz) + climb
         };
 
@@ -768,6 +820,31 @@ mod tests {
         cross(Layout::BrokenCoast);
     }
 
+    #[test]
+    fn crosses_the_snow() {
+        cross(Layout::WhiteRidge);
+    }
+
+    #[test]
+    fn crosses_the_desert() {
+        cross(Layout::DustBasin);
+    }
+
+    #[test]
+    fn crosses_round_the_volcano() {
+        cross(Layout::CinderBay);
+    }
+
+    #[test]
+    fn crosses_the_atoll() {
+        cross(Layout::CoralRing);
+    }
+
+    #[test]
+    fn crosses_between_the_cities() {
+        cross(Layout::TwinCities);
+    }
+
     fn cross(layout: Layout) {
         let map = GameMap::generate(WorldRecipe::war(layout, Biome::IronShoals, oz_core::worldgen::Weather::Clear));
         let mut statics = StaticWorld::new(map.recipe.half_extent);
@@ -781,7 +858,8 @@ mod tests {
         let ground = |p: Vec2| map.ground(p.x, p.y);
         let mut stops: Vec<(String, Vec3)> = war.points.iter().map(|(n, p)| (n.to_string(), ground(*p))).collect();
         stops.extend([0, 1].map(|t| (format!("base {t}"), ground(map.team_spawns[t][0]))));
-        stops.extend(war.pads.iter().enumerate().map(|(i, p)| (format!("pad {i}"), ground(p.at))));
+        // (A few of the pads of a great map: they stand in rows.)
+        stops.extend(war.pads.iter().enumerate().filter(|(i, _)| !layout.is_great() || i % 5 == 0).map(|(i, p)| (format!("pad {i}"), ground(p.at))));
         let mut scratch = NavScratch::default();
         let (mut worst, mut searches, mut total) = (std::time::Duration::ZERO, 0, std::time::Duration::ZERO);
         for (a, from) in &stops {
@@ -801,7 +879,9 @@ mod tests {
                 }
                 assert!(at.xz().distance(to.xz()) < 2.0, "{a} to {b} stops short at {at:?}");
                 let straight = from.distance(*to);
-                assert!(length < straight * 1.9 + 60.0, "{a} to {b}: {length} m for {straight} m");
+                // (The great maps have mesas and mountains to go round.)
+                let round = if layout.is_great() { 2.6 } else { 1.9 };
+                assert!(length < straight * round + 60.0, "{a} to {b}: {length} m for {straight} m");
             }
         }
         eprintln!("{searches} searches: mean {:?}, worst {worst:?}", total / searches);
@@ -866,6 +946,30 @@ mod tests {
                     }
                 }
                 assert!(reached * 10 >= sample.len() * 9, "{what}: only {reached} of {} waypoints reachable", sample.len());
+            }
+        }
+    }
+
+    /// Extraction's open country: the squad can walk to every pad and every place with a name.
+    #[test]
+    fn a_squad_can_walk_to_every_pad() {
+        use oz_core::worldgen::{Layout, Weather};
+        for layout in Layout::ROAM {
+            let map = GameMap::generate(WorldRecipe::extraction(layout, 5, Weather::Clear));
+            let nav = Nav::build(&map, &map.statics());
+            let mut scratch = NavScratch::default();
+            for start in &map.team_spawns[0] {
+                let from = map.ground(start.x, start.y);
+                for (i, pad) in map.landing_zones.iter().enumerate() {
+                    let path = nav.path(&mut scratch, from, *pad).unwrap_or_else(|| panic!("{layout:?}: no way to pad {i} from {start}"));
+                    assert!(path.last().unwrap().xz().distance(pad.xz()) < 1.5, "{layout:?}: pad {i}");
+                }
+            }
+            let from = map.ground(map.team_spawns[0][0].x, map.team_spawns[0][0].y);
+            for (name, at) in &map.places {
+                // (Something may stand on the very middle of a place.)
+                let near = (0..60).map(|k| *at + Vec2::from_angle(k as f32 * 2.4) * (k as f32 * 0.3)).any(|p| nav.reaches(from, map.ground(p.x, p.y)));
+                assert!(near, "{layout:?}: no way to {name}");
             }
         }
     }

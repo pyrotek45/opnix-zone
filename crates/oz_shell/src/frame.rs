@@ -120,7 +120,11 @@ pub fn window(title: &str) -> Window {
 /// Bevy's plugins with this window. The log can only be set up once, by whichever is first.
 pub fn plugins(window: Window, log: LogPlugin) -> PluginGroupBuilder {
     static LOGGED: OnceLock<()> = OnceLock::new();
+    #[cfg(feature = "profile")]
+    let log = crate::profile::listen(log);
     let plugins = DefaultPlugins.set(WindowPlugin { primary_window: Some(window), ..default() });
+    #[cfg(feature = "profile")]
+    let plugins = plugins.add(bevy::render::diagnostic::RenderDiagnosticsPlugin);
     if LOGGED.set(()).is_ok() { plugins.set(log) } else { plugins.disable::<LogPlugin>() }
 }
 

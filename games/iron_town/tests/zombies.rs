@@ -697,7 +697,7 @@ fn shooting_every_curio_wakes_the_map() {
         assert_eq!(lay.curios.len(), 3, "{what}");
         let before = points(&app);
         let shoot = |app: &mut App, from: Vec3, to: Vec3| {
-            app.world_mut().write_message(FxEvent::Shot { by: 0, sound: 0, from, to, beam: false, tracer: Paint::Glow, quiet: false, muzzle_flash: 0, local: false });
+            app.world_mut().write_message(FxEvent::Shot { by: 0, sound: Voice::Pistol, from, to, beam: false, tracer: Paint::Glow, quiet: false, muzzle_flash: 0, local: false });
             app.update();
             app.update();
         };

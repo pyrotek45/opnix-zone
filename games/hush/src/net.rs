@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
 /// Both sides must have been built from rules that say the same things.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 15;
 /// Seconds without a word before a line is called quiet. Something is said four times in each.
 const QUIET: f32 = 1.5;
 /// And before it is given up: by the host, who then has an empty seat, and by a guest, who
@@ -36,7 +36,8 @@ pub enum Says {
 
 #[derive(Serialize, Deserialize)]
 pub enum Hears {
-    Welcome { version: u32, id: u8, host: String },
+    /// On a vigil, with who they are for as long as it lasts.
+    Welcome { version: u32, id: u8, host: String, vigil: Option<Box<Save>> },
     No(String),
     Word(Word),
 }
@@ -86,7 +87,11 @@ impl Door {
         if let Some((peer, _)) = self.seats.iter().find(|(_, i)| *i == id).copied() {
             self.lobby.host.send(peer, &Hears::No("THEY SENT YOU HOME.".into()));
             self.leaving.push((peer, Instant::now()));
+            let who = game.others.iter().find(|o| o.id == id).map(|o| (o.save.name.clone(), o.save.seed));
             self.stand(game, peer);
+            if let Some((name, seed)) = who {
+                game.is_not_missed(&name, seed);
+            }
         }
     }
 
@@ -126,13 +131,14 @@ impl Door {
                                     self.stand(game, old);
                                     self.lobby.host.kick(old);
                                 }
-                                self.hosting.welcome(game, save).ok_or("THERE IS NO ROOM. FOUR IS ALL THE STAIR WILL TAKE.")
+                                game.admits(save).and_then(|save| self.hosting.welcome(game, save).ok_or("THERE IS NO ROOM. FOUR IS ALL THE STAIR WILL TAKE."))
                             }
                         }
                     };
                     match said {
                         Ok(id) => {
-                            self.lobby.host.send(peer, &Hears::Welcome { version: VERSION, id, host: game.save.name.clone() });
+                            let vigil = game.others.iter().find(|o| o.id == id && game.vigil.is_some()).map(|o| Box::new(o.save.clone()));
+                            self.lobby.host.send(peer, &Hears::Welcome { version: VERSION, id, host: game.save.name.clone(), vigil });
                             self.seats.push((peer, id));
                         }
                         Err(why) => {
@@ -163,7 +169,8 @@ impl Door {
             }
             !go
         });
-        if let Some(beacon) = &self.beacon {
+        // (Nobody in the house is shown a door that will not open.)
+        if let Some(beacon) = self.beacon.as_ref().filter(|_| !game.is_sealed()) {
             beacon.poll(lobby.port(), &game.save.name, GAME, self.seats.len() as u8 + 1);
         }
     }
@@ -202,6 +209,8 @@ pub struct Visit {
     save: Save,
     guest: Option<Guest>,
     pub host: String,
+    /// It is a vigil they were let in to.
+    vigil: bool,
     asked: bool,
     shut: Option<String>,
     /// The line went dead, which is not the same as being shown out.
@@ -212,7 +221,7 @@ pub struct Visit {
 impl Visit {
     /// `target` is a code, an invite, or an address.
     pub fn knock(target: &str, save: Save, boards: Boards) -> std::io::Result<Self> {
-        Ok(Self { attempt: Attempt::join(target, boards)?, save, guest: None, host: String::new(), asked: false, shut: None, lost: false, born: Instant::now() })
+        Ok(Self { attempt: Attempt::join(target, boards)?, save, guest: None, host: String::new(), vigil: false, asked: false, shut: None, lost: false, born: Instant::now() })
     }
 
     /// What to send back to whoever sent the invite.
@@ -227,6 +236,10 @@ impl Visit {
         self.attempt.client.silent_for().as_secs_f32()
     }
 
+    fn is_kept(&self) -> &'static str {
+        if self.vigil { "HOW DEEP YOU CAME IS WRITTEN DOWN." } else { "WHAT YOU FOUND IS STILL YOURS." }
+    }
+
     /// Whether it is worth knocking again at once.
     pub fn is_lost(&self) -> bool {
         self.lost
@@ -238,9 +251,12 @@ impl Visit {
         let now = self.born.elapsed().as_secs_f64();
         for event in self.attempt.poll() {
             match event {
-                ClientEvent::Message(Hears::Welcome { version, id, host }) if version == VERSION && self.guest.is_none() => {
-                    let (guest, new) = Guest::new(self.save.clone(), id);
-                    (self.guest, self.host, game) = (Some(guest), host, Some(new));
+                ClientEvent::Message(Hears::Welcome { version, id, host, vigil }) if version == VERSION && self.guest.is_none() => {
+                    let (guest, new) = match vigil.filter(|run| run.is_whole()) {
+                        Some(run) => Guest::on_vigil(self.save.clone(), *run, id),
+                        None => Guest::new(self.save.clone(), id),
+                    };
+                    (self.guest, self.host, self.vigil, game) = (Some(guest), host, new.vigil.is_some(), Some(new));
                 }
                 ClientEvent::Message(Hears::Welcome { .. }) => {}
                 ClientEvent::Message(Hears::No(why)) => self.shut = Some(why),
@@ -253,14 +269,14 @@ impl Visit {
                     if self.shut.is_none() {
                         // Someone who leaves says so. A line that fails goes quiet first.
                         self.lost = self.guest.is_some() && self.silence() > QUIET;
-                        self.shut = Some(if self.guest.is_some() { format!("{}'S LAMP WENT OUT. WHAT YOU FOUND IS STILL YOURS.", self.host) } else { "NOBODY CAME TO THE DOOR.".into() });
+                        self.shut = Some(if self.guest.is_some() { format!("{}'S LAMP WENT OUT. {}", self.host, self.is_kept()) } else { "NOBODY CAME TO THE DOOR.".into() });
                     }
                 }
             }
         }
         if self.asked && self.shut.is_none() && self.silence() > DEAD {
             self.lost = self.guest.is_some();
-            self.shut = Some(if self.lost { format!("NOTHING MORE IS HEARD FROM {}. WHAT YOU FOUND IS STILL YOURS.", self.host) } else { "NOBODY CAME TO THE DOOR.".into() });
+            self.shut = Some(if self.lost { format!("NOTHING MORE IS HEARD FROM {}. {}", self.host, self.is_kept()) } else { "NOBODY CAME TO THE DOOR.".into() });
         }
         if let Some(why) = &self.shut {
             return (Knock::Shut(why.clone()), game);

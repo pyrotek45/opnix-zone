@@ -176,7 +176,7 @@ impl Game {
         };
         v.gauges = self.gauges();
         v.lines = self.about_you();
-        v.hint = format!("(A) CHANGE IT   (X) {}   (LB)(RB) TURN THE PAGE", if matches!(place, Place::Worn(_)) { "HOW IT LOOKS" } else { "THE RACK" });
+        v.hint = format!("(A) CHANGE IT   (X) {}   (Y) WEAR THE BEST   (B) BACK", if matches!(place, Place::Worn(_)) { "HOW IT LOOKS" } else { "THE RACK" });
     }
 
     fn gauges(&self) -> Vec<Gauge> {
@@ -192,12 +192,12 @@ impl Game {
             of("LIFE", b.life.max(0.0), b.max_life, Tone::Bad),
             of("SPIRIT", b.spirit, b.max_spirit, Tone::Touch(crate::data::arms::Element::Frost)),
             of("BREATH", b.breath, b.max_breath, Tone::Good),
-            Gauge { name: "TO LEVEL", right: format!("{} OF {}", save.lesson, save.needed()), full: save.lesson as f32 / save.needed() as f32, tone: Tone::Gold },
+            Gauge { name: "TO LEVEL", right: format!("{:.0}%", save.lesson as f32 / save.needed() as f32 * 100.0), full: save.lesson as f32 / save.needed() as f32, tone: Tone::Gold },
             Gauge { name: "HARM I", right: format!("{first:.0} /S"), full: first / most, tone: Tone::Plain },
             Gauge { name: "HARM II", right: format!("{second:.0} /S"), full: second / most, tone: Tone::Plain },
             Gauge { name: "ARMOUR", right: format!("{:.0}%", 100.0 - sum.less(Perk::Armour) * 100.0), full: 1.0 - sum.less(Perk::Armour), tone: Tone::Plain },
             Gauge { name: "WEIGHT", right: save.burden().name().into(), full: f32::from(save.stones()) / f32::from(Burden::MOST), tone: Tone::Plain },
-            Gauge { name: "ART", right: self.art().name.into(), full: b.art, tone: Tone::Touch(self.art().element) },
+            Gauge { name: "ART", right: format!("{:.0}%", b.art * 100.0), full: b.art, tone: Tone::Touch(self.art().element) },
         ]
     }
 
@@ -224,10 +224,10 @@ impl Game {
         v.text = format!("{} CARRIED", save.boons.len());
         for (floor, boon) in &save.boons {
             let b = &BOONS[usize::from(*boon) % BOONS.len()];
-            v.rows.push(Row { text: b.name.into(), right: format!("FLOOR {}", crate::data::regions::depth(*floor)), tone: if b.bargain { Tone::Bad } else { Tone::Gold }, ..Row::default() });
+            v.rows.push(Row { text: b.name.into(), right: match crate::data::regions::vigil_level(*floor) { Some(level) => format!("LEVEL {level}"), None => format!("FLOOR {}", crate::data::regions::depth(*floor)) }, tone: if b.bargain { Tone::Bad } else { Tone::Gold }, ..Row::default() });
         }
         let Some((_, boon)) = save.boons.get(at) else {
-            v.detail = vec![("NOTHING YET.".into(), Tone::Gold), ("ON EVERY FLOOR A HAND COMES UP OUT OF THE STONE, NEAR WHERE YOU COME IN, AND HOLDS OUT THREE THINGS. YOU MAY TAKE ONE.".into(), Tone::Plain), ("THEY ARE YOURS UNTIL YOU GO DOWN FROM THE TOWN AFRESH. THE LONGER YOU STAY DOWN, THE MORE YOU ARE.".into(), Tone::Dim)];
+            v.detail = vec![("NOTHING YET.".into(), Tone::Gold), (if self.vigil.is_some() { "IN EVERY CAMP A HAND COMES UP OUT OF THE STONE AND HOLDS OUT THREE THINGS. YOU MAY TAKE ONE." } else { "ON EVERY FLOOR A HAND COMES UP OUT OF THE STONE, NEAR WHERE YOU COME IN, AND HOLDS OUT THREE THINGS. YOU MAY TAKE ONE." }.into(), Tone::Plain), (if self.vigil.is_some() { "THEY ARE YOURS UNTIL THE VIGIL IS OVER." } else { "THEY ARE YOURS UNTIL YOU GO DOWN FROM THE TOWN AFRESH. THE LONGER YOU STAY DOWN, THE MORE YOU ARE." }.into(), Tone::Dim)];
             return;
         };
         let b = &BOONS[usize::from(*boon) % BOONS.len()];

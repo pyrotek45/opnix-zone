@@ -40,6 +40,8 @@ pub struct Place {
     keys: u8,
     riddle: super::riddle::Riddle,
     night: super::omen::Night,
+    dread: super::dread::Dread,
+    flags: Vec<super::flag::Flag>,
     /// Who stood where, and which way they looked.
     spots: Vec<(u8, Vec2, f32)>,
 }
@@ -62,7 +64,7 @@ impl Game {
             self.sound(Snd::Deny);
             return false;
         }
-        if self.is_quiet(None) {
+        if self.is_quiet(None) || self.is_sworn() {
             return false;
         }
         let thing = self.save.pack.remove(i);
@@ -164,6 +166,8 @@ impl Game {
     pub(super) fn no_door(&self) -> Option<&'static str> {
         if self.in_town() {
             Some("YOU ARE ALREADY HERE.")
+        } else if self.vigil.is_some() {
+            Some("THERE IS NO TOWN TO GO TO FROM HERE.")
         } else if self.lord.is_some() || self.floor.number == super::world::BARN {
             Some("IT WILL NOT OPEN HERE.")
         } else if self.floor.find(|p| p == Prop::Portal).is_some() {
@@ -209,6 +213,9 @@ impl Game {
         if self.in_town() {
             return Some("YOU ARE ALREADY HERE.");
         }
+        if self.vigil.is_some() {
+            return Some("THERE IS NO WAY UP FROM HERE.");
+        }
         if self.lord.is_some() {
             return Some("NOT WITH THIS IN THE ROOM.");
         }
@@ -243,7 +250,7 @@ impl Game {
         self.kept = Some(self.floor.number);
         self.place = Some(Box::new(Place {
             floor: self.floor.clone(), foes: std::mem::take(&mut self.foes), drops: std::mem::take(&mut self.drops), seen: std::mem::take(&mut self.seen), keys: self.keys,
-            riddle: std::mem::take(&mut self.riddle), night: std::mem::take(&mut self.night), spots, crowded: self.crowded,
+            riddle: std::mem::take(&mut self.riddle), night: std::mem::take(&mut self.night), dread: std::mem::take(&mut self.dread), flags: std::mem::take(&mut self.flags), spots, crowded: self.crowded,
         }));
     }
 
@@ -268,6 +275,7 @@ impl Game {
         (self.shots, self.fields, self.lord, self.crawl) = (Vec::new(), Vec::new(), None, 0.0);
         self.perils.clear();
         (self.foes, self.drops, self.seen, self.keys, self.riddle, self.night) = (p.foes, p.drops, p.seen, p.keys, p.riddle, p.night);
+        (self.dread, self.flags) = (p.dread, p.flags);
         self.crowded = p.crowded;
         self.drafts.clear();
         // Whatever was after them has lost interest, and nothing stands where they will.

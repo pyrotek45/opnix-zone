@@ -184,6 +184,24 @@ impl Game {
         world.query_filtered::<(Entity, &Player), With<LocalPlayer>>().single(world).ok().map(|(e, p)| (e, p.id, p.team))
     }
 
+    /// The host puts the guest somewhere, as it does for a respawn, and the guest goes there.
+    /// (A guest who puts itself there is taken for a cheat, and rightly.)
+    fn put_guest(&mut self, at: Vec3) {
+        let (me, id, _) = self.guest_me().unwrap();
+        let on_host = self.host_entity(id);
+        let now = self.host.world().resource::<Time>().elapsed_secs();
+        let world = self.host.world_mut();
+        world.get_mut::<net::Remote>(on_host).unwrap().reset(now, at, 0.0);
+        let mut warp = world.get_mut::<net::Warp>(on_host).unwrap();
+        warp.seq = warp.seq.wrapping_add(1).max(1);
+        warp.at = at;
+        let started = Instant::now();
+        while self.guest.world().get::<Transform>(me).unwrap().translation.distance(at) > 1.0 || self.host.world().get::<net::Warp>(on_host).unwrap().pending() {
+            self.frame();
+            assert!(started.elapsed() < Duration::from_secs(5), "the guest never came to {at}");
+        }
+    }
+
     fn host_entity(&mut self, id: u8) -> Entity {
         self.players(true).iter().find(|p| p.1 == id).map(|p| p.0).unwrap()
     }
@@ -215,12 +233,12 @@ fn die_and_respawn(game: &mut Game, id: u8, k: usize) {
     // body moves it: the guest its own, the host everyone else.
     let middle = (player_base(&map, 0) + player_base(&map, 1)) * 0.5 + Vec2::new(k as f32 * 7.0, 0.0);
     let fell = open_spot(&map, &statics, middle, |at| spawns.iter().all(|s| s.distance(at) > 25.0)).expect("an open spot mid-map");
+    if id == guest_id {
+        game.put_guest(fell);
+    }
     let started = Instant::now();
     loop {
-        if id == guest_id {
-            let me = on_guest(game);
-            game.guest.world_mut().get_mut::<Transform>(me).unwrap().translation = fell;
-        } else {
+        if id != guest_id {
             game.host.world_mut().get_mut::<Transform>(on_host).unwrap().translation = fell;
         }
         game.frame();
@@ -326,9 +344,9 @@ fn horde_a_guest_who_bled_out_comes_back_with_the_squad_next_round() {
             world.write_message(oz_sim::combat::Hit::plain(husk, 1.0e7, Some(0)));
         }
     };
+    game.put_guest(fell);
     let started = Instant::now();
     while game.host.world().get::<Transform>(on_host).unwrap().translation.distance(fell) > 0.5 {
-        game.guest.world_mut().get_mut::<Transform>(me).unwrap().translation = fell;
         husks(&mut game);
         game.frame();
         assert!(started.elapsed() < Duration::from_secs(5), "the host never saw the guest step away");
@@ -391,7 +409,7 @@ fn a_guest_hits_a_moving_player_where_its_screen_shows_them() {
         })
     })
     .expect("an open lane mid-map");
-    game.guest.world_mut().get_mut::<Transform>(me).unwrap().translation = shooter;
+    game.put_guest(shooter);
     let place_target = |game: &mut Game, t: f32| {
         // 8 m every 1.6 s: 5 m/s, a jog.
         let k = (t / 1.6).rem_euclid(2.0);
@@ -474,7 +492,7 @@ fn a_dropped_guest_gets_their_robot_back_or_rejoins_at_their_base_with_their_sco
     let statics = game.host.world().resource::<Statics>().clone();
     let middle = (player_base(&map, 0) + player_base(&map, 1)) * 0.5;
     let fell = open_spot(&map, &statics, middle, |at| spawns.iter().all(|s| s.distance(at) > 25.0)).unwrap();
-    game.guest.world_mut().get_mut::<Transform>(me).unwrap().translation = fell;
+    game.put_guest(fell);
     game.run(1.0);
     game.host.world_mut().get_mut::<Health>(robot).unwrap().hp = 0.0;
     game.run(0.3);
@@ -619,7 +637,7 @@ fn battlefield_a_guest_drives_builds_and_gets_out() {
     game.run(0.5);
     let jeep = war(&game, true).vehicle(jeep.id).unwrap().clone();
     let beside = jeep.pos + Quat::from_rotation_y(jeep.yaw) * Vec3::X * 1.9;
-    game.guest.world_mut().get_mut::<Transform>(me).unwrap().translation = beside;
+    game.put_guest(beside);
     wait(&mut game, "walking up to the jeep", &|g| g.host.world().get::<Transform>(on_host).unwrap().translation.distance(beside) < 0.6);
     order(&mut game, WarOrder::Enter(jeep.id));
     wait(&mut game, "getting in", &|g| war(g, false).seat(id).is_some());
@@ -680,5 +698,63 @@ fn battlefield_a_guest_drives_builds_and_gets_out() {
     wait(&mut game, "building", &|g| war(g, false).works.iter().any(|w| w.ready()));
     game.run(0.2);
     assert_eq!(game.guest.world().resource::<Statics>().boxes().len(), boxes + WorkKind::Sandbags.def().parts.len(), "the guest walks through the sandbags");
-    assert_eq!(war(&game, true).funds(id), war(&game, false).funds(id));
+    // (More is earned all the time: the guest hears of it a moment later.)
+    wait(&mut game, "the same funds on both machines", &|g| war(g, true).funds(id) == war(g, false).funds(id));
+}
+
+/// A guest whose program says it is somewhere else, runs at four times the speed or asks for
+/// every gun: the host does not have it, and puts them back; honest walking goes on as before.
+#[test]
+fn a_guest_who_cheats_gets_nowhere() {
+    let mut game = Game::new(31, 2.0);
+    let (me, id, _) = game.guest_me().unwrap();
+    let on_host = game.host_entity(id);
+    let host_at = |game: &Game| game.host.world().get::<Transform>(on_host).unwrap().translation;
+    let own_at = |game: &Game| game.guest.world().get::<Transform>(me).unwrap().translation;
+    let home = host_at(&game);
+
+    // Straight into the enemy's base.
+    let map = game.host.world().resource::<Map>().clone();
+    let theirs = player_base(&map, 0);
+    let theirs = if theirs.distance(home.xz()) > 30.0 { theirs } else { player_base(&map, 1) };
+    let there = map.ground(theirs.x, theirs.y);
+    let mut nearest = f32::MAX;
+    for _ in 0..60 {
+        game.guest.world_mut().get_mut::<Transform>(me).unwrap().translation = there;
+        game.frame();
+        nearest = nearest.min(host_at(&game).distance(there));
+    }
+    assert!(nearest > 25.0, "the host had the guest {nearest:.1} m from the enemy base");
+    game.run(0.6);
+    assert!(own_at(&game).distance(host_at(&game)) < 0.5, "the guest was not put back");
+    assert!(host_at(&game).distance(home) < 3.0);
+
+    // Every gun, please.
+    let guns = |game: &Game| game.host.world().get::<Arsenal>(on_host).unwrap().weapons.iter().filter(|w| w.owned).count();
+    let had = guns(&game);
+    for gun in 0..20 {
+        game.guest.world_mut().write_message(CommandEvent { player: id, command: PlayerCommand::BuyWeapon(gun) });
+    }
+    game.run(0.4);
+    assert_eq!(guns(&game), had);
+
+    // Honest walking, whichever way there is room: both agree, and nobody is pulled back.
+    let seq = game.host.world().get::<net::Warp>(on_host).unwrap().seq;
+    let from = own_at(&game);
+    let mut got = 0.0f32;
+    for turn in 0..4 {
+        {
+            let mut input = game.guest.world_mut().get_mut::<PlayerInput>(me).unwrap();
+            input.yaw = turn as f32 * std::f32::consts::FRAC_PI_2;
+            input.movement = Vec2::Y;
+            input.buttons = buttons::SPRINT;
+        }
+        game.run(0.8);
+        got = got.max(own_at(&game).distance(from));
+    }
+    game.guest.world_mut().get_mut::<PlayerInput>(me).unwrap().movement = Vec2::ZERO;
+    game.run(0.5);
+    assert!(got > 3.0, "the guest walked only {got:.1} m");
+    assert_eq!(game.host.world().get::<net::Warp>(on_host).unwrap().seq, seq, "an honest guest was pulled back");
+    assert!(own_at(&game).distance(host_at(&game)) < 0.3);
 }

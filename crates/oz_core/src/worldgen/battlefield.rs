@@ -12,15 +12,19 @@
 //! The ground is worked out by [`Ground`], everything on it by [`World::battlefield`].
 
 use super::{
+    Floor,
     Area, AreaKind, COVER_HEIGHT, Layout, Clutter, ClutterKind, DOOR_WIDTH, MapLight, Prop, PropKind, World,
     shapes::{Furnish, Plan, Roof},
 };
 use crate::{collide::Aabb, model::{Hull, Paint, Shape}, noise, rng::Rng};
-use glam::{Quat, Vec2, Vec3};
-use std::{f32::consts::{FRAC_PI_2, TAU}, sync::OnceLock};
+use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
+use std::{f32::consts::{FRAC_PI_2, PI, TAU}, sync::OnceLock};
 
 pub mod coast;
+pub mod picture;
 mod shore;
+pub use theatre::wild::{Sprout, SproutKind};
+pub mod theatre;
 
 pub const HALF_EXTENT: f32 = 400.0;
 /// Half of how far the valley's own places reach.
@@ -37,6 +41,9 @@ const SEED: u64 = 0xBA77_1EF1;
 const BASE_X: f32 = 246.0;
 /// Bridge decks and the road at either end of them.
 const DECK: f32 = 2.2;
+/// How far below a bridge's deck the ground under it stays, and how far to the sides that goes.
+const HEADWAY: f32 = 0.7;
+const UNDER_BRIDGE: f32 = 9.0;
 const TRENCH_DEPTH: f32 = 1.5;
 const FORT_TOP: f32 = 9.0;
 
@@ -63,6 +70,28 @@ pub struct VehiclePad {
     pub at: Vec2,
     pub yaw: f32,
     pub team: u8,
+    /// Which objective it goes with (its index), if any: whoever holds that has it.
+    pub post: Option<u8>,
+}
+
+/// A great map's bridge: from and to, how wide, and how high its deck lies.
+#[derive(Clone, Copy, Debug)]
+pub struct Bridge {
+    pub a: Vec2,
+    pub b: Vec2,
+    pub width: f32,
+    pub deck: f32,
+}
+
+impl Bridge {
+    /// Where on its middle line somebody at `p` is and how far to the side of it, if they are on
+    /// it or within `slack` metres of either end.
+    pub fn along(&self, p: Vec2, slack: f32) -> Option<(Vec2, f32)> {
+        let long = self.a.distance(self.b);
+        let way = (self.b - self.a) / long.max(1e-3);
+        let (on, aside) = ((p - self.a).dot(way), (p - self.a).perp_dot(way).abs());
+        ((-slack..=long + slack).contains(&on) && aside < self.width * 0.5).then(|| (self.a + way * on, aside))
+    }
 }
 
 /// What a battle is fought over and with.
@@ -72,7 +101,49 @@ pub struct WarLayout {
     pub points: Vec<(&'static str, Vec2)>,
     /// Where each team's vehicles stand.
     pub pads: Vec<VehiclePad>,
+    /// The great maps' bridges.
+    pub bridges: Vec<Bridge>,
 }
+
+/// Something known of every spot on a map.
+type Field = Box<dyn Fn(Vec2) -> f32 + Send + Sync>;
+/// A bare or paved yard at a spot: its colour, and how much of it shows.
+type Yard = Box<dyn Fn(Vec2) -> Option<([f32; 3], f32)> + Send + Sync>;
+
+/// What a battlefield's ground is made of (sRGB). Each map has its own, so that a picture of it
+/// no bigger than a stamp says which it is.
+#[derive(Clone, Copy, Debug)]
+struct Palette {
+    /// Open ground, from the one to the other in patches.
+    turf: [[f32; 3]; 2],
+    mud: [f32; 3],
+    track: [f32; 3],
+    /// Wet ground by a river.
+    bank: [f32; 3],
+    /// What shows on a steep slope inland, and on the face of a bluff.
+    rock: [f32; 3],
+    bluff: [f32; 3],
+    /// Dry beach, light and dark, and the shingle under the bluffs.
+    sand: [[f32; 3]; 2],
+    shingle: [f32; 3],
+}
+
+impl Palette {
+    /// Meadows, brown earth and yellow beaches.
+    const MEADOW: Self = Self {
+        turf: [[0.33, 0.44, 0.22], [0.50, 0.50, 0.27]],
+        mud: [0.35, 0.28, 0.20],
+        track: [0.47, 0.39, 0.27],
+        bank: [0.52, 0.47, 0.36],
+        rock: [0.45, 0.44, 0.42],
+        bluff: [0.52, 0.48, 0.42],
+        sand: [[0.80, 0.71, 0.52], [0.70, 0.61, 0.44]],
+        shingle: [0.50, 0.47, 0.42],
+    };
+}
+
+/// How deep molten rock is, on the maps that have any.
+const LAVA_DEPTH: f32 = 2.4;
 
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -109,29 +180,60 @@ struct Ground {
     track_near: Near,
     crater_near: Near,
     /// How far inside the coastline a spot is (below zero out at sea), and the rocks standing off it.
-    shore: fn(Vec2) -> f32,
+    shore: Field,
+    /// How much of the open sea's depth there is off the shore, 0 (a lagoon) to 1.
+    deep: Field,
     stacks: Vec<shore::Stack>,
     /// Distance from the middle of the nearest water.
-    river: fn(Vec2) -> f32,
+    river: Field,
+    /// Distance from the edge of the nearest molten rock (below zero in it), and how high that is.
+    lava: Box<dyn Fn(Vec2) -> (f32, f32) + Send + Sync>,
+    /// Where the great maps' bridges come ashore: as high as their decks, whatever the coast does.
+    landings: Vec<theatre::Level>,
+    bridges: Vec<Bridge>,
+    /// Level ground at any angle: a great battlefield's places, houses and bridgeheads.
+    levels: theatre::Levels,
+    /// Where nothing grows at all: ice, salt.
+    open: fn(Vec2) -> bool,
+    /// Where the bare rock lies open whatever the slope, 0 to 1.
+    rocky: fn(Vec2) -> f32,
+    /// How thick the woods stand, 0 (open) to 1.
+    wood: Field,
+    /// The colour of the ground under them, and how much of it shows at the thickest.
+    litter: ([f32; 3], f32),
+    /// The field a spot is in, if anybody farms it.
+    plot: Box<dyn Fn(Vec2) -> Option<theatre::wild::Plot> + Send + Sync>,
+    /// What only this map has painted on its ground (see [`theatre::Design::tint`]).
+    tint: fn(Vec2, f32, f32, Vec3) -> Vec3,
     /// Paved, cindered or bare yards: their colour, and how much of it shows.
-    yard: fn(Vec2) -> Option<([f32; 3], f32)>,
+    yard: Yard,
+    palette: Palette,
     /// Whether the river's banks lie back where the land is high (1), or are all alike (0).
     gentle: f32,
+    /// How far from the river its banks begin to rise, and how far they take to.
+    banks: (f32, f32),
+    /// How many times faster than on the great islands its beaches rise out of the sea.
+    brisk: f32,
     /// The lie of the land before anything is dug into it.
-    base: fn(Vec2) -> f32,
+    base: Field,
     /// How fought-over the turf is, 0 to 1.
-    front: fn(Vec2) -> f32,
+    front: Field,
     /// How bare the steep slopes are, 0 to 1.
-    bare: fn(Vec2) -> f32,
-    fields: &'static [Strip],
+    bare: Field,
+    fields: Vec<Strip>,
     /// Towns with ground and greenery of their own: middle, how far they reach, and more.
-    towns: &'static [(Vec2, f32, f32)],
+    towns: Vec<(Vec2, f32, f32)>,
     /// Metalled roads that go where the land lets them, cut and banked into it.
     lanes: Vec<Lane>,
     lane_near: Near,
     /// Which lane each piece in `lane_near` is of, and which stretch of it.
     lane_piece: Vec<(u16, u16)>,
 }
+
+/// The banks of a river boats go on (see [`Ground::banks`]), in metres.
+const RIVER_BANKS: (f32, f32) = (3.5, 9.5);
+/// And of a brook.
+const BROOK_BANKS: (f32, f32) = (0.8, 5.0);
 
 /// A winding road: its middle line, how high it runs at each point of it, and how wide it is.
 struct Lane {
@@ -140,7 +242,7 @@ struct Lane {
     width: f32,
 }
 
-/// What lies within [`Near::REACH`] of each square of the map, so that asking about one spot
+/// What lies within `reach` of each square of the map, so that asking about one spot
 /// does not go through everything there is.
 #[derive(Default)]
 struct Near {
@@ -156,11 +258,16 @@ impl Near {
     const REACH: f32 = 10.0;
 
     fn new(half: f32, pieces: Vec<(Vec2, Vec2)>) -> Self {
+        Self::reaching(half, pieces, Self::REACH)
+    }
+
+    /// The same, good for further off.
+    fn reaching(half: f32, pieces: Vec<(Vec2, Vec2)>, reach: f32) -> Self {
         let side = (2.0 * half / Self::SQUARE).ceil() as usize + 1;
         let mut squares = vec![Vec::new(); side * side];
         for (i, (a, b)) in pieces.iter().enumerate() {
             let cell = |v: f32| (((v + half) / Self::SQUARE).max(0.0) as usize).min(side - 1);
-            let (lo, hi) = (a.min(*b) - Self::REACH, a.max(*b) + Self::REACH);
+            let (lo, hi) = (a.min(*b) - reach, a.max(*b) + reach);
             for z in cell(lo.y)..=cell(hi.y) {
                 for x in cell(lo.x)..=cell(hi.x) {
                     squares[z * side + x].push(i as u32);
@@ -269,6 +376,20 @@ fn valley_front(p: Vec2) -> f32 {
     smooth((100.0 - p.x.abs()) / 40.0) * smooth((175.0 - p.y.abs()) / 60.0)
 }
 
+/// How far out at sea `p` is (metres; 0 ashore).
+pub(super) fn offshore(layout: Layout, p: Vec2) -> f32 {
+    (-(land(layout).shore)(p)).max(0.0)
+}
+
+/// The surface of the lava at `p` on this map, if there is any.
+pub(super) fn molten(layout: super::Layout, p: Vec2) -> Option<f32> {
+    if !layout.is_great() && !layout.is_wild() {
+        return None;
+    }
+    let (outside, top) = (theatre::ground(layout).lava)(p);
+    (outside < 0.0).then_some(top)
+}
+
 fn ground() -> &'static Ground {
     static GROUND: OnceLock<Ground> = OnceLock::new();
     GROUND.get_or_init(Ground::plan)
@@ -368,7 +489,7 @@ impl Ground {
         let tracks: Vec<Vec<Vec2>> = [1.0, -1.0].iter().flat_map(|s| west.iter().map(move |line| (line, *s))).map(|(line, s)| curve(line, s)).collect();
         let on_track = |p: Vec2, r: f32| tracks.iter().any(|t| t.windows(2).any(|w| segment(p, w[0], w[1]) < r));
         craters.retain(|c| !on_track(c.at, c.r + 1.5));
-        Self { seed: SEED, river: river_distance, base: valley, front: valley_front, bare: |p| smooth((36.0 - valley_shore(p)) / 14.0), fields: &FIELDS, shore: valley_shore, stacks: shore::stacks(SEED, valley_shore, 26, HALF_EXTENT), ..Self::laid(HALF_EXTENT, sites, trenches, craters, tracks) }
+        Self { seed: SEED, river: Box::new(river_distance), base: Box::new(valley), front: Box::new(valley_front), bare: Box::new(|p| smooth((36.0 - valley_shore(p)) / 14.0)), fields: FIELDS.to_vec(), shore: Box::new(valley_shore), stacks: shore::stacks(SEED, &valley_shore, 26, HALF_EXTENT), ..Self::laid(HALF_EXTENT, sites, trenches, craters, tracks) }
     }
 
     /// With everything where it can be found again.
@@ -381,16 +502,30 @@ impl Ground {
             sites,
             trenches,
             craters,
-            shore: |_| f32::MAX,
+            shore: Box::new(|_| f32::MAX),
+            deep: Box::new(|_| 1.0),
             stacks: Vec::new(),
-            river: |_| f32::MAX,
+            river: Box::new(|_| f32::MAX),
+            landings: Vec::new(),
+            bridges: Vec::new(),
+            lava: Box::new(|_| (f32::MAX, 0.0)),
+            open: |_| false,
+            rocky: |_| 0.0,
+            wood: Box::new(|_| 0.0),
+            litter: ([0.0; 3], 0.0),
+            plot: Box::new(|_| None),
+            levels: Default::default(),
+            tint: |_, _, _, c| c,
             gentle: 0.0,
-            yard: |_| None,
-            base: |_| 3.0,
-            front: |_| 0.0,
-            bare: |_| 1.0,
-            fields: &[],
-            towns: &[],
+            banks: RIVER_BANKS,
+            brisk: 1.0,
+            yard: Box::new(|_| None),
+            palette: Palette::MEADOW,
+            base: Box::new(|_| 3.0),
+            front: Box::new(|_| 0.0),
+            bare: Box::new(|_| 1.0),
+            fields: Vec::new(),
+            towns: Vec::new(),
             lanes: Vec::new(),
             lane_near: Near::default(),
             lane_piece: Vec::new(),
@@ -449,6 +584,7 @@ impl Ground {
                 h = mix(*level + 0.05 * noise::value(self.seed ^ 4, x * 0.2, z * 0.2), h, smooth(d / margin));
             }
         }
+        h = self.levels.over(p, h);
         // Roads, level from side to side.
         if let Some((d, level, width)) = self.lane(p) {
             h = mix(level, h, smooth((d - width * 0.5 - 0.9) / 7.0));
@@ -459,8 +595,15 @@ impl Ground {
             // In high country the banks lie back far enough to climb out up (but for where a
             // road comes down to its bridge).
             let open = self.lane(p).map_or(1.0, |(d, _, width)| smooth((d - width * 0.5 - 1.5) / 6.0));
-            let run = 9.5 + ((h + 0.85) * 3.0 - 9.5).clamp(0.0, 17.0) * open * self.gentle;
-            h = mix(-0.85, h, smooth((bank - 3.5) / run));
+            let (foot, wide) = self.banks;
+            let run = wide + ((h + 0.85) * 3.0 - wide).clamp(0.0, 17.0) * open * self.gentle;
+            h = mix(-0.85, h, smooth((bank - foot) / run));
+        }
+        let (melt, molten) = (self.lava)(p);
+        if melt < 30.0 {
+            // Steep banks of old crust, thrown up a little along the edge.
+            let bank = h.max(molten + 0.9 * (1.0 - smooth(melt / 18.0)));
+            h = mix(molten - LAVA_DEPTH, bank, smooth((melt + 1.0) / 5.0));
         }
         for c in self.craters(p) {
             let d = p.distance(c.at) / c.r;
@@ -474,7 +617,24 @@ impl Ground {
             // Spoil thrown up along the lip.
             h += 0.3 * (1.0 - ((t - 3.6) / 1.1).abs()).max(0.0);
         }
-        shore::fall(self.seed, p, (self.shore)(p), h, &self.stacks)
+        // (A bluff does not rise under a road, nor under what stands on level ground.)
+        let shore = (self.shore)(p);
+        let bluff = if self.levels.all.is_empty() || shore * self.brisk > shore::BLUFFS {
+            1.0
+        } else {
+            let road = self.lane(p).map_or(f32::MAX, |(d, _, width)| d - width * 0.5);
+            smooth((road.min(self.levels.outside(p)) - 2.0) / 22.0)
+        };
+        let y = shore::fall(self.seed, p, shore * self.brisk, h, (self.deep)(p), &self.stacks, bluff);
+        let y = self.landings.iter().fold(y, |y, l| {
+            let out = l.outside(p);
+            if out < l.margin { mix(l.height, y, smooth(out / l.margin)) } else { y }
+        });
+        // Nothing comes up through a bridge.
+        self.bridges.iter().fold(y, |y, b| match (Bridge { width: b.width + 2.0 * UNDER_BRIDGE, ..*b }).along(p, -0.5) {
+            Some((_, aside)) => y.min(mix(b.deck - HEADWAY, y, smooth((aside - b.width * 0.5) / UNDER_BRIDGE))),
+            None => y,
+        })
     }
 
     fn track(&self, p: Vec2) -> f32 {
@@ -494,7 +654,11 @@ impl Ground {
 
 /// The ground of a battlefield layout.
 fn land(layout: Layout) -> &'static Ground {
-    if layout == Layout::BrokenCoast { coast::ground() } else { ground() }
+    match layout {
+        Layout::BrokenCoast => coast::ground(),
+        layout if theatre::design(layout).is_some() => theatre::ground(layout),
+        _ => ground(),
+    }
 }
 
 pub(super) fn height(layout: Layout, x: f32, z: f32) -> f32 {
@@ -504,12 +668,49 @@ pub(super) fn height(layout: Layout, x: f32, z: f32) -> f32 {
 /// See [`World::surf`].
 pub(super) fn surf(layout: Layout, p: Vec2) -> f32 {
     let g = land(layout);
-    if (g.shore)(p) > 6.0 && (g.river)(p) < 20.0 {
+    // (Ponds and lagoons inland of a drawn coast lie still too.)
+    if (g.shore)(p) > 6.0 && ((g.river)(p) < 20.0 || theatre::design(layout).is_some()) {
         0.0
     } else if layout == Layout::BrokenCoast && (g.shore)(p) > 0.0 {
         mix(1.0, 0.6, smooth((coast::out_to_sea(p) - 6.0) / 10.0))
     } else {
         1.0
+    }
+}
+
+/// What lies on a spot of open country, each 0 to 1 (see [`super::cover`]).
+pub(super) struct Underfoot {
+    /// Dug, ploughed, driven or burnt bare.
+    pub worn: f32,
+    /// Under the trees.
+    pub litter: f32,
+    pub beach: f32,
+    pub rock: f32,
+    pub ice: f32,
+    /// Whether what lies in patches here is blown sand, which keeps to level ground.
+    pub dunes: bool,
+}
+
+/// See [`Underfoot`]: `y` over the water, on a slope of normal `up`.
+pub(super) fn underfoot(layout: Layout, p: Vec2, y: f32, up: f32) -> Underfoot {
+    let g = land(layout);
+    let inside = (g.shore)(p) * g.brisk;
+    let ragged = noise::fbm(g.seed ^ 0x54, p.x * 0.09, p.y * 0.09, 2);
+    let plot = (g.plot)(p).map_or(0.0, |plot| 0.85 * smooth((plot.edge - 0.5) / 5.0));
+    let field = if g.in_field(p) { 0.9 } else { 0.0 };
+    let track = 0.8 * (1.0 - smooth((g.track(p) - 1.6) / 1.2));
+    let burnt = 1.0 - smooth((g.lava)(p).0 / 12.0);
+    let yard = (g.yard)(p).map_or(0.0, |(_, much)| much);
+    let bed = smooth((0.7 - y) / 0.6);
+    let floor = layout.floor();
+    let still = floor == Floor::Snow && (g.open)(p);
+    Underfoot {
+        worn: [g.mud(p), plot, field, track, burnt, yard, bed].into_iter().fold(0.0, f32::max),
+        litter: smooth(((g.wood)(p) + 0.3 * ragged - 0.3) / 0.45) * if matches!(floor, Floor::Snow | Floor::Ash) { 0.35 } else { 0.9 },
+        beach: if inside > 0.0 { 1.0 - smooth((inside + 7.0 * ragged - 14.0) / 6.0) } else { 1.0 - smooth((y - 1.5 + ragged) / 0.7) },
+        rock: (smooth((0.86 - up) / 0.12) * smooth((y - 0.2) / 0.8)).max((g.rocky)(p)),
+        ice: if still { smooth((up - 0.9) / 0.06) } else { 0.0 },
+        dunes: floor == Floor::Desert,
     }
 }
 
@@ -521,9 +722,9 @@ pub(super) fn near_shore(layout: Layout, p: Vec2) -> bool {
 /// The ground's colour (sRGB) at `p`, `y` up, on a slope of normal `up`.
 pub(super) fn color(layout: Layout, p: Vec2, y: f32, up: f32, water: f32) -> [f32; 3] {
     let g = land(layout);
-    let v = |r: f32, g: f32, b: f32| Vec3::new(r, g, b);
     let blotch = noise::fbm(g.seed ^ 5, p.x * 0.02, p.y * 0.02, 3);
-    let mut c = v(0.33, 0.44, 0.22).lerp(v(0.50, 0.50, 0.27), smooth(blotch * 1.4 + 0.45));
+    let of = &g.palette;
+    let mut c = Vec3::from(of.turf[0]).lerp(Vec3::from(of.turf[1]), smooth(blotch * 1.4 + 0.45));
     // Ploughland and stubble round the farm, in strips.
     for (lo, hi, along_x, a, b) in g.fields.iter().copied() {
         if p.x > lo.0 && p.x < hi.0 && p.y > lo.1 && p.y < hi.1 {
@@ -531,12 +732,19 @@ pub(super) fn color(layout: Layout, p: Vec2, y: f32, up: f32, water: f32) -> [f3
             c = if (u / 1.25).rem_euclid(2.0) < 1.0 { Vec3::from(a) } else { Vec3::from(b) };
         }
     }
-    c = c.lerp(v(0.35, 0.28, 0.20), g.mud(p));
+    if g.litter.1 > 0.0 {
+        c = c.lerp(Vec3::from(g.litter.0), g.litter.1 * (g.wood)(p));
+    }
+    if let Some(plot) = (g.plot)(p) {
+        // (Into the hedge and out of it by degrees.)
+        c = c.lerp(plot.crop.soil(), 0.85 * smooth((plot.edge - 0.5) / 5.0));
+    }
+    c = c.lerp(Vec3::from(of.mud), g.mud(p));
     let track = g.track(p);
     if track < 3.0 {
         // Two wheel ruts, grass between them.
         let rut = 1.0 - smooth(((track - 1.1).abs() - 0.45) / 0.7);
-        c = c.lerp(v(0.47, 0.39, 0.27), rut.max(0.45 * (1.0 - smooth((track - 1.6) / 1.2))));
+        c = c.lerp(Vec3::from(of.track), rut.max(0.45 * (1.0 - smooth((track - 1.6) / 1.2))));
     }
     if let Some((yard, much)) = (g.yard)(p) {
         // Hard standing worn into the grass at its edges, with weeds through it here and there.
@@ -545,14 +753,19 @@ pub(super) fn color(layout: Layout, p: Vec2, y: f32, up: f32, water: f32) -> [f3
         c = c.lerp(Vec3::from(yard) + grain, much * worn);
     }
     if y < water + 0.7 {
-        c = c.lerp(v(0.52, 0.47, 0.36), smooth((water + 0.7 - y) / 0.6));
+        c = c.lerp(Vec3::from(of.bank), smooth((water + 0.7 - y) / 0.6));
     }
-    let inside = (g.shore)(p);
+    // Scorched black where the ground is molten.
+    let melt = (g.lava)(p).0;
+    if melt < 12.0 {
+        c = c.lerp(Vec3::splat(0.07), 1.0 - smooth(melt / 12.0));
+    }
+    let inside = (g.shore)(p) * g.brisk;
     if inside < 40.0 {
-        c = shore::color(g.seed, p, inside, y - water, up, c);
+        c = shore::color(g.seed, of, p, inside, y - water, up, c);
     }
     let rock = smooth((0.80 - up) / 0.14) * (g.bare)(p);
-    c.lerp(v(0.45, 0.44, 0.42), rock).to_array()
+    (g.tint)(p, y, up, c.lerp(Vec3::from(of.rock), rock)).to_array()
 }
 
 type Strip = ((f32, f32), (f32, f32), bool, [f32; 3], [f32; 3]);
@@ -575,7 +788,7 @@ impl World {
         }
         self.war = Some(Box::new(WarLayout {
             points: POINTS.to_vec(),
-            pads: Vec::new(),
+            pads: Vec::new(), bridges: Vec::new(),
         }));
         for &(_, p) in &self.war.as_ref().expect("just set").points.clone() {
             self.areas.push(Area { lo: p - Vec2::splat(6.0), hi: p + Vec2::splat(6.0), kind: AreaKind::Plaza });
@@ -591,6 +804,7 @@ impl World {
         }
         self.old_fort(rng);
         self.war_farm(rng);
+        self.farm_fields(rng);
         self.war_village(rng);
         self.war_factory(rng);
         self.radio_station(rng);
@@ -631,7 +845,7 @@ impl World {
         self.container(rng, p(258.0, -31.0), true, 2);
         self.container(rng, p(250.0, -34.0), true, 1);
         for (x, z) in [(245.0, -33.0), (244.0, 34.0), (263.0, -24.0)] {
-            self.clutter.push(Clutter { kind: ClutterKind::Crates, pos: self.at(p(x, z)), turned: false });
+            self.clutter.push(Clutter { kind: ClutterKind::Crates, pos: self.at(p(x, z)), turned: false, yaw: 0.0 });
         }
         for z in [-29.0, 29.0] {
             self.floodlight(p(238.0, z), 7.0);
@@ -657,11 +871,62 @@ impl World {
         let yaw = if s > 0.0 { -FRAC_PI_2 } else { FRAC_PI_2 };
         let war = self.war.as_mut().expect("the battlefield has one");
         for (kind, x, z) in [(VehicleKind::Tank, 236.0, 14.0), (VehicleKind::Carrier, 236.0, -13.0), (VehicleKind::Jeep, 236.0, 21.5), (VehicleKind::Jeep, 236.0, -21.0)] {
-            war.pads.push(VehiclePad { kind, at: p(x, z), yaw, team: team as u8 });
+            war.pads.push(VehiclePad { kind, at: p(x, z), yaw, team: team as u8, post: None });
         }
         for (x, z) in [(236.0, 14.0), (236.0, -13.0), (236.0, 21.5), (236.0, -21.0)] {
             let q = p(x, z);
             self.ground_paint(q.x - 4.6, q.x + 4.6, q.y - 2.9, q.y + 2.9, Paint::Concrete);
+        }
+    }
+
+    /// Beside every objective, on the nearest level ground there is room on: vehicles for
+    /// whoever holds it.
+    pub(super) fn motor_pools(&mut self) {
+        /// The ground one takes, from its middle, and what is kept clear round it to drive off.
+        const HALF: Vec2 = Vec2::new(9.6, 6.0);
+        const ROUND: f32 = 2.6;
+        /// How far from the flag to look, and how uneven it may be, in metres.
+        const NEAR: f32 = 20.0;
+        const FAR: f32 = 240.0;
+        const LOOKS: usize = 3600;
+        const UNEVEN: f32 = 0.9;
+        /// Where the vehicles stand, from the middle, and how big a slab each stands on.
+        const BAY: f32 = 4.8;
+        const SLAB: f32 = 3.6;
+        let points = self.war.as_ref().map(|w| w.points.clone()).unwrap_or_default();
+        for (i, (_, flag)) in points.into_iter().enumerate() {
+            let near: Vec<Aabb> = self.solids().filter(|b| b.center.xz().distance(flag) < FAR + 60.0).collect();
+            let free = |c: Vec2| {
+                let own = Aabb::new(Vec3::new(c.x, 0.0, c.y), Vec3::new(HALF.x + ROUND, 500.0, HALF.y + ROUND));
+                let spots = (0..35).map(|k| c + Vec2::new((k % 7) as f32 / 3.0 - 1.0, (k / 7) as f32 / 2.0 - 1.0) * (HALF + ROUND));
+                let (mut low, mut high) = (f32::MAX, f32::MIN);
+                for p in spots {
+                    let y = self.height(p.x, p.y);
+                    (low, high) = (low.min(y), high.max(y));
+                    if self.in_area(p, 0.0) || self.lanes().iter().any(|l| l.covers(p, 0.5, 0.0)) {
+                        return false;
+                    }
+                }
+                high - low < UNEVEN && low > self.water + 0.8 && !near.iter().any(|b| b.overlaps(&own))
+            };
+            // Round the flag and outward, from the side away from the middle of the map, so both
+            // armies find theirs alike.
+            let first = if flag.x.abs() > 20.0 { flag.y.atan2(flag.x) } else { FRAC_PI_2 };
+            let spot = (0..LOOKS).map(|k| flag + Vec2::from_angle(first + k as f32 * 2.4) * (NEAR + (FAR - NEAR) * (k as f32 / LOOKS as f32).sqrt())).find(|c| free(*c));
+            let Some(c) = spot else { continue };
+            self.props.retain(|p| ((p.pos.xz() - c).abs() - HALF - 1.0).max_element() > 0.0);
+            self.grass.retain(|p| ((p.xz() - c).abs() - HALF).max_element() > 0.0);
+            self.ground_worn(c, HALF, Paint::Slate);
+            let big = if i % 2 == 0 { VehicleKind::Carrier } else { VehicleKind::Tank };
+            for (kind, x) in [(VehicleKind::Jeep, -BAY), (big, BAY)] {
+                let at = c + Vec2::X * x;
+                self.ground_paint(at.x - SLAB, at.x + SLAB, at.y - SLAB, at.y + SLAB, Paint::Concrete);
+                self.war.as_mut().expect("the battlefield has one").pads.push(VehiclePad { kind, at, yaw: if c.y > flag.y { 0.0 } else { PI }, team: 0, post: Some(i as u8) });
+            }
+            let foot = Vec3::new(c.x, self.height(c.x, c.y), c.y);
+            self.pole(foot, 5.0, Paint::Metal);
+            self.flags.push(foot + Vec3::Y * 5.0);
+            self.areas.push(Area { lo: c - HALF, hi: c + HALF, kind: AreaKind::Base });
         }
     }
 
@@ -677,7 +942,7 @@ impl World {
         let pads = [(VehicleKind::Scout, 236.0, 54.5, 5.2), (VehicleKind::Gunship, 236.0, 71.0, 6.6), (VehicleKind::Transport, 236.0, 90.0, 7.8), (VehicleKind::Jet, 256.0, 71.0, 6.6)];
         for (kind, x, z, half) in pads {
             let q = p(x, z);
-            self.war.as_mut().expect("the battlefield has one").pads.push(VehiclePad { kind, at: q, yaw, team: team as u8 });
+            self.war.as_mut().expect("the battlefield has one").pads.push(VehiclePad { kind, at: q, yaw, team: team as u8, post: None });
             self.ground_paint(q.x - half, q.x + half, q.y - half, q.y + half, Paint::Concrete);
             // The markings lie just over whatever is painted under them.
             let y = self.height(q.x, q.y) + 0.035;
@@ -729,7 +994,7 @@ impl World {
         self.sandbag_wall(p(224.0, 58.0), p(224.0, 68.0));
         self.sandbag_wall(p(224.0, 76.0), p(224.0, 86.0));
         for (x, z) in [(247.0, 98.0), (262.0, 63.0)] {
-            self.clutter.push(Clutter { kind: ClutterKind::Crates, pos: self.at(p(x, z)), turned: false });
+            self.clutter.push(Clutter { kind: ClutterKind::Crates, pos: self.at(p(x, z)), turned: false, yaw: 0.0 });
         }
         for (x, z) in [(226.0, 50.0), (226.0, 98.0), (265.0, 98.0)] {
             self.floodlight(p(x, z), 7.0);
@@ -843,7 +1108,7 @@ impl World {
         plan.doors[1] = Some((-9.0, DOOR_WIDTH));
         self.building_plan(rng, Vec2::new(0.0, -9.5), Vec2::new(5.6, 4.2), 3, &plan);
         for (x, z, along) in [(-9.0, 7.0, true), (8.0, 8.5, false), (11.0, -6.0, true)] {
-            self.clutter.push(Clutter { kind: ClutterKind::Crates, pos: self.at(Vec2::new(x, z)), turned: along });
+            self.clutter.push(Clutter { kind: ClutterKind::Crates, pos: self.at(Vec2::new(x, z)), turned: along, yaw: 0.0 });
         }
         self.sandbags(Vec2::new(-7.5, 1.5), Vec2::new(1.5, 1.6), 2);
         self.sandbags(Vec2::new(7.5, 1.5), Vec2::new(1.5, 1.6), 1);
@@ -871,7 +1136,13 @@ impl World {
         for (x, z, along) in [(-160.0, -98.0, true), (-141.0, -100.0, false), (-146.0, -116.5, true), (-158.0, -114.5, false)] {
             self.hay_stack(Vec2::new(x, z), along, None);
         }
-        // Round bales in the stubble, and fences.
+        self.clutter.push(Clutter { kind: ClutterKind::Car, pos: self.at(Vec2::new(-164.5, -91.0)), turned: false, yaw: 0.0 });
+        self.sandbag_wall(Vec2::new(-118.0, -106.0), Vec2::new(-118.0, -99.0));
+        self.sandbag_wall(Vec2::new(-157.0, -84.0), Vec2::new(-153.5, -84.0));
+    }
+
+    /// Round the farm: bales in the stubble, fences, and tall maize to creep through.
+    fn farm_fields(&mut self, rng: &mut Rng) {
         for i in 0..16 {
             let p = if i < 8 { Vec2::new(rng.range(-205.0, -161.0), rng.range(-169.0, -145.0)) } else { Vec2::new(rng.range(-203.0, -163.0), rng.range(-67.0, -25.0)) };
             if !self.occupied(p, 2.0) && !self.near_road(p, 1.5) {
@@ -881,7 +1152,6 @@ impl World {
         self.fence(Vec2::new(-208.0, -140.0), Vec2::new(-176.0, -140.0), &[16.0], Paint::Wood);
         self.fence(Vec2::new(-158.0, -74.0), Vec2::new(-158.0, -22.0), &[12.0, 40.0], Paint::Wood);
         self.fence(Vec2::new(-206.0, -20.0), Vec2::new(-160.0, -20.0), &[10.0, 36.0], Paint::Wood);
-        // Tall maize to creep through.
         for row in 0..9 {
             for k in 0..14 {
                 let p = Vec2::new(-147.0 + row as f32 * 3.4, -174.0 + k as f32 * 2.3 + rng.range(-0.3, 0.3));
@@ -890,9 +1160,6 @@ impl World {
                 }
             }
         }
-        self.clutter.push(Clutter { kind: ClutterKind::Car, pos: self.at(Vec2::new(-164.5, -91.0)), turned: false });
-        self.sandbag_wall(Vec2::new(-118.0, -106.0), Vec2::new(-118.0, -99.0));
-        self.sandbag_wall(Vec2::new(-157.0, -84.0), Vec2::new(-153.5, -84.0));
     }
 
     /// The village: a street of houses, half of them shelled, a church with a tall tower.
@@ -917,7 +1184,7 @@ impl World {
             self.ruin(rng, Vec2::new(x, z), Vec2::new(hx, hz), h, if h > 5.0 { Paint::Brick } else { Paint::Bone });
         }
         for (x, z, turned) in [(-97.0, 113.6, true), (-80.0, 106.0, true), (-118.0, 106.3, true)] {
-            self.clutter.push(Clutter { kind: ClutterKind::Car, pos: self.at(Vec2::new(x, z)), turned });
+            self.clutter.push(Clutter { kind: ClutterKind::Car, pos: self.at(Vec2::new(x, z)), turned, yaw: 0.0 });
         }
         self.low_wall(Vec2::new(-58.0, 100.0), Vec2::new(-58.0, 106.0), COVER_HEIGHT, 0.4, Paint::Rock);
         self.low_wall(Vec2::new(-58.0, 114.0), Vec2::new(-58.0, 117.0), COVER_HEIGHT, 0.4, Paint::Rock);
@@ -976,8 +1243,8 @@ impl World {
             self.wagon(Vec2::new(x, z), paint, open);
         }
         for (x, z) in [(92.0, -118.0), (81.5, -115.0), (99.0, -96.0), (125.0, -117.0)] {
-            self.clutter.push(Clutter { kind: ClutterKind::Barrel, pos: self.at(Vec2::new(x, z)), turned: false });
-            self.clutter.push(Clutter { kind: ClutterKind::Barrel, pos: self.at(Vec2::new(x + 0.8, z + 0.2)), turned: false });
+            self.clutter.push(Clutter { kind: ClutterKind::Barrel, pos: self.at(Vec2::new(x, z)), turned: false, yaw: 0.0 });
+            self.clutter.push(Clutter { kind: ClutterKind::Barrel, pos: self.at(Vec2::new(x + 0.8, z + 0.2)), turned: false, yaw: 0.0 });
         }
         self.sandbags(Vec2::new(82.0, -101.0), Vec2::new(1.6, 1.6), 2);
         self.floodlight(Vec2::new(58.0, -92.0), 8.0);
@@ -1033,7 +1300,7 @@ impl World {
         self.sandbag_wall(Vec2::new(153.5, 90.0), Vec2::new(158.0, 90.0));
         self.pillbox(Vec2::new(122.0, 95.0), 1);
         self.pillbox(Vec2::new(165.0, 87.5), 0);
-        self.clutter.push(Clutter { kind: ClutterKind::Car, pos: self.at(Vec2::new(164.0, 113.8)), turned: true });
+        self.clutter.push(Clutter { kind: ClutterKind::Car, pos: self.at(Vec2::new(164.0, 113.8)), turned: true, yaw: 0.0 });
     }
 
     /// A transport down in the north: the hull broken in two, a wing sheared off, its cargo about.
@@ -1079,7 +1346,7 @@ impl World {
         let _ = from;
         self.trim_part(Shape::Cylinder, Paint::Iron, Vec3::new(c.x - 6.5, g + 1.2, c.y + 12.6), Vec3::new(1.7, 3.2, 1.7), Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(0.35));
         for (x, z) in [(-12.0, 8.0), (3.0, -6.0), (9.0, 7.5), (-2.0, -9.0), (18.0, -4.0), (-16.0, -6.5)] {
-            self.clutter.push(Clutter { kind: ClutterKind::Crates, pos: self.at(c + Vec2::new(x, z)), turned: rng.chance(0.5) });
+            self.clutter.push(Clutter { kind: ClutterKind::Crates, pos: self.at(c + Vec2::new(x, z)), turned: rng.chance(0.5), yaw: 0.0 });
         }
         self.wreck_fire(c + Vec2::new(-0.3, 1.0));
         self.wreck_fire(c + Vec2::new(-6.6, 13.6));
@@ -1183,7 +1450,7 @@ impl World {
     /// A row of sandbags, `half` long each way, turned `yaw`, `height` high: rests on the ground.
     fn bags(&mut self, p: Vec2, yaw: f32, half: f32, height: f32) {
         let y = self.height(p.x, p.y);
-        self.blocks.push(super::Block { aabb: Aabb::new(Vec3::new(p.x, y + height * 0.5 - 0.15, p.y), Vec3::new(half, height * 0.5 + 0.15, 0.34)).turned(yaw), paint: Paint::Sand, solid: true, hidden: true });
+        self.blocks.push(super::Block { aabb: Aabb::new(Vec3::new(p.x, y + height * 0.5 - 0.35, p.y), Vec3::new(half, height * 0.5 + 0.35, 0.34)).turned(yaw), paint: Paint::Sand, solid: true, hidden: true });
         let turn = Quat::from_rotation_y(yaw);
         let rows = (height / 0.24).round().max(1.0) as usize;
         let mut look = self.detail_rng(p, 0xba6);
@@ -1193,7 +1460,7 @@ impl World {
                 let x = (i as f32 - (n as f32 - 1.0) * 0.5) * 0.62;
                 for z in [-0.17, 0.17] {
                     let o = turn * Vec3::new(x + look.range(-0.03, 0.03), 0.12 + row as f32 * 0.235, z);
-                    self.trim_part(Shape::Cylinder, if look.chance(0.3) { Paint::Tan } else { Paint::Sand }, Vec3::new(p.x, y, p.y) + o, Vec3::new(0.27, 0.64, 0.38), turn * Quat::from_rotation_z(FRAC_PI_2 + look.range(-0.05, 0.05)));
+                    self.trim_part(Shape::Cylinder, if look.chance(0.3) { Paint::Tan } else { Paint::Sand }, Vec3::new(p.x, y, p.y) + o, Vec3::new(0.35, 0.66, 0.44), turn * Quat::from_rotation_z(FRAC_PI_2 + look.range(-0.05, 0.05)));
                 }
             }
         }
@@ -1632,6 +1899,26 @@ impl World {
                 continue;
             }
             self.grass.push(Vec3::new(p.x, h, p.y));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worldgen::{Biome, Weather, WorldRecipe};
+
+    /// Whoever takes an objective has something to drive off in, on the older two as well.
+    #[test]
+    fn every_objective_has_a_motor_pool() {
+        for layout in [Layout::Battlefield, Layout::BrokenCoast] {
+            let w = World::generate(WorldRecipe::preset(layout, Biome::IronShoals, Weather::Clear));
+            let war = w.war.as_ref().unwrap();
+            for (i, (name, flag)) in war.points.iter().enumerate() {
+                let near: Vec<_> = war.pads.iter().filter(|p| p.post == Some(i as u8)).map(|p| p.at.distance(*flag)).collect();
+                println!("{layout:?} {name}: {near:.0?}");
+                assert_eq!(near.len(), 2, "{layout:?}: no motor pool at {name}");
+            }
         }
     }
 }

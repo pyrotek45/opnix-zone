@@ -145,10 +145,11 @@ pub fn make() -> Vec<PartDef> {
             p.look(0, Prim::Cone(0.12, 0.4), v(0.0, 3.3, 0.0), Tint::Metal).turned(UP).catching(26.0, 0.0).weighs(0.1)
         },
         {
-            let mut p = new("whale_tail", "Whale Tail", "A broad fluke. On a servo under water it is a motor.", Family::Weights, 45, NAVY).cell(o, 0).socket(o, &[x], 0);
+            let mut p = new("whale_tail", "Whale Tail", "A broad fluke. Swing it up and down under water and it drives a boat.", Family::Weights, 45, NAVY).cell(o, 0).socket(o, &[x], 0);
             for b in -2..=2 { if b != 0 { p = p.cell(i(-1, 0, b), 0); } }
             p = p.cell(-x, 0).hit(0, Solid::Block(v(1.0, 0.5, 0.6)), zero, 0.4).hit(0, Solid::Block(v(0.9, 0.3, 4.8)), v(-1.0, 0.0, 0.0), 0.3).look(0, Prim::Block(v(1.4, 0.5, 0.6)), v(-0.2, 0.0, 0.0), Tint::Main);
             for s in [-1.0, 1.0] { p = p.look(0, Prim::Block(v(0.9, 0.22, 2.5)), v(-1.0, 0.0, s * 1.2), Tint::Main).turned(Quat::from_rotation_y(s * 0.25)); }
+            p.flex = 3.0;
             p.catching(12.0, 0.0).weighs(0.15)
         },
         // ---------------------------------------------------------------- because

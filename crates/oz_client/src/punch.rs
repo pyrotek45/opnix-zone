@@ -1105,7 +1105,7 @@ fn spawn_overlay(mut commands: Commands) {
             TextShadow { offset: Vec2::splat(2.0), color: Color::srgba(0.0, 0.0, 0.0, 0.8) },
             Node { position_type: PositionType::Absolute, ..default() },
             Visibility::Hidden,
-            GlobalZIndex(-30),
+            GlobalZIndex(crate::layers::NEWS),
         ));
     }
     // Centred on the crosshair: a zero-size anchor everything hangs off.
@@ -1115,7 +1115,7 @@ fn spawn_overlay(mut commands: Commands) {
             ConfirmRoot,
             Node { position_type: PositionType::Absolute, left: Val::Percent(50.0), top: Val::Percent(50.0), width: Val::Px(0.0), height: Val::Px(0.0), ..default() },
             Visibility::Hidden,
-            GlobalZIndex(25),
+            GlobalZIndex(crate::layers::HIT_MARK),
         ))
         .with_children(|root| {
             for i in 0..4u8 {
@@ -1399,7 +1399,7 @@ fn demo(
             *step += 1;
             let head = *step % 5 == 0;
             let at = transform.translation + Vec3::Y * if head { 1.75 } else { 1.1 };
-            fx.write(FxEvent::Shot { by: me.id, sound: 3, from: eye, to: at, beam: false, tracer: Paint::Glow, quiet: false, muzzle_flash: 100, local: true });
+            fx.write(FxEvent::Shot { by: me.id, sound: Voice::Carbine, from: eye, to: at, beam: false, tracer: Paint::Glow, quiet: false, muzzle_flash: 100, local: true });
             victim.last_hit = if head { oz_sim::player::part::HEAD } else { oz_sim::player::part::TORSO };
             let amount = if head { 22.0 } else { 7.0 };
             if oz_sim::player::damage_player(&mut health, &mut victim, amount, Some((&me.name, me.team, me.id)), &mut state, &mut fx) {

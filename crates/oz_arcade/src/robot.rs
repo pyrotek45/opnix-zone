@@ -150,6 +150,14 @@ pub fn piece(easel: &mut Easel, piece: Piece, at: Transform, color: Vec3, shadow
     }
 }
 
+/// The top of its head when it stands like that, for hats. Looks along -Z.
+pub fn crown(place: Transform, s: &Stance) -> Transform {
+    let x = Quat::from_rotation_x;
+    place * Transform::from_xyz(0.0, s.hip, 0.0).with_rotation(x(s.tip)) * Transform::from_xyz(0.0, 0.06, 0.0).with_rotation(x(s.lean) * Quat::from_rotation_y(s.twist)) * Transform::from_xyz(0.0, NECK, 0.0).with_rotation(Quat::from_rotation_y(-s.twist) * x(s.nod)) * Transform::from_xyz(0.0, HEAD_TALL, 0.0)
+}
+/// From the neck to the top of the head.
+const HEAD_TALL: f32 = 0.40;
+
 /// Draws it with its feet at `place`; gives back where its hands are, left then right.
 pub fn draw(easel: &mut Easel, place: Transform, s: &Stance, color: Vec3) -> [Transform; 2] {
     let x = Quat::from_rotation_x;

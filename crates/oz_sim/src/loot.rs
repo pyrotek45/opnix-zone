@@ -374,7 +374,7 @@ pub fn run_loot(
             continue;
         }
         let feet = transform.translation;
-        let wants_swap = swaps.contains(&player.id);
+        let wants_swap = swaps.contains(&player.id) && !state.is_downed(player.id);
         let mut best_swap: Option<(f32, Entity)> = None;
         for (entity, at, pickup) in &pickups {
             let offset = at.translation - feet;

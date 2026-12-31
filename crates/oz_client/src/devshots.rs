@@ -36,6 +36,7 @@
 //! * `OPNIX_FILM=dir`: (offline host, Battlefield) films somebody getting into and out of every
 //!   seat of every vehicle, and from seat to seat, as `dir/<vehicle><seat>/<frame>.ppm` at 30 frames a
 //!   second (however long each takes to draw), then quits. (`OPNIX_FILM_ONLY=Tank0,Jeep0-2`)
+//! * `OPNIX_REEL=shots.txt` films a trailer by a list of shots, with sound: see [`crate::reel`].
 //! * `OPNIX_BOARD=0.5`: whoever starts in a vehicle climbs in and out of it over and over, at this
 //!   speed.
 
@@ -80,11 +81,11 @@ impl Plugin for DevShotsPlugin {
         if std::env::var("OPNIX_CREW").is_ok() {
             app.add_systems(PostUpdate, crew_view.before(bevy::transform::TransformSystems::Propagate).run_if(in_state(MatchPhase::Active)));
         }
-        if let Some(hour) = std::env::var("OPNIX_HOUR").ok().and_then(|n| n.parse::<u8>().ok()) {
+        if let Some::<oz_sim::versus::Hours>(hour) = std::env::var("OPNIX_HOUR").ok().and_then(|n| n.parse::<u8>().ok()?.try_into().ok()) {
             app.add_systems(Update, (move |mut state: ResMut<MatchState>| state.time_mode = hour).run_if(in_state(MatchPhase::Active)));
         }
         if std::env::var("OPNIX_EYE").is_ok() {
-            app.add_systems(PostUpdate, free_eye.after(crew_view).before(bevy::transform::TransformSystems::Propagate).run_if(in_state(MatchPhase::Active)));
+            app.add_systems(PostUpdate, free_eye.after(crew_view).before(crate::statics::cull_detail).before(bevy::transform::TransformSystems::Propagate).before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate).run_if(in_state(MatchPhase::Active)));
         }
         if std::env::var("OPNIX_FILM").is_ok() {
             app.init_resource::<Film>()
@@ -980,7 +981,7 @@ fn portraits(content: &Content) -> Vec<(String, BlockModel)> {
 
 /// See `OPNIX_EYE`.
 fn free_eye(
-    time: Res<Time<Real>>, target: Res<crate::view::WorldTarget>, mut commands: Commands,
+    map: Res<Map>, time: Res<Time<Real>>, target: Res<crate::view::WorldTarget>, mut commands: Commands,
     mut cameras: Query<(&mut Transform, &Children), With<crate::view::WorldCamera>>,
     mut held: Query<&mut Visibility>, mut since: Local<f32>, mut kept: Local<usize>,
 ) {
@@ -992,7 +993,9 @@ fn free_eye(
     let n = ((*since - 14.0).max(0.0) / EACH) as usize;
     let Some(v) = spots.get(n % spots.len().max(1)) else { return };
     *since += time.delta_secs().min(0.5);
-    *camera = Transform::from_xyz(v[0], v[1], v[2]).with_rotation(Quat::from_euler(EulerRot::YXZ, v[3].to_radians(), v[4].to_radians(), 0.0));
+    // (Never under the ground: a height of 0 is a person's.)
+    let eye = map.height(v[0], v[2]).max(map.water) + 1.7;
+    *camera = Transform::from_xyz(v[0], v[1].max(eye), v[2]).with_rotation(Quat::from_euler(EulerRot::YXZ, v[3].to_radians(), v[4].to_radians(), 0.0));
     for child in children.iter() {
         if let Ok(mut held) = held.get_mut(child) {
             *held = Visibility::Hidden;

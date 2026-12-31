@@ -19,13 +19,13 @@ use crate::{
 };
 use bevy::prelude::*;
 use oz_sim::{
-    objective::{DEFUSE_REACH, LETTERS, NEUTRAL, POINT_RADIUS, SITE_RADIUS, bomb, in_site, kind, stage},
+    objective::{DEFUSE_REACH, LETTERS, NEUTRAL, letter, POINT_RADIUS, SITE_RADIUS, bomb, in_site, kind, stage},
     prelude::*,
 };
 
 /// World markers: up to seven points (Battlefield), or two sites and the bomb.
 const MARKERS: u8 = 7;
-const FLAGS: u8 = 7;
+const FLAGS: u8 = 12;
 const PIPS: u8 = 6;
 const NEUTRAL_COLOR: Color = Color::srgb(0.82, 0.84, 0.86);
 const OFF: Color = Color::srgba(0.10, 0.14, 0.17, 0.75);
@@ -86,7 +86,7 @@ fn text(size: f32, color: Color) -> impl Bundle {
 fn spawn(mut commands: Commands) {
     let across = |top: Val| Node { position_type: PositionType::Absolute, top, width: Val::Percent(100.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() };
     // Domination: A B C under the scores.
-    commands.spawn((MatchEntity, Part::Flags, across(Val::Px(48.0)), GlobalZIndex(-39), Visibility::Hidden)).with_children(|top| {
+    commands.spawn((MatchEntity, Part::Flags, across(Val::Px(48.0)), GlobalZIndex(crate::layers::MODE), Visibility::Hidden)).with_children(|top| {
         top.spawn(Node { column_gap: Val::Px(10.0), ..default() }).with_children(|row| {
             for i in 0..FLAGS {
                 row.spawn((
@@ -103,7 +103,7 @@ fn spawn(mut commands: Commands) {
         });
     });
     // Search and destroy: who is up, the clock, the bomb.
-    commands.spawn((MatchEntity, Part::Round, across(Val::Px(48.0)), GlobalZIndex(-39), Visibility::Hidden)).with_children(|top| {
+    commands.spawn((MatchEntity, Part::Round, across(Val::Px(48.0)), GlobalZIndex(crate::layers::MODE), Visibility::Hidden)).with_children(|top| {
         top.spawn(Node { column_gap: Val::Px(14.0), align_items: AlignItems::Center, ..default() }).with_children(|row| {
             for team in 0..2u8 {
                 if team == 1 {
@@ -119,13 +119,13 @@ fn spawn(mut commands: Commands) {
         top.spawn((Part::Status, text(14.0, ui::TEXT)));
     });
     // The gauge under the crosshair, and what to hold.
-    commands.spawn((MatchEntity, Part::Meter, across(Val::Percent(60.0)), GlobalZIndex(-38), Visibility::Hidden)).with_children(|meter| {
+    commands.spawn((MatchEntity, Part::Meter, across(Val::Percent(60.0)), GlobalZIndex(crate::layers::PROMPTS), Visibility::Hidden)).with_children(|meter| {
         meter.spawn((Part::MeterText, text(14.0, ui::TEXT)));
         meter.spawn((Node { width: Val::Px(220.0), height: Val::Px(8.0), border: UiRect::all(Val::Px(1.0)), ..default() }, BackgroundColor(OFF), BorderColor::all(Color::srgba(0.8, 0.85, 0.85, 0.6)))).with_children(|track| {
             track.spawn((Part::MeterFill, Node { height: Val::Percent(100.0), width: Val::Percent(0.0), ..default() }, BackgroundColor(ui::TEXT)));
         });
     });
-    commands.spawn((MatchEntity, Part::Prompt, text(17.0, ui::ACCENT), Node { position_type: PositionType::Absolute, top: Val::Percent(66.0), width: Val::Percent(100.0), justify_content: JustifyContent::Center, ..default() }, GlobalZIndex(-38)));
+    commands.spawn((MatchEntity, Part::Prompt, text(17.0, ui::ACCENT), Node { position_type: PositionType::Absolute, top: Val::Percent(66.0), width: Val::Percent(100.0), justify_content: JustifyContent::Center, ..default() }, GlobalZIndex(crate::layers::PROMPTS)));
     // Markers over the points, seen through walls.
     for i in 0..MARKERS {
         commands
@@ -134,7 +134,7 @@ fn spawn(mut commands: Commands) {
                 Part::Marker(i),
                 Node { position_type: PositionType::Absolute, width: Val::Px(160.0), margin: UiRect::new(Val::Px(-80.0), Val::ZERO, Val::Px(-14.0), Val::ZERO), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() },
                 Visibility::Hidden,
-                GlobalZIndex(-43),
+                GlobalZIndex(crate::layers::PLACES),
             ))
             .with_children(|marker| {
                 marker
@@ -181,7 +181,7 @@ fn wide(point: &oz_sim::objective::Point) -> bool {
 }
 
 fn place(map: &oz_core::worldgen::World, index: usize) -> &'static str {
-    map.war.as_ref().and_then(|w| w.points.get(index)).map_or("", |(name, _)| name)
+    map.points().get(index).map_or("", |(name, _)| name)
 }
 
 /// What the objective looks like from where the local player stands.
@@ -194,7 +194,7 @@ fn marks(map: &oz_core::worldgen::World, state: &MatchState, me: &Player, feet: 
         kind::DOMINATION => {
             for (i, point) in obj.points.iter().enumerate() {
                 let color = if point.contested && blink { ui::WARN } else { team_color(point.owner) };
-                out.push(Mark { at: point.at + Vec3::Y * if wide(point) { 12.5 } else { 3.4 }, letter: LETTERS[i.min(6)].into(), color, line: if wide(point) { format!("{}  {}", place(map, i), distance(point.at)) } else { distance(point.at) } });
+                out.push(Mark { at: point.at + Vec3::Y * if wide(point) { 12.5 } else { 3.4 }, letter: letter(i).into(), color, line: if wide(point) { format!("{}  {}", place(map, i), distance(point.at)) } else { distance(point.at) } });
             }
         }
         kind::BOMB if !obj.points.is_empty() => {
@@ -208,7 +208,7 @@ fn marks(map: &oz_core::worldgen::World, state: &MatchState, me: &Player, feet: 
                 } else {
                     (team_color(me.team), "DEFEND")
                 };
-                out.push(Mark { at: site.at + Vec3::Y * 2.6, letter: LETTERS[i.min(6)].into(), color, line: format!("{word}  {}", distance(site.at)) });
+                out.push(Mark { at: site.at + Vec3::Y * 2.6, letter: letter(i).into(), color, line: format!("{word}  {}", distance(site.at)) });
             }
             // The bomb: attackers always know where it is; everyone sees a planted one.
             let show = match obj.bomb {
@@ -269,7 +269,7 @@ fn panels(
         && obj.kind == kind::DOMINATION
         && let Some((i, point)) = obj.points.iter().enumerate().find(|(_, p)| p.holds(feet))
     {
-        let letter = if wide(point) { format!("{}  {}", LETTERS[i.min(6)], place(&map, i)) } else { LETTERS[i.min(6)].to_string() };
+        let letter = if wide(point) { format!("{}  {}", letter(i), place(&map, i)) } else { letter(i).to_string() };
         if point.contested {
             meter = Some((format!("{letter} CONTESTED"), point.progress, ui::WARN));
         } else if point.taking != NEUTRAL && point.progress > 0.0 {
@@ -363,7 +363,7 @@ fn panels(
     }
     for (part, mut text, mut color) in &mut texts {
         let (wanted, tint) = match *part {
-            Part::FlagLetter(i) => (LETTERS[(i as usize).min(6)].to_string(), Color::WHITE),
+            Part::FlagLetter(i) => (letter(i as usize).to_string(), Color::WHITE),
             Part::Clock => (clock.clone(), clock_color),
             Part::Status => (status.clone(), status_color),
             Part::MeterText => (meter.as_ref().map_or(String::new(), |m| m.0.clone()), ui::TEXT),

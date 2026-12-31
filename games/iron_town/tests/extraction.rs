@@ -264,3 +264,26 @@ fn the_dead_drop_their_bag_and_a_teammate_carries_it_out() {
     });
     assert_eq!(state(&app).extract.bag(0).value, worth, "carried on");
 }
+
+/// The open country plays like the city: loot lies about it, hostiles hold it, the helicopters
+/// come, and the squad gets out.
+#[test]
+fn the_open_country_can_be_looted_and_left() {
+    for layout in oz_core::worldgen::Layout::ROAM {
+        let mut app = app();
+        let mut rules = extraction_rules(7);
+        rules.recipe = oz_core::worldgen::WorldRecipe::extraction(layout, 7, oz_core::worldgen::Weather::Clear);
+        start(&mut app, rules);
+        run(&mut app, 1.0, shielded);
+        let x = &state(&app).extract;
+        assert_eq!((x.started, x.zones.len()), (true, 3), "{layout:?}");
+        assert_eq!(oz_sim::extraction::contract::layout(x.run.district), layout, "the run is named after where it is");
+        let world = app.world_mut();
+        let valuables = world.query::<&Pickup>().iter(world).filter(|p| matches!(p.loot, Loot::Valuable { .. })).count();
+        assert!(valuables >= 26, "{layout:?}: only {valuables} valuables");
+        let hostiles = world.query::<&Player>().iter(world).filter(|p| p.team == 1).count();
+        assert!(hostiles >= 8, "{layout:?}: only {hostiles} hostiles");
+        extract_all(&mut app);
+        assert_eq!(state(&app).phase, Phase::Won, "{layout:?}");
+    }
+}

@@ -15,13 +15,15 @@
 //! * [`eye`] - a camera that looks after its own size and detail.
 //! * [`present`] - a small picture of the world, and what lies over it, on the screen in one go.
 //! * [`lean`] - the light on everything; [`retro`] - few colours, grain and outlines.
+//! * [`swift`] - Bevy's own light for less, in every game that is drawn with `StandardMaterial`.
+//! * `small` (feature `ui`) - the world drawn with fewer pixels, under words that stay sharp.
 //! * [`lod`], [`pace`] - no more detail than can be seen, or than the machine can manage.
 //! * [`frugal`] - what the graphics card is spared; [`warmup`] - when everything can be drawn.
 //!
 //! And:
 //! * [`speaker`] - what `oz_sound` makes, to the ears.
 //! * [`files`], [`clipboard`] - what is the user's.
-//! * [`capture`], [`profile`] - pictures, timings, and where a frame goes.
+//! * [`capture`] - pictures and timings. Where a frame goes: `oz_shell`'s feature `profile`.
 
 pub mod art;
 pub mod canvas;
@@ -34,15 +36,17 @@ pub mod lean;
 pub mod lod;
 pub mod pace;
 pub mod present;
-#[cfg(feature = "profile")]
-pub mod profile;
 pub mod retro;
 pub mod rig;
 pub mod sculpt;
 pub mod skeleton;
+#[cfg(feature = "ui")]
+pub mod small;
 #[cfg(feature = "audio")]
 pub mod speaker;
 pub mod start;
 pub mod surfaces;
+pub mod swift;
+pub mod turns;
 pub mod typeface;
 pub mod warmup;

@@ -33,8 +33,16 @@ pub struct Sheet {
     /// What can be pointed at: where, and which it is.
     pub spots: Vec<([i32; 4], usize)>,
     pub tabs: Vec<([i32; 4], usize)>,
+    /// The skill learned last, and seconds since.
+    pub learned: Option<(usize, f32)>,
+    /// How full the line of lessons looks, and seconds since it last grew.
+    pub lesson: (f32, f32),
+    /// The lines of the list at the side.
+    pub columns: Vec<([i32; 4], usize)>,
     /// Where one's own figure is to stand, if this page has room for it.
     pub figure: Option<super::portrait::Figure>,
+    /// The guide as it was before the page that is being turned.
+    pub(super) leaves: super::magazine::Leaves,
     /// Who that would be.
     own: Option<super::beings::Outfit>,
     numbers: Vec<Number>,
@@ -45,6 +53,8 @@ pub struct Sheet {
     life: f32,
     from: usize,
     lord: f32,
+    /// The streak as it was last seen, and seconds since it last went up.
+    streak: (u32, f32),
     map_at: Vec2,
     pings: Vec<Pointed>,
     /// How much life each foe near here had a moment ago: what a blow took is seen to go.
@@ -54,6 +64,18 @@ pub struct Sheet {
 }
 
 impl Sheet {
+    /// Clean, and of this size.
+    #[cfg(test)]
+    pub(super) fn paper(&mut self, (w, h): (i32, i32)) {
+        self.c.fit(w, h);
+        self.spots.clear();
+    }
+
+    /// Pixels of its own there are.
+    pub(super) fn wide_and_tall(&self) -> (i32, i32) {
+        (self.c.w, self.c.h)
+    }
+
     /// Whether the large words of the moment are there, so that nothing else is to be.
     fn under_words(&self, x: i32, y: i32) -> bool {
         self.banner.is_some() && (x - self.c.w / 2).abs() < 130 && (y - self.c.h / 5).abs() < 44
@@ -104,6 +126,7 @@ pub fn draw(time: Res<Time>, play: Res<Play>, o: Res<Options>, d: Res<Devices>, 
     s.c.fit(w / size, h / size);
     s.spots.clear();
     s.tabs.clear();
+    s.columns.clear();
     s.figure = None;
     s.covers = false;
     s.found.0 += time.delta_secs();
@@ -113,8 +136,8 @@ pub fn draw(time: Res<Time>, play: Res<Play>, o: Res<Options>, d: Res<Devices>, 
     let now = time.elapsed_secs();
     if let Some(game) = &play.game {
         // While a guardian shows itself there is nothing else to look at.
-        let shown = matches!(game.lord_shows(), Some((_, Act::Entrance, ..)));
-        if !shown && !game.paused() && !play.panel.open && !play.photo {
+        let shown = matches!(game.lord_shows(), Some((_, Act::Entrance, ..))) || play.staged();
+        if !shown && !game.paused() && !play.aside() && !play.photo {
             marks(s, game, &eye, &o, now);
             hud(s, game, &o, &d, now, dt);
             if let Some(l) = play.lessons.shown().filter(|_| game.dying.is_none()) {
@@ -124,13 +147,15 @@ pub fn draw(time: Res<Time>, play: Res<Play>, o: Res<Options>, d: Res<Devices>, 
         if !play.photo {
             let enough = play.staged().then(|| super::options::name_buttons("{act} GET ON WITH IT", &o, &d));
             card(s, game, enough);
-            said(s, play.game.as_ref().map_or(0, |g| g.others.len() as i32), play.panel.open || game.view().is_some_and(|v| !matches!(v.shape, Shape::Speech)));
+            said(s, play.game.as_ref().map_or(0, |g| g.others.len() as i32), play.aside() || game.view().is_some_and(|v| !matches!(v.shape, Shape::Speech)));
         }
         if let Some(t) = game.dying {
             let (cw, ch) = (s.c.w, s.c.h);
             s.c.rect(0, 0, cw, ch, fade(BLACK, (t - 0.8) / 1.4));
         }
-        if play.panel.open {
+        if play.guide.open {
+            super::magazine::draw(s, &play.guide, &d, now);
+        } else if play.panel.open {
             page(s, &play.panel.view(&o, &d), &d, Some(game), now, false);
         } else if let Some(v) = game.view() {
             if let Some(f) = v.whose.and_then(|id| game.others.iter().find(|f| f.id == id)) {
@@ -150,6 +175,8 @@ pub fn draw(time: Res<Time>, play: Res<Play>, o: Res<Options>, d: Res<Devices>, 
             }
             page(s, &named(v, &o, &d), &d, Some(game), now, false);
         }
+    } else if play.guide.open {
+        super::magazine::draw(s, &play.guide, &d, now);
     } else if play.panel.open {
         page(s, &play.panel.view(&o, &d), &d, None, now, false);
     } else {
@@ -203,6 +230,12 @@ fn hear(s: &mut Sheet, play: &Play, dt: f32) {
             s.cry = None;
         }
     }
+    if let Some((_, t)) = &mut s.learned {
+        *t += dt;
+    }
+    if play.staged() {
+        s.banner = None;
+    }
     if let Some(b) = &mut s.banner {
         // Not now, if something is coming.
         b.2 += dt * if play.game.as_ref().is_some_and(|g| g.foes.iter().any(|f| f.awake() && f.at.distance(g.body.at) < 9.0)) { 2.5 } else { 1.0 };
@@ -249,6 +282,7 @@ fn hear(s: &mut Sheet, play: &Play, dt: f32) {
                     s.notes.remove(0);
                 }
             }
+            Fx::Learned(which) => s.learned = Some((*which, 0.0)),
             Fx::Cry(words) => s.cry = Some((words.clone(), 0.0)),
             Fx::Banner(big, small) => s.banner = Some((big.clone(), small.clone(), 0.0)),
             Fx::Enter => {
@@ -417,7 +451,7 @@ fn marks(s: &mut Sheet, game: &Game, eye: &Eye, o: &Options, now: f32) {
 /// Each at the table has a colour: the one their scarf is.
 /// Those on one's own side.
 const FRIEND: Ink = [128, 220, 116, 255];
-const SEATS: [Ink; 4] = [[216, 150, 70, 255], [104, 172, 196, 255], [154, 182, 96, 255], [206, 100, 98, 255]];
+pub const SEATS: [Ink; 4] = [[216, 150, 70, 255], [104, 172, 196, 255], [154, 182, 96, 255], [206, 100, 98, 255]];
 
 /// Someone who needs lifting, and is not in view: which way to turn.
 fn beside(s: &mut Sheet, game: &Game, at: Vec2, (h, ink): (i32, Ink), words: &str) {
@@ -431,7 +465,7 @@ fn beside(s: &mut Sheet, game: &Game, at: Vec2, (h, ink): (i32, Ink), words: &st
 }
 
 /// The shape says how it comes; what closes on it says when.
-fn omen_mark(c: &mut Canvas, x: f32, y: f32, omen: Omen, along: f32, left: f32) {
+pub(super) fn omen_mark(c: &mut Canvas, x: f32, y: f32, omen: Omen, along: f32, left: f32) {
     let now = left < 0.17;
     let own = match omen {
         Omen::Ring => PALE,
@@ -492,6 +526,41 @@ fn aside(s: &mut Sheet, game: &Game, at: Vec2, left: f32, omen: Omen) {
 /// Seconds the words of an art stand there.
 const CRY: f32 = 1.3;
 
+/// How much the rest is moved up for it.
+const LESSON_ROOM: i32 = 14;
+/// How high the line of lessons is, and into how many it is cut.
+const LESSON_HIGH: i32 = 9;
+const LESSON_PARTS: i32 = 10;
+
+/// The line along the foot of the view: how near the next level is.
+fn lesson_line(c: &mut Canvas, seen: &mut (f32, f32), game: &Game, dt: f32) {
+    let (w, h) = (c.w, c.h);
+    let now = game.save.level as f32 + (game.save.lesson as f32 / game.save.needed().max(1) as f32).min(1.0);
+    if (now - seen.0).abs() > 2.0 {
+        *seen = (now, 9.0);
+    }
+    if now > seen.0 + 0.0005 {
+        seen.1 = 0.0;
+    }
+    seen.0 += (now - seen.0) * (1.0 - (-4.0 * dt).exp());
+    seen.1 += dt;
+    let y = h - LESSON_HIGH - 1;
+    let label = format!("LEVEL {}", game.save.level);
+    let (left, right) = (12, w - 12);
+    let long = right - left;
+    let part = seen.0.fract();
+    let lit = (1.0 - seen.1 / 0.8).clamp(0.0, 1.0);
+    c.rect(left - 1, y - 2, long + 2, LESSON_HIGH + 1, fade(BLACK, 0.7));
+    c.rect(left, y - 1, long, LESSON_HIGH - 1, DEEP);
+    c.rect(left, y - 1, (long as f32 * part) as i32, LESSON_HIGH - 1, mix(AMBER, PALE, lit * 0.6));
+    c.rect(left, y - 1, (long as f32 * part) as i32, 1, mix(AMBER, PALE, 0.4 + lit * 0.6));
+    c.frame(left - 1, y - 2, long + 2, LESSON_HIGH + 1, LINE);
+    for k in 1..LESSON_PARTS {
+        c.rect(left + long * k / LESSON_PARTS, y - 1, 1, LESSON_HIGH - 1, fade(BLACK, 0.55));
+    }
+    c.bold(w / 2 - width(&label) / 2, y - 12, 1, mix(AMBER, PALE, lit), &label);
+}
+
 fn hud(s: &mut Sheet, game: &Game, o: &Options, d: &Devices, now: f32, dt: f32) {
     let (w, h) = (s.c.w, s.c.h);
     let b = &game.body;
@@ -499,7 +568,7 @@ fn hud(s: &mut Sheet, game: &Game, o: &Options, d: &Devices, now: f32, dt: f32) 
     let label = |a: Do| o.binds.prompt(d, a).replace("MOUSE1", "LMB").replace("MOUSE2", "RMB").replace("MOUSE3", "MMB");
     // Life, spirit, breath: longer when there is more of it.
     s.life += (b.life - s.life) * (1.0 - (-3.0 * dt).exp());
-    let (x, y) = (12, h - 38);
+    let (x, y) = (12, h - 38 - LESSON_ROOM);
     let wide = (70.0 + b.max_life * 0.32).min(190.0) as i32;
     c.bar(x, y, wide, 7, s.life.max(b.life) / b.max_life, [120, 40, 40, 255]);
     let full = (wide as f32 * (b.life / b.max_life).clamp(0.0, 1.0)) as i32;
@@ -519,12 +588,10 @@ fn hud(s: &mut Sheet, game: &Game, o: &Options, d: &Devices, now: f32, dt: f32) 
     c.rect(x, y + 26, 5, 6, if on { AMBER } else { LINE });
     c.rect(x + 1, y + 25, 3, 1, DIM);
     c.bar(x + 9, y + 28, 40, 2, oil, if oil < 0.2 { RED } else if on { AMBER } else { DIM });
-    // Level, and how near the next is.
-    c.bold(x, y - 13, 1, AMBER, &format!("{}", game.save.level));
-    let k = game.save.lesson as f32 / game.save.needed().max(1) as f32;
-    c.bar(x + 16, y - 9, 40, 1, k, AMBER);
+    // Level, and how near the next is, along the whole foot of the view.
+    lesson_line(c, &mut s.lesson, game, dt);
     if game.save.points > 0 {
-        c.bold(x + 62, y - 13, 1, if (now * 3.0).sin() > 0.0 { AMBER } else { PALE }, &format!("{} TO LEARN  {}", game.save.points, label(Do::Pack)));
+        c.bold(x, y - 13, 1, if (now * 3.0).sin() > 0.0 { AMBER } else { PALE }, &format!("{} TO LEARN  {}", game.save.points, label(Do::Pack)));
     }
 
     // What is in hand, ready to be said, ready to be used.
@@ -540,7 +607,7 @@ fn hud(s: &mut Sheet, game: &Game, o: &Options, d: &Devices, now: f32, dt: f32) 
         c.bold(x + 15 - width(name) / 2, y - 9, 1, DIM, name);
         c.bold(x + 28 - width(small), y + 21, 1, PALE, small);
     };
-    let (rx, ry) = (w - 42, h - 42);
+    let (rx, ry) = (w - 42, h - 42 - LESSON_ROOM);
     slot(c, rx, ry, Some(Icon::Arm(game.weapon())), &label(Do::Light), "", false);
     let spell = game.save.ready_spell();
     let cost = spell.map(|s| game.spell_cost(s));
@@ -564,15 +631,38 @@ fn hud(s: &mut Sheet, game: &Game, o: &Options, d: &Devices, now: f32, dt: f32) 
         icons::draw(c, rx - 5, ry - 26, 1, crate::sim::menu::icon_of(o));
     }
 
+    // A guardian's name stands there while it lives.
+    if o.on(Set::Bar) && game.lord.is_none() {
+        compass(s, game, now);
+    }
     if o.on(Set::Compass) {
-        small_map(s, game, now);
+        small_map(s, game, &super::options::name_buttons("{map}", o, d), now);
     }
     let c = &mut s.c;
     let gold = format!("{} GOLD", game.save.gold);
-    c.bold(w - 12 - width(&gold), 84, 1, AMBER, &gold);
+    let under = if o.on(Set::Compass) { 12 + SMALL_MAP * 2 + 8 } else { 12 };
+    c.bold(w - 12 - width(&gold), under, 1, AMBER, &gold);
     if game.keys > 0 {
         let keys = format!("{} KEY{}", game.keys, if game.keys > 1 { "S" } else { "" });
-        c.bold(w - 12 - width(&keys), 95, 1, PALE, &keys);
+        c.bold(w - 12 - width(&keys), under + 11, 1, PALE, &keys);
+    }
+    // The streak: larger for a moment each time it goes up, and what is left of it under it.
+    let glory = game.glory;
+    if glory.streak != s.streak.0 {
+        s.streak = (glory.streak, 0.0);
+    }
+    s.streak.1 += dt;
+    if glory.step() > 0 {
+        const POPS: f32 = 0.16;
+        let hot = [PALE, AMBER, [232, 140, 60, 255], [226, 92, 52, 255], [150, 190, 255, 255]][glory.step() - 1];
+        let new = s.streak.1 < POPS;
+        let (size, y) = (if new { 4 } else { 3 }, h / 3);
+        let many = glory.streak.to_string();
+        let ink = if new { mix(hot, PALE, 0.7) } else if glory.along() < 0.3 && (now * 10.0).sin() > 0.0 { mix(hot, BLACK, 0.4) } else { hot };
+        c.bold(w - 12 - width(&many) * size, y - 4 * size, size, ink, &many);
+        c.bold(w - 12 - width(glory.name()), y + 16, 1, ink, glory.name());
+        let long = 46;
+        c.bar(w - 12 - long, y + 27, long, 2, glory.along(), hot);
     }
     // What the story wants.
     // Not over the name of what is trying to kill one.
@@ -584,7 +674,8 @@ fn hud(s: &mut Sheet, game: &Game, o: &Options, d: &Devices, now: f32, dt: f32) 
             at += LEAD;
         }
         let _ = y;
-        if let Some(to) = game.beacon() {
+        // (The line at the top says it better, if it is there.)
+        if let Some(to) = game.beacon().filter(|_| !o.on(Set::Bar)) {
             let far = to.distance(b.at);
             let turn = game.bearing(to);
             let way = if turn.abs() < 0.35 { "AHEAD" } else if turn.abs() > 2.6 { "BEHIND" } else if turn > 0.0 { "TO THE LEFT" } else { "TO THE RIGHT" };
@@ -661,7 +752,7 @@ fn hud(s: &mut Sheet, game: &Game, o: &Options, d: &Devices, now: f32, dt: f32) 
     }
     // Whoever's hall this is.
     let lord = game.lord.and_then(|id| game.foes.iter().find(|f| f.id == id));
-    if let Some(f) = lord.filter(|f| !matches!(f.state, State::Show { act: Act::Entrance, .. })) {
+    if let Some(f) = lord.filter(|f| f.alive() && !matches!(f.state, State::Show { act: Act::Entrance, .. })) {
         s.lord = if s.lord <= 0.0 || s.lord < f.life { f.life } else { s.lord + (f.life - s.lord) * (1.0 - (-2.5 * dt).exp()) };
         let long = (w * 5 / 9).min(380);
         let (x, y) = (w / 2 - long / 2, 26);
@@ -681,6 +772,15 @@ fn hud(s: &mut Sheet, game: &Game, o: &Options, d: &Devices, now: f32, dt: f32) 
 
 /// A guardian's name, large, between two bars of dark, for as long as it takes to say.
 fn card(s: &mut Sheet, game: &Game, enough: Option<String>) {
+    if let Some((_, t)) = game.lord_ends().filter(|_| enough.is_some()) {
+        // Between the same two bars, when it ends.
+        let k = (t / 0.4).min((lords::BURST + lords::SEEN_OUT - t) / 0.4).clamp(0.0, 1.0);
+        let (w, h) = (s.c.w, s.c.h);
+        let bar = (h as f32 * 0.11 * k) as i32;
+        s.c.rect(0, 0, w, bar, [0, 0, 0, 255]);
+        s.c.rect(0, h - bar, w, bar, [0, 0, 0, 255]);
+        return;
+    }
     let Some((f, Act::Entrance, t, long)) = game.lord_shows() else { return };
     let Some(e) = lords::entrance(f.kind) else { return };
     let part = |from: f32, over: f32| ((t - from) / over).clamp(0.0, 1.0);
@@ -692,15 +792,15 @@ fn card(s: &mut Sheet, game: &Game, enough: Option<String>) {
     s.c.rect(0, h - bar, w, bar, [0, 0, 0, 255]);
     let name = f.kind.facts().name;
     let size = (1..=4).rev().find(|n| width(name) * n < w - 60).unwrap_or(1);
-    let (a, y) = (ease(part(long * 0.24, 0.6)) * away, h * 5 / 7);
+    let (a, y) = (ease(part(long * 0.58, 0.6)) * away, h * 5 / 7);
     s.c.centred(w / 2 + 1, y + 1, size, fade([0, 0, 0, 255], a * 0.8), name);
     s.c.centred(w / 2, y, size, fade(PALE, a), name);
-    let half = ((width(name) * size / 2 + 26) as f32 * ease(part(long * 0.24, 0.9))) as i32;
+    let half = ((width(name) * size / 2 + 26) as f32 * ease(part(long * 0.58, 0.9))) as i32;
     let under = y + 8 * size + 5;
     s.c.rect(w / 2 - half, under, half * 2, 1, fade(RED, a));
-    s.c.centred(w / 2, under + 6, 1, fade(AMBER, ease(part(long * 0.36, 0.5)) * away), e.title);
+    s.c.centred(w / 2, under + 6, 1, fade(AMBER, ease(part(long * 0.68, 0.5)) * away), e.title);
     if long > lords::MET {
-        let a = ease(part(long * 0.06, 0.5)) * (1.0 - ease(part(long * 0.62, 0.4)));
+        let a = ease(part(long * 0.06, 0.5)) * (1.0 - ease(part(long * 0.52, 0.4)));
         for (i, line) in wrap(e.says, 330).iter().enumerate() {
             s.c.centred(w / 2, h / 5 + i as i32 * LEAD, 1, fade(mix(DIM, PALE, 0.6), a), line);
         }
@@ -753,6 +853,20 @@ fn tile_ink(floor: &Floor, c: IVec2) -> Option<Ink> {
     })
 }
 
+/// Everything worth a mark on a map that has been seen, at its place: the small map and the large
+/// one show the same.
+fn on_the_map(game: &Game, mut put: impl FnMut(Vec2, Ink, char)) {
+    let seen = |at: Vec2| game.floor.index(Floor::cell(at)).is_some_and(|i| game.seen.get(i).copied().unwrap_or(false));
+    for p in game.floor.props.iter().filter(|p| seen(p.at)) {
+        if let Some((ink, c)) = prop_ink(p.prop, p.used) {
+            put(p.at, ink, c);
+        }
+    }
+    for d in game.drops.iter().filter(|d| d.whose == game.me) {
+        put(d.at, AMBER, '*');
+    }
+}
+
 /// Props worth a mark on a map.
 fn prop_ink(p: Prop, used: bool) -> Option<(Ink, char)> {
     Some(match p {
@@ -781,9 +895,101 @@ fn prop_ink(p: Prop, used: bool) -> Option<(Ink, char)> {
     })
 }
 
-fn small_map(s: &mut Sheet, game: &Game, now: f32) {
+/// The line of a wall on a map.
+const WALL: Ink = [150, 138, 128, 255];
+/// Sheet pixels from the middle of the small map to its edge.
+const SMALL_MAP: i32 = 46;
+
+/// A small flag on a pole, its foot at the place.
+fn pennon(c: &mut Canvas, x: i32, y: i32, ink: Ink) {
+    c.rect(x - 1, y - 9, 3, 11, fade(BLACK, 0.8));
+    c.rect(x, y - 8, 1, 9, PALE);
+    for k in 0..5 {
+        c.rect(x + 1, y - 8 + k, 5 - (k - 2).abs() * 2 + 1, 1, ink);
+    }
+}
+
+/// How much of the way round the line at the top shows, to either side; and how much of it the
+/// edges fade over.
+const COMPASS_SEES: f32 = 1.45;
+const COMPASS_FADES: f32 = 0.3;
+/// Sheet pixels from its top to its foot.
+const COMPASS_HIGH: i32 = 13;
+
+/// The line at the top: which way one looks, and where what one is after lies.
+fn compass(s: &mut Sheet, game: &Game, now: f32) {
+    let pings: Vec<(Vec2, Ink)> = s.pings.iter().map(|p| (p.at, SEATS[usize::from(p.who) % 4])).collect();
     let c = &mut s.c;
-    let (r, cell) = (34, 3);
+    // Between what the story wants and the small map.
+    let half = (c.w / 2 - 212).clamp(56, 130);
+    let (cx, y) = (c.w / 2, 8);
+    for i in -half..=half {
+        let k = (1.0 - (i as f32 / half as f32).abs()) / COMPASS_FADES;
+        c.rect(cx + i, y, 1, COMPASS_HIGH, fade(BLACK, 0.55 * k.min(1.0)));
+        c.rect(cx + i, y + COMPASS_HIGH, 1, 1, fade(LINE, k.min(1.0)));
+    }
+    // Where a turn to the left of straight on is on it, and how plain.
+    let at = |turn: f32| (turn.abs() < COMPASS_SEES).then(|| (cx - (turn / COMPASS_SEES * half as f32).round() as i32, ((COMPASS_SEES - turn.abs()) / COMPASS_FADES).min(1.0)));
+    const POINTS: i32 = 16;
+    for i in 0..POINTS {
+        let way = Vec2::from_angle(i as f32 * std::f32::consts::TAU / POINTS as f32 - std::f32::consts::FRAC_PI_2);
+        let Some((x, k)) = at(game.bearing(game.body.at + way)) else { continue };
+        match i % 4 {
+            0 => { c.bold(x - 2, y + 3, 1, fade(if i == 0 { AMBER } else { PALE }, k), ["N", "E", "S", "W"][i as usize / 4]); }
+            2 => c.rect(x, y + 5, 1, 5, fade(DIM, k)),
+            _ => c.rect(x, y + 7, 1, 3, fade(DIM, k * 0.7)),
+        }
+    }
+    // What is off the end of it waits there: one knows which way to turn.
+    let held = |turn: f32| { let t = turn.clamp(-COMPASS_SEES * 0.96, COMPASS_SEES * 0.96); cx - (t / COMPASS_SEES * half as f32).round() as i32 };
+    let known = |at: Vec2| game.floor.index(Floor::cell(at)).is_some_and(|i| game.seen.get(i).copied().unwrap_or(false));
+    for p in game.floor.props.iter().filter(|p| !p.used && matches!(p.prop, Prop::Down | Prop::Key | Prop::Portal | Prop::Quest(_)) && known(p.at)) {
+        if let (Some((x, k)), Some((ink, letter))) = (at(game.bearing(p.at)), prop_ink(p.prop, p.used)) {
+            c.bold(x - 2, y + 3, 1, fade(ink, k), &letter.to_string());
+        }
+    }
+    for f in game.foes.iter().filter(|f| f.awake() && f.shows() && !f.tame && f.at.distance(game.body.at) < 18.0) {
+        if let Some((x, k)) = at(game.bearing(f.at)) {
+            c.rect(x - 1, y + COMPASS_HIGH - 3, 3, 3, fade(RED, k));
+        }
+    }
+    for o in &game.others {
+        let ink = if o.down.is_some() && (now * 5.0).sin() > 0.0 { RED } else { SEATS[usize::from(o.id) % 4] };
+        c.rect(held(game.bearing(o.body.at)) - 2, y + 2, 4, 5, ink);
+    }
+    for (to, ink) in pings {
+        c.ring(held(game.bearing(to)) as f32, y as f32 + 6.0, 4.0 + (now * 6.0).sin(), 1.2, ink);
+    }
+    let far = |c: &mut Canvas, to: Vec2, ink: Ink, line: i32| {
+        let words = format!("{:.0} M", to.distance(game.body.at));
+        let x = held(game.bearing(to));
+        c.bold(x - width(&words) / 2, y + COMPASS_HIGH + 4 + line, 1, ink, &words);
+        x
+    };
+    let mut taken = None;
+    if let Some(to) = game.beacon() {
+        let x = far(c, to, AMBER, 0);
+        taken = Some(x);
+        for k in 0_i32..5 {
+            c.rect(x - (2 - (k - 2).abs()), y + 4 + k, (2 - (k - 2).abs()) * 2 + 1, 1, AMBER);
+        }
+    }
+    for flag in &game.flags {
+        let ink = SEATS[usize::from(flag.by) % 4];
+        let x = if flag.by == game.me {
+            let near = taken.is_some_and(|t: i32| (t - held(game.bearing(flag.at))).abs() < 30);
+            far(c, flag.at, ink, if near { 11 } else { 0 })
+        } else {
+            held(game.bearing(flag.at))
+        };
+        pennon(c, x, y + COMPASS_HIGH - 2, ink);
+    }
+    c.rect(cx, y - 2, 1, 3, PALE);
+}
+
+fn small_map(s: &mut Sheet, game: &Game, large: &str, now: f32) {
+    let c = &mut s.c;
+    let (r, cell) = (SMALL_MAP, 4);
     let (cx, cy) = (c.w - 12 - r, 12 + r);
     c.disc(cx, cy, r + 1, SHADE);
     let here = game.body.at / crate::sim::map::CELL;
@@ -795,12 +1001,16 @@ fn small_map(s: &mut Sheet, game: &Game, now: f32) {
             if !game.seen.get(i).copied().unwrap_or(false) {
                 continue;
             }
-            let Some(ink) = tile_ink(&game.floor, at) else { continue };
+            let ink = tile_ink(&game.floor, at);
             let p = (at.as_vec2() - here) * cell as f32;
+            // The line of a wall is on the side of it that somebody has seen.
+            let open = |x: i32, y: i32| ink.is_none() && game.floor.index(at + IVec2::new(x, y)).is_some_and(|i| game.seen[i]) && tile_ink(&game.floor, at + IVec2::new(x, y)).is_some();
+            let (east, west, south, north) = (open(1, 0), open(-1, 0), open(0, 1), open(0, -1));
             for j in 0..cell {
                 for i in 0..cell {
                     let (px, py) = (cx + p.x.floor() as i32 + i, cy + p.y.floor() as i32 + j);
-                    if inside(px, py) {
+                    let wall = east && i == cell - 1 || west && i == 0 || south && j == cell - 1 || north && j == 0;
+                    if inside(px, py) && let Some(ink) = ink.or(wall.then_some(WALL)) {
                         c.dot(px, py, ink);
                     }
                 }
@@ -817,12 +1027,13 @@ fn small_map(s: &mut Sheet, game: &Game, now: f32) {
             c.rect(x - size / 2, y - size / 2, size, size, ink);
         }
     };
-    for p in &game.floor.props {
-        let seen = game.floor.index(Floor::cell(p.at)).is_some_and(|i| game.seen.get(i).copied().unwrap_or(false));
-        if seen && let Some((ink, _)) = prop_ink(p.prop, p.used) {
-            dot(c, p.at, ink, 2, false);
+    let place = |at: Vec2| { let p = (at / crate::sim::map::CELL - here) * cell as f32; (cx + p.x.round() as i32, cy + p.y.round() as i32) };
+    on_the_map(game, |at, ink, letter| {
+        let (x, y) = place(at);
+        if (x - cx).pow(2) + (y - cy).pow(2) < (r - 4).pow(2) {
+            c.bold(x - 2, y - 3, 1, ink, &letter.to_string());
         }
-    }
+    });
     for f in &game.foes {
         if f.awake() && f.shows() && f.at.distance(game.body.at) < 20.0 {
             dot(c, f.at, RED, 2, false);
@@ -830,6 +1041,10 @@ fn small_map(s: &mut Sheet, game: &Game, now: f32) {
     }
     if let Some(to) = game.beacon() && (now * 3.0).sin() > -0.4 {
         dot(c, to, AMBER, 3, true);
+    }
+    for flag in &game.flags {
+        let p = ((flag.at / crate::sim::map::CELL - here) * cell as f32).clamp_length_max(r as f32 - 5.0);
+        pennon(c, cx + p.x.round() as i32, cy + p.y.round() as i32, SEATS[usize::from(flag.by) % 4]);
     }
     for o in &game.others {
         dot(c, o.body.at, if o.down.is_some() && (now * 5.0).sin() > 0.0 { RED } else { SEATS[usize::from(o.id) % 4] }, 3, true);
@@ -845,6 +1060,8 @@ fn small_map(s: &mut Sheet, game: &Game, now: f32) {
     c.rect(cx - 1, cy - 1, 3, 3, PALE);
     c.ring(cx as f32, cy as f32, r as f32 + 0.5, 1.2, LINE);
     c.bold(cx - 2, cy - r - 4, 1, DIM, "N");
+    // And how to see all of it.
+    c.bold(cx - width(large) / 2, cy + r - 4, 1, DIM, large);
 }
 
 // ---- pages -------------------------------------------------------------------------------
@@ -852,7 +1069,7 @@ fn small_map(s: &mut Sheet, game: &Game, now: f32) {
 /// Sheet pixels across, at the least: larger letters than that leave no room for words.
 const NARROWEST: i32 = 380;
 /// A sheet narrower than this has one column, with this much of it kept for what is said of a row.
-const SIDE_BY_SIDE: i32 = 560;
+const SIDE_BY_SIDE: i32 = 500;
 const UNDER: i32 = 64;
 /// The line that says what the buttons do, under every page.
 pub(super) const FOOT: i32 = 26;
@@ -873,27 +1090,27 @@ fn page(s: &mut Sheet, v: &View, d: &Devices, game: Option<&Game>, now: f32, tit
             s.c.rect(0, 0, w, h, fade(BLACK, 0.90));
             s.covers = true;
             head(s, v);
-            super::book::tree(s, v, now);
+            inside(s, v, |s, v| super::book::tree(s, v, now));
         }
         Shape::Map => {
             s.c.rect(0, 0, w, h, fade(BLACK, 0.88));
             s.covers = true;
             head(s, v);
             if let Some(game) = game {
-                big_map(s, game, now);
+                inside(s, v, |s, v| big_map(s, game, v, now));
             }
         }
         Shape::Grid(n) => {
             s.c.rect(0, 0, w, h, fade(BLACK, 0.92));
             s.covers = true;
             head(s, v);
-            grid(s, v, n);
+            inside(s, v, |s, v| grid(s, v, n));
         }
         Shape::Doll => {
             s.c.rect(0, 0, w, h, fade(BLACK, 0.92));
             s.covers = true;
             head(s, v);
-            super::book::doll(s, v);
+            inside(s, v, super::book::doll);
         }
         Shape::Offer => {
             s.c.rect(0, 0, w, h, fade(BLACK, 0.70));
@@ -909,7 +1126,7 @@ fn page(s: &mut Sheet, v: &View, d: &Devices, game: Option<&Game>, now: f32, tit
             s.c.rect(0, 0, w, h, fade(BLACK, if game.is_none() { 0.62 } else { 0.90 }));
             s.covers = game.is_some();
             head(s, v);
-            list(s, v);
+            inside(s, v, list);
         }
     }
     // What the buttons do, under it all.
@@ -917,7 +1134,8 @@ fn page(s: &mut Sheet, v: &View, d: &Devices, game: Option<&Game>, now: f32, tit
     s.c.centred(w / 2, h - 14, 1, DIM, &hint);
 }
 
-trait Hint {
+/// What a line about buttons says with this in hand.
+pub(super) trait Hint {
     fn family_hint(&self, text: &str) -> String;
 }
 impl Hint for Devices {
@@ -939,11 +1157,11 @@ fn head(s: &mut Sheet, v: &View) {
         s.c.rect(26, 38, w - 52, 1, LINE);
         return;
     }
-    // As far apart as there is room for; if there is not enough even so, the one that is open
-    // is kept in view, and the ends say that there are more.
-    if !v.parts.is_empty() {
+    if !v.column.is_empty() {
         return parts(s, v);
     }
+    // As far apart as there is room for; if there is not enough even so, the one that is open
+    // is kept in view, and the ends say that there are more.
     let words: i32 = v.tabs.iter().map(|t| width(t)).sum();
     let gap = ((w - 44 - words) / (v.tabs.len() as i32 - 1).max(1)).clamp(8, 15);
     let all = words + gap * (v.tabs.len() as i32 - 1);
@@ -977,37 +1195,73 @@ fn head(s: &mut Sheet, v: &View) {
     s.c.right(w - 26, 34, 1, DIM, &v.text);
 }
 
-/// The parts of the book side by side, and under the one that is open its own pages.
+/// The parts of the book side by side.
 fn parts(s: &mut Sheet, v: &View) {
     let w = s.c.w;
-    let each = (w - 52) / v.parts.len() as i32;
-    for (i, (name, pages)) in v.parts.iter().enumerate() {
-        let (x, on) = (26 + i as i32 * each, pages.contains(&v.tab));
+    let each = (w - 52) / v.tabs.len() as i32;
+    for (i, name) in v.tabs.iter().enumerate() {
+        let (x, on) = (26 + i as i32 * each, i == v.tab);
         if on {
-            s.c.rect(x, 8, each - 4, 16, LIT);
-            s.c.rect(x, 23, each - 4, 1, AMBER);
+            s.c.rect(x, 8, each - 4, 18, LIT);
+            s.c.rect(x, 25, each - 4, 1, AMBER);
         }
-        s.c.text(x + (each - 4 - width(name)) / 2, 12, 1, if on { AMBER } else { DIM }, name);
-        s.tabs.push(([x, 6, each - 4, 20], if on { v.tab } else { pages.start }));
+        s.c.text(x + (each - 4 - width(name)) / 2, 13, 1, if on { AMBER } else { DIM }, name);
+        s.tabs.push(([x, 6, each - 4, 20], i));
     }
-    s.c.rect(26, 24, w - 52, 1, LINE);
-    let pages = v.parts.iter().find(|p| p.1.contains(&v.tab)).map_or(0..0, |p| if p.1.len() > 1 { p.1.clone() } else { 0..0 });
-    // What does not fit beside the names of the pages is left out from the end.
-    let room = w - 56 - pages.clone().map(|i| width(v.tabs[i]) + 14).sum::<i32>();
-    let mut said = v.text.as_str();
-    while !said.is_empty() && width(said) > room {
-        said = said.rsplit_once("   ").map_or("", |cut| cut.0).trim_end();
+    s.c.rect(26, 26, w - 52, 1, LINE);
+    s.c.right(w - 26, 32, 1, DIM, &v.text);
+}
+
+/// The page itself: all of the sheet, or what the list at its side leaves of it.
+fn inside(s: &mut Sheet, v: &View, draw: impl FnOnce(&mut Sheet, &View)) {
+    if v.column.is_empty() {
+        return draw(s, v);
     }
-    s.c.right(w - 26, 31, 1, DIM, said);
-    let mut x = 30;
-    for i in pages.clone() {
-        let (name, on) = (v.tabs[i], i == v.tab);
-        s.c.text(x, 31, 1, if on { PALE } else { DIM }, name);
+    column(s, v);
+    beside_column(s, v, draw);
+}
+
+/// How much of a page the list at its side takes.
+const COLUMN: i32 = 104;
+/// From one line of it to the next.
+const LINE_OF_COLUMN: i32 = 20;
+
+/// The list at the side: what there is in this part, and which of it is open.
+fn column(s: &mut Sheet, v: &View) {
+    let left = 26;
+    let each = LINE_OF_COLUMN.min((s.c.h - 48 - FOOT) / v.column.len().max(1) as i32);
+    for (i, (name, beside)) in v.column.iter().enumerate() {
+        let (y, on) = (48 + i as i32 * each, i == v.section);
         if on {
-            s.c.rect(x, 40, width(name), 1, AMBER);
+            s.c.rect(left, y - 5, COLUMN - 10, each - 2, if v.aside { LIT } else { DEEP });
+            s.c.rect(left, y - 5, 2, each - 2, if v.aside { AMBER } else { DIM });
         }
-        s.tabs.push(([x - 5, 27, width(name) + 10, 16], i));
-        x += width(name) + 14;
+        s.c.text(left + 8, y, 1, if on && v.aside { SEEN } else if on { AMBER } else { DIM }, name);
+        s.c.right(left + COLUMN - 16, y, 1, if beside == "NEW" { GREEN } else { PALE }, beside);
+        s.columns.push(([left, y - 5, COLUMN - 10, each], i));
+    }
+    s.c.rect(left + COLUMN - 6, 44, 1, s.c.h - 44 - FOOT, LINE);
+}
+
+/// Nothing of the page is chosen while one is in the list at its side.
+const NONE: usize = usize::MAX;
+
+/// Draws what is on the page beside that list, as if the rest of the sheet were all there is.
+fn beside_column(s: &mut Sheet, v: &View, draw: impl FnOnce(&mut Sheet, &View)) {
+    let aside = COLUMN;
+    let mut inner = Canvas::default();
+    inner.fit((s.c.w - aside).max(16), s.c.h);
+    std::mem::swap(&mut s.c, &mut inner);
+    let mut v = v.clone();
+    if v.aside && v.shape != Shape::Tree {
+        v.at = NONE;
+    }
+    draw(s, &v);
+    std::mem::swap(&mut s.c, &mut inner);
+    s.c.lay(&inner, (aside, 0));
+    s.spots.iter_mut().for_each(|(r, _)| r[0] += aside);
+    if let Some(f) = &mut s.figure {
+        f.at[0] += aside;
     }
 }
 
@@ -1060,7 +1314,16 @@ fn row_line(c: &mut Canvas, r: &Row, x: i32, y: i32, wide: i32, on: bool) {
         x0 += 17;
     }
     c.text(x0, y, 1, ink, &r.text);
-    c.right(x + wide, y, 1, if r.off { fade(RED, 0.8) } else if on { AMBER } else { DIM }, &r.right);
+    let ink = if r.off { fade(RED, 0.8) } else if r.aside != Tone::Plain { tone(r.aside) } else if on { AMBER } else { DIM };
+    c.right(x + wide, y, 1, ink, &r.right);
+    if r.better != 0 && r.aside == Tone::Plain {
+        // An arrow, up or down, before what it costs.
+        let (x, ink) = (x + wide - width(&r.right) - 12, if r.better > 0 { GREEN } else { RED });
+        for k in 0..4 {
+            let y = if r.better > 0 { y + 1 + k } else { y + 5 - k };
+            c.rect(x - k, y, k * 2 + 1, 1, ink);
+        }
+    }
 }
 
 fn list(s: &mut Sheet, v: &View) {
@@ -1099,6 +1362,9 @@ fn list(s: &mut Sheet, v: &View) {
 
 fn scroll(from: usize, at: usize, len: usize, many: usize) -> usize {
     let from = from.min(len.saturating_sub(many));
+    if at >= len {
+        return from;
+    }
     if at < from { at } else if at >= from + many { at + 1 - many } else { from }
 }
 
@@ -1112,7 +1378,7 @@ fn stand(s: &mut Sheet, near: bool, wide: i32) -> i32 {
     }
     let (x, y, tall) = (w - 26 - wide, 48, h - 48 - 26);
     s.c.plate(x, y, wide, tall, DEEP, LINE);
-    s.figure = Some(super::portrait::Figure { at: [x + 2, y + 2, wide - 4, tall - 4], who, near });
+    s.figure = Some(super::portrait::Figure { at: [x + 2, y + 2, wide - 4, tall - 4], who: super::portrait::Model::Delver(who), near, shown: false });
     x - 10 + 26
 }
 
@@ -1121,7 +1387,7 @@ impl Sheet {
     pub(super) fn stand_at(&mut self, [x, y, w, h]: [i32; 4]) {
         let Some(who) = self.own else { return };
         self.c.plate(x, y, w, h, DEEP, LINE);
-        self.figure = Some(super::portrait::Figure { at: [x + 2, y + 2, w - 4, h - 4], who, near: false });
+        self.figure = Some(super::portrait::Figure { at: [x + 2, y + 2, w - 4, h - 4], who: super::portrait::Model::Delver(who), near: false, shown: false });
     }
 }
 
@@ -1198,7 +1464,7 @@ fn grid(s: &mut Sheet, v: &View, columns: usize) {
         s.spots.push(([x, y, cell, cell], i));
     }
     if rows > many {
-        s.c.text(left, h - 28, 1, DIM, &format!("ROW {} OF {rows}", v.at / columns + 1));
+        s.c.text(left, h - 28, 1, DIM, &format!("ROW {} OF {rows}", (v.at / columns).min(rows - 1) + 1));
     }
     let x = left + columns as i32 * cell + 18;
     if let Some(icon) = v.rows.get(v.at).and_then(|r| r.icon) {
@@ -1246,7 +1512,7 @@ fn speech(s: &mut Sheet, v: &View) {
     }
 }
 
-fn big_map(s: &mut Sheet, game: &Game, now: f32) {
+fn big_map(s: &mut Sheet, game: &Game, v: &View, now: f32) {
     let (w, h) = (s.c.w, s.c.h);
     let f = &game.floor;
     let (top, left, right) = (36, 26, w - 128);
@@ -1272,6 +1538,9 @@ fn big_map(s: &mut Sheet, game: &Game, now: f32) {
                 continue;
             }
             let p = at(c);
+            if f.tile(c).walks() && let Some(i) = f.index(c) {
+                s.spots.push(([p.x, p.y, cell, cell], i));
+            }
             match tile_ink(f, c) {
                 Some(ink) => s.c.rect(p.x, p.y, cell, cell, ink),
                 None => {
@@ -1279,7 +1548,7 @@ fn big_map(s: &mut Sheet, game: &Game, now: f32) {
                     for (dx, dy, x, y, w, h) in [(0, 1, 0, cell - 1, cell, 1), (0, -1, 0, 0, cell, 1), (1, 0, cell - 1, 0, 1, cell), (-1, 0, 0, 0, 1, cell)] {
                         let n = c + IVec2::new(dx, dy);
                         if seen(n) && tile_ink(f, n).is_some() {
-                            s.c.rect(p.x + x, p.y + y, w, h, [150, 138, 128, 255]);
+                            s.c.rect(p.x + x, p.y + y, w, h, WALL);
                         }
                     }
                 }
@@ -1287,12 +1556,18 @@ fn big_map(s: &mut Sheet, game: &Game, now: f32) {
         }
     }
     let spot = |p: Vec2| (from.as_vec2() + (p / crate::sim::map::CELL - low.as_vec2()) * cell as f32).as_ivec2();
-    for p in &f.props {
-        let seen = f.index(Floor::cell(p.at)).is_some_and(|i| game.seen[i]);
-        if seen && let Some((ink, c)) = prop_ink(p.prop, p.used) {
-            let q = spot(p.at);
-            s.c.bold(q.x - 2, q.y - 3, 1, ink, &c.to_string());
-        }
+    on_the_map(game, |at, ink, c| {
+        let q = spot(at);
+        s.c.bold(q.x - 2, q.y - 3, 1, ink, &c.to_string());
+    });
+    for flag in &game.flags {
+        let q = spot(flag.at);
+        pennon(&mut s.c, q.x, q.y, SEATS[usize::from(flag.by) % 4]);
+    }
+    // The hand on it, once one has gone in.
+    if !v.aside {
+        let q = spot(Floor::middle(IVec2::new(v.at as i32 % f.w, v.at as i32 / f.w)));
+        corners(&mut s.c, q.x, q.y, 7, if (now * 6.0).sin() > -0.5 { SEEN } else { DIM });
     }
     if let Some(to) = game.beacon() {
         let q = spot(to);
@@ -1321,10 +1596,13 @@ fn big_map(s: &mut Sheet, game: &Game, now: f32) {
     arrow(&mut s.c, spot(game.body.at).as_vec2(), game.body.ahead(), SEEN);
     s.map_at = game.body.at;
     let x = right + 14;
-    s.c.text(x, top + 14, 1, AMBER, &if game.in_town() { "LOWMARCH".to_string() } else { format!("FLOOR {}", f.number) });
+    s.c.text(x, top + 14, 1, AMBER, &if game.in_town() { "LOWMARCH".to_string() } else if let Some(level) = game.vigil_level() { if game.is_gathering() { "THE FIRST CAMP".into() } else if game.in_camp() { "A CAMP".into() } else { format!("LEVEL {level}") } } else { format!("FLOOR {}", f.number) });
     let mut y = s.c.block(x, top + 28, w - 26 - x, DIM, if game.in_town() { "ABOVE THE STAIR" } else { REGIONS[f.region].name }) + 8;
+    pennon(&mut s.c, x + 2, y + 7, SEATS[usize::from(game.me) % 4]);
+    s.c.text(x + 12, y, 1, DIM, "YOUR MARK");
+    y += 12;
     let key: &[(char, Ink, &str)] = if game.in_town() { &[('@', GREEN, "SOMEONE"), ('>', PALE, "THE WELL"), ('O', BLUE, "OPEN DOOR")] } else {
-        &[('>', PALE, "DOWN"), ('<', PALE, "UP"), ('O', BLUE, "OPEN DOOR"), ('C', AMBER, "CHEST"), ('L', GREEN, "LEVER"), ('K', AMBER, "KEY"), ('S', BLUE, "SPRING"), ('T', DIM, "STONE"), ('?', VIOLET, "STRANGE"), ('M', VIOLET, "MOUTH"), ('v', PALE, "HAND"), ('!', GREEN, "ERRAND"), ('B', AMBER, "BELL")]
+        &[('>', PALE, "DOWN"), ('<', PALE, "UP"), ('O', BLUE, "OPEN DOOR"), ('C', AMBER, "CHEST"), ('L', GREEN, "LEVER"), ('K', AMBER, "KEY"), ('S', BLUE, "SPRING"), ('T', DIM, "STONE"), ('?', VIOLET, "STRANGE"), ('M', VIOLET, "MOUTH"), ('v', PALE, "HAND"), ('!', GREEN, "ERRAND"), ('B', AMBER, "BELL"), ('*', AMBER, "LYING THERE")]
     };
     for (c, ink, name) in key {
         s.c.text(x, y, 1, *ink, &c.to_string());

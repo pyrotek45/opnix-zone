@@ -126,7 +126,7 @@ fn takes(cue: Cue) -> u32 {
         Cue::Foe(_, Act::Step | Act::Lurk | Act::Hurt) => 3,
         Cue::Foe(..) | Cue::Spatter | Cue::Fall => 2,
         Cue::Snd(Snd::Swing | Snd::BigSwing | Snd::Block | Snd::Hurt | Snd::Dodge) => 3,
-        Cue::Snd(Snd::Urn | Snd::Gold | Snd::Throw | Snd::Slam | Snd::Loose | Snd::Talk) => 2,
+        Cue::Snd(Snd::Urn | Snd::Gold | Snd::Throw | Snd::Slam | Snd::Loose | Snd::Talk | Snd::Page) => 2,
         Cue::Far(_) => 2,
         _ => 1,
     }
@@ -614,6 +614,13 @@ fn snd(s: Snd, seed: u32, d: &mut Dice) -> Vec<i16> {
     let note = |t: &mut Tape, at: f32, n: f32, half: f32, g: f32| { t.ring(at, hertz(n), &[(1.0, 1.0, half), (1.003, 0.5, half * 1.1), (2.76, 0.10, half * 0.2), (5.4, 0.15, half * 0.08)], g); };
     let mut peak = 0.8;
     match s {
+        Page => {
+            // Paper: lifted, drawn through the air, and laid down.
+            t.grains(0.0, 0.10, 16, (2600.0, 7000.0), (0.001, 0.004), 0.5);
+            t.whoosh(0.02, 0.20 * r, (1500.0, 4200.0, 2300.0), 0.9, 0.6, 0.8).grains(0.05, 0.16, 22, (1800.0, 6200.0), (0.001, 0.005), 0.45);
+            t.air(0.22 * r, 0.05, (900.0, 420.0), 0.8, 0.001, 0.012, 0.55);
+            peak = 0.42;
+        }
         Step | WetStep => return step(if s == Step { Ground::Stone } else { Ground::Wet }, seed, d),
         Swing => { t.whoosh(0.0, 0.26 * r, (500.0, 2300.0 * r, 700.0), 1.5, 0.55, 1.0).whoosh(0.02, 0.2, (2000.0, 5200.0, 2400.0), 2.4, 0.55, 0.30); peak = 0.55; }
         BigSwing => { t.whoosh(0.0, 0.42 * r, (180.0, 1000.0 * r, 260.0), 1.2, 0.6, 1.2).whoosh(0.04, 0.34, (900.0, 2800.0, 1000.0), 2.0, 0.6, 0.35).growl(0.0, 0.4, (55.0, 90.0), (180.0, 420.0), 0.03, (0.2, 0.15), 0.4); peak = 0.75; }
@@ -736,7 +743,7 @@ mod tests {
         for g in [Stuff::Flesh, Stuff::Bone, Stuff::Metal, Stuff::Stone, Stuff::Cloth, Stuff::Straw, Stuff::Nothing] {
             all.extend([Cue::Struck(g, false), Cue::Struck(g, true)]);
         }
-        all.extend([Snd::Swing, Snd::Hurt, Snd::Perfect, Snd::Kill, Snd::LordWake, Snd::Talk, Snd::Clean, Snd::Move, Snd::Gather, Snd::Crash, Snd::Strike].map(Cue::Snd));
+        all.extend([Snd::Swing, Snd::Hurt, Snd::Perfect, Snd::Kill, Snd::LordWake, Snd::Talk, Snd::Clean, Snd::Move, Snd::Page, Snd::Gather, Snd::Crash, Snd::Strike].map(Cue::Snd));
         for cue in all {
             let s = draw(cue, 0);
             let most = s.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0);

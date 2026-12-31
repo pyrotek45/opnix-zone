@@ -8,6 +8,7 @@ mod signs;
 mod book;
 pub mod cover;
 mod dev;
+mod ends;
 mod eye;
 mod friends;
 mod garb;
@@ -15,6 +16,7 @@ mod hall;
 mod heads;
 mod lessons;
 mod lod;
+mod magazine;
 pub mod icons;
 mod manner;
 mod models;
@@ -49,7 +51,7 @@ use bevy::{
 use options::{RUN_ONCE, RUN_ONCE_ON_PAD, Do, Options, Panel, Said, Set};
 use oz_engine::{clipboard, present::PresentPlugin, start::{EnginePlugin, present_mode, window_mode}};
 use oz_net::rendezvous::Boards;
-use oz_input::hands::{Bind, Devices, Direction, GatherInput, InputPlugin, Rumble, nav::Repeat, shape};
+use oz_input::hands::{Bind, Devices, Direction, GatherInput, InputPlugin, Rumble, map::Slot, nav::Repeat, shape};
 
 /// The evening, or the title before it.
 #[derive(Resource)]
@@ -57,7 +59,11 @@ pub struct Play {
     pub game: Option<Game>,
     pub front: Front,
     pub panel: Panel,
+    /// The magazine with everything in it, to be read at the front or in the middle of a game.
+    pub guide: magazine::Guide,
     slot: usize,
+    /// On a vigil: who they are in the story, to whom nothing happens meanwhile.
+    own: Option<Save>,
     /// Friends come in by the one, or one is at a friend's by the other.
     pub door: Option<Door>,
     pub visit: Option<Visit>,
@@ -87,14 +93,20 @@ pub struct Play {
 }
 
 impl Play {
-    /// Whether a guardian has the picture to itself: the first time it is met, until it shouts.
+    /// Whether a guardian has the picture to itself: the first time it is met, until it shouts;
+    /// and when it ends.
     pub fn staged(&self) -> bool {
         use crate::{data::lords, sim::foe::Act};
-        !self.seen_enough && self.game.as_ref().is_some_and(|g| !g.paused() && g.down.is_none() && g.dying.is_none() && matches!(g.lord_shows(), Some((_, Act::Entrance, t, long)) if long > lords::MET && t < long - lords::SHOUT))
+        !self.seen_enough && self.game.as_ref().is_some_and(|g| !g.paused() && g.down.is_none() && g.dying.is_none() && (matches!(g.lord_shows(), Some((_, Act::Entrance, t, long)) if long > lords::MET && t < long - lords::SHOUT) || g.lord_ends().is_some()))
     }
 }
 
 impl Play {
+    /// Whether something is read or set that is not part of the evening.
+    pub fn aside(&self) -> bool {
+        self.panel.open || self.guide.open
+    }
+
     pub fn floor(&self) -> Option<&Floor> {
         Some(self.game.as_ref().map_or(&self.behind, |g| &g.floor))
     }
@@ -103,14 +115,25 @@ impl Play {
         let dir = options::home();
         let slots = std::array::from_fn(|i| Save::read(&dir, i));
         Self {
-            game: None, front: Front::new(slots), panel: Panel::default(), slot: 0, door: None, visit: None, near: Near::default(), behind: town::build(&Save::new("", 0, 0, 1)), owed: 0.0, steps: 0, between: 0.0, fx: Vec::new(), lessons: lessons::Lessons::default(), later: Vec::new(),
+            game: None, front: Front::new(slots), panel: Panel::default(), guide: magazine::Guide::default(), slot: 0, own: None, door: None, visit: None, near: Near::default(), behind: town::build(&Save::new("", 0, 0, 1)), owed: 0.0, steps: 0, between: 0.0, fx: Vec::new(), lessons: lessons::Lessons::default(), later: Vec::new(),
             look: (0.0, 0.0), ask: Input::default(), black: 1.0, quit: false, kept: 0.0, still: false, photo: dev::photo(), seen_enough: false,
         }
     }
 
     fn begin(&mut self, slot: usize, save: Save) {
+        self.own = None;
+        self.play(slot, Game::new(save));
+    }
+
+    /// An endless vigil, and which of all there could be.
+    fn begin_vigil(&mut self, slot: usize, save: Save, run: u32) {
+        let game = Game::vigil(&save, run);
+        self.own = Some(save);
+        self.play(slot, game);
+    }
+
+    fn play(&mut self, slot: usize, mut game: Game) {
         self.slot = slot;
-        let mut game = Game::new(save);
         self.later = std::mem::take(&mut game.fx);
         self.look = (game.body.yaw, 0.0);
         self.game = Some(game);
@@ -151,7 +174,8 @@ impl Play {
             game.gather_up();
         }
         self.keep();
-        (self.game, self.door, self.visit, self.panel.open) = (None, None, None, false);
+        (self.game, self.own, self.door, self.visit) = (None, None, None, None);
+        (self.panel.open, self.guide.open) = (false, false);
         let dir = options::home();
         let old = std::mem::replace(&mut self.front, Front::new(std::array::from_fn::<_, SLOTS, _>(|i| Save::read(&dir, i))));
         (self.front.slot, self.front.last, self.front.code) = (old.slot, old.last, old.code);
@@ -245,7 +269,12 @@ impl Play {
         if let Some(game) = &mut self.game {
             game.keep_body();
             // A guest writes down what they found, and their own story, not the host's.
-            let save = self.visit.as_ref().map_or_else(|| game.save.clone(), |v| v.keep(game));
+            // Of a vigil only how deep they came is written down, and what they won.
+            let save = match (&self.visit, &self.own) {
+                (Some(visit), _) => visit.keep(game),
+                (None, Some(own)) => own.after_the_vigil(&game.save),
+                (None, None) => game.as_written(),
+            };
             if let Err(error) = save.write(&options::home(), self.slot) {
                 warn!("Could not save: {error}");
                 self.later.push(Fx::Note("THE BOOK COULD NOT BE WRITTEN. NOTHING IS SAVED.".into()));
@@ -301,9 +330,12 @@ fn to_page(d: &Devices, o: &Options, sheet: &screen::Sheet, letters: Option<Dire
         if moved || pressed {
             m.point = on;
         }
-        m.click = pressed && (on.is_some() || sheet.spots.is_empty());
+        m.click = pressed && (on.is_some() || sheet.spots.is_empty() && sheet.columns.is_empty());
         if pressed && let Some((_, i)) = sheet.tabs.iter().find(|(r, _)| inside(r)) {
             m.tab = *i as i32 + 1 - tab as i32;
+        }
+        if pressed && let Some((_, i)) = sheet.columns.iter().find(|(r, _)| inside(r)) {
+            m.section = Some(*i);
         }
     }
     m
@@ -391,11 +423,15 @@ struct Flick {
     letters: Repeat,
     /// Until the lock may be swept to the next one again.
     swept: f32,
+    /// Seconds the button of the pack has been down, if it began over no page.
+    asks: Option<f32>,
     /// The window was the one in front, and seconds since it came back.
     front: bool,
     back: f32,
 }
 
+/// Seconds the button of the pack is held for the map.
+const MAP_HELD: f32 = 0.25;
 /// Seconds after the window comes back in which a click is only that.
 const COMES_BACK: f32 = 0.25;
 /// Seconds between one sweep of the lock and the next.
@@ -434,9 +470,9 @@ fn step(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, sheet: Res<scr
         return;
     }
     if play.panel.open {
-        let m = to_page(&d, &o, &sheet, letters, cursor, moved, play.panel.tab + 1);
+        let m = to_page(&d, &o, &sheet, letters, cursor, moved, 1);
         let waited = play.panel.is_waiting();
-        let said = Said { step: m.step, accept: m.accept || m.click, back: m.back || m.close, tab: m.tab, point: m.point };
+        let said = Said { step: m.step, accept: m.accept || m.click, back: m.back || m.close, tab: m.tab, point: m.point, section: m.section };
         // Only what is changed is a change.
         if play.panel.step(said, o.bypass_change_detection(), &d) {
             o.set_changed();
@@ -447,15 +483,24 @@ fn step(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, sheet: Res<scr
         } else if (m.accept || m.back) && !waited {
             play.fx.push(Fx::Sound(if m.back { Snd::Back } else { Snd::Accept }, None));
         }
-        if play.game.is_some() {
-            play.steps = 1;
-            // Friends do not stand still because one of them is looking at the settings.
-            if play.door.is_some() || play.visit.is_some() {
-                go_on(play, dt, Input { yaw: play.look.0, pitch: play.look.1, ..Input::default() }, &mut false);
-                play.between = play.owed / STEP;
-                afterwards(play, &o, &mut rumble, dt);
-            }
+        meanwhile(play, &o, &mut rumble, dt);
+        return;
+    }
+    if play.guide.open {
+        let mut m = to_page(&d, &o, &sheet, letters, cursor, moved, 1);
+        // The wheel turns pages; up and down are for what stands on them.
+        let wheel = if d.nav.step.is_none() && letters.is_none() && d.scroll != 0.0 { d.scroll.signum() as i32 } else { 0 };
+        if wheel != 0 {
+            m.step = None;
         }
+        // The other button goes back, but over the picture, which it takes hold of.
+        let over = |at: [i32; 4]| cursor.is_some_and(|c| { let p = (c / sheet.size.max(1) as f32).as_ivec2(); p.x >= at[0] && p.y >= at[1] && p.x < at[0] + at[2] && p.y < at[1] + at[3] });
+        m.back |= d.hit(Bind::Mouse(MouseButton::Right)) && !sheet.figure.as_ref().is_some_and(|f| over(f.at));
+        m.click &= !comes_back;
+        if let Some(sound) = play.guide.step(&m, wheel, sheet.wide_and_tall(), &|t| options::name_buttons(t, &o, &d), if play.still { 0.0 } else { dt }) {
+            play.fx.push(Fx::Sound(sound, None));
+        }
+        meanwhile(play, &o, &mut rumble, dt);
         return;
     }
 
@@ -502,6 +547,15 @@ fn step(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, sheet: Res<scr
                     }
                 }
             }
+            Some(FrontDoes::Vigil(slot, save, with)) => {
+                play.begin_vigil(slot, *save, seed as u32 ^ (seed >> 32) as u32);
+                if with == Whose::Host {
+                    play.open_door();
+                    if let Some(game) = &mut play.game {
+                        game.open(crate::sim::menu::Page::Party);
+                    }
+                }
+            }
             Some(FrontDoes::Knock(slot, save, to)) => play.knock(slot, *save, &to),
             Some(FrontDoes::Leave) => play.visit = None,
             Some(FrontDoes::Copy) => {
@@ -516,6 +570,7 @@ fn step(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, sheet: Res<scr
                 }
             }
             Some(FrontDoes::Settings) => play.panel.show(),
+            Some(FrontDoes::Guide) => play.guide.show(),
             Some(FrontDoes::Quit) => play.quit = true,
             None => {}
         }
@@ -523,6 +578,20 @@ fn step(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, sheet: Res<scr
     };
 
     let mut new = to_body(&d, &o);
+    // On a pad the button of the pack is that of the map too, for whoever holds it down: so the
+    // pack waits to be let go of.
+    if o.binds.get(Do::Map, Slot::Pad).is_none() && d.is_pad() && !game.paused() {
+        let down = o.binds.down(&d, Do::Pack);
+        let was = flick.asks;
+        flick.asks = match (was, down) {
+            (_, false) => None,
+            (None, true) if new.pack => Some(0.0),
+            (None, true) => None,
+            (Some(t), true) => Some(t + dt),
+        };
+        new.pack = !down && was.is_some_and(|t| t < MAP_HELD);
+        new.journal |= down && was.is_some_and(|t| t < MAP_HELD) && flick.asks.is_some_and(|t| t >= MAP_HELD);
+    }
     if o.n(Set::RunHolds) == RUN_ONCE || o.n(Set::RunHolds) == RUN_ONCE_ON_PAD && d.is_pad() {
         flick.run = (flick.run != o.binds.hit(&d, Do::Sprint)) && new.walk.length() > 0.3;
         new.sprint = flick.run;
@@ -572,13 +641,14 @@ fn step(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, sheet: Res<scr
     }
     // Alone, nothing goes on behind somebody's back.
     new.pause |= went && game.alone() && !game.paused() && game.dying.is_none();
-    if !matches!(game.lord_shows(), Some((_, crate::sim::foe::Act::Entrance, ..))) {
+    let ends = game.lord_ends().map(|(_, t)| t);
+    if !matches!(game.lord_shows(), Some((_, crate::sim::foe::Act::Entrance, ..))) && ends.is_none() {
         play.seen_enough = false;
     } else if staged {
         // Nobody walks about while they cannot see where; any of these is enough of it.
         let enough = new.light || new.heavy || new.dodge || new.act || new.cast;
         new = Input { yaw: new.yaw, pitch: new.pitch, pause: new.pause, menu: new.menu, ..Input::default() };
-        if enough && matches!(game.lord_shows(), Some((_, _, t, _)) if t > crate::data::lords::HEARD_OUT) {
+        if enough && ends.or(game.lord_shows().map(|(_, _, t, _)| t)).is_some_and(|t| t > crate::data::lords::HEARD_OUT) {
             play.seen_enough = true;
             if !game.away {
                 game.hurry_on();
@@ -605,7 +675,25 @@ fn step(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, sheet: Res<scr
         game.settings = false;
         play.panel.show();
     }
+    if game.guide {
+        game.guide = false;
+        play.guide.show();
+    }
     afterwards(play, &o, &mut rumble, dt);
+}
+
+/// What goes on behind the settings and the guide.
+fn meanwhile(play: &mut Play, o: &Options, rumble: &mut Rumble, dt: f32) {
+    if play.game.is_none() {
+        return;
+    }
+    play.steps = 1;
+    // Friends do not stand still because one of them is reading.
+    if play.door.is_some() || play.visit.is_some() {
+        go_on(play, dt, Input { yaw: play.look.0, pitch: play.look.1, ..Input::default() }, &mut false);
+        play.between = play.owed / STEP;
+        afterwards(play, o, rumble, dt);
+    }
 }
 
 /// What follows from the steps that were just made: what is felt in the hand, what is
@@ -687,7 +775,7 @@ fn go_on(play: &mut Play, dt: f32, mut ask: Input, page: &mut bool) -> Input {
 /// The mouse belongs to the eyes in play, and to the page when there is one.
 fn window(play: Res<Play>, o: Res<Options>, d: Res<Devices>, mut windows: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>) {
     let Ok((mut w, mut cursor)) = windows.single_mut() else { return };
-    let playing = play.game.as_ref().is_some_and(|g| !g.paused()) && !play.panel.open && w.focused;
+    let playing = play.game.as_ref().is_some_and(|g| !g.paused()) && !play.aside() && w.focused;
     let grab = if playing { if cfg!(target_os = "linux") || cfg!(target_os = "macos") { CursorGrabMode::Locked } else { CursorGrabMode::Confined } } else { CursorGrabMode::None };
     let shown = !playing && !d.is_pad();
     if cursor.grab_mode != grab {

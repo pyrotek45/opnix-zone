@@ -1,7 +1,7 @@
 //! Optional teammate revives for casual matches. The authority owns the timer,
 //! line-of-sight check and final score. Clients use the same crawl restrictions.
 
-use crate::{combat::Solid, player::damage_player, prelude::*, weapons::obstruction};
+use crate::{player::damage_player, prelude::*, weapons::obstruction};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +28,7 @@ pub fn supported(rules: &Rules) -> bool {
     rules.extract || rules.pvp && !rules.bomb && !rules.ranked && !rules.hunt
 }
 
-pub fn can_reach(map: &Map, statics: &Statics, solids: &Query<(&Transform, &Solid)>, feet: Vec3, patient: Vec3) -> bool {
+pub fn can_reach(map: &Map, statics: &Statics, solids: &crate::around::Solids, feet: Vec3, patient: Vec3) -> bool {
     let eye = feet + Vec3::Y * 0.9;
     let to = patient + Vec3::Y * 0.4 - eye;
     let distance = to.length();
@@ -106,7 +106,7 @@ pub fn tick(
     statics: Res<Statics>,
     mut state: ResMut<MatchState>,
     mut players: Query<(&mut Player, &Transform, &mut Health, &PlayerInput, Option<&Bot>)>,
-    solids: Query<(&Transform, &Solid)>,
+    solids: crate::around::Solids,
     mut commands: MessageReader<CommandEvent>,
     mut effects: MessageWriter<FxEvent>,
 ) {

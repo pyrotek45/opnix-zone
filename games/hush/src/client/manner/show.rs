@@ -359,6 +359,30 @@ pub fn feat(p: &mut Pose, foe: &Foe, feat: Feat, t: f32, now: f32) {
             p.blend(&down, if done == 0 { smooth(on * 1.3) } else { 1.0 });
             p.plant = true;
         }
+        Feat::Beams => {
+            // It stands with everything open, and lets it go round.
+            roar(&mut up, body, now);
+            p.blend(&up, if done == 0 { smooth(on * 1.2) } else { 1.0 - smooth((on - 0.94) / 0.06) });
+            let shudder = (now * 53.0).sin() * 0.03 * f32::from(u8::from(done > 0));
+            p.add(CHEST, shudder, shudder, 0.0);
+            p.plant = upright(body);
+        }
+        Feat::Slices if done > 0 => {
+            // Up while they wait, and down with them.
+            let k = on * 1.75 / 1.5;
+            calls_down(&mut up, body, now);
+            up.plant = upright(body);
+            strikes_floor(&mut down, body);
+            p.blend(&up, smooth(k / 0.5));
+            p.blend(&down, smooth((k - 0.92) / 0.08));
+            p.fast = if k > 0.9 { 60.0 } else { 18.0 };
+            p.plant = true;
+        }
+        Feat::Slices => {
+            calls_down(&mut up, body, now);
+            p.blend(&up, smooth(on));
+            p.plant = upright(body);
+        }
         Feat::Rings | Feat::Spokes => {
             if feat == Feat::Rings { calls_down(&mut up, body, now) } else { roar(&mut up, body, now) }
             up.plant = upright(body);

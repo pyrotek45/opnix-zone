@@ -614,7 +614,7 @@ struct PopupAnchor;
 
 fn spawn_hud(mut commands: Commands) {
     let at = |node: Node| Node { position_type: PositionType::Absolute, ..node };
-    commands.spawn((MatchEntity, HordeOverlay, at(Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }), GlobalZIndex(-38))).with_children(|hud| {
+    commands.spawn((MatchEntity, HordeOverlay, at(Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }), GlobalZIndex(crate::layers::PROMPTS))).with_children(|hud| {
         // Top left: the round, big and red, and the perk badges under it.
         hud.spawn(at(Node { left: Val::Px(22.0), top: Val::Px(12.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() })).with_children(|corner| {
             corner.spawn((RoundLabel, Text::new("ROUND"), TextFont { font_size: FontSize::Px(14.0), ..default() }, TextColor(Color::srgb(0.75, 0.2, 0.18))));

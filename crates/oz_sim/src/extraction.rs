@@ -28,6 +28,7 @@ use crate::{
     bots::Bot,
     loot::{Loot, Pickup},
     net::NetIds,
+    versus::{Hours, Skies},
     player::{Arsenal, Health, Mover, Player, PlayerInput},
     session::{Content, Map, MatchEntity, Relaunch, Statics},
     sim_dt,
@@ -40,7 +41,7 @@ use oz_core::{
     content::Catalog,
     synth::Sfx,
     weapon_progression::{UpgradeTrack, WeaponProgression},
-    worldgen::{Weather, WorldRecipe},
+    worldgen::{Layout, Weather, WorldRecipe},
 };
 use serde::{Deserialize, Serialize};
 
@@ -119,6 +120,8 @@ pub mod valuable {
 
 /// Contract modifiers (bits).
 pub mod contract {
+    use oz_core::worldgen::Layout;
+
     pub const NIGHT: u8 = 1;
     pub const STORM: u8 = 2;
     pub const HEAVY: u8 = 4;
@@ -133,7 +136,19 @@ pub mod contract {
         (HVT, "HIGH-VALUE TARGET", "An armoured officer carries a prototype core"),
         (VAULT, "VAULT", "A stash of the best loot, wired to an alarm"),
     ];
-    pub const DISTRICTS: [&str; 8] = ["NEON DISTRICT", "FINANCIAL SPIRE", "HARBOUR GRID", "OLD TOWN ARCOLOGY", "SKYLINE HEIGHTS", "CHROME MARKET", "DATA QUARTER", "TRANSIT HUB"];
+    pub const DISTRICTS: [&str; 11] = ["NEON DISTRICT", "FINANCIAL SPIRE", "HARBOUR GRID", "OLD TOWN ARCOLOGY", "SKYLINE HEIGHTS", "CHROME MARKET", "DATA QUARTER", "TRANSIT HUB", "LOST RESORT", "GREENFALL", "GLOWCAP DEEP"];
+    /// How many of them are parts of the city; each of the others is a map of its own.
+    const IN_THE_CITY: usize = DISTRICTS.len() - Layout::ROAM.len();
+
+    /// The map a district is on.
+    pub fn layout(district: u8) -> Layout {
+        (district as usize).checked_sub(IN_THE_CITY).and_then(|i| Layout::ROAM.get(i)).copied().unwrap_or(Layout::Metropolis)
+    }
+
+    /// The first district on a map.
+    pub fn district_on(layout: Layout) -> u8 {
+        Layout::ROAM.iter().position(|l| *l == layout).map_or(0, |i| (IN_THE_CITY + i) as u8)
+    }
 
     /// How much more the loot is worth under these modifiers.
     pub fn bonus(mods: u8) -> f32 {
@@ -555,24 +570,30 @@ pub fn bot_shopping(catalog: &Catalog, run: &mut Run, id: u8) {
 
 /// The next round's contracts: a standard job, and two with modifiers.
 pub fn offers(rng: &mut oz_core::rng::Rng, round: u16) -> Vec<Offer> {
-    let mut out = vec![Offer { mods: 0, district: rng.below(contract::DISTRICTS.len()) as u8 }];
+    // (Three jobs in three different places.)
+    let mut maps = Layout::EXTRACT.to_vec();
+    let mut place = |rng: &mut oz_core::rng::Rng| {
+        let layout = maps.swap_remove(rng.below(maps.len()));
+        if layout == Layout::Metropolis { rng.below(contract::DISTRICTS.len() - Layout::ROAM.len()) as u8 } else { contract::district_on(layout) }
+    };
+    let mut out = vec![Offer { mods: 0, district: place(rng) }];
     for _ in 0..2 {
         let pick = |rng: &mut oz_core::rng::Rng| contract::NAMES[rng.below(contract::NAMES.len())].0;
         let mut mods = pick(rng);
         if round >= 3 && rng.chance(0.5) {
             mods |= pick(rng);
         }
-        out.push(Offer { mods, district: rng.below(contract::DISTRICTS.len()) as u8 });
+        out.push(Offer { mods, district: place(rng) });
     }
     out
 }
 
-/// The rules for the next round of a run: a new city, harder.
+/// The rules for the next round of a run: where its contract says, harder.
 pub fn next_rules(rules: &Rules, run: Run, seed: u64) -> Rules {
     let mut next = rules.clone();
     let mods = run.contract;
     let weather = if mods & contract::STORM != 0 { Weather::Rain } else { [Weather::Clear, Weather::Overcast, Weather::Fog][(seed % 3) as usize] };
-    next.recipe = WorldRecipe::metropolis(seed, weather);
+    next.recipe = WorldRecipe::extraction(contract::layout(run.district), seed, weather);
     // Hostiles aim and react better each round (on top of the lobby's threat).
     next.difficulty = rules.difficulty / hostile_skill(rules.run.round()) * hostile_skill(run.round());
     next.run = run;
@@ -613,6 +634,10 @@ impl Plugin for ExtractionPlugin {
 fn setup(rules: Res<Rules>, map: Res<Map>, mut state: ResMut<MatchState>) {
     let mut run = rules.run.clone();
     run.round = run.round();
+    // (The first round of a run is wherever the lobby chose.)
+    if contract::layout(run.district) != rules.recipe.layout {
+        run.district = contract::district_on(rules.recipe.layout);
+    }
     state.extract = ExtractState {
         zones: map.landing_zones.iter().enumerate().map(|(i, at)| Zone { at: *at, opens: zone::OPENS[i.min(2)], ..default() }).collect(),
         run,
@@ -929,7 +954,7 @@ fn director(
     let level = state.extract.level();
     if level > before {
         let line = match level {
-            1 => "CITY ALERT - PATROLS ARE HUNTING YOU",
+            1 => "ALERT - PATROLS ARE HUNTING YOU",
             2 => "HUNTED - REINFORCEMENTS INBOUND",
             _ => "LOCKDOWN - EVERYTHING IS COMING FOR YOU",
         };
@@ -1201,8 +1226,32 @@ fn shop_phase(dt: f32, _content: &Catalog, rules: &Rules, state: &mut MatchState
     run.contract = offer.mods;
     run.district = offer.district;
     // The city's time of day and weather ride the lobby's settings into the next round.
-    state.time_mode = if offer.mods & contract::NIGHT != 0 { 2 } else { (seed % 2) as u8 };
-    state.weather_mode = 0;
+    state.time_mode = if offer.mods & contract::NIGHT != 0 { Hours::Night } else { [Hours::Day, Hours::Dusk][(seed % 2) as usize] };
+    state.weather_mode = Skies::Own;
     fx.write(FxEvent::notice(format!("ROUND {} - INSERTING", run.round)));
     relaunch.0 = Some(next_rules(rules, run, seed));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whoever picks a contract picks a place: three offers are three different maps, and in a
+    /// few rounds every map has come up.
+    #[test]
+    fn three_contracts_are_three_places() {
+        let mut seen = std::collections::HashSet::new();
+        for seed in 0..40 {
+            let offers = offers(&mut oz_core::rng::Rng::new(seed), 1 + seed as u16);
+            let maps: std::collections::HashSet<_> = offers.iter().map(|o| format!("{:?}", contract::layout(o.district))).collect();
+            assert_eq!(maps.len(), 3, "{offers:?}");
+            seen.extend(maps);
+        }
+        assert_eq!(seen.len(), Layout::EXTRACT.len(), "{seen:?}");
+        for layout in Layout::EXTRACT {
+            assert_eq!(contract::layout(contract::district_on(layout)), layout);
+        }
+        // (A district out of a newer save is somewhere, too.)
+        assert_eq!(contract::layout(250), Layout::Metropolis);
+    }
 }

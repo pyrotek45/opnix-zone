@@ -79,7 +79,7 @@ fn counters(tube: &WeaponDef) -> [WeaponDef; 2] {
             interval: 1.2,
             weight: 9.5,
             range: 340.0,
-            sound: 11,
+            sound: Voice::Missile,
             warhead: Warhead::Seeker,
             mode: FireMode::Projectile { speed: 42.0, gravity: 0.0 },
             frame: Some(GunFrame { body: Paint::Olive, accent: Paint::White, furniture: Paint::Gunmetal, width: 0.1, height: 0.11, receiver: 0.4, barrel: 0.46, bore: 0.098, ..frame }),

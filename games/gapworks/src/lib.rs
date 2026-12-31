@@ -4,6 +4,7 @@
 
 mod art;
 mod bench;
+mod controls;
 mod drive;
 mod font;
 mod fx;
@@ -11,6 +12,8 @@ mod game;
 mod hud;
 mod lobby;
 mod maker;
+#[cfg(test)]
+mod monkey;
 mod maker_view;
 mod net;
 mod panels;
@@ -37,6 +40,6 @@ use bevy::prelude::*;
 pub fn run() {
     App::new()
         .add_plugins((oz_shell::frame::plugins(oz_shell::window("Gapworks"), default()), oz_shell::ShellPlugin))
-        .add_plugins((scene::plugin, shots::plugin, drive::plugin, fx::plugin, #[cfg(feature = "audio")] sound::plugin))
+        .add_plugins((scene::plugin, shots::plugin, drive::plugin, fx::plugin, oz_engine::swift::SwiftPlugin, oz_engine::small::SmallPlugin, oz_engine::frugal::FrugalPlugin, #[cfg(feature = "audio")] sound::plugin))
         .run();
 }

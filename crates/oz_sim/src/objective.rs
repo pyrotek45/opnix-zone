@@ -56,7 +56,12 @@ pub mod stage {
 pub const NEUTRAL: u8 = 2;
 /// No player.
 pub const NOBODY: u8 = 255;
-pub const LETTERS: [&str; 7] = ["A", "B", "C", "D", "E", "F", "G"];
+pub const LETTERS: [&str; 16] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P"];
+
+/// The letter of objective number `index`.
+pub fn letter(index: usize) -> &'static str {
+    LETTERS[index.min(LETTERS.len() - 1)]
+}
 pub const TEAM_NAMES: [&str; 2] = ["TEAL", "CORAL"];
 
 /// Domination: how far from a point's centre you can stand and still be taking it.
@@ -378,6 +383,10 @@ pub(crate) fn spot(map: &GameMap, statics: &StaticWorld, nav: Option<&Nav>, scra
     candidates.retain(|(_, p)| clear(p.xz()) && apart(*p) && nav.is_none_or(|nav| nav.walkable(*p)));
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
     let froms = [base_foot(map, 0), base_foot(map, 1)];
+    // (A map may have an islet or a ledge nobody gets to, with all the nearest spots on it.)
+    if let Some(nav) = nav {
+        candidates.retain(|(_, p)| froms.iter().all(|from| nav.reaches(*from, *p)));
+    }
     for (_, p) in candidates.iter().take(10) {
         let Some(nav) = nav else { return *p };
         if froms.iter().all(|from| nav.path(scratch, *from, *p).is_some()) {
@@ -499,6 +508,8 @@ pub fn run_objectives(
         placed.key = key;
         placed.domination = if let Some(war) = &map.war {
             war.points.iter().map(|(_, at)| map.ground(at.x, at.y)).collect()
+        } else if rules.domination && map.places.len() >= 3 {
+            map.places[..3].iter().map(|(_, at)| map.ground(at.x, at.y)).collect()
         } else if rules.domination { domination_points(&map, &statics, nav, &mut scratch) } else { Vec::new() };
         if rules.bomb {
             placed.sites = [bomb_sites(&map, &statics, nav, &mut scratch, 0), bomb_sites(&map, &statics, nav, &mut scratch, 1)];
@@ -545,8 +556,8 @@ pub fn run_objectives(
                     }
                 }
                 for (index, team) in taken {
-                    let name = map.war.as_ref().and_then(|w| w.points.get(index)).map_or(String::new(), |(name, _)| format!(" - {name}"));
-                    fx.write(FxEvent::notice(format!("TEAM {} TOOK {}{name}", TEAM_NAMES[team as usize], LETTERS[index.min(6)])));
+                    let name = map.points().get(index).map_or(String::new(), |(name, _)| format!(" - {name}"));
+                    fx.write(FxEvent::notice(format!("TEAM {} TOOK {}{name}", TEAM_NAMES[team as usize], letter(index))));
                     fx.write(FxEvent::Sound { sfx: Sfx::Streak, at: None });
                 }
                 state.obj.tally += dt;
@@ -831,7 +842,8 @@ mod tests {
             }
             let nav = Nav::build(&map, &statics);
             let mut scratch = NavScratch::default();
-            let points = domination_points(&map, &statics, Some(&nav), &mut scratch);
+            // (The wild maps name the places worth holding.)
+            let points: Vec<Vec3> = if map.places.len() >= 3 { map.places[..3].iter().map(|(_, at)| map.ground(at.x, at.y)).collect() } else { domination_points(&map, &statics, Some(&nav), &mut scratch) };
             let mut all = points.clone();
             for defenders in 0..2 {
                 all.extend(bomb_sites(&map, &statics, Some(&nav), &mut scratch, defenders));

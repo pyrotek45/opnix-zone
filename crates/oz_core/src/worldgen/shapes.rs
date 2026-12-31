@@ -214,7 +214,7 @@ impl World {
             let slope = height / (base.1 - ridge.1).max(0.01);
             planes.extend([plane(v_axis, base.1, slope), plane(-v_axis, base.1, slope)]);
         }
-        self.ramps.push(Ramp { min: centre - extent, max: centre + extent, bottom: foot.y, top: foot.y + h1, planes });
+        self.ramps.push(Ramp { min: centre - extent, max: centre + extent, bottom: foot.y, top: foot.y + h1, planes, yaw: 0.0 });
         if hip {
             // One solid: the eave rectangle and the ridge strip, the overhang all round.
             let l0 = base.1 + eave;
@@ -271,7 +271,7 @@ impl World {
             let b = p + out * (j as f32 * 0.42);
             let lo = a.min(b) - side * width * 0.5;
             let hi = a.max(b) + side * width * 0.5;
-            self.solid(Aabb::span(Vec3::new(lo.x, top - 1.2, lo.y), Vec3::new(hi.x, top, hi.y)), Paint::Concrete);
+            self.solid(Aabb::span(Vec3::new(lo.x, top - 1.8, lo.y), Vec3::new(hi.x, top, hi.y)), Paint::Concrete);
         }
     }
 
@@ -417,21 +417,41 @@ impl World {
 
     /// A rock outcrop: a few boulders, solid, irregular but clean-faced for cover.
     pub(crate) fn outcrop(&mut self, rng: &mut Rng, c: Vec2, size: f32) {
+        // (In open country they lie every way round, and are of the hill, not of the masons' stone.)
+        let natural = self.recipe.layout.is_wild() || self.recipe.layout.is_great();
+        let stone = match self.recipe.layout.stone() {
+            Paint::Cobble | Paint::Concrete if natural => Paint::Rock,
+            Paint::Slate if natural => Paint::Basalt,
+            stone => stone,
+        };
+        let mut lie = self.detail_rng(c, 0x11e);
         let skin = self.blocks.len();
         let n = 2 + rng.below(3);
         for i in 0..n {
             let p = c + Vec2::new(rng.range(-size, size), rng.range(-size, size)) * 0.7;
             let half = Vec2::new(rng.range(0.8, 1.6), rng.range(0.8, 1.6)) * size.min(2.5) * 0.6;
             let height = if i == 0 { rng.range(1.6, 2.8) * size.min(2.0) * 0.7 + 0.8 } else { rng.range(COVER_HEIGHT, 1.9) };
-            let top = self.boxed(p, half, height, Paint::Rock);
+            let first = self.blocks.len();
+            let top = self.boxed(p, half, height, stone);
             // A cap that overhangs a little.
             if rng.chance(0.5) {
-                self.solid(Aabb::span(Vec3::new(p.x - half.x * 0.7, top, p.y - half.y * 0.7), Vec3::new(p.x + half.x * 0.6, top + 0.35, p.y + half.y * 0.8)), Paint::Rock);
+                self.solid(Aabb::span(Vec3::new(p.x - half.x * 0.7, top, p.y - half.y * 0.7), Vec3::new(p.x + half.x * 0.6, top + 0.35, p.y + half.y * 0.8)), stone);
+            }
+            if natural {
+                let yaw = lie.range(0.0, std::f32::consts::FRAC_PI_2);
+                for b in &mut self.blocks[first..] {
+                    b.aabb = b.aabb.turned(yaw);
+                }
+                // (Rooted deep enough that no corner shows daylight on a slope.)
+                const ROOTS: f32 = 0.8;
+                let foot = &mut self.blocks[first].aabb;
+                foot.half.y += ROOTS * 0.5;
+                foot.center.y -= ROOTS * 0.5;
             }
         }
         // Drawn as rock, not boxes, with stones round the foot.
-        self.rock_skin(skin, Paint::Rock);
-        self.scree(c, size + 1.5, 5, Paint::Rock);
+        self.rock_skin(skin, stone);
+        self.scree(c, size + 1.5, 5, stone);
         for _ in 0..3 {
             let p = c + Vec2::from_angle(rng.range(0.0, std::f32::consts::TAU)) * rng.range(size, size + 2.5);
             let (yaw, scale) = (rng.below(4) as f32 * std::f32::consts::FRAC_PI_2, rng.range(0.6, 1.2));
@@ -450,7 +470,7 @@ impl World {
 
     /// A shipping container (`levels` high), with corrugation ribs.
     pub(crate) fn container(&mut self, rng: &mut Rng, at: Vec2, along_x: bool, levels: u32) {
-        let colours = [Paint::Rust, Paint::Teal, Paint::Coral, Paint::Gold, Paint::Steel, Paint::Blue];
+        let colours = [Paint::Rust, Paint::Teal, Paint::Coral, Paint::Mustard, Paint::Steel, Paint::Navy];
         let half = if along_x { Vec3::new(3.05, 1.3, 1.22) } else { Vec3::new(1.22, 1.3, 3.05) };
         let g = self.height(at.x, at.y);
         // On a slope, a concrete pad under it down to the lowest ground.
@@ -624,6 +644,7 @@ impl World {
         self.round(p, 0.27, g - 0.2, g + 1.0, Paint::Wood, 10);
         self.lathe(p, &[(0.22, g + 1.0), (0.06, g + height * 0.85)], Paint::Wood, 8);
         let mut rng = self.detail_rng(p, 0x91e);
+        let snowed = self.recipe.layout.floor() == super::Floor::Snow;
         let tiers = 4;
         let span = height - 4.2;
         for i in 0..tiers {
@@ -633,6 +654,10 @@ impl World {
             let y1 = y0 + span / tiers as f32 + 1.3;
             let at = p + Vec2::new(rng.range(-0.08, 0.08), rng.range(-0.08, 0.08));
             self.lathe(at, &[(r * 0.55, y0 - 0.25), (r, y0 + 0.15), (0.0, y1)], if i % 2 == 0 { Paint::Leaf } else { Paint::Shell }, 9);
+            if snowed {
+                // Snow lying on the boughs.
+                self.lathe(at, &[(r * 0.82, y0 + 0.36), (r * 0.5, y0 + 0.75), (0.0, y1 + 0.12)], Paint::Frost, 9);
+            }
         }
         true
     }
@@ -812,7 +837,7 @@ impl World {
         let (g, _) = self.building_plan(rng, c, half, 1, &plan);
         if rng.chance(0.5) {
             // Boxes stored inside (a parked car would be too tall to stand on under this roof).
-            self.clutter.push(Clutter { kind: ClutterKind::Crates, pos: Vec3::new(c.x, g, c.y), turned: false });
+            self.clutter.push(Clutter { kind: ClutterKind::Crates, pos: Vec3::new(c.x, g, c.y), turned: false, yaw: 0.0 });
         } else {
             // A workbench and shelves at the back.
             let back = c - side_out(front) * (if along_z { half.y } else { half.x } - 0.75);

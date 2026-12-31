@@ -1,5 +1,5 @@
 
-// ---- What Slipstone puts in the place of the function above on the lowest quality -------------
+// ---- What the engine puts in the place of the function above for old computers (`swift.rs`) ----
 //
 // The same sun, sky, lamps, metal and glow, by shorter sums: no shadows, and highlights only on
 // what is smooth enough to have any. About half the work of the real thing for every pixel.

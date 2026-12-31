@@ -1,6 +1,7 @@
 //! What reaches the ears: this listens to the rules as the picture does, and tells the mixer
 //! ([`crate::sound`]) what was heard, from where, and through how many walls.
 
+use oz_engine::skeleton::Manner;
 use super::{Play, eye::Eye, options::{Options, Set}};
 use crate::{
     data::{foes::Kind, regions::REGIONS},
@@ -137,7 +138,7 @@ fn side(pan: f32) -> &'static str {
 }
 
 #[allow(clippy::too_many_lines)]
-fn hear(time: Res<Time<Real>>, mut play: ResMut<Play>, o: Res<Options>, eye: Res<Eye>, mut ears: ResMut<Ears>, mut dread: ResMut<super::watchers::Dread>) {
+fn hear(time: Res<Time<Real>>, mut play: ResMut<Play>, o: Res<Options>, eye: Res<Eye>, mut ears: ResMut<Ears>, mut dread: ResMut<super::watchers::Dread>, mut bits: ResMut<super::actors::Bits>) {
     let dt = time.delta_secs().min(0.1);
     let (play, e) = (&mut *play, &mut *ears);
     let levels = [Set::Volume, Set::Music, Set::Voices].map(|s| o.n(s));
@@ -147,8 +148,18 @@ fn hear(time: Res<Time<Real>>, mut play: ResMut<Play>, o: Res<Options>, eye: Res
         let [all, music, dark] = levels.map(|n| (n as f32 / 100.0).powf(1.6));
         e.tell(Command::Levels { all: all * 1.3, music: music * 1.7, world: dark * 1.4 });
     }
-    let Play { game, behind, fx, later, panel, .. } = play;
+    let Play { game, behind, fx, later, panel, guide, .. } = play;
     let floor = game.as_ref().map_or(&*behind, |g| &g.floor);
+    for l in bits.landed.drain(..) {
+        let h = from_here(&eye, Some(floor), Vec2::new(l.at.x, l.at.z));
+        let loud = (l.hard / 5.0).clamp(0.2, 1.0);
+        let pitch = 1.12 - loud * 0.25;
+        if matches!(l.stuff, crate::sound::cues::Stuff::Flesh | crate::sound::cues::Stuff::Cloth) {
+            e.play(Cue::Fall, &h, 0.75 * loud, pitch, 0.0, Bus::Player);
+        } else {
+            e.play(Cue::Struck(l.stuff, false), &h, 0.5 * loud, pitch * 0.85, 0.0, Bus::Player);
+        }
+    }
     let layout = REGIONS[floor.region].layout;
     let town = floor.number == 0;
     let (room, bed, ground, about) = place(town, layout);
@@ -158,6 +169,10 @@ fn hear(time: Res<Time<Real>>, mut play: ResMut<Play>, o: Res<Options>, eye: Res
         e.feet.clear();
         e.far = 7.0;
         let mut kinds: Vec<Kind> = floor.foes.iter().map(|f| f.0).collect();
+        if game.as_ref().is_some_and(|g| g.vigil.is_some() && !g.in_camp()) {
+            // On a vigil they come later; what they sound like is made before they do.
+            kinds.extend(REGIONS[floor.region].foes);
+        }
         kinds.sort_unstable();
         kinds.dedup();
         let mut want = vec![Cue::Bed(bed), Cue::Step(ground), Cue::Step(Ground::Wet)];
@@ -219,7 +234,10 @@ fn hear(time: Res<Time<Real>>, mut play: ResMut<Play>, o: Res<Options>, eye: Res
                         if let Some(f) = who {
                             e.foe(f, Act::Die, &h, 0.9, 0.05);
                         }
-                        e.play(Cue::Fall, &h, 0.7, 1.0, 0.62, Bus::Player);
+                        // The rest are heard when they land, wherever that is.
+                        if who.is_none_or(|f| super::ends::manner(f.kind) == Manner::Still) {
+                            e.play(Cue::Fall, &h, 0.7, 1.0, 0.42, Bus::Player);
+                        }
                         e.tell(Command::Duck(if lord { 0.9 } else { 0.35 }));
                     }
                     Snd::Swing | Snd::BigSwing if own => {
@@ -227,7 +245,7 @@ fn hear(time: Res<Time<Real>>, mut play: ResMut<Play>, o: Res<Options>, eye: Res
                         e.play(Cue::Snd(*s), &NEAR, 0.75, (0.18 / slow).powf(0.45).clamp(0.7, 1.35), if *s == Snd::BigSwing { 0.05 } else { 0.0 }, Bus::Player);
                     }
                     Snd::LowBell | Snd::MidBell | Snd::HighBell => e.play(Cue::Snd(Snd::Bell), &h, 1.0, match s { Snd::LowBell => 0.55, Snd::MidBell => 0.92, _ => 1.55 }, 0.0, Bus::Player),
-                    Snd::Move | Snd::Accept | Snd::Back | Snd::Deny | Snd::Buy | Snd::Talk | Snd::Learn => e.play(Cue::Snd(*s), &Heard { wet: 0.05, ..NEAR }, 0.8, 1.0, 0.0, Bus::Menu),
+                    Snd::Move | Snd::Accept | Snd::Back | Snd::Deny | Snd::Buy | Snd::Talk | Snd::Learn | Snd::Page => e.play(Cue::Snd(*s), &Heard { wet: 0.05, ..NEAR }, 0.8, 1.0, 0.0, Bus::Menu),
                     _ => {
                         match s {
                             Snd::Perfect | Snd::Clean => e.tell(Command::Duck(0.75)),
@@ -265,7 +283,7 @@ fn hear(time: Res<Time<Real>>, mut play: ResMut<Play>, o: Res<Options>, eye: Res
         e.play(Cue::Far(what), &Heard { gain: h.gain.max(0.5), wet: 0.35, ..h }, 0.9, 1.0, 0.0, Bus::World);
     }
 
-    let open = panel.open || game.as_ref().is_some_and(|g| g.paused());
+    let open = panel.open || guide.open || game.as_ref().is_some_and(|g| g.paused());
     let (mut heat, mut slow, mut dull, mut heart) = (0.0f32, 1.0f32, 0.0f32, 0.0f32);
     let mut song: Option<&'static Piece> = Some(&score::TITLE);
     if let Some(g) = game.as_ref() {
@@ -365,10 +383,14 @@ fn hear(time: Res<Time<Real>>, mut play: ResMut<Play>, o: Res<Options>, eye: Res
             &score::SUNG
         } else if town {
             if g.save.deepest >= 12 && g.save.ending.is_none() { &score::HOME_LATE } else if !g.alone() { &score::TOGETHER } else { &score::HOME }
+        } else if g.in_camp() {
+            if g.alone() { &score::HOME_LATE } else { &score::TOGETHER }
         } else {
             match g.strange() {
                 Some(crate::sim::omen::Strange::Bearers | crate::sim::omen::Strange::Thief | crate::sim::omen::Strange::Feud | crate::sim::omen::Strange::Kneel | crate::sim::omen::Strange::Beside) | None => {
-                    if g.foes.iter().any(|f| f.great && f.alive() && f.awake() && f.at.distance(me) < 16.0) {
+                    // The last wave of a vigil is the worst of it.
+                    let last = g.vigil.as_ref().is_some_and(|v| v.watch.waves > 1 && v.watch.wave == v.watch.waves && !v.watch.clear);
+                    if last || g.foes.iter().any(|f| f.great && f.alive() && f.awake() && f.at.distance(me) < 16.0) {
                         &score::NAMED
                     } else if crate::data::regions::nth(floor.number) % 3 == 1 {
                         DEEPER[floor.region]

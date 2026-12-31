@@ -55,8 +55,8 @@ pub struct WarHudPlugin;
 impl Plugin for WarHudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Chips>()
-            .add_systems(OnEnter(MatchPhase::Active), (spawn.run_if(oz_sim::war::battle), |mut chips: ResMut<Chips>| *chips = Chips::default()))
-            .add_systems(Update, (chips, update, gunsight).in_set(ClientSet::Present).after(crate::view::FollowPlayer).run_if(in_state(MatchPhase::Active)).run_if(oz_sim::war::battle));
+            .add_systems(OnEnter(MatchPhase::Active), (spawn, |mut chips: ResMut<Chips>| *chips = Chips::default()))
+            .add_systems(Update, (chips, update, gunsight).in_set(ClientSet::Present).after(crate::view::FollowPlayer).run_if(in_state(MatchPhase::Active)).run_if(oz_sim::war::motorised));
     }
 }
 
@@ -65,7 +65,7 @@ fn text(size: f32, color: Color) -> impl Bundle {
 }
 
 fn spawn(mut commands: Commands) {
-    let boxed = |node: Node| (Node { border: UiRect::all(Val::Px(2.0)), ..node }, BackgroundColor(BACK), BorderColor::all(EDGE), GlobalZIndex(-39));
+    let boxed = |node: Node| (Node { border: UiRect::all(Val::Px(2.0)), ..node }, BackgroundColor(BACK), BorderColor::all(EDGE), GlobalZIndex(crate::layers::MODE));
     commands
         .spawn((MatchEntity, Bit::Supplies, Visibility::Hidden, boxed(Node { position_type: PositionType::Absolute, left: Val::Px(338.0), bottom: Val::Px(20.0), padding: UiRect::axes(Val::Px(12.0), Val::Px(7.0)), flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() })))
         .with_children(|p| {
@@ -77,7 +77,7 @@ fn spawn(mut commands: Commands) {
             p.spawn((Bit::MenuKey, text(12.0, ui::ACCENT)));
         });
     let wide = |bottom: Val| Node { position_type: PositionType::Absolute, bottom, width: Val::Percent(100.0), justify_content: JustifyContent::Center, ..default() };
-    commands.spawn((MatchEntity, Bit::Vehicle, Visibility::Hidden, wide(Val::Px(20.0)), GlobalZIndex(-39))).with_children(|p| {
+    commands.spawn((MatchEntity, Bit::Vehicle, Visibility::Hidden, wide(Val::Px(20.0)), GlobalZIndex(crate::layers::MODE))).with_children(|p| {
         p.spawn((Node { border: UiRect::all(Val::Px(2.0)), padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)), flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), margin: UiRect::left(Val::Px(190.0)), ..default() }, BackgroundColor(BACK), BorderColor::all(EDGE))).with_children(|p| {
             p.spawn((Bit::Name, text(15.0, ui::TEXT)));
             p.spawn((Node { width: Val::Px(BAR), height: Val::Px(9.0), ..default() }, BackgroundColor(OFF))).with_children(|t| {
@@ -100,9 +100,9 @@ fn spawn(mut commands: Commands) {
         Visibility::Hidden,
         Node { position_type: PositionType::Absolute, width: Val::Px(26.0), height: Val::Px(26.0), margin: UiRect::new(Val::Px(-13.0), Val::ZERO, Val::Px(-13.0), Val::ZERO), border: UiRect::all(Val::Px(2.0)), border_radius: BorderRadius::all(Val::Px(13.0)), ..default() },
         BorderColor::all(GOLD),
-        GlobalZIndex(-41),
+        GlobalZIndex(crate::layers::GUN_MARK),
     ));
-    commands.spawn((MatchEntity, Node { top: Val::Percent(19.0), ..wide(Val::Auto) }, GlobalZIndex(-39))).with_children(|p| {
+    commands.spawn((MatchEntity, Node { top: Val::Percent(19.0), ..wide(Val::Auto) }, GlobalZIndex(crate::layers::MODE))).with_children(|p| {
         p.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: Val::Px(4.0), ..default() }).with_children(|p| {
             p.spawn((Bit::Plan, text(19.0, ui::TEXT)));
             p.spawn((Bit::PlanWhy, text(15.0, ui::WARN)));
@@ -178,7 +178,7 @@ fn chips(
 #[allow(clippy::too_many_arguments)]
 fn update(
     time: Res<Time>,
-    (state, map): (Res<MatchState>, Res<Map>),
+    (state, map, rules): (Res<MatchState>, Res<Map>, Res<oz_sim::state::Rules>),
     (screen, controls, settings, riding, placing, killcam): (Res<Screen>, Res<Controls>, Res<Settings>, Res<Riding>, Res<Placement>, Res<crate::killcam::KillCam>),
     me: Query<(&Player, &Health), With<LocalPlayer>>,
     mut nodes: Query<(&Bit, &mut Node, Option<&mut BackgroundColor>, Option<&mut BorderColor>, Option<&mut Visibility>), Without<Text>>,
@@ -201,7 +201,7 @@ fn update(
     let big = ride.is_some_and(|(v, _)| v.spec().seats.iter().any(|s| matches!(s.gun, Gun::Cannon(..)) || s.gun.magazine().is_some()));
     for (bit, mut node, back, edge, shown) in &mut nodes {
         let on = match bit {
-            Bit::Supplies => Some(playing && health.alive()),
+            Bit::Supplies => Some(playing && health.alive() && rules.battle),
             Bit::Vehicle => Some(playing && ride.is_some()),
             _ => None,
         };

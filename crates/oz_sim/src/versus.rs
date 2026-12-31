@@ -4,7 +4,7 @@
 //! up to date for every mode, which is where names and scoreboards come from.
 
 use crate::{
-    bots::{Bot, FIRST_BOT_ID, spawn_bot},
+    bots::{Bot, FIRST_BOT_ID, LAST_BOT_ID, spawn_bot},
     net::NetIds,
     player::{Arsenal, Health, Player, PlayerInput, respawn},
     session::{Content, Map, ModeDef, Modes, Relaunch},
@@ -22,8 +22,64 @@ const POST_MATCH: f32 = 14.0;
 pub const MAX_TEAM: u8 = 6;
 /// A full day and night, in seconds.
 const DAY_CYCLE: f32 = 480.0;
-pub const TIME_MODES: [&str; 4] = ["DAY", "DUSK", "NIGHT", "DAY / NIGHT CYCLE"];
-pub const WEATHER_MODES: [&str; 6] = ["MAP'S OWN", "CLEAR", "OVERCAST", "RAIN", "FOG", "RANDOM FRONTS"];
+/// How light it is at dusk, of 1 by day.
+const DUSK_LIGHT: f32 = 0.45;
+
+oz_core::named_bytes! {
+    /// The time of day a lobby has chosen.
+    pub enum Hours { Day, Dusk, Night, /** It passes during the match. */ Cycle }
+}
+
+impl Hours {
+    pub fn name(self) -> &'static str {
+        match self {
+            Hours::Day => "DAY",
+            Hours::Dusk => "DUSK",
+            Hours::Night => "NIGHT",
+            Hours::Cycle => "DAY / NIGHT CYCLE",
+        }
+    }
+
+    /// How light it is, 0..1, `clock` seconds into the match.
+    fn light(self, clock: f32) -> f32 {
+        match self {
+            Hours::Day => 1.0,
+            Hours::Dusk => DUSK_LIGHT,
+            Hours::Night => 0.0,
+            Hours::Cycle => (0.5 + 0.6 * (clock / DAY_CYCLE * std::f32::consts::TAU).cos()).clamp(0.0, 1.0),
+        }
+    }
+}
+
+oz_core::named_bytes! {
+    /// The weather a lobby has chosen.
+    pub enum Skies { /** As the map is made. */ Own, Clear, Overcast, Rain, Fog, /** It turns every minute or two. */ Fronts }
+}
+
+impl Skies {
+    pub fn name(self) -> &'static str {
+        match self {
+            Skies::Own => "MAP'S OWN",
+            Skies::Clear => "CLEAR",
+            Skies::Overcast => "OVERCAST",
+            Skies::Rain => "RAIN",
+            Skies::Fog => "FOG",
+            Skies::Fronts => "RANDOM FRONTS",
+        }
+    }
+
+    /// The one weather it stays at, if it is one.
+    pub fn fixed(self) -> Option<Weather> {
+        match self {
+            Skies::Own | Skies::Fronts => None,
+            Skies::Clear => Some(Weather::Clear),
+            Skies::Overcast => Some(Weather::Overcast),
+            Skies::Rain => Some(Weather::Rain),
+            Skies::Fog => Some(Weather::Fog),
+        }
+    }
+}
+
 /// Lobby setting steps. A score limit of 0 means none (a time limit or nothing ends the match).
 pub const SCORE_LIMITS: [u32; 16] = [0, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150, 200, 300, 450, 600, 900];
 /// Time limits in seconds; 0 = none.
@@ -42,6 +98,9 @@ pub const MAPS: u8 = 1 + Theme::ALL.len() as u8 + (Layout::VERSUS.len() - 1) as 
 
 /// The layout a map choice builds.
 pub fn choice_layout(choice: u8) -> Layout {
+    if is_extract_map(choice) {
+        return Layout::EXTRACT[((choice - EXTRACT_MAP) as usize).min(Layout::EXTRACT.len() - 1)];
+    }
     if is_battle_map(choice) {
         return Layout::WAR[((choice - BATTLE_MAP) as usize).min(Layout::WAR.len() - 1)];
     }
@@ -126,13 +185,44 @@ pub const COOP_SQUAD: u8 = 4;
 
 /// Battlefield has set maps of its own ([`Layout::WAR`], from this number on); they are not
 /// among the versus [`MAPS`].
-pub const BATTLE_MAP: u8 = 250;
+pub const BATTLE_MAP: u8 = 200;
 
 pub fn is_battle_map(choice: u8) -> bool {
-    choice >= BATTLE_MAP
+    (BATTLE_MAP..EXTRACT_MAP).contains(&choice)
 }
-/// Players a Battlefield team can have, and has by default.
-pub const BATTLE_TEAM: u8 = 16;
+
+/// Extraction's maps ([`Layout::EXTRACT`]) are counted from here on.
+pub const EXTRACT_MAP: u8 = 230;
+
+/// Whether a map choice is one of Extraction's.
+pub fn is_extract_map(choice: u8) -> bool {
+    choice >= EXTRACT_MAP
+}
+
+/// Most players a Battlefield team can have.
+pub const BATTLE_TEAM: u8 = 64;
+
+/// The sizes the lobby offers for a Battlefield team: one by one would take all evening.
+const ARMIES: [u8; 15] = [1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, BATTLE_TEAM];
+
+/// How large a team is by default on a Battlefield map: the larger the ground, the larger the
+/// armies. (Not the most there can be: every bot costs the host's machine something.)
+pub fn army(layout: Layout) -> u8 {
+    match layout {
+        Layout::Battlefield => 12,
+        layout if layout.is_great() => 32,
+        _ => 16,
+    }
+}
+
+/// The team size `step` places on from `size`, up to `cap`.
+fn step_size(battle: bool, size: u8, step: i8, cap: u8) -> u8 {
+    if !battle {
+        return (i32::from(size) + i32::from(step)).clamp(1, i32::from(cap)) as u8;
+    }
+    let next = if step > 0 { ARMIES.into_iter().find(|n| *n > size) } else { ARMIES.into_iter().rev().find(|n| *n < size) };
+    next.unwrap_or(size).clamp(1, cap)
+}
 
 /// Most players a team should have under these rules.
 pub fn seats(rules: &Rules) -> u8 {
@@ -143,6 +233,9 @@ pub fn seats(rules: &Rules) -> u8 {
 pub fn map_choice(rules: &Rules) -> u8 {
     if rules.battle {
         return BATTLE_MAP + Layout::WAR.iter().position(|l| *l == rules.recipe.layout).unwrap_or(0) as u8;
+    }
+    if rules.extract {
+        return EXTRACT_MAP + Layout::EXTRACT.iter().position(|l| *l == rules.recipe.layout).unwrap_or(0) as u8;
     }
     if rules.horde {
         return MAPS + Layout::HORDE.iter().position(|layout| *layout == rules.recipe.layout).unwrap_or(0) as u8;
@@ -155,7 +248,7 @@ pub fn map_choice(rules: &Rules) -> u8 {
 }
 
 pub fn map_title(choice: u8) -> &'static str {
-    if is_battle_map(choice) {
+    if is_battle_map(choice) || is_extract_map(choice) {
         return choice_layout(choice).title();
     }
     if choice >= MAPS {
@@ -172,6 +265,9 @@ pub fn map_title(choice: u8) -> &'static str {
 /// The world for a map choice. Towns roll their streets from `seed`; fixed maps only take
 /// their weather from it.
 pub fn map_recipe(choice: u8, seed: u64, biome: Biome) -> WorldRecipe {
+    if is_extract_map(choice) {
+        return WorldRecipe::extraction(choice_layout(choice), seed, Weather::from_seed(seed));
+    }
     if is_battle_map(choice) {
         return WorldRecipe::war(choice_layout(choice), Biome::IronShoals, Weather::Clear);
     }
@@ -267,6 +363,11 @@ pub fn coop_mode(modes: &Modes, mode: u8) -> Option<&ModeDef> {
 /// Is this mode the Battlefield?
 pub fn battle_mode(modes: &Modes, mode: u8) -> bool {
     modes.0.get(mode as usize).is_some_and(|m| (m.rules)(0).battle)
+}
+
+/// Is this mode Extraction?
+pub fn extract_mode(modes: &Modes, mode: u8) -> bool {
+    modes.0.get(mode as usize).is_some_and(|m| (m.rules)(0).extract)
 }
 
 /// Every human plays on one squad in this mode: co-op, or a terrorist hunt.
@@ -548,7 +649,7 @@ pub fn fill_teams(
         let wanted = if selected.no_bots { humans } else { squad as usize * 2 };
         let total = players.iter().count();
         if total < wanted {
-            if let Some(id) = (FIRST_BOT_ID..=254).find(|id| !taken.contains(id)) {
+            if let Some(id) = (FIRST_BOT_ID..=LAST_BOT_ID).find(|id| !taken.contains(id)) {
                 spawn_bot(&mut commands, &mut ids, &content, &rules, &map, &mut rng, id, 0);
             }
         } else {
@@ -572,7 +673,7 @@ pub fn fill_teams(
             squad as usize
         };
         if members.len() < wanted {
-            if let Some(id) = (FIRST_BOT_ID..=254).find(|id| !taken.contains(id)) {
+            if let Some(id) = (FIRST_BOT_ID..=LAST_BOT_ID).find(|id| !taken.contains(id)) {
                 taken.push(id);
                 let bot = spawn_bot(&mut commands, &mut ids, &content, &rules, &map, &mut rng, id, team);
                 if rules.hunt && selected.hunt && team == 1 {
@@ -624,12 +725,9 @@ pub fn run_versus(
     // Time of day: fixed, or a cycle that runs through the match.
     if !rules.horde {
         state.clock += dt;
-        state.daylight = match state.time_mode {
-            0 => 1.0,
-            1 => 0.45,
-            2 => 0.0,
-            _ => (0.5 + 0.6 * (state.clock / DAY_CYCLE * std::f32::consts::TAU).cos()).clamp(0.0, 1.0),
-        };
+        state.daylight = state.time_mode.light(state.clock);
+        // (Some places are never in full light.)
+        state.daylight *= rules.recipe.layout.brightest();
     }
     for order in orders.read() {
         if let PlayerCommand::Custom(wish) = &order.command {
@@ -721,20 +819,17 @@ pub fn run_versus(
                 }
             }
             LobbyAction::TimeOfDay(step) if host && (state.phase == Phase::Lobby || rules.forging) => {
-                state.time_mode = (state.time_mode as i32 + step as i32).rem_euclid(TIME_MODES.len() as i32) as u8;
+                state.time_mode = state.time_mode.step(step as i32);
                 state.clock = 0.0;
             }
             LobbyAction::Weather(step) if host && (state.phase == Phase::Lobby || rules.forging) => {
-                state.weather_mode = (state.weather_mode as i32 + step as i32).rem_euclid(WEATHER_MODES.len() as i32) as u8;
-                state.weather = match state.weather_mode {
-                    0 | 5 => selected.recipe.weather,
-                    n => oz_core::worldgen::Weather::ALL[(n - 1) as usize],
-                };
+                state.weather_mode = state.weather_mode.step(step as i32);
+                state.weather = state.weather_mode.fixed().unwrap_or(selected.recipe.weather);
             }
             LobbyAction::TeamSize(step) if host && state.phase == Phase::Lobby => {
                 // A co-op pick sizes its squad; versus teams fit the map (but every human keeps a seat).
                 let cap = if coop_mode(&modes, state.next_mode).is_some() { COOP_SQUAD } else { seats(&selected).max(humans_needed(&selected, humans_now(&players))) };
-                let size = (state.team_size as i32 + step as i32).clamp(1, cap as i32) as u8;
+                let size = step_size(selected.battle || is_battle_map(state.next_map), state.team_size, step, cap);
                 state.team_size = size;
                 selected.team_size = size;
             }
@@ -756,8 +851,11 @@ pub fn run_versus(
                     // Battlefield brings its own maps; past it, the lobby's map is back.
                     if battle_mode(&modes, state.next_mode) {
                         state.next_map = Some(map_choice(&rules)).filter(|map| is_battle_map(*map)).unwrap_or(BATTLE_MAP);
-                    } else if is_battle_map(state.next_map) {
-                        state.next_map = Some(map_choice(&rules)).filter(|map| !is_battle_map(*map)).unwrap_or(0);
+                    } else if extract_mode(&modes, state.next_mode) {
+                        // (And so does Extraction.)
+                        state.next_map = Some(map_choice(&rules)).filter(|map| is_extract_map(*map)).unwrap_or(EXTRACT_MAP);
+                    } else if is_battle_map(state.next_map) || is_extract_map(state.next_map) {
+                        state.next_map = Some(map_choice(&rules)).filter(|map| !is_battle_map(*map) && !is_extract_map(*map)).unwrap_or(0);
                     }
                     let coop_now = coop_mode(&modes, state.next_mode).is_some();
                     if coop_now {
@@ -774,6 +872,9 @@ pub fn run_versus(
                 if battle_mode(&modes, state.next_mode) {
                     let maps = Layout::WAR.len() as i32;
                     state.next_map = BATTLE_MAP + (state.next_map.saturating_sub(BATTLE_MAP) as i32 + step as i32).rem_euclid(maps) as u8;
+                } else if extract_mode(&modes, state.next_mode) {
+                    let maps = Layout::EXTRACT.len() as i32;
+                    state.next_map = EXTRACT_MAP + (state.next_map.saturating_sub(EXTRACT_MAP) as i32 + step as i32).rem_euclid(maps) as u8;
                 } else if let Some(def) = coop_mode(&modes, state.next_mode) {
                     state.next_map = (state.next_map as i32 + step as i32).rem_euclid(coop_maps(def) as i32) as u8;
                 } else {
@@ -861,7 +962,7 @@ pub fn run_versus(
                 next.recipe = map_recipe(state.next_map.max(BATTLE_MAP), next.recipe.seed, next.recipe.biome);
                 // The larger the ground, the larger the armies.
                 if next.recipe.layout != was {
-                    next.team_size = if next.recipe.layout == Layout::BrokenCoast { BATTLE_TEAM } else { next.team_size.min(BATTLE_TEAM - 4) }.max(humans_needed(next, humans));
+                    next.team_size = army(next.recipe.layout).max(humans_needed(next, humans));
                 }
             }
             if let Some(next) = &mut next
@@ -959,7 +1060,7 @@ pub fn run_versus(
                         transform.translation = bot.post;
                     }
                 }
-                let message = if rules.horde { "SURVIVE THE HORDE" } else if rules.extract { "LOOT THE CITY - GET TO A PICKUP" } else if rules.hunt { "CLEAR THE MAP" } else { "FIGHT" };
+                let message = if rules.horde { "SURVIVE THE HORDE" } else if rules.extract { "FIND THE LOOT - GET TO A PICKUP" } else if rules.hunt { "CLEAR THE MAP" } else { "FIGHT" };
                 fx.write(FxEvent::notice(message));
                 fx.write(FxEvent::Sound { sfx: Sfx::Horn, at: None });
             }
@@ -996,7 +1097,7 @@ pub fn run_versus(
         }
         Phase::Live => {
             // Random fronts: every couple of minutes the weather may turn.
-            if state.weather_mode == 5 {
+            if state.weather_mode == Skies::Fronts {
                 state.timer -= dt;
                 if state.timer <= 0.0 {
                     let seed = (state.clock * 1000.0) as u64 ^ (state.scores[0] as u64 * 31) ^ (state.scores[1] as u64 * 97);
@@ -1216,6 +1317,24 @@ pub fn back_to_lobby(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn armies_grow_in_steps_that_reach_both_ends() {
+        let mut size = 1;
+        let mut presses = 0;
+        while size < BATTLE_TEAM {
+            size = step_size(true, size, 1, BATTLE_TEAM);
+            presses += 1;
+        }
+        assert!(presses < 16, "{presses} presses to a full army");
+        while size > 1 {
+            size = step_size(true, size, -1, BATTLE_TEAM);
+        }
+        // A size between two steps finds its way back, and a small team goes one by one.
+        assert_eq!((step_size(true, 33, -1, BATTLE_TEAM), step_size(true, 33, 1, BATTLE_TEAM)), (32, 40));
+        assert_eq!((step_size(false, 3, 1, 6), step_size(false, 6, 1, 6), step_size(false, 1, -1, 6)), (4, 6, 1));
+        assert!(Layout::WAR.into_iter().all(|l| army(l) <= BATTLE_TEAM));
+    }
 
     #[test]
     fn newcomers_balance_the_humans() {
