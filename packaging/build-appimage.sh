@@ -36,7 +36,7 @@ for game in "${GAMES[@]}"; do
     reflex)      title="REFLEX";      name=Reflex;     server="";           blurb="Turn their light back on eighteen keepers, first person, alone or together" ;;
     ledge)       title="LEDGE";       name=Ledge;      server="";           blurb="Late for work over the roofs, first person, up to eight players" ;;
     starbreak)   title="STARBREAK";   name=Starbreak;  server="";           blurb="Ten skies and ten bosses, third person, up to four pilots" ;;
-    faultline)   title="FAULTLINE";   name=Faultline;  server="";           blurb="Real-time strategy: three peoples, bots, build orders and a map maker" ;;
+    faultline)   title="FAULTLINE";   name=Faultline;  server="";           blurb="Real-time strategy: five peoples, bots, build orders and a map maker" ;;
     # (No server: whoever opens a game is one of its players.)
     hush)        title="Hush";        name=Hush;       server="";           blurb="A dark first-person roguelike under a town that does not dream" ;;
     gapworks)    title="Gapworks";    name=Gapworks;   server="";           blurb="Build machines from bricks and drive them over the gap, alone or with friends" ;;

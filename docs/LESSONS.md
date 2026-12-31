@@ -70,6 +70,7 @@ Pick what applies; each line has caught something real.
 
 - **Say the next useful thing.** FAULTLINE's `advice.rs` looks at the state and names the one thing that is missing (a worker,
   room, a house for soldiers), with its key, and lights up the button. It goes quiet once done, and can be turned off.
+  It has to follow along: whoever has done the first half of it is told the second half, not the first again.
 - **Orders are promises.** The game does what it takes. A builder sent off without enough money waits there; one that is
   stuck tries from another side; one that cannot at all says why. Dropping an order silently is the worst answer.
 - **Do not demand to know what one cannot know.** One may order a building into the dark; whether it fits is found out there,
@@ -121,7 +122,7 @@ nothing below zero, nothing paid for nothing, no order left about somebody who i
 - Look at three tables together: people against people, plan by plan, and what each unit destroyed for its price. They tell apart
   "this unit is too good", "this plan is too fast" and "the bot does not know how to play this".
 - **A weak plan is often a badly played one.** Watch one game (`tale`) before touching a number. A bot that sends its army
-  piece by piece loses with any numbers.
+  piece by piece loses with any numbers. Several of our weakest plans simply had two soldiers when the first raid came.
 - Change one thing, a little (5 to 10 %), and play all pairs again: what helps against one hurts against another.
 - Every change to path finding, building or sight moves the balance. Do those first, then balance.
 - **The balance table finds bugs.** One gun fell from 1.0 to 0.4 of its price after a change of rules that had nothing to do with

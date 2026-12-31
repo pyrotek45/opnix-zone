@@ -1130,19 +1130,32 @@ impl Look<'_> {
         }
         let Some(need) = p.need.filter(|_| p.needed > SETTLES && self.r.over <= 0.0) else { return };
         let name = |k: Kind| k.def().name;
+        // Whoever has done the first half is told the second.
+        let next = |k: Kind| -> Option<String> {
+            let vent = if k.is_tap() { " ON A GREEN VENT" } else { "" };
+            if self.d.aim == Some(Aiming::Build(k)) {
+                return Some(format!("{}: PUT THE {} DOWN{vent}, IN THE DARK TOO IF YOU LIKE", self.prompt(desk::CHOOSE), name(k)));
+            }
+            let at = |f: &dyn Fn(&Slot) -> bool| self.d.card.iter().position(|s| s.as_ref().is_some_and(|s| s.locked.is_none() && f(s)));
+            let (i, what) = at(&|s| s.icon == Some(k)).map(|i| (i, name(k))).or_else(|| at(&|s| s.press == desk::Press::Pages(true)).map(|i| (i, "BUILD")))?;
+            Some(if self.menu.device.is_pad() { format!("HOLD {} AND PICK {what}", self.prompt(desk::CARD)) } else { format!("{}: {what}", self.key(i)) })
+        };
         let build = format!("{}: CHOOSE A WORKER, THEN BUILD, THEN {}", self.prompt(desk::WORKER), if let Need::Room(k) | Need::Yard(k) | Need::Tap(k) = need { name(k) } else { "" });
         let (what, how) = match need {
-            Need::Room(_) => ("NO ROOM FOR MORE UNITS".to_string(), build),
+            Need::Room(k) => ("NO ROOM FOR MORE UNITS".to_string(), next(k).unwrap_or(build)),
             Need::Idle(n) => (if n == 1 { "A WORKER HAS NOTHING TO DO".into() } else { format!("{n} WORKERS HAVE NOTHING TO DO") }, format!("{}: CHOOSE ONE   {} ON ORE: GATHER", self.prompt(desk::WORKER), self.prompt(desk::ACT))),
-            Need::Workers(hq, k) => ("MORE WORKERS, MORE ORE".into(), format!("CHOOSE YOUR {}, THEN {}", name(hq), name(k))),
-            Need::Yard(_) => ("YOU NEED SOMETHING THAT MAKES FIGHTERS".into(), build),
-            Need::Tap(_) => ("BETTER UNITS COST FLUX".into(), format!("{build}, ON A GREEN VENT")),
+            Need::Workers(hq, k) => ("MORE WORKERS, MORE ORE".into(), next(k).unwrap_or_else(|| format!("CHOOSE YOUR {}, THEN {}", name(hq), name(k)))),
+            Need::Yard(k) => ("YOU NEED SOMETHING THAT MAKES FIGHTERS".into(), next(k).unwrap_or(build)),
+            Need::Tap(k) => ("BETTER UNITS COST FLUX".into(), next(k).unwrap_or_else(|| format!("{build}, ON A GREEN VENT"))),
             Need::Still(k) => (format!("YOUR {} STANDS STILL", name(k)), "CHOOSE IT AND MAKE FIGHTERS, SEVERAL IN A ROW IF YOU LIKE".into()),
             Need::Spend => ("MUCH ORE LIES UNUSED".into(), "BUILD MORE THAT MAKES FIGHTERS, OR A SECOND BASE AT FRESH ORE".into()),
             Need::Attack => ("YOUR ARMY IS READY".into(), format!("{}: CHOOSE THEM ALL   {}: ATTACK WHERE YOU POINT", self.prompt(desk::ARMY), self.prompt(desk::CHARGE))),
         };
         let k = ((p.needed - SETTLES) * 3.0).min(1.0);
         let y = -HIGH - 116.0;
+        // (Rings and glowing vents lie under it.)
+        let wide = (what.chars().count() as f32 * 13.0).max(how.chars().count() as f32 * 8.6) + 28.0;
+        self.hud.plate(At::Bottom, Vec2::new(-wide * 0.5, y - 15.0), Vec2::new(wide, 50.0), Vec3::ZERO, 0.5 * k, 8.0);
         self.hud.write(At::Bottom, Vec2::new(0.0, y), 19.0, GOLD, k, what, true);
         self.hud.write(At::Bottom, Vec2::new(0.0, y + 22.0), 14.0, INK, k, how, false);
     }
