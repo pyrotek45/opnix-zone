@@ -10,6 +10,7 @@ use crate::{
     menu::{self, Menu},
     outside,
     panel::Plates,
+    picture,
     people::{self, Wardrobe},
     reach::Reach,
     room::Air,
@@ -25,8 +26,6 @@ use crate::{
     ui,
 };
 use bevy::{
-    anti_alias::fxaa::Fxaa,
-    camera::Hdr,
     core_pipeline::tonemapping::Tonemapping,
     prelude::*,
     window::WindowResolution,
@@ -49,6 +48,8 @@ pub fn run() {
     app.insert_resource(oz_engine::turns::Turns(1));
     ui::install(&mut app);
     outside::install(&mut app);
+    picture::install(&mut app);
+    app.add_plugins((oz_engine::lean::LeanPlugin, oz_engine::lod::LodPlugin, oz_engine::warmup::WarmupPlugin));
     crate::pad::install(&mut app);
     app.insert_resource(ClearColor(Color::BLACK))
         .insert_resource(GlobalAmbientLight::NONE)
@@ -61,6 +62,8 @@ pub fn run() {
         .init_resource::<Plates>()
         .init_resource::<Reach>()
         .init_resource::<Air>()
+        .init_resource::<crate::panorama::Panorama>()
+        .init_resource::<crate::light::Rays>()
         .init_resource::<Me>()
         .init_resource::<Menu>()
         .init_resource::<Arcade>()
@@ -71,12 +74,12 @@ pub fn run() {
         .init_resource::<Shades>().init_resource::<crate::tumble::Air>()
         .init_resource::<Wardrobe>()
         .add_systems(Startup, (shape::setup, eye, open, hud::raise))
-        .add_systems(Update, (tick, together::point, menu::run, hands::walk, hands::hold, computer::work, together::play, together::pieces, show::throw, hands::shades, crate::tumble::fly, stage::follow, stage::switch, stage::move_parts, stage::wander, outside::weather, hands::eyes, see).chain())
+        .add_systems(Update, (tick, together::point, menu::run, hands::walk, hands::hold, computer::work, together::play, together::pieces, show::throw, hands::shades, crate::tumble::fly, stage::follow, (crate::panorama::follow, crate::light::fall, crate::light::hush, crate::light::few), stage::switch, stage::move_parts, stage::wander, outside::weather, hands::eyes, (stage::backs, see), picture::lens).chain())
         .add_systems(Update, (hands::others, people::animate, people::loose_cables).chain().after(hands::hold))
-        .add_systems(Update, (booth::shoot, ui::draw, ui::feel, hud::tell, hud::names, hud::pins, hud::photo).chain().after(menu::run))
+        .add_systems(Update, (booth::shoot, ui::draw, ui::live, ui::feel, hud::tell, hud::names, hud::pins, hud::photo, hud::speed).chain().after(menu::run))
         .add_systems(Update, (arcade::play, show::draw, show::dance).chain().after(stage::follow).before(hud::tell))
-        .add_systems(Update, (keep_smooth, oz_engine::small::keep_pace, edges).chain())
-        .add_systems(PostUpdate, (hear, menu::goodbye));
+        .add_systems(PostUpdate, (hear, menu::goodbye))
+        .add_systems(First, (watch, oz_engine::lod::make, oz_engine::lod::choose).chain());
     shots::install(&mut app);
     app.run();
 }
@@ -112,34 +115,23 @@ fn eye(mut commands: Commands) {
     commands.spawn(oz_engine::small::words(20));
     commands.spawn((
         Eye,
-        oz_engine::small::Small,
         Camera3d::default(),
-        Hdr,
         Projection::Perspective(PerspectiveProjection { near: 0.02, far: 3000.0, fov: 65f32.to_radians(), ..default() }),
         Tonemapping::AcesFitted,
-        oz_engine::swift::glow(0.13),
-        // Nothing is lit that something else then covers: a full studio has many lamps and more things.
-        (bevy::core_pipeline::prepass::DepthPrepass, Msaa::Off, Fxaa::default()),
-        bevy::camera::visibility::RenderLayers::from_layers(&[0, outside::LAYER]),
+        Msaa::Off,
+        bevy::camera::visibility::RenderLayers::from_layers(&[0, outside::LAYER, outside::FALLING]),
         Transform::from_xyz(0.0, 1.6, 2.0),
     ));
 }
 
-fn keep_smooth(settings: Res<Settings>, mut share: ResMut<oz_engine::small::Share>) {
-    share.set_if_neq(oz_engine::small::Share { chosen: 1.0, auto: settings.keep_smooth && !shots::wanted() });
-}
-
-/// Cables and strips of light are thinner than a pixel at the far wall: smoothed afterwards they
-/// fall to pieces, drawn finer they do not. That is dear, so it is the first thing a machine that
-/// cannot keep up goes without, until somebody chooses the quality anew.
-fn edges(mut commands: Commands, quality: Res<Quality>, share: Res<oz_engine::small::Share>, pace: Res<oz_engine::pace::Pace>, eyes: Query<Entity, With<Eye>>, mut given_up: Local<bool>, mut now: Local<Option<bool>>) {
-    *given_up = !quality.is_changed() && (*given_up || share.auto && pace.share < 1.0);
-    let finest = quality.0 == save::Picture::Everything && !*given_up;
-    if now.replace(finest) != Some(finest) {
-        for e in &eyes {
-            commands.entity(e).insert((if finest { Msaa::Sample4 } else { Msaa::Off }, Fxaa { enabled: !finest, ..default() }));
-        }
-    }
+/// How closely everything is looked at: what is smaller than a pixel is not drawn, and what is far
+/// away is made of less.
+fn watch(quality: Res<Quality>, eyes: Query<(&GlobalTransform, &Projection, &Camera), With<Eye>>, mut looked: ResMut<oz_engine::lod::Looked>) {
+    let Ok((at, lens, camera)) = eyes.single() else { return };
+    let Projection::Perspective(lens) = lens else { return };
+    let rows = camera.physical_target_size().map_or(720.0, |s| s.y as f32).max(180.0);
+    let forgives = [1.7, 1.15, 0.7][quality.0 as usize];
+    *looked = oz_engine::lod::Looked { at: at.translation(), pixel: 2.0 * (lens.fov * 0.5).tan() / rows * forgives, end: 200.0, reach: [0.6, 1.0, 1.6][quality.0 as usize], other: 150.0 };
 }
 
 /// What the others did, and what they should know.

@@ -19,6 +19,7 @@ use bevy::{
     prelude::*,
     window::{PresentMode, PrimaryWindow},
 };
+use oz_shell::card::Card;
 use oz_net::{DEFAULT_PORT, normalize_address};
 use oz_sim::{
     net::{self, JoinStatus},
@@ -122,10 +123,10 @@ impl Plugin for MenuPlugin {
 /// First run on this machine: start on a preset it can hold, by the kind of graphics chip.
 fn choose_graphics(adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>, mut settings: ResMut<Settings>) {
     let Some(adapter) = adapter.filter(|_| !settings.graphics_chosen) else { return };
-    let preset = match format!("{:?}", adapter.device_type).as_str() {
-        "DiscreteGpu" => 2,
-        "Cpu" => 0,
-        _ => 1,
+    let preset = match Card::of(Some(&adapter)).0 {
+        Card::Big => 2,
+        Card::Small => 1,
+        Card::Old | Card::None => 0,
     };
     settings.set_graphics(preset);
     settings.save();
@@ -533,6 +534,7 @@ fn apply_settings(
     settings: Res<Settings>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut cameras: Query<(&mut crate::retro::Retro, Has<bevy::post_process::bloom::Bloom>, Has<bevy::pbr::ScreenSpaceAmbientOcclusion>, Entity)>,
+    card: Option<Res<bevy::render::renderer::RenderDevice>>,
 ) {
     // Also when a world camera is made, so it takes its glow.
     let fresh = cameras.iter_mut().any(|(retro, ..)| bevy::ecs::change_detection::DetectChanges::is_added(&retro));
@@ -550,8 +552,10 @@ fn apply_settings(
         }
     }
     for (mut retro, bloom, occluded, entity) in &mut cameras {
-        if settings.occlusion != occluded {
-            if settings.occlusion {
+        // (Bevy leaves the shader for it out where a card has fewer than this.)
+        let shades = settings.occlusion && card.as_ref().is_none_or(|c| c.limits().max_storage_textures_per_shader_stage >= 5);
+        if shades != occluded {
+            if shades {
                 commands.entity(entity).insert(crate::lighting::occlusion());
             } else {
                 commands.entity(entity).remove::<(bevy::pbr::ScreenSpaceAmbientOcclusion, bevy::core_pipeline::prepass::NormalPrepass)>();

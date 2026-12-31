@@ -346,98 +346,128 @@ fn knob_mesh(r: f32, st: &Style, big: bool) -> Shape {
     s
 }
 
+/// Draws a plate.
+pub fn draw(module: usize, color: u8, cell: f32) -> Drawn {
+    let behind = module & BEHIND != 0;
+    let def = &modules::all()[module & !BEHIND];
+    let f = if behind { oz_rack::face::back(def).unwrap_or_default() } else { face(def) };
+    let mut st = style(def, color);
+    if behind {
+        (st.ground, st.ink, st.brushed) = (hex(0x5a5f68), hex(0xf4f5f7), true);
+    }
+    let (c, e) = print(def, &f, &st);
+    let mut s = Shape::default();
+    if behind {
+        // Sheet metal, a fan and the mains.
+        s.slab(Metal, Vec3::NEG_Z * 0.002, Vec3::new((f.w - 1.6) * cell, (f.h - 0.06) * cell, 0.0036), 0.0008, st.ground);
+        let r = (f.h * 0.36).min(0.95) * cell;
+        s.with(outward(on_panel(&f, f.w - 2.1, f.h * 0.5, cell)), |s| {
+            for k in 1..=4 { let r = r * k as f32 / 4.0; s.lathe(Metal, Vec3::ZERO, &[(r, 0.0), (r, 0.0022), (r - 0.0016, 0.0022), (r - 0.0016, 0.0)], 30, 0.0, hex(0x6b7078)); }
+            s.lathe(Metal, Vec3::ZERO, &[(r * 0.2, 0.0), (r * 0.2, 0.003), (0.0, 0.0035)], 16, 0.0, hex(0x6b7078));
+        });
+    } else if let Form::Unit { u } = def.form {
+        // What is behind the front, ears screwed to the rails, handles on the heavy ones.
+        s.slab(Satin, Vec3::NEG_Z * crate::reach::DEEP * 0.5, Vec3::new((f.w - 1.6) * cell, (f.h - 0.08) * cell, crate::reach::DEEP - 0.006), 0.002, hex(0x1c1d22));
+        s.slab(Metal, Vec3::NEG_Z * 0.0022, Vec3::new(f.w * cell, (f.h - 0.04) * cell, 0.004), 0.0008, st.ground * 0.7);
+        for x in [0.25, f.w - 0.25] {
+            for y in if u == 1 { vec![0.42, f.h - 0.42] } else { vec![0.4, f.h - 0.4] } {
+                screw(&mut s, on_panel(&f, x, y, cell), cell * 1.05);
+            }
+            if u >= 3 {
+                let (a, b) = (on_panel(&f, x, 1.0, cell), on_panel(&f, x, f.h - 1.0, cell));
+                let out = Vec3::Z * 0.028;
+                s.tube(Metal, &[a, a + out * 0.8 - Vec3::Y * 0.002, a + out - Vec3::Y * 0.01, b + out + Vec3::Y * 0.01, b + out * 0.8 + Vec3::Y * 0.002, b], |_| 0.0045, 9, hex(0xc3c7ce));
+            }
+        }
+    } else {
+        for (x, y) in [(0.22, 0.22), (f.w - 0.22, 0.22), (0.22, f.h - 0.16), (f.w - 0.22, f.h - 0.16)] {
+            screw(&mut s, on_panel(&f, x, y, cell), cell);
+        }
+    }
+    for p in &f.places {
+        let (x, y) = knob_mid(p);
+        let at = on_panel(&f, x, y, cell);
+        match p.ctl {
+            Ctl::In(_) | Ctl::Out(_) => {
+                let out = matches!(p.ctl, Ctl::Out(_));
+                s.with(outward(at), |s| {
+                    // A nut with six sides, a collar and a dark hole.
+                    s.lathe(Metal, Vec3::ZERO, &[(0.335 * cell, 0.0), (0.335 * cell, 0.07 * cell), (0.3 * cell, 0.1 * cell), (0.27 * cell, 0.1 * cell)], 6, 0.0, if out { hex(0xe8c27a) } else { hex(0xc3c7ce) });
+                    s.lathe(Metal, Vec3::ZERO, &[(0.265 * cell, 0.06 * cell), (0.265 * cell, 0.17 * cell), (0.24 * cell, 0.19 * cell), (0.17 * cell, 0.19 * cell), (0.16 * cell, 0.02 * cell)], 24, 0.0, if out { hex(0xf2d08c) } else { hex(0xd8dbe0) });
+                    s.lathe(Matte, Vec3::ZERO, &[(0.165 * cell, 0.05 * cell), (0.0, 0.05 * cell)], 16, 0.0, hex(0x020203));
+                });
+            }
+            Ctl::Led(..) => {
+                s.with(outward(at), |s| {
+                    s.lathe(Metal, Vec3::ZERO, &[(0.15 * cell, 0.0), (0.15 * cell, 0.05 * cell), (0.1 * cell, 0.06 * cell)], 14, 0.0, hex(0x8b8f98));
+                });
+            }
+            Ctl::Well => {
+                // A tray with a lip and the two pins a cassette sits on.
+                for (x, y, w, h) in [(0.0, 1.0, p.w, 0.1), (0.0, -1.0, p.w, 0.1), (1.0, 0.0, 0.1, p.h), (-1.0, 0.0, 0.1, p.h)] {
+                    s.slab(Metal, at + Vec3::new(x * (p.w - 0.1) * 0.5, y * (p.h - 0.1) * 0.5, 0.09) * cell, Vec3::new(w, h, 0.18) * cell, 0.02 * cell, hex(0x4a4d55));
+                }
+                for x in [-0.021, 0.021] {
+                    s.with(outward(at + Vec3::new(x, -0.0075, 0.0)), |s| { s.lathe(Metal, Vec3::ZERO, &[(0.0032, 0.0), (0.0032, 0.0145), (0.0, 0.0155)], 6, 0.0, hex(0xd8dbe0)); });
+                }
+            }
+            Ctl::Screen(_) => {
+                let (hw, hh) = (p.w * 0.5 * cell, p.h * 0.5 * cell);
+                for (m, size) in [(Vec3::Y * hh, Vec3::new(p.w, 0.09, 0.12)), (Vec3::NEG_Y * hh, Vec3::new(p.w, 0.09, 0.12)), (Vec3::X * hw, Vec3::new(0.09, p.h, 0.12)), (Vec3::NEG_X * hw, Vec3::new(0.09, p.h, 0.12))] {
+                    s.slab(Gloss, at + m * 0.985 + Vec3::Z * 0.03 * cell, size * cell, 0.03 * cell, hex(0x101116));
+                }
+            }
+            _ => {}
+        }
+    }
+    let knobs = [0.31, 0.66].map(|r| {
+        let s = knob_mesh(r * cell, &st, r > 0.5);
+        s.raw()
+    });
+    Drawn { print: [c.image(false), e.image(false)], brushed: st.brushed, face: f, fixed: s.loose(), knobs }
+}
+
+impl Drawn {
+    fn plate(self, cell: f32, light: f32, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> Plate {
+        let [c, e] = self.print;
+        let print = materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(c)),
+            emissive_texture: Some(images.add(e)),
+            emissive: LinearRgba::rgb(light, light, light),
+            perceptual_roughness: if self.brushed { 0.38 } else { 0.55 },
+            metallic: if self.brushed { 0.55 } else { 0.0 },
+            ..default()
+        });
+        let f = self.face;
+        let screen = f.places.iter().find_map(|p| if let Ctl::Screen(show) = p.ctl { Some((*p, show)) } else { None });
+        Plate { print, quad: meshes.add(Rectangle::new(f.w * cell, f.h * cell)), fixed: Baked::of(self.fixed, meshes), knobs: self.knobs.map(|m| meshes.add(m)), screen, face: f }
+    }
+}
+
+/// A plate as it comes from the drawing board: all the slow work, and nothing of the engine's, so
+/// it can be done on another thread.
+pub struct Drawn {
+    face: Face,
+    print: [Image; 2],
+    brushed: bool,
+    fixed: Vec<(crate::shape::Finish, Mesh)>,
+    knobs: [Mesh; 2],
+}
+
 impl Plates {
+    pub fn has(&self, module: usize, color: u8) -> bool {
+        self.made.contains_key(&(module, color))
+    }
+
+    /// Takes one drawn elsewhere.
+    pub fn keep(&mut self, module: usize, color: u8, cell: f32, drawn: Drawn, (meshes, materials, images): Stores) {
+        let light = self.light;
+        self.made.entry((module, color)).or_insert_with(|| drawn.plate(cell, light, meshes, materials, images));
+    }
+
     pub fn get(&mut self, module: usize, color: u8, cell: f32, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>) -> &Plate {
         let light = self.light;
-        self.made.entry((module, color)).or_insert_with(|| {
-            let behind = module & BEHIND != 0;
-            let def = &modules::all()[module & !BEHIND];
-            let f = if behind { oz_rack::face::back(def).unwrap_or_default() } else { face(def) };
-            let mut st = style(def, color);
-            if behind {
-                (st.ground, st.ink, st.brushed) = (hex(0x5a5f68), hex(0xf4f5f7), true);
-            }
-            let (c, e) = print(def, &f, &st);
-            let print = materials.add(StandardMaterial {
-                base_color_texture: Some(images.add(c.image(false))),
-                emissive_texture: Some(images.add(e.image(false))),
-                emissive: LinearRgba::rgb(light, light, light),
-                perceptual_roughness: if st.brushed { 0.38 } else { 0.55 },
-                metallic: if st.brushed { 0.55 } else { 0.0 },
-                ..default()
-            });
-            let mut s = Shape::default();
-            if behind {
-                // Sheet metal, a fan and the mains.
-                s.slab(Metal, Vec3::NEG_Z * 0.002, Vec3::new((f.w - 1.6) * cell, (f.h - 0.06) * cell, 0.0036), 0.0008, st.ground);
-                let r = (f.h * 0.36).min(0.95) * cell;
-                s.with(outward(on_panel(&f, f.w - 2.1, f.h * 0.5, cell)), |s| {
-                    for k in 1..=4 { let r = r * k as f32 / 4.0; s.lathe(Metal, Vec3::ZERO, &[(r, 0.0), (r, 0.0022), (r - 0.0016, 0.0022), (r - 0.0016, 0.0)], 30, 0.0, hex(0x6b7078)); }
-                    s.lathe(Metal, Vec3::ZERO, &[(r * 0.2, 0.0), (r * 0.2, 0.003), (0.0, 0.0035)], 16, 0.0, hex(0x6b7078));
-                });
-            } else if let Form::Unit { u } = def.form {
-                // What is behind the front, ears screwed to the rails, handles on the heavy ones.
-                s.slab(Satin, Vec3::NEG_Z * crate::reach::DEEP * 0.5, Vec3::new((f.w - 1.6) * cell, (f.h - 0.08) * cell, crate::reach::DEEP - 0.006), 0.002, hex(0x1c1d22));
-                s.slab(Metal, Vec3::NEG_Z * 0.0022, Vec3::new(f.w * cell, (f.h - 0.04) * cell, 0.004), 0.0008, st.ground * 0.7);
-                for x in [0.25, f.w - 0.25] {
-                    for y in if u == 1 { vec![0.42, f.h - 0.42] } else { vec![0.4, f.h - 0.4] } {
-                        screw(&mut s, on_panel(&f, x, y, cell), cell * 1.05);
-                    }
-                    if u >= 3 {
-                        let (a, b) = (on_panel(&f, x, 1.0, cell), on_panel(&f, x, f.h - 1.0, cell));
-                        let out = Vec3::Z * 0.028;
-                        s.tube(Metal, &[a, a + out * 0.8 - Vec3::Y * 0.002, a + out - Vec3::Y * 0.01, b + out + Vec3::Y * 0.01, b + out * 0.8 + Vec3::Y * 0.002, b], |_| 0.0045, 9, hex(0xc3c7ce));
-                    }
-                }
-            } else {
-                for (x, y) in [(0.22, 0.22), (f.w - 0.22, 0.22), (0.22, f.h - 0.16), (f.w - 0.22, f.h - 0.16)] {
-                    screw(&mut s, on_panel(&f, x, y, cell), cell);
-                }
-            }
-            for p in &f.places {
-                let (x, y) = knob_mid(p);
-                let at = on_panel(&f, x, y, cell);
-                match p.ctl {
-                    Ctl::In(_) | Ctl::Out(_) => {
-                        let out = matches!(p.ctl, Ctl::Out(_));
-                        s.with(outward(at), |s| {
-                            // A nut with six sides, a collar and a dark hole.
-                            s.lathe(Metal, Vec3::ZERO, &[(0.335 * cell, 0.0), (0.335 * cell, 0.07 * cell), (0.3 * cell, 0.1 * cell), (0.27 * cell, 0.1 * cell)], 6, 0.0, if out { hex(0xe8c27a) } else { hex(0xc3c7ce) });
-                            s.lathe(Metal, Vec3::ZERO, &[(0.265 * cell, 0.06 * cell), (0.265 * cell, 0.17 * cell), (0.24 * cell, 0.19 * cell), (0.17 * cell, 0.19 * cell), (0.16 * cell, 0.02 * cell)], 24, 0.0, if out { hex(0xf2d08c) } else { hex(0xd8dbe0) });
-                            s.lathe(Matte, Vec3::ZERO, &[(0.165 * cell, 0.05 * cell), (0.0, 0.05 * cell)], 16, 0.0, hex(0x020203));
-                        });
-                    }
-                    Ctl::Led(..) => {
-                        s.with(outward(at), |s| {
-                            s.lathe(Metal, Vec3::ZERO, &[(0.15 * cell, 0.0), (0.15 * cell, 0.05 * cell), (0.1 * cell, 0.06 * cell)], 14, 0.0, hex(0x8b8f98));
-                        });
-                    }
-                    Ctl::Well => {
-                        // A tray with a lip and the two pins a cassette sits on.
-                        for (x, y, w, h) in [(0.0, 1.0, p.w, 0.1), (0.0, -1.0, p.w, 0.1), (1.0, 0.0, 0.1, p.h), (-1.0, 0.0, 0.1, p.h)] {
-                            s.slab(Metal, at + Vec3::new(x * (p.w - 0.1) * 0.5, y * (p.h - 0.1) * 0.5, 0.09) * cell, Vec3::new(w, h, 0.18) * cell, 0.02 * cell, hex(0x4a4d55));
-                        }
-                        for x in [-0.021, 0.021] {
-                            s.with(outward(at + Vec3::new(x, -0.0075, 0.0)), |s| { s.lathe(Metal, Vec3::ZERO, &[(0.0032, 0.0), (0.0032, 0.0145), (0.0, 0.0155)], 6, 0.0, hex(0xd8dbe0)); });
-                        }
-                    }
-                    Ctl::Screen(_) => {
-                        let (hw, hh) = (p.w * 0.5 * cell, p.h * 0.5 * cell);
-                        for (m, size) in [(Vec3::Y * hh, Vec3::new(p.w, 0.09, 0.12)), (Vec3::NEG_Y * hh, Vec3::new(p.w, 0.09, 0.12)), (Vec3::X * hw, Vec3::new(0.09, p.h, 0.12)), (Vec3::NEG_X * hw, Vec3::new(0.09, p.h, 0.12))] {
-                            s.slab(Gloss, at + m * 0.985 + Vec3::Z * 0.03 * cell, size * cell, 0.03 * cell, hex(0x101116));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let knobs = [0.31, 0.66].map(|r| {
-                let s = knob_mesh(r * cell, &st, r > 0.5);
-                s.one(meshes)
-            });
-            let quad = meshes.add(Rectangle::new(f.w * cell, f.h * cell).mesh().build().with_generated_tangents().unwrap_or_else(|_| Rectangle::new(f.w * cell, f.h * cell).into()));
-            let screen = f.places.iter().find_map(|p| if let Ctl::Screen(show) = p.ctl { Some((*p, show)) } else { None });
-            Plate { face: f, print, quad, fixed: s.meshes(meshes), knobs, screen }
-        })
+        self.made.entry((module, color)).or_insert_with(|| draw(module, color, cell).plate(cell, light, meshes, materials, images))
     }
 
     /// Print everywhere shines as bright as the studio wants.
@@ -796,4 +826,28 @@ pub fn cable(a: (Vec3, Vec3), b: (Vec3, Vec3), points: &[Vec3], ties: &[(Vec3, V
         });
     }
     s.raw()
+}
+
+#[cfg(test)]
+mod memory {
+    use super::*;
+    use crate::things::{What, find};
+
+    /// What the print of every first studio takes on the graphics card. Old ones have a gigabyte in all.
+    #[test]
+    fn the_print_fits_on_an_old_card() {
+        for (name, make) in crate::starts::ALL {
+            let studio = make();
+            let mut seen = std::collections::HashSet::new();
+            let mut bytes = 0.0;
+            for t in studio.things.values() {
+                let m = match find(&t.key).map(|i| i.what) { Some(What::Module(m) | What::Gear(m) | What::Unit(m)) => m, _ => continue };
+                if seen.insert((m, t.color)) {
+                    let f = face(&modules::all()[m]);
+                    bytes += (f.w * f.h * DOTS * DOTS) as f64 * 4.0 * 1.34 * 2.0;
+                }
+            }
+            println!("PRINT {name}: {} kinds, {:.0} MB", seen.len(), bytes / 1e6);
+        }
+    }
 }

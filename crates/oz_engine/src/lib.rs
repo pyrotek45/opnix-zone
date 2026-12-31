@@ -19,6 +19,7 @@
 //! * [`swift`] - Bevy's own light for less, in every game that is drawn with `StandardMaterial`.
 //! * `small` (feature `ui`) - the world drawn with fewer pixels, under words that stay sharp.
 //! * [`lod`], [`pace`] - no more detail than can be seen, or than the machine can manage.
+//! * [`gauge`] - how fast it all goes, and what holds it up.
 //! * [`frugal`] - what the graphics card is spared; [`warmup`] - when everything can be drawn.
 //!
 //! And:
@@ -35,6 +36,7 @@ pub mod cost;
 pub mod eye;
 pub mod files;
 pub mod frugal;
+pub mod gauge;
 pub mod lean;
 pub mod lod;
 pub mod net;
@@ -54,3 +56,4 @@ pub mod swift;
 pub mod turns;
 pub mod typeface;
 pub mod warmup;
+pub mod volume;

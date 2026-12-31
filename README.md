@@ -1032,7 +1032,8 @@ at once.
 | | |
 |---|---|
 | WASD, Shift, C, Space | walk, run, crouch, jump |
-| Left button | turn, press, pull or plug a cable; right button looks closer |
+| Left button | turn, press, take a cable out or plug it in; right button looks closer, also with a cable in hand |
+| With a cable in hand: Escape, X, wheel | put it back, take it away, which of several. Shift + click on an output starts one more |
 | Tab | loose pointer, for a long stay at the rack |
 | B, G, N, V, X | catalogue, move, one more, colour, take away |
 | Holding something: F, right button, X, G | throw (hold for further), spin it, tip it over, drop it |
@@ -1040,13 +1041,22 @@ at once.
 | P, [ and ] | start or stop the clock, tempo |
 | R, L | record, thin out the cables |
 | T, Q, 1-8 | talk, point something out to everybody, wave and dance |
-| F2, F5, Ctrl+Z | photo, see yourself, take back |
+| F2, F3, F5, Ctrl+Z | photo, how fast it runs and what holds it up, see yourself, take back |
 | M, Ctrl+S | link a MIDI knob or keyboard, save now |
 
-With a controller: sticks walk and look, the lower face button grabs, plugs and presses (hold it on
-a knob and push the right stick), the upper one opens the catalogue, the left bumper held down gives
+With a controller: sticks walk and look, the lower face button steps up to the gear in front of you.
+There the left stick (or D-pad) goes from control to control and the right stick turns the one you
+are on; the lower button presses, takes a cable and plugs it in, the bumpers go to the gear beside
+it, the right button steps back. While you play notes the sticks still turn knobs. Elsewhere the
+upper button opens the catalogue and the left bumper held down gives
 the rest. Hints on the screen name the buttons of the controller in your hands. Keys and buttons can
 be changed under Escape, CONTROLS.
+
+If it runs slowly: SHARPNESS (Escape, SETTINGS) stands on AUTO and draws the room with as many
+pixels as your machine keeps up with, however wide the screen; words stay sharp. QUALITY has LIGHT,
+GOOD and EVERYTHING. The settings also say how many pictures a second there are, and what draws
+them: if that is not your graphics card, its driver is missing. Old cards without Vulkan are used
+by way of OpenGL, in every game here.
 
 There is no voice chat. How it is built: [docs/NIGHTPATCH.md](docs/NIGHTPATCH.md).
 

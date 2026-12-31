@@ -6,6 +6,8 @@ import bevy_pbr::render::{
     mesh_view_bindings::{view, globals},
 };
 
+@if(TONEMAP_IN_SHADER) import bevy_core_pipeline::tonemapping::tone_mapping;
+
 struct Place {
     // The way to the sun or moon, and how strong it is.
     sun: vec4<f32>,
@@ -553,6 +555,12 @@ fn rings(in: VertexOutput) -> vec4<f32> {
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    var out = seen(in);
+    @if(TONEMAP_IN_SHADER) { out = tone_mapping(out, view.color_grading); }
+    return out;
+}
+
+fn seen(in: VertexOutput) -> vec4<f32> {
     switch (i32(place.what.x)) {
         case 0: { return vec4(whole_sky(normalize(in.world_position.xyz - view.world_position)), 1.0); }
         case 1: { return vec4(facade(in), 1.0); }

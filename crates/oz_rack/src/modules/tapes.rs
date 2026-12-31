@@ -334,7 +334,7 @@ pub fn all() -> Vec<Def> {
                         v.w += 1.3 / sr;
                         let e = v.env * v.vel * (left / 200.0).min(1.0);
                         for c in 0..2 { y[c] += reel.at(c, at) * e }
-                        v.at += (((v.note as f32 - 60.0) / 12.0).exp2() * (1.0 + sin1(v.w.fract()) * 0.006 * io.p[3])) as f64;
+                        v.at += (((v.note as f32 - 60.0) / 12.0).two() * (1.0 + sin1(v.w.part()) * 0.006 * io.p[3])) as f64;
                     }
                     // (With the cassette gone in the middle of a note, the last of it dies away.)
                     if tapes[0].is_none() { y = rest; rest = rest.map(|r| r * 0.992) } else { rest = y }
@@ -355,25 +355,27 @@ pub fn all() -> Vec<Def> {
                 let heads = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.8, 0.8, 0.0], [0.0, 0.8, 0.8], [0.8, 0.0, 0.8], [0.65, 0.65, 0.65], [0.0; 3]][mode];
                 let age = io.p[8];
                 let k = pole(9000.0 - age * 6000.0, sr);
+                let (heavy, thin, low, high, slow) = (glide(0.28, sr), pole(85.0, sr), svf_g(160.0, sr), svf_g(3000.0, sr), glide(0.12, sr));
+                let (bass, treble) = (gain(io.p[6]) - 1.0, gain(io.p[7]) - 1.0);
                 for s in 0..BLOCK {
                     for (n, hz) in [0.43, 5.1, 11.7].into_iter().enumerate() { w[n].step(hz / sr); }
                     // The motor is heavy: it takes its time, and the pitch goes along.
-                    let goal = io.p[1] * (-io.i(2, s) * 0.2).clamp(-2.0, 1.5).exp2() * sr;
-                    t += (goal - t) * glide(0.28, sr);
+                    let goal = io.p[1] * (-io.i(2, s) * 0.2).clamp(-2.0, 1.5).two() * sr;
+                    t += (goal - t) * heavy;
                     let rough = slip.lp(n.next(), 3.0 / sr);
                     let sway = (w[0].sin() * 0.0022 + w[1].sin() * 0.00035 + w[2].sin() * 0.00012 + rough * 0.02) * age;
-                    let tap = |k: f32| d.read((t * k * (1.0 + sway)).max(4.0));
-                    let y = tap(1.0) * heads[0] + tap(2.0) * heads[1] + tap(3.0) * heads[2];
+                    let tap = |k: f32, head: f32| if head > 0.0 { d.read((t * k * (1.0 + sway)).max(4.0)) * head } else { 0.0 };
+                    let y = tap(1.0, heads[0]) + tap(2.0, heads[1]) + tap(3.0, heads[2]);
                     let x = (io.i(0, s) + io.or(1, s, io.i(0, s))) * 0.5 * io.p[3];
                     let again = (io.p[2] + io.i(3, s) * 0.12).clamp(0.0, 1.3);
-                    let onto = hp.hp(x + old * again * 1.12, pole(85.0, sr));
+                    let onto = hp.hp(x + old * again * 1.12, thin);
                     // (Loud goes round, not over: it can feed itself for ever and never run away.)
                     let hot = soft((onto + n.next() * 0.01 * age) * 0.13);
                     d.push(lp[0].lp(hot / 0.13, k));
                     old = lp[1].lp(y, k);
-                    let q = tone[0].run([old, 0.0], Curve::Low, svf_g(160.0, sr), gain(io.p[6]) - 1.0, 1.4);
-                    let q = tone[1].run(q, Curve::High, svf_g(3000.0, sr), gain(io.p[7]) - 1.0, 1.4)[0];
-                    let m = v.lp((onto.abs()).min(20.0), glide(0.12, sr));
+                    let q = tone[0].run([old, 0.0], Curve::Low, low, bass, 1.4);
+                    let q = tone[1].run(q, Curve::High, high, treble, 1.4)[0];
+                    let m = v.lp((onto.abs()).min(20.0), slow);
                     if s == 0 { io.screen[0] = needle(level(m * 1.6)); io.led(0, hot.abs() * 2.5 - 1.2) }
                     let sp = spring.run(x + q * 0.4, x + q * 0.4, 0.1, 1.8, 2900.0);
                     for c in 0..2 {
@@ -390,7 +392,7 @@ pub fn all() -> Vec<Def> {
             let sr = mk.sr;
             let (mut d, mut t, mut lp, mut hp, mut w, mut open, mut wipe, mut v, mut run) = ([Line::seconds(20.4, sr), Line::seconds(20.4, sr)], 6.0 * sr, [One(0.0); 2], [One(0.0); 2], Phase(0.0), One(1.0), One(1.0), 0.0f32, 0.0f32);
             Box::new(move |io| {
-                let k = pole(15_000.0 * (-io.p[2] * 4.0).exp2(), sr);
+                let k = pole(15_000.0 * (-io.p[2] * 4.0).two(), sr);
                 for s in 0..BLOCK {
                     t += (io.p[0] * sr - t).clamp(-0.7, 0.7) * 0.9;
                     w.step(0.23 / sr);

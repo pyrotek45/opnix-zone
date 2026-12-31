@@ -603,7 +603,7 @@ impl Desk {
 
 /// The desk's own page of the arcade: it only has a name here.
 const DESK: Game = Game {
-    title: "GOS-ENGINE", id: player::ID, tagline: "Make a game", port: player::PORT, version: player::VERSION, most: 8, accent: Vec3::new(1.0, 0.25, 0.03), deeds: &[], options: &[], songs: player::THEME, sounds: player::CLICKS, hums: &[], clicks: [0, 1, 2, 3],
+    title: "GOS-ENGINE", id: player::ID, tagline: "Make a game", port: player::PORT, version: player::VERSION, most: 8, accent: Vec3::new(1.0, 0.25, 0.03), common: &oz_arcade::controls::COMMON, pointer: false, board: |_| Vec::new(), deeds: &[], options: &[], songs: player::THEME, sounds: player::CLICKS, hums: &[], clicks: [0, 1, 2, 3],
     endless: false, colors: player::COLORS, setup: |_| Vec::new(), own: |_| Vec::new(), brief: |_| Vec::new(), page: |_, _| oz_arcade::ui::View::new("", Vec3::ONE), extras: &[], act: |_, _, _| {}, pack: |_| Vec::new(), unpack: |_, _| {},
 };
 

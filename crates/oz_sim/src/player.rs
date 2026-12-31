@@ -1407,25 +1407,29 @@ pub fn move_players(
         let can_stand = |map: &GameMap, statics: &StaticWorld, solids: &crate::around::Solids<Without<Player>>, x: f32, z: f32, feet: f32, height: f32| {
             !map.cliff_stops(before.xz(), Vec2::new(x, z), feet) && (can_stand(map, statics, solids, x, z, feet, height) || swims && has_room(map, statics, solids, x, z, feet, height))
         };
-        // Along a wall that stands at an angle...
-        let mut slid = false;
-        if !can_stand(&map, &statics, &solids, pos.x + step.x, pos.z + step.z, pos.y, height) {
-            let near: Vec<_> = solids.near(pos.xz(), 1.5).filter(|b| b.yaw != 0.0 && b.touches(pos.x, pos.z, 1.5)).collect();
-            if let Some(along) = statics.slide(pos.xz(), step.xz(), pos.y, height, BODY_RADIUS, &near)
-                && can_stand(&map, &statics, &solids, pos.x + along.x, pos.z + along.y, pos.y, height)
-            {
-                pos.x += along.x;
-                pos.z += along.y;
-                slid = true;
+        // However fast somebody runs and however slow the machine: never further at once than half
+        // a body, or a thin wall would be behind them before anybody asked about it.
+        let parts = (step.xz().length() / BODY_RADIUS).ceil().max(1.0);
+        let step = step / parts;
+        for _ in 0..parts as usize {
+            // Along a wall that stands at an angle...
+            if !can_stand(&map, &statics, &solids, pos.x + step.x, pos.z + step.z, pos.y, height) {
+                let near: Vec<_> = solids.near(pos.xz(), 1.5).filter(|b| b.yaw != 0.0 && b.touches(pos.x, pos.z, 1.5)).collect();
+                if let Some(along) = statics.slide(pos.xz(), step.xz(), pos.y, height, BODY_RADIUS, &near)
+                    && can_stand(&map, &statics, &solids, pos.x + along.x, pos.z + along.y, pos.y, height)
+                {
+                    pos.x += along.x;
+                    pos.z += along.y;
+                    continue;
+                }
             }
-        }
-        // ...and axis-separated so the player slides along square ones.
-        let step = if slid { Vec3::ZERO } else { step };
-        if can_stand(&map, &statics, &solids, pos.x + step.x, pos.z, pos.y, height) {
-            pos.x += step.x;
-        }
-        if can_stand(&map, &statics, &solids, pos.x, pos.z + step.z, pos.y, height) {
-            pos.z += step.z;
+            // ...and axis-separated so the player slides along square ones.
+            if can_stand(&map, &statics, &solids, pos.x + step.x, pos.z, pos.y, height) {
+                pos.x += step.x;
+            }
+            if can_stand(&map, &statics, &solids, pos.x, pos.z + step.z, pos.y, height) {
+                pos.z += step.z;
+            }
         }
 
         // Thrown along by a pad: in short steps, so no wall is ever skipped.

@@ -44,6 +44,7 @@ struct Live {
 
 #[derive(Resource, Default)]
 pub struct Arcade {
+    visit: u32,
     live: HashMap<Id, Live>,
     /// Somebody plays with the arrow keys beside this player.
     pair: bool,
@@ -103,6 +104,9 @@ pub fn play(time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mut arcade: ResMut
     }
 
     let all: Vec<(Id, u32, Vec<u8>)> = session.studio.things.iter().filter_map(|(id, t)| { let s = t.shared.as_ref()?; s.arcade()?; Some((*id, s.rev, s.queue.clone())) }).collect();
+    if arcade.visit != session.visit {
+        *arcade = Arcade { visit: session.visit, ..default() };
+    }
     arcade.live.retain(|id, _| all.iter().any(|a| a.0 == *id));
     for (id, rev, queue) in all {
         let seat = queue.iter().position(|w| *w == session.me);

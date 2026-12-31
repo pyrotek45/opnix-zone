@@ -73,7 +73,8 @@ impl Plugin for SurfacesPlugin {
 fn array_image(maps: &[Vec<[u8; 4]>], normals: bool) -> Image {
     let levels = SIZE.trailing_zeros() + 1;
     let mut data = Vec::new();
-    for layer in maps {
+    let many = oz_shell::card::layers(maps.len());
+    for layer in maps.iter().chain(std::iter::repeat_n(&maps[0], many - maps.len())) {
         let mut level = layer.clone();
         let mut size = SIZE;
         for _ in 0..levels {
@@ -85,9 +86,9 @@ fn array_image(maps: &[Vec<[u8; 4]>], normals: bool) -> Image {
         }
     }
     let mut image = Image::new(
-        Extent3d { width: SIZE as u32, height: SIZE as u32, depth_or_array_layers: maps.len() as u32 },
+        Extent3d { width: SIZE as u32, height: SIZE as u32, depth_or_array_layers: many as u32 },
         TextureDimension::D2,
-        vec![0; SIZE * SIZE * 4 * maps.len()],
+        vec![0; SIZE * SIZE * 4 * many],
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::RENDER_WORLD,
     );
@@ -128,7 +129,10 @@ mod tests {
         let maps: Vec<_> = Surface::ALL.iter().map(|s| generate(*s).detail).collect();
         let image = array_image(&maps, false);
         let per_layer: usize = (0..=SIZE.trailing_zeros()).map(|l| (SIZE >> l) * (SIZE >> l) * 4).sum();
-        assert_eq!(image.data.as_ref().unwrap().len(), per_layer * Surface::ALL.len());
+        // (And perhaps one more, that nothing looks at.)
+        let layers = oz_shell::card::layers(Surface::ALL.len());
+        assert_eq!(image.data.as_ref().unwrap().len(), per_layer * layers);
+        assert_eq!(image.texture_descriptor.size.depth_or_array_layers as usize, layers);
         assert_eq!(image.texture_descriptor.mip_level_count, SIZE.trailing_zeros() + 1);
         // Every lit paint picks a layer the array holds.
         for paint in Paint::ALL {

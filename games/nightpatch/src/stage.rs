@@ -14,6 +14,7 @@ use crate::{
     studio::{Cable, Id, Room},
     things::{COLORS, DECK_CELL, GLOWS, Item, What, find},
 };
+use oz_engine::lod::AsItIs;
 use std::f32::consts::PI;
 use bevy::{light::NotShadowCaster, platform::collections::HashMap, prelude::*};
 use oz_rack::{Ctl, face::Spot, modules};
@@ -30,7 +31,12 @@ pub struct Body {
 
 /// Its light.
 #[derive(Component)]
-pub struct Lamp(pub f32);
+pub struct Lamp(pub f32, pub Id);
+
+/// How much light a lamp of this colour gives, in lumens.
+pub fn lumens(item: &Item, glow: Vec3) -> f32 {
+    item.light * 26_000.0 / glow.element_sum().max(0.35)
+}
 
 #[derive(Component)]
 pub struct Moves(pub Motion, pub Id);
@@ -38,7 +44,8 @@ pub struct Moves(pub Motion, pub Id);
 struct Shown {
     entity: Entity,
     at: Transform,
-    color: u8,
+    /// What it is, and in which color: if either changes, another is put up.
+    is: (String, u8),
     on: bool,
 }
 
@@ -53,6 +60,8 @@ struct Line {
 #[derive(Resource, Default)]
 pub struct Stage {
     version: Option<u32>,
+    /// Which studio all this is of: see [`Session::visit`].
+    visit: u32,
     room: Option<Room>,
     things: HashMap<Id, Shown>,
     cables: HashMap<(Id, u8), Line>,
@@ -71,9 +80,23 @@ pub struct Stage {
     thinned: Option<(u8, Option<Id>)>,
     tidied: bool,
     last_screen: f32,
+    turn: u32,
 }
 
 impl Stage {
+    /// Takes everything down. The things of another studio have the same numbers, and would be
+    /// taken for these, only moved.
+    fn clear(&mut self, commands: &mut Commands) {
+        for e in self.things.drain().map(|t| t.1.entity).chain(self.cables.drain().map(|l| l.1.entity)) {
+            commands.entity(e).despawn();
+        }
+        self.carried.clear();
+        self.lifted.clear();
+        self.bright.clear();
+        self.turning.clear();
+        self.version = None;
+    }
+
     /// Shows the cables that are wanted, and lets those be pointed at.
     fn show_cables(&mut self, commands: &mut Commands, reach: &mut Reach) {
         self.thinned = Some(self.thin);
@@ -102,6 +125,16 @@ impl Stage {
             })
             .clone()
     }
+    /// What has been got ready elsewhere.
+    pub fn keep(&mut self, ready: Ready, plates: &mut Plates, stores: panel::Stores) {
+        let (meshes, materials, images) = stores;
+        if let Some(body) = ready.body {
+            self.made.entry((ready.item.key, ready.color)).or_insert_with(|| Baked::of(body, meshes));
+        }
+        for (m, color, cell, drawn) in ready.plates {
+            plates.keep(m, color, cell, drawn, (&mut *meshes, &mut *materials, &mut *images));
+        }
+    }
 
     pub fn cord(&mut self, color: u8, glow: u8, materials: &mut Assets<StandardMaterial>) -> Handle<StandardMaterial> {
         self.cords
@@ -112,6 +145,26 @@ impl Stage {
             })
             .clone()
     }
+}
+
+/// The slow part of putting a thing in the room for the first time: its shapes and its print.
+pub struct Ready {
+    item: &'static Item,
+    color: u8,
+    body: Option<Vec<(crate::shape::Finish, Mesh)>>,
+    plates: Vec<(usize, u8, f32, panel::Drawn)>,
+}
+
+/// Works that out: on whatever thread this is called.
+pub fn ready(item: &'static Item, color: u8) -> Ready {
+    let plates = match item.what {
+        What::Module(m) => vec![(m, color, crate::things::CELL)],
+        What::Unit(m) => std::iter::once((m, color, DECK_CELL)).chain(reach::backs()[m].is_some().then_some((m | panel::BEHIND, color, DECK_CELL))).collect(),
+        What::Gear(m) => vec![(m, 0, DECK_CELL)],
+        _ => vec![],
+    };
+    let body = (!matches!(item.what, What::Module(_) | What::Unit(_))).then(|| { let (c, g) = tones(item, color); build::build(item, c, g).loose() });
+    Ready { item, color, body, plates: plates.into_iter().map(|(m, c, cell)| (m, c, cell, panel::draw(m, c, cell))).collect() }
 }
 
 /// The colour a thing is made in and the colour it shines in.
@@ -133,9 +186,13 @@ pub fn follow(time: Res<Time>, mut commands: Commands, session: Res<Session>, mu
     let (meshes, materials, images) = (&mut *shops.0, &mut *shops.1, &mut *shops.2);
     let stage = &mut *stage;
     let studio = &session.studio;
+    if stage.visit != session.visit {
+        stage.visit = session.visit;
+        stage.clear(&mut commands);
+    }
     if stage.room.as_ref() != Some(&studio.room) || quality.is_changed() {
         shells.iter().for_each(|e| commands.entity(e).despawn());
-        room::raise(&mut commands, &studio.room, &looks, meshes, materials, images, &mut air, quality.0 > crate::save::Picture::Light);
+        room::raise(&mut commands, &studio.room, &looks, meshes, materials, images, &mut air, quality.0 as u8);
         plates.relight(0.12 + studio.room.panel_light * 1.5, materials);
         stage.room = Some(studio.room.clone());
     }
@@ -174,7 +231,7 @@ pub fn follow(time: Res<Time>, mut commands: Commands, session: Res<Session>, mu
     stage.version = Some(session.version);
     reach.update(studio);
     // Things.
-    let gone: Vec<Id> = stage.things.iter().filter(|(id, s)| studio.things.get(id).is_none_or(|t| t.color != s.color)).map(|(id, _)| *id).collect();
+    let gone: Vec<Id> = stage.things.iter().filter(|(id, s)| studio.things.get(id).is_none_or(|t| (&t.key, t.color) != (&s.is.0, s.is.1))).map(|(id, _)| *id).collect();
     for id in gone {
         if let Some(s) = stage.things.remove(&id) {
             commands.entity(s.entity).despawn();
@@ -201,7 +258,7 @@ pub fn follow(time: Res<Time>, mut commands: Commands, session: Res<Session>, mu
         }
         let entity = spawn(&mut commands, stage, &mut plates, &looks, (meshes, materials, images), *id, item, thing.color, at);
         commands.entity(entity).insert(Switched(thing.on));
-        stage.things.insert(*id, Shown { entity, at, color: thing.color, on: thing.on });
+        stage.things.insert(*id, Shown { entity, at, is: (thing.key.clone(), thing.color), on: thing.on });
     }
     // Cables.
     let ends = |to: (Id, u8), c: &Cable| Some([reach::jack(studio, c.from.0, Spot::Out(c.from.1 as usize))?, reach::jack(studio, to.0, Spot::In(to.1 as usize))?]);
@@ -220,8 +277,9 @@ pub fn follow(time: Res<Time>, mut commands: Commands, session: Res<Session>, mu
         let line = if tidy { cords::end(studio, cable.from.0, Spot::Out(cable.from.1 as usize)).zip(cords::end(studio, to.0, Spot::In(to.1 as usize))) } else { None };
         let (points, ties) = line.map_or_else(|| (cords::hang(a, b, swing), vec![]), |(a, b)| cords::tidy(&a, &b, number));
         let mesh = panel::cable(a, b, &points, &ties, hex(panel::CABLES[cable.color as usize % panel::CABLES.len()]));
+        // (As it is from afar as well: a cable is thinner than what is left out there, and would come apart.)
         let cord = stage.cord(cable.color, 0, materials);
-        let entity = commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(cord), Transform::IDENTITY)).id();
+        let entity = commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(cord), Transform::IDENTITY, AsItIs)).id();
         stage.cables.insert(*to, Line { entity, cable: *cable, ends: [a.0, b.0], glow: 0, points });
     }
     stage.show_cables(&mut commands, &mut reach);
@@ -243,7 +301,7 @@ pub fn spawn(commands: &mut Commands, stage: &mut Stage, plates: &mut Plates, lo
     if let What::Unit(m) = item.what {
         panel::spawn(commands, plates, looks, (&mut *meshes, &mut *materials, &mut *images), root, id, m, color, DECK_CELL);
         if reach::backs()[m].is_some() {
-            let back = commands.spawn((Transform::from_xyz(0.0, 0.0, -reach::DEEP).with_rotation(Quat::from_rotation_y(PI)), Visibility::Inherited, ChildOf(root))).id();
+            let back = commands.spawn((Transform::from_xyz(0.0, 0.0, -reach::DEEP).with_rotation(Quat::from_rotation_y(PI)), Visibility::Inherited, Back, ChildOf(root))).id();
             panel::spawn(commands, plates, looks, (meshes, materials, images), back, id, m | panel::BEHIND, color, DECK_CELL);
         }
         return root;
@@ -260,8 +318,8 @@ pub fn spawn(commands: &mut Commands, stage: &mut Stage, plates: &mut Plates, lo
         shape.meshes(meshes).spawn(commands, looks, e);
     }
     if item.light > 0.0 {
-        let k = item.light * 26_000.0 / g.element_sum().max(0.35);
-        commands.spawn((Lamp(k), PointLight { color: LinearRgba::rgb(g.x, g.y, g.z).into(), intensity: k, range: 5.0 + item.light * 3.0, radius: 0.0, shadow_maps_enabled: false, ..default() }, Transform::from_translation(build::lamp_at(item)), ChildOf(root)));
+        let k = lumens(item, g);
+        commands.spawn((Lamp(k, id), PointLight { color: LinearRgba::rgb(g.x, g.y, g.z).into(), intensity: k, range: 5.0 + item.light * 3.0, radius: 0.0, shadow_maps_enabled: false, ..default() }, Transform::from_translation(build::lamp_at(item)), ChildOf(root)));
     }
     crate::show::fit(commands, item, id, root, meshes, materials, images);
     if let Some((name, paint, size, at)) = match item.key {
@@ -418,11 +476,27 @@ pub fn switch(changed: Query<(Entity, &Switched, &Body), Changed<Switched>>, ses
     }
 }
 
+/// The back of a unit in a rack.
+#[derive(Component)]
+pub struct Back;
+
+/// From the front nobody sees the backs, so nobody has to draw them.
+pub fn backs(eyes: Query<&GlobalTransform, With<crate::app::Eye>>, mut all: Query<(&GlobalTransform, &mut Visibility), With<Back>>) {
+    let Some(eye) = eyes.iter().next().map(|e| e.translation()) else { return };
+    for (at, mut v) in &mut all {
+        let seen = at.back().dot(eye - at.translation()) > -0.05;
+        v.set_if_neq(if seen { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
+/// Gear further off than an arm's length or three is looked after once in this many frames.
+const FAR_TURNS: u32 = 4;
+
 /// Knobs, buttons, lights, keys: once a frame, only what changed.
 #[allow(clippy::too_many_arguments)]
 pub fn move_parts(mut commands: Commands, time: Res<Time>, session: Res<Session>, mut stage: ResMut<Stage>, sound: Res<Sound>, looks: Res<Looks>, mut plates: ResMut<Plates>, eyes: Query<&GlobalTransform, With<crate::app::Eye>>, mut modules_here: Query<(&mut Module, &GlobalTransform)>, mut places: Query<&mut Transform>, mut skins: Query<&mut MeshMaterial3d<StandardMaterial>>, mut shops: Shops) {
     let dt = time.delta_secs();
-    let ease = 1.0 - (-dt * 26.0).exp();
+    let eases = [1.0, FAR_TURNS as f32].map(|k| 1.0 - (-dt * k * 26.0).exp());
     let bright = 0.55 + 0.45 * session.studio.room.panel_light;
     let Ok(view) = sound.view.lock() else { return };
     let eye = eyes.iter().next().map_or(Vec3::ZERO, |e| e.translation());
@@ -431,6 +505,8 @@ pub fn move_parts(mut commands: Commands, time: Res<Time>, session: Res<Session>
     if screens {
         stage.last_screen = time.elapsed_secs();
     }
+    stage.turn = stage.turn.wrapping_add(1);
+    let turn = stage.turn;
     let mut set = |e: Entity, m: &Handle<StandardMaterial>| {
         if let Ok(mut skin) = skins.get_mut(e) && skin.0 != *m {
             skin.0 = m.clone();
@@ -438,11 +514,16 @@ pub fn move_parts(mut commands: Commands, time: Res<Time>, session: Res<Session>
     };
     for (mut m, here) in &mut modules_here {
         let m = &mut *m;
+        let far = here.translation().distance(eye);
+        // (Nobody sees whether a knob across the room is a frame late.)
+        if far > 3.0 && !m.id.wrapping_add(turn).is_multiple_of(FAR_TURNS) {
+            continue;
+        }
+        let ease = eases[usize::from(far > 3.0)];
         let Some(thing) = session.studio.things.get(&m.id) else { continue };
         let params = &thing.params;
         let def = &modules::all()[m.def];
         let info = &reach::counts()[m.def].params;
-        let far = here.translation().distance(eye);
         let look = sound.patch.slot(m.id).and_then(|s| view.looks.get(s));
         for k in &mut m.knobs {
             let (Some(v), Some(p)) = (params.get(k.param), info.get(k.param)) else { continue };
@@ -583,4 +664,43 @@ pub fn wander(time: Res<Time>, session: Res<Session>, mut parts: Query<(&Moves, 
         }
     }
     rest.retain(|e, _| who.contains(*e));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{sound::Sound, starts};
+
+    /// From every first studio into every other, without leaving the program in between: what stands
+    /// there is what the studio says, where it says so, and nothing is left of the one before.
+    #[test]
+    fn another_studio_starts_from_nothing() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<Mesh>().init_asset::<Image>().init_asset::<StandardMaterial>();
+        app.init_resource::<Session>().init_resource::<Stage>().init_resource::<Plates>().init_resource::<Reach>().init_resource::<Air>().insert_resource(Quality(crate::save::Picture::Good));
+        app.add_systems(Startup, crate::shape::setup).add_systems(Update, follow);
+        let mut sound = Sound::open(256, true);
+        let mut before: Vec<Entity> = vec![];
+        for n in [0, 1, 2, 3, 4, 1, 0, 3, 1, 4, 2, 0] {
+            let (name, make) = starts::ALL[n];
+            app.world_mut().resource_mut::<Session>().enter(make(), 0, &mut sound);
+            app.update();
+            let world = app.world_mut();
+            for e in before.drain(..) {
+                assert!(world.get_entity(e).is_err(), "{name}: something is left of the studio before");
+            }
+            let mut bodies = world.query::<(Entity, &Body, &Transform)>();
+            let bodies: Vec<_> = bodies.iter(world).map(|(e, b, t)| (e, b.id, *t)).collect();
+            let (session, stage) = (world.resource::<Session>(), world.resource::<Stage>());
+            assert_eq!(bodies.len(), session.studio.things.len(), "{name}");
+            assert_eq!(stage.cables.len(), session.studio.cables.len(), "{name}");
+            for (e, id, at) in bodies {
+                assert_eq!(stage.things[&id].is.0, session.studio.things[&id].key, "{name}");
+                assert_eq!(Some(at), reach::place(&session.studio, id), "{name}: {}", session.studio.things[&id].key);
+                before.push(e);
+            }
+            before.extend(stage.cables.values().map(|l| l.entity));
+        }
+    }
 }

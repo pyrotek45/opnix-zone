@@ -11,6 +11,39 @@ settings that are about the player rather than a game ([`shared`]).
 A game started by itself uses the same code; it then has no shelf to go back to.
 
 
+## `oz_shell::card`
+
+What draws the picture: a graphics card of its own, one that is part of the processor, an old
+one, or no card at all. A game knows from it how much to ask for before the first frame.
+
+```rust
+pub enum Card {
+    /// One with memory of its own.
+    Big,
+    /// Part of the processor.
+    Small,
+    /// One from before Vulkan, spoken to in OpenGL.
+    Old,
+    /// None at all: the processor draws every pixel by itself.
+    None,
+}
+```
+
+What the graphics card is, as far as it matters.
+
+* `pub fn of(info: Option<&RenderAdapterInfo>) -> (Self, String)` - The card that is drawn with, and what it is called. Says so in the log.
+* `pub fn pixels(self) -> f32` - How many pixels to begin with, before anything was watched (for `oz_engine::pace::Share::new`).
+* `pub fn is_weak(self) -> bool` - Better begun with the least a game can show.
+
+```rust
+pub fn layers(many: usize) -> usize
+```
+
+How many layers a `D2Array` picture of so many should be given. Spoken to in OpenGL a picture is
+taken for a flat one if it has a single layer, and for the sides of cubes if they come in sixes,
+whatever it says: then nothing is seen of it. One layer more, never looked at, tells it apart.
+
+
 ## `oz_shell::curtain`
 
 The way from one place to the next: the picture goes dark, the loading screen says where to,

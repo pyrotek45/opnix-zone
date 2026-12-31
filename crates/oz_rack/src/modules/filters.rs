@@ -6,7 +6,7 @@ const PITCHED: Ctl = inp("CUTOFF");
 
 /// A cutoff knob moved by its CV input through its CV knob.
 fn cut(io: &Io, knob: usize, cv: usize, by: usize, s: usize) -> f32 {
-    io.p[knob] * (io.i(cv, s) * io.p[by]).clamp(-10.0, 10.0).exp2()
+    io.p[knob] * (io.i(cv, s) * io.p[by]).clamp(-10.0, 10.0).two()
 }
 
 pub fn all() -> Vec<Def> {
@@ -18,7 +18,7 @@ pub fn all() -> Vec<Def> {
             let mut f = Ladder::default();
             Box::new(move |io| {
                 for s in 0..BLOCK {
-                    let g = svf_g(cut(io, 0, 1, 3, s) * io.i(2, s).clamp(-6.0, 6.0).exp2(), sr);
+                    let g = svf_g(cut(io, 0, 1, 3, s) * io.i(2, s).clamp(-6.0, 6.0).two(), sr);
                     let res = (io.p[1] + io.i(3, s) * 0.1).clamp(0.0, 1.0) * 1.12;
                     let t = f.run(io.i(0, s) * (0.7 + io.p[2] * 4.0), g, res);
                     let back = 1.0 / (0.7 + io.p[2] * 2.4);
@@ -35,7 +35,7 @@ pub fn all() -> Vec<Def> {
             let mut f = Svf::default();
             Box::new(move |io| {
                 for s in 0..BLOCK {
-                    let g = svf_g(cut(io, 0, 1, 2, s) * io.i(2, s).clamp(-6.0, 6.0).exp2(), sr);
+                    let g = svf_g(cut(io, 0, 1, 2, s) * io.i(2, s).clamp(-6.0, 6.0).two(), sr);
                     let r = (io.p[1] + io.i(3, s) * 0.1).clamp(0.0, 1.0);
                     let b = f.run(io.i(0, s) * (1.0 - r * 0.4), g, 2.0 - r * 1.96);
                     io.o(0, s, b.lp);
@@ -51,13 +51,13 @@ pub fn all() -> Vec<Def> {
             let sr = mk.sr;
             let (mut f, mut e, mut env, mut acc, mut hp) = (Ladder::default(), Edge::default(), 0.0f32, 0.0f32, One(0.0));
             Box::new(move |io| {
-                let d = (-1.0 / (io.p[3] * sr * 0.5)).exp();
+                let d = (-1.0 / (io.p[3] * sr * 0.5)).fade();
                 for s in 0..BLOCK {
                     if e.rise(io.i(2, s)) { env = 1.0; if io.i(3, s) > 1.0 { acc = io.p[4] } }
                     env *= d;
                     acc *= 0.99985;
                     let open = env * io.p[2] * 4.5 + acc * 1.6 * env + io.i(1, s) * 0.6;
-                    let g = svf_g(io.p[0] * open.clamp(-8.0, 9.0).exp2(), sr);
+                    let g = svf_g(io.p[0] * open.clamp(-8.0, 9.0).two(), sr);
                     let t = f.run(io.i(0, s) * 1.4, g, 0.2 + io.p[1] * 0.92);
                     let y = hp.hp(t[2] * 0.7 + t[3], 0.006);
                     io.o(0, s, soft(y * (0.24 + acc * 0.25)) * 5.5);
@@ -75,8 +75,8 @@ pub fn all() -> Vec<Def> {
                     let c = cut(io, 0, 1, 3, s);
                     let d = (io.p[1] + io.i(2, s) * 0.4).clamp(-4.0, 4.0) * 0.5;
                     let k = 2.0 - io.p[2] * 1.94;
-                    let a = f[0].run(io.i(0, s), svf_g(c * (-d).exp2(), sr), k);
-                    let b = f[1].run(io.i(0, s), svf_g(c * d.exp2(), sr), k);
+                    let a = f[0].run(io.i(0, s), svf_g(c * (-d).two(), sr), k);
+                    let b = f[1].run(io.i(0, s), svf_g(c * d.two(), sr), k);
                     let (l, r) = match io.sw(4) { 0 => (a.lp, b.lp), 1 => (a.bp * 1.2, b.bp * 1.2), _ => (a.lp, b.hp) };
                     io.o(0, s, (l + r) * 0.7);
                     io.o(1, s, l);
@@ -91,7 +91,7 @@ pub fn all() -> Vec<Def> {
             let (mut line, mut lp, mut dc) = (Line::seconds(0.08, sr), One(0.0), Dc::default());
             Box::new(move |io| {
                 for s in 0..BLOCK {
-                    let back = sr / (io.p[0] * io.i(1, s).clamp(-5.0, 5.0).exp2()).clamp(14.0, 9000.0);
+                    let back = sr / (io.p[0] * io.i(1, s).clamp(-5.0, 5.0).two()).clamp(14.0, 9000.0);
                     let fb = (io.p[1] + io.i(2, s) * 0.1).clamp(-0.99, 0.99);
                     let y = lp.lp(line.read(back - 1.0), 1.0 - io.p[2] * 0.85);
                     let x = io.i(0, s);
@@ -108,7 +108,7 @@ pub fn all() -> Vec<Def> {
             const V: [[f32; 3]; 5] = [[730.0, 1090.0, 2440.0], [530.0, 1840.0, 2480.0], [270.0, 2290.0, 3010.0], [450.0, 800.0, 2830.0], [300.0, 870.0, 2240.0]];
             Box::new(move |io| {
                 let v = (io.p[0] + io.i(1, 0) * 0.1).clamp(0.0, 1.0) * 3.999;
-                let (n, t, size) = (v as usize, v.fract(), (-io.p[1] * 0.5).exp2());
+                let (n, t, size) = (v as usize, v.part(), (-io.p[1] * 0.5).two());
                 let g: [f32; 3] = std::array::from_fn(|k| svf_g(mix(V[n][k], V[n + 1][k], t) * size, sr));
                 let k = 0.5 - io.p[2] * 0.44;
                 for s in 0..BLOCK {
@@ -153,7 +153,7 @@ pub fn all() -> Vec<Def> {
                     // The lower it gets the slower it falls.
                     v += (want - v) * if want > v { up } else { down * (0.25 + v) };
                     let x = io.i(0, s);
-                    let y = if io.sw(2) == 1 { x } else { f.run(x, svf_g(30.0 * (v * 9.3).exp2(), sr), 1.6).lp };
+                    let y = if io.sw(2) == 1 { x } else { f.run(x, svf_g(30.0 * (v * 9.3).two(), sr), 1.6).lp };
                     io.o(0, s, if io.sw(2) == 2 { y } else { y * v });
                 }
                 io.leds[0] = v;
@@ -202,7 +202,7 @@ pub fn all() -> Vec<Def> {
         ], |mk| {
             let sr = mk.sr;
             let mut f = [Svf::default(); 8];
-            let g: [f32; 8] = std::array::from_fn(|n| svf_g(80.0 * (n as f32).exp2(), sr));
+            let g: [f32; 8] = std::array::from_fn(|n| svf_g(80.0 * (n as f32).two(), sr));
             Box::new(move |io| {
                 for s in 0..BLOCK {
                     let x = io.i(0, s);
@@ -225,7 +225,7 @@ pub fn all() -> Vec<Def> {
                     let t = (io.p[0] + io.i(1, s) * 0.1).clamp(-1.0, 1.0) * 2.2;
                     let x = io.i(0, s);
                     let low = one.lp(x, k);
-                    io.o(0, s, low * (-t).exp2() + (x - low) * t.exp2());
+                    io.o(0, s, low * (-t).two() + (x - low) * t.two());
                 }
             })
         }),
@@ -246,7 +246,7 @@ pub fn all() -> Vec<Def> {
                 for n in 0..5 {
                     let period = sr / hz(base + C[io.sw(1)][n] / 12.0).max(18.0);
                     let y = lp[n].lp(line[n].read(period - 1.0 - (1.0 - k) / k), k);
-                    line[n].push(if n & 1 == 0 { l } else { r } * 0.12 + y * (-6.9 * period / sr / io.p[2]).exp());
+                    line[n].push(if n & 1 == 0 { l } else { r } * 0.12 + y * (-6.9 * period / sr / io.p[2]).fade());
                     v[n & 1] += y;
                     v[1 - (n & 1)] += y * 0.4;
                 }

@@ -289,7 +289,7 @@ impl Io<'_> {
     }
     #[inline]
     pub fn sw(&self, n: usize) -> usize {
-        self.p[n].round().max(0.0) as usize
+        (self.p[n].max(0.0) + 0.5) as usize
     }
     #[inline]
     pub fn on(&self, n: usize) -> bool {

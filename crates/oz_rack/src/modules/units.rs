@@ -19,11 +19,11 @@ pub(super) fn db(name: &'static str, min: f32, max: f32, def: f32) -> Ctl {
 /// Volts to decibels, 0 at five volts.
 #[inline]
 pub(super) fn level(volts: f32) -> f32 {
-    20.0 * (volts.abs() * 0.2).max(1e-5).log10()
+    6.020_6 * log2((volts.abs() * 0.2).max(1e-5))
 }
 #[inline]
 pub(super) fn gain(db: f32) -> f32 {
-    (db * 0.166_096_4).exp2()
+    (db * 0.166_096_4).two()
 }
 
 /// A stereo box: `f` makes the new sound from the old. Its first setting is always ON, and
@@ -216,7 +216,7 @@ pub fn all() -> Vec<Def> {
                 let fast = (1.0 - io.p[7]) * 3.0;
                 let mut y = [0.0; 2];
                 for n in 0..3 {
-                    let slow = [3.0, 1.0, 0.4][n] * fast.exp2();
+                    let slow = [3.0, 1.0, 0.4][n] * fast.two();
                     let loud = level(if io.has(2) { io.i(2, s) } else { bands[0][n].abs().max(bands[1][n].abs()) });
                     let d = h[n].run(loud, io.p[3 + n], io.p[6], 4.0, glide(0.003 * slow, sr), glide(0.05 * slow, sr));
                     let g = gain(d + io.p[8 + n]);
@@ -297,7 +297,7 @@ pub fn all() -> Vec<Def> {
             stereo(mk, move |io, s, x| {
                 let every = [1.0, 2.0, 0.5, 4.0][io.sw(2)];
                 let long = every * 60.0 / io.beat.bpm;
-                if io.has(2) { if e.rise(io.i(2, s)) { t = 0.0 } t += 1.0 / sr } else { t = if io.beat.playing { (io.beat_at(s) / every as f64).fract() as f32 * long } else { 9.0 } }
+                if io.has(2) { if e.rise(io.i(2, s)) { t = 0.0 } t += 1.0 / sr } else { t = if io.beat.playing { (io.beat_at(s) / every as f64).part() as f32 * long } else { 9.0 } }
                 let up = (t / (long * (0.15 + io.p[3] * 0.85))).min(1.0);
                 let v = g.lp(1.0 - io.p[1] * (1.0 - up.powf(0.5 + io.p[4] * 3.0)), glide(0.002, sr));
                 if s == 0 { io.led(0, 1.0 - v) }
@@ -336,7 +336,7 @@ pub fn all() -> Vec<Def> {
         def("u_ten", "TEN-BAND EQ", Studio, "Draw the tone you want with your finger.", &graph, |mk| {
             let sr = mk.sr;
             let mut f = [Tone::default(); 10];
-            let g: [f32; 10] = std::array::from_fn(|n| svf_g(31.25 * (n as f32).exp2(), sr));
+            let g: [f32; 10] = std::array::from_fn(|n| svf_g(31.25 * (n as f32).two(), sr));
             stereo(mk, move |io, _, mut x| {
                 for n in 0..10 { if io.p[1 + n].abs() > 0.01 { x = f[n].run(x, Curve::Bell, g[n], gain(io.p[1 + n]) - 1.0, 1.3) } }
                 x.map(|x| x * gain(io.p[11]))
@@ -354,7 +354,7 @@ pub fn all() -> Vec<Def> {
                     let x = [io.i(1, s), io.or(2, s, io.i(1, s))];
                     let v = (io.p[1] + io.i(0, s) * 0.2).clamp(-1.0, 1.0);
                     let q = 1.4 - io.p[2] * 1.15;
-                    let (lo, hi) = (svf_g(20_000.0 * (v.min(0.0) * 8.5).exp2(), sr), svf_g(16.0 * (v.max(0.0) * 9.2).exp2(), sr));
+                    let (lo, hi) = (svf_g(20_000.0 * (v.min(0.0) * 8.5).two(), sr), svf_g(16.0 * (v.max(0.0) * 9.2).two(), sr));
                     let m = on.lp(io.p[0], k);
                     for c in 0..2 {
                         let y = a[c].run(x[c], lo, if v < -0.02 { q } else { 1.4 }).lp;
@@ -475,7 +475,7 @@ pub fn all() -> Vec<Def> {
                 let v = hi.run(y[0] + y[1], svf_g(3500.0, sr), 1.0).hp.abs();
                 let v = { let k = if v > e.0 { glide(0.002, sr) } else { glide(0.12, sr) }; e.lp(v, k) };
                 let open = (v * 6.0).min(1.0);
-                let top = 20_000.0 * (-(1.0 - open) * io.p[1] * 3.6).exp2();
+                let top = 20_000.0 * (-(1.0 - open) * io.p[1] * 3.6).two();
                 let loud = level(y[0].abs().max(y[1].abs()));
                 let shut = io.p[3] > -79.0 && loud < io.p[3];
                 let a = g.lp(!shut as u8 as f32, if shut { glide(0.25, sr) } else { glide(0.002, sr) });
@@ -513,7 +513,7 @@ pub fn all() -> Vec<Def> {
         ], |mk| {
             let sr = mk.sr;
             let (mut f, mut v) = ([[Svf::default(); 2]; 32], [0.0f32; 32]);
-            let g: [f32; 32] = std::array::from_fn(|n| svf_g(28.0 * (n as f32 * 0.305).exp2(), sr));
+            let g: [f32; 32] = std::array::from_fn(|n| svf_g(28.0 * (n as f32 * 0.305).two(), sr));
             Box::new(move |io| {
                 let fall = 1.0 - glide(0.05 + io.p[0] * 0.9, sr);
                 for s in 0..BLOCK {
@@ -541,7 +541,7 @@ pub fn all() -> Vec<Def> {
             const KIND: [usize; 8] = [0, 1, 2, 3, 4, 6, 9, 11];
             Box::new(move |io| {
                 let (tune, real) = [(0.72, 0.0), (1.0, 1.0), (1.7, 0.1), (0.5, 0.8), (2.3, 0.6)][io.sw(0)];
-                let tune = tune * (io.p[1] / 12.0).exp2();
+                let tune = tune * (io.p[1] / 12.0).two();
                 for n in io.notes.iter().filter(|n| n.on) {
                     let k = n.note as usize % 8;
                     d[k].hit(0.4 + 0.6 * n.vel);
@@ -585,6 +585,7 @@ pub fn all() -> Vec<Def> {
                         for v in v.iter_mut().filter(|v| v.key == n.note) { v.on = false }
                     }
                 }
+                let (near, swell, sink, last) = (glide(0.0015, sr), glide(slow, sr), glide(slow.max(0.3), sr), 3.0 / io.p[2]);
                 for s in 0..BLOCK {
                     if e.rise(io.i(1, s)) {
                         for n in [0usize, 2, 3] { if n == 0 || io.has(n) { v[next] = V { key: 255, hz: hz(io.i(n, s)), on: true, ..V::default() }; next = (next + 1) % 9; io.led(0, 1.0) } }
@@ -597,11 +598,11 @@ pub fn all() -> Vec<Def> {
                         v.a.step(st);
                         v.b.step((st * m).min(0.45));
                         v.c.step((st * third).min(0.45));
-                        let want = if slow > 0.0 { v.on as u8 as f32 } else { (-v.t * 3.0 / io.p[2]).exp() * if v.on { 1.0 } else { (-v.t * 0.5).exp() } };
-                        v.env += (want - v.env) * if slow > 0.0 { glide(if v.on { slow } else { slow.max(0.3) }, sr) } else { glide(0.0015, sr) };
-                        if v.env < 1e-4 && v.t > 0.2 && !v.on { v.t = 99.0 }
-                        let shake = deep * if fall < 0.0 { 1.0 - (v.t * fall).exp() } else { (-v.t * fall).exp() * 0.8 + 0.2 };
-                        let tick = sin1(v.c.0) * (-v.t * 14.0).exp() * 0.18 * io.p[1];
+                        let want = if slow > 0.0 { v.on as u8 as f32 } else { (-v.t * last).fade() * if v.on { 1.0 } else { (-v.t * 0.5).fade() } };
+                        v.env += (want - v.env) * if slow > 0.0 { if v.on { swell } else { sink } } else { near };
+                        if v.env < 1e-4 && v.t > 0.2 && !(v.on && slow > 0.0) { v.t = 99.0 }
+                        let shake = deep * if fall < 0.0 { 1.0 - (v.t * fall).fade() } else { (-v.t * fall).fade() * 0.8 + 0.2 };
+                        let tick = sin1(v.c.0) * (-v.t * 14.0).fade() * 0.18 * io.p[1];
                         y += (sin1(v.a.0 + sin1(v.b.0) * shake) + tick) * v.env;
                     }
                     if s == 0 { io.led(0, 0.0) }

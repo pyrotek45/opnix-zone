@@ -121,6 +121,9 @@ pub struct Session {
     pub studio: Studio,
     /// Goes up with every change to what stands where.
     pub version: u32,
+    /// How often this player has moved in somewhere. Every studio numbers its things from the same
+    /// start: whoever remembers one by its number has to forget it when this changes.
+    pub visit: u32,
     /// Goes up with every change worth keeping.
     pub edits: u32,
     /// This player's number: the host is 0.
@@ -163,7 +166,7 @@ pub struct Session {
 impl Default for Session {
     fn default() -> Self {
         Self {
-            links: vec![], studio: Studio::default(), version: 0, edits: 0, me: 0, name: "PLAYER".into(), style: Style::default(), people: vec![], poses: vec![], talk: vec![], notes: vec![], rights: 2, heard: vec![], flung: vec![], held: HashMap::default(), standing: Standing::Alone, moved_in: false,
+            links: vec![], studio: Studio::default(), version: 0, visit: 0, edits: 0, me: 0, name: "PLAYER".into(), style: Style::default(), people: vec![], poses: vec![], talk: vec![], notes: vec![], rights: 2, heard: vec![], flung: vec![], held: HashMap::default(), standing: Standing::Alone, moved_in: false,
             line: SyncCell::new(Line::Alone), next: 1, undo: vec![], redo: vec![], waiting: HashMap::default(), clock: 0.0, told_pose: 0.0, told_beat: 0.0, told_people: 0.0, steer: 0, code: None, invite: None, reply: None,
         }
     }
@@ -199,6 +202,9 @@ impl Session {
             t.shared = match t.shared.take() { Some(s) => s.fixed(&t.key).map(Box::new), None => crate::shared::new(&t.key) };
         }
         self.version += 1;
+        self.visit += 1;
+        self.heard.clear();
+        self.flung.clear();
         self.edits = 0;
         self.undo.clear();
         self.redo.clear();

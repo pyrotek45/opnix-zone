@@ -8,6 +8,8 @@ license.workspace = true
 default = ["audio"]
 # A sound card and MIDI keyboards. Without it the studio still runs, silently.
 audio = ["dep:cpal", "dep:midir"]
+# `OPNIX_PROFILE=secs` prints what each system and render pass takes.
+profile = ["oz_engine/profile", "oz_rack/timing"]
 
 [dependencies]
 oz_core.workspace = true

@@ -8,6 +8,7 @@ use bevy::{
     prelude::*,
     render::mesh::{Indices, PrimitiveTopology},
 };
+use oz_engine::lean;
 use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +26,19 @@ pub enum Finish {
 }
 pub use Finish::*;
 const FINISHES: usize = 8;
+
+/// How rough and how metallic it is, of what can share a mesh.
+fn made_of(finish: Finish) -> Option<(f32, f32)> {
+    match finish {
+        Matte => Some((0.85, 0.0)),
+        Satin => Some((0.42, 0.0)),
+        // (Under a coat of varnish.)
+        Gloss => Some((0.18, 0.0)),
+        Metal => Some((0.3, 0.92)),
+        Wood => Some((0.5, 0.0)),
+        Cloth | Glow | Glass => None,
+    }
+}
 
 /// The materials everything shares.
 #[derive(Resource, Clone)]
@@ -61,7 +75,7 @@ pub fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMateri
     let wood = images.add(wood.image(true));
     let cloth_bumps = images.add(Canvas::bumps(128, 128, 1.1, weave));
     let cloth = images.add(cloth.image(true));
-    let base = |rough: f32, metal: f32| StandardMaterial { perceptual_roughness: rough, metallic: metal, reflectance: 0.45, ..default() };
+    let base = |(rough, metal): (f32, f32)| StandardMaterial { perceptual_roughness: rough, metallic: metal, reflectance: 0.45, ..default() };
     let glow: Vec<_> = (0..GLOW_STEPS)
         .map(|n| {
             let k = n as f32 / (GLOW_STEPS - 1) as f32;
@@ -70,14 +84,14 @@ pub fn setup(mut commands: Commands, mut materials: ResMut<Assets<StandardMateri
         })
         .collect();
     let finish = [
-        materials.add(base(0.85, 0.0)),
-        materials.add(base(0.42, 0.0)),
-        materials.add(StandardMaterial { clearcoat: 0.8, clearcoat_perceptual_roughness: 0.12, ..base(0.3, 0.0) }),
-        materials.add(base(0.3, 0.92)),
-        materials.add(StandardMaterial { base_color_texture: Some(cloth), normal_map_texture: Some(cloth_bumps), ..base(0.96, 0.0) }),
-        materials.add(StandardMaterial { base_color_texture: Some(wood), ..base(0.5, 0.0) }),
+        materials.add(base(made_of(Matte).unwrap_or_default())),
+        materials.add(base(made_of(Satin).unwrap_or_default())),
+        materials.add(base(made_of(Gloss).unwrap_or_default())),
+        materials.add(base(made_of(Metal).unwrap_or_default())),
+        materials.add(StandardMaterial { base_color_texture: Some(cloth), normal_map_texture: Some(cloth_bumps), ..base((0.96, 0.0)) }),
+        materials.add(StandardMaterial { base_color_texture: Some(wood), ..base(made_of(Wood).unwrap_or_default()) }),
         glow[10].clone(),
-        materials.add(StandardMaterial { base_color: Color::srgba(0.75, 0.9, 1.0, 0.13), alpha_mode: AlphaMode::Blend, double_sided: true, cull_mode: None, ..base(0.06, 0.0) }),
+        materials.add(StandardMaterial { base_color: Color::srgba(0.75, 0.9, 1.0, 0.13), alpha_mode: AlphaMode::Blend, double_sided: true, cull_mode: None, ..base((0.06, 0.0)) }),
     ];
     commands.insert_resource(Looks { finish, glow });
 }
@@ -99,14 +113,21 @@ impl Part {
         self.uv.push(uv.to_array());
         self.at.len() as u32 - 1
     }
-    fn mesh(self, bumpy: bool) -> Mesh {
-        let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::all())
+    fn add(&mut self, p: Part) {
+        let start = self.at.len() as u32;
+        self.at.extend(p.at);
+        self.normal.extend(p.normal);
+        self.color.extend(p.color);
+        self.uv.extend(p.uv);
+        self.index.extend(p.index.iter().map(|i| i + start));
+    }
+    fn mesh(self) -> Mesh {
+        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::all())
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.at)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normal)
             .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.color)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv)
-            .with_inserted_indices(Indices::U32(self.index));
-        if bumpy { mesh.with_generated_tangents().unwrap_or_else(|_| unreachable!("a list of triangles with everything on it")) } else { mesh }
+            .with_inserted_indices(Indices::U32(self.index))
     }
 }
 
@@ -348,8 +369,27 @@ impl Shape {
 
     /// One mesh for each finish there is.
     pub fn meshes(self, meshes: &mut Assets<Mesh>) -> Baked {
+        Baked::of(self.loose(), meshes)
+    }
+
+    /// The same before the engine has them: this can be done on another thread.
+    pub fn loose(self) -> Vec<(Finish, Mesh)> {
         let all = [Matte, Satin, Gloss, Metal, Cloth, Wood, Glow, Glass];
-        Baked(self.parts.into_iter().zip(all).filter(|(p, _)| !p.index.is_empty()).map(|(p, f)| (f, meshes.add(p.mesh(f == Cloth)))).collect())
+        // What is solid and has no weave is drawn in one go: every corner knows what it is made of.
+        let (mut solid, mut rest) = (Part::default(), Vec::new());
+        for (mut p, f) in self.parts.into_iter().zip(all).filter(|(p, _)| !p.index.is_empty()) {
+            let Some((rough, metal)) = made_of(f) else {
+                rest.push((f, p));
+                continue;
+            };
+            let said = lean::finish(rough, metal, f == Wood);
+            p.color.iter_mut().for_each(|c| c[3] = said);
+            solid.add(p);
+        }
+        if !solid.index.is_empty() {
+            rest.push((Wood, solid));
+        }
+        rest.into_iter().map(|(f, p)| (f, p.mesh())).collect()
     }
 
     /// Everything in one mesh, whatever its finish.
@@ -358,15 +398,8 @@ impl Shape {
     }
     pub fn raw(self) -> Mesh {
         let mut out = Part::default();
-        for p in self.parts {
-            let start = out.at.len() as u32;
-            out.at.extend(p.at);
-            out.normal.extend(p.normal);
-            out.color.extend(p.color);
-            out.uv.extend(p.uv);
-            out.index.extend(p.index.iter().map(|i| i + start));
-        }
-        out.mesh(false)
+        self.parts.into_iter().for_each(|p| out.add(p));
+        out.mesh()
     }
 }
 
@@ -379,6 +412,9 @@ pub struct Baked(pub Vec<(Finish, Handle<Mesh>)>);
 pub struct Shine;
 
 impl Baked {
+    pub fn of(loose: Vec<(Finish, Mesh)>, meshes: &mut Assets<Mesh>) -> Self {
+        Self(loose.into_iter().map(|(f, m)| (f, meshes.add(m))).collect())
+    }
     pub fn spawn(&self, commands: &mut Commands, looks: &Looks, parent: Entity) {
         for (finish, mesh) in &self.0 {
             let mut e = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(looks.finish[*finish as usize].clone()), ChildOf(parent)));

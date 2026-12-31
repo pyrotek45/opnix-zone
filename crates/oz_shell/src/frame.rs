@@ -1,10 +1,11 @@
 //! The one window, and what is in it now.
 
-use crate::Shared;
+use crate::{Shared, draw::DrawPlugin};
 use bevy::{
     app::PluginGroupBuilder,
     log::LogPlugin,
     prelude::*,
+    render::RenderPlugin,
     window::{PresentMode, WindowMode},
 };
 use std::sync::{
@@ -122,7 +123,10 @@ pub fn plugins(window: Window, log: LogPlugin) -> PluginGroupBuilder {
     static LOGGED: OnceLock<()> = OnceLock::new();
     #[cfg(feature = "profile")]
     let log = crate::profile::listen(log);
-    let plugins = DefaultPlugins.set(WindowPlugin { primary_window: Some(window), ..default() });
+    // (With OpenGL there is a line in every frame on a guess that does no harm.)
+    let log = LogPlugin { filter: format!("{},wgpu_hal::gles=off", log.filter), ..log };
+    let plugins = DefaultPlugins.build().set(WindowPlugin { primary_window: Some(window), ..default() });
+    let plugins = plugins.add_before::<RenderPlugin>(DrawPlugin).disable::<RenderPlugin>();
     #[cfg(feature = "profile")]
     let plugins = plugins.add(bevy::render::diagnostic::RenderDiagnosticsPlugin);
     if LOGGED.set(()).is_ok() { plugins.set(log) } else { plugins.disable::<LogPlugin>() }

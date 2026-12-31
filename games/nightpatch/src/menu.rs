@@ -12,11 +12,10 @@ use crate::{
     save::{self, Settings},
     session::{GAME, RIGHTS, Session, Standing},
     sound::{Fx, Sound},
-    stage::Quality,
     starts,
     studio::{Id, FLOORS, OUTSIDE, Op, Room, Studio, WALLS, WINDOWS},
     things::{COLORS, GLOWS, Shelf, What, find, items},
-    ui::{Block, Card, Does, Fill, Page, Says, Slides},
+    ui::{Block, Card, Does, Fill, Live, Page, Says, Slides},
 };
 use oz_rack::face::Spot;
 use bevy::{
@@ -106,6 +105,7 @@ pub enum Pick {
     Light,
     Hat,
     Quality,
+    Sharp,
     Buffer,
     Rights,
 }
@@ -210,12 +210,18 @@ pub struct Menu {
     queue: Vec<Key>,
     pub family: Family,
     leaving: bool,
+    /// What draws the picture and how fast, for the settings.
+    pub drawing: String,
     plugged: Vec<String>,
 }
 
 impl Menu {
     pub fn busy(&self) -> bool {
         self.screen != Screen::None
+    }
+    /// The catalogue is open.
+    pub fn shopping(&self) -> bool {
+        self.screen == Screen::Shop
     }
     pub fn chatting(&self) -> Option<&str> {
         (self.screen == Screen::Chat).then_some(&self.text)
@@ -333,7 +339,7 @@ fn shelf_color(s: Shelf) -> u32 {
 const HELP: [(&str, &str); 15] = [
     ("GETTING ABOUT", "W A S D WALK. SHIFT RUNS, SPACE JUMPS, C CROUCHES. TAB FREES THE POINTER, WHICH IS HANDY AT A RACK: THEN DRAG WITH THE RIGHT BUTTON TO LOOK ROUND. HOLD THE RIGHT BUTTON TO ZOOM IN."),
     ("KNOBS AND SWITCHES", "DRAG A KNOB UP OR DOWN, OR ROLL THE WHEEL OVER IT. SHIFT IS FINER. THE MIDDLE BUTTON PUTS IT BACK THE WAY IT CAME."),
-    ("CABLES", "DRAG FROM ONE JACK TO ANOTHER, OR CLICK BOTH. PULL A CABLE OUT AT ITS INPUT. AN OUTPUT CAN FEED AS MANY INPUTS AS YOU LIKE: HOLD SHIFT TO KEEP PULLING. LOOK AT A JACK OR A CABLE AND BOTH ENDS LIGHT UP. L TIDIES ALL CABLES ALONG THE EDGES, THINS THEM OUT OR HIDES THEM. THE MENU HAS A LIST OF THEM. SOUND HAS TO REACH A SPEAKER OR A HEADPHONE BOX BEFORE YOU HEAR IT."),
+    ("CABLES", "CLICK A JACK TO TAKE ITS CABLE OUT, OR TO START ONE. IT STAYS IN YOUR HAND UNTIL YOU CLICK ANOTHER JACK; DRAGGING WORKS TOO. ESC PUTS IT BACK, X TAKES IT AWAY. AN OUTPUT CAN FEED AS MANY INPUTS AS YOU LIKE: SHIFT AND CLICK STARTS ONE MORE, AND THE WHEEL PICKS ONE OF SEVERAL. LOOK AT A JACK OR A CABLE AND BOTH ENDS LIGHT UP. L TIDIES ALL CABLES ALONG THE EDGES, THINS THEM OUT OR HIDES THEM. THE MENU HAS A LIST OF THEM. SOUND HAS TO REACH A SPEAKER OR A HEADPHONE BOX BEFORE YOU HEAR IT."),
     ("PLAYING", "CLICK KEYS AND PADS, OR PRESS F AT AN INSTRUMENT AND PLAY WITH YOUR COMPUTER'S KEYBOARD: Z TO M IS ONE OCTAVE, Q TO U THE NEXT. A MIDI KEYBOARD JUST WORKS: PLUG IT IN AND PLAY. TO TURN A KNOB HERE WITH ONE ON YOUR CONTROLLER, LOOK AT IT, PRESS M AND MOVE YOURS. P STARTS AND STOPS THE CLOCK, [ AND ] CHANGE THE TEMPO."),
     ("BUILDING", "B OPENS THE CATALOGUE. CLICK A THING AND PUT IT DOWN. G MOVES WHAT YOU LOOK AT, N MAKES ONE MORE, V CHANGES ITS COLOUR, X TAKES IT AWAY. CTRL + Z TAKES ANYTHING BACK."),
     ("IN YOUR HANDS", "SMALL THINGS: E OR G PICKS THEM UP. CLICK PUTS THEM DOWN, G DROPS THEM, F THROWS: HOLD IT LONGER TO THROW FURTHER. HOLD THE RIGHT BUTTON AND MOVE THE MOUSE TO SPIN WHAT YOU HOLD, X TIPS IT OVER, THE WHEEL TURNS IT. ESC PUTS IT BACK WHERE IT WAS. FURNITURE MOVES OVER WHEN THERE IS SOMETHING IN ITS WAY."),
@@ -344,8 +350,8 @@ const HELP: [(&str, &str); 15] = [
     ("CASSETTES", "TAPE MACHINES RECORD ON THE CASSETTE THAT IS IN THEM. CLICK IT TO TAKE IT OUT, CARRY IT, CLICK ON ANOTHER MACHINE TO PUT IT IN THERE. E WRITES ON ITS LABEL. IN THE MENU, RECORDINGS CAN BE PUT ON A CASSETTE AND A CASSETTE SAVED AS A FILE."),
     ("RECORDING", "R RECORDS WHAT GOES THROUGH THE MASTER MACHINE TO A FILE, FOR EVERYBODY IN THE STUDIO. CASSETTES AND LOOPERS ARE KEPT WITH THE STUDIO."),
     ("LISTENING", "EVERY SPEAKER STANDS SOMEWHERE AND SOUNDS LIKE IT. H PUTS ON HEADPHONES: THEN YOU HEAR ONLY WHAT IS PLUGGED INTO THEIR BOX."),
-    ("WITH A CONTROLLER", "STICKS WALK AND LOOK. THE LOWER BUTTON GRABS, PLUGS AND PRESSES: HOLD IT ON A KNOB AND PUSH THE RIGHT STICK. HOLD THE LEFT BUMPER FOR MORE: MOVE, ONE MORE, COLOUR, AWAY. THE TRIGGERS ZOOM AND GRAB. AT AN INSTRUMENT THE D-PAD AND THE FOUR BUTTONS ARE A SCALE, AND THE LEFT TRIGGER MAKES THEM SHARP. ALL OF IT IS UNDER CONTROLS."),
-    ("TOGETHER", "T TALKS, 1 TO 8 WAVE, DANCE AND CLAP, E SITS DOWN OR USES A THING, F5 SHOWS YOURSELF, F2 TAKES A PHOTO. EVERYBODY CAN PLAY AND PATCH THE SAME RACK AT ONCE."),
+    ("WITH A CONTROLLER", "STICKS WALK AND LOOK. THE LOWER BUTTON STEPS UP TO THE GEAR IN FRONT OF YOU: THERE THE LEFT STICK GOES FROM KNOB TO KNOB AND THE RIGHT STICK TURNS THE ONE YOU ARE ON, WITH NOTHING TO HOLD. ON A JACK THE LOWER BUTTON TAKES A CABLE, THE LEFT STICK GOES FROM JACK TO JACK, AND THE LOWER BUTTON PLUGS IT IN. THE BUMPERS GO TO THE GEAR BESIDE IT, THE RIGHT BUTTON STEPS BACK. AT AN INSTRUMENT THE D-PAD AND THE FOUR BUTTONS ARE A SCALE, THE LEFT TRIGGER MAKES THEM SHARP, AND THE STICKS STILL TURN ITS KNOBS. AWAY FROM GEAR, HOLD THE LEFT BUMPER FOR MORE. THE BOTTOM OF THE SCREEN ALWAYS SAYS WHAT DOES WHAT."),
+    ("TOGETHER", "T TALKS, 1 TO 8 WAVE, DANCE AND CLAP, E SITS DOWN OR USES A THING, F5 SHOWS YOURSELF, F2 TAKES A PHOTO, F3 SAYS HOW FAST THE GAME RUNS AND WHAT HOLDS IT UP. EVERYBODY CAN PLAY AND PATCH THE SAME RACK AT ONCE."),
 ];
 
 impl Menu {
@@ -594,9 +600,9 @@ impl Menu {
                 out
             }
             Tab::Settings => vec![
-                head("SOUND"), slider("VOLUME", Dial::Volume), choice("ANSWERS IN", &["3 MS", "6 MS", "12 MS", "24 MS"], settings.buffer, Pick::Buffer), say(format!("{} AT {} HZ. LONGER IS SAFER IF IT CRACKLES. CHANGES WHEN THE GAME NEXT STARTS.", sound.card, sound.sr)),
-                head("PICTURE"), choice("QUALITY", &["LIGHT", "GOOD", "EVERYTHING"], settings.quality as u8, Pick::Quality), slider("HOW WIDE YOU SEE", Dial::Fov), slider("SIZE OF LETTERS", Dial::Size),
-                Block::Row(vec![("FULL SCREEN".into(), Act::Flip(0), settings.fullscreen), ("STEADY PICTURE (VSYNC)".into(), Act::Flip(5), settings.vsync), ("KEEP IT SMOOTH".into(), Act::Flip(6), settings.keep_smooth), ("HINTS".into(), Act::Flip(3), settings.hints)]),
+                head("SOUND"), slider("VOLUME", Dial::Volume), choice("ANSWERS IN", &["3 MS", "6 MS", "12 MS", "24 MS"], settings.buffer, Pick::Buffer), say(format!("{} AT {} HZ. LONGER IS SAFER IF IT CRACKLES. CHANGES WHEN THE GAME NEXT STARTS.", sound.card, sound.sr)), Block::Live(Live::Sound),
+                head("PICTURE"), choice("QUALITY", &["LIGHT", "GOOD", "EVERYTHING"], settings.quality as u8, Pick::Quality), choice("SHARPNESS", &crate::picture::SHARP.map(|s| s.0), settings.sharp, Pick::Sharp), Block::Live(Live::Picture), slider("HOW WIDE YOU SEE", Dial::Fov), slider("SIZE OF LETTERS", Dial::Size),
+                Block::Row(vec![("FULL SCREEN".into(), Act::Flip(0), settings.fullscreen), ("STEADY PICTURE (VSYNC)".into(), Act::Flip(5), settings.vsync), ("HINTS".into(), Act::Flip(3), settings.hints)]),
                 head("MIDI KEYBOARDS AND CONTROLLERS"),
                 say(if self.plugged.is_empty() { "NONE PLUGGED IN. THEY CAN BE PLUGGED IN AT ANY TIME.".to_string() } else { self.plugged.join(", ") }),
                 say("KEYS PLAY THE INSTRUMENT YOU LOOK AT OR PLAYED LAST. LOOK AT A KNOB OR SWITCH, PRESS M, AND MOVE A KNOB, FADER OR PAD ON YOUR CONTROLLER: IT FOLLOWS FROM NOW ON. M AT AN INSTRUMENT GIVES IT A KEYBOARD OF ITS OWN. LINKS ARE SAVED WITH THE STUDIO."),
@@ -654,7 +660,7 @@ fn dial(what: Dial, room: &Room, session: &Session, settings: &Settings) -> (f32
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn run(
     time: Res<Time>, keys: Res<ButtonInput<KeyCode>>, mouse: Res<ButtonInput<MouseButton>>, mut typed: MessageReader<KeyboardInput>, mut menu: ResMut<Menu>, mut session: ResMut<Session>, mut sound: ResMut<Sound>, mut settings: ResMut<Settings>,
-    mut me: ResMut<Me>, mut booth: ResMut<Booth>, mut quality: ResMut<Quality>, mut exit: MessageWriter<oz_shell::Leave>, midi: Res<crate::midi::Midi>, mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut me: ResMut<Me>, mut booth: ResMut<Booth>, mut exit: MessageWriter<oz_shell::Leave>, midi: Res<crate::midi::Midi>, mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut ui: ParamSet<(Query<(&Interaction, &Does), Changed<Interaction>>, Query<(&Interaction, &Slides, &RelativeCursorPosition)>, Query<(&Fill, &mut Node)>, Query<(&Says, &mut Text)>)>,
 ) {
     let menu = &mut *menu;
@@ -808,7 +814,7 @@ pub fn run(
     // Whatever happened to the others.
     if session.moved_in {
         session.moved_in = false;
-        me.let_go(session, sound);
+        // (Nothing is put back: what was in hand is of the studio before.)
         let yaw = me.yaw;
         *me = Me::default();
         me.yaw = yaw;
@@ -852,10 +858,6 @@ pub fn run(
         menu.plugged = midi.plugged();
     }
     sound.keep_takes = settings.keep_takes;
-    let q = Quality(settings.quality);
-    if *quality != q {
-        *quality = q;
-    }
     if let Ok(mut w) = windows.single_mut() {
         let mode = oz_shell::frame::mode(settings.fullscreen);
         if w.mode != mode {
@@ -870,7 +872,7 @@ pub fn run(
         let first = menu.drawn.as_ref().is_none_or(|p| p.title != "CATALOGUE");
         let page = menu.with_letters(menu.shop());
         if first || menu.page.as_ref() != Some(&page) {
-            let cards: Vec<&'static str> = page.blocks.iter().filter_map(|b| if let Block::Cards(c) = b { Some(c.iter().map(|c| c.key)) } else { None }).flatten().take(48).collect();
+            let cards: Vec<&'static str> = page.blocks.iter().filter_map(|b| if let Block::Cards(c) = b { Some(c.iter().map(|c| c.key)) } else { None }).flatten().collect();
             booth.want(cards.into_iter());
         }
         menu.page = Some(page);
@@ -1024,7 +1026,7 @@ impl Menu {
             Act::Pick(Pick::Hang, n) => me.thin = n,
             Act::Pick(what, n) => self.pick(what, n, session, sound, settings),
             Act::Flip(n) => {
-                let v = match n { 0 => &mut settings.fullscreen, 1 => &mut settings.upside_down, 2 => &mut settings.keep_takes, 4 => &mut settings.pad_flip, 5 => &mut settings.vsync, 6 => &mut settings.keep_smooth, _ => &mut settings.hints };
+                let v = match n { 0 => &mut settings.fullscreen, 1 => &mut settings.upside_down, 2 => &mut settings.keep_takes, 4 => &mut settings.pad_flip, 5 => &mut settings.vsync, _ => &mut settings.hints };
                 *v = !*v;
                 settings.save();
             }
@@ -1151,6 +1153,7 @@ impl Menu {
             Pick::Light => style.light = n,
             Pick::Hat => style.hat = n,
             Pick::Quality => settings.quality = n.try_into().unwrap_or_default(),
+            Pick::Sharp => settings.sharp = n,
             Pick::Buffer => settings.buffer = n,
             Pick::Rights => session.allow(n),
         }

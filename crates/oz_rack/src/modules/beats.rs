@@ -8,8 +8,8 @@ fn sixteenth(io: &Io, s: usize, swing: f32) -> i64 {
         return -1;
     }
     let b = io.beat_at(s) * 4.0 + 1e-6;
-    let n = b.floor() as i64;
-    if n & 1 == 1 && b.fract() < swing as f64 * 0.33 { n - 1 } else { n }
+    let n = b.down() as i64;
+    if n & 1 == 1 && b.part() < swing as f64 * 0.33 { n - 1 } else { n }
 }
 
 fn grid(names: &[&'static str]) -> Vec<Ctl> {
@@ -82,15 +82,15 @@ pub fn all() -> Vec<Def> {
                     if now < 0 { io.mem[40] = 0.0 }
                     last = now;
                     t += 1.0 / sr;
-                    let env = long.lp((-t * 2.6 / io.p[G + 1]).exp(), 0.02);
-                    kick.step(io.p[G] * (1.0 + 2.6 * (-t * 48.0).exp()) / sr);
-                    let k = if t < 12.0 { soft((kick.sin() * env + n.next() * (-t * 420.0).exp() * io.p[G + 2] * 0.7) * hard * (1.0 + drive * 0.25)) } else { 0.0 };
+                    let env = long.lp((-t * 2.6 / io.p[G + 1]).fade(), 0.02);
+                    kick.step(io.p[G] * (1.0 + 2.6 * (-t * 48.0).fade()) / sr);
+                    let k = if t < 12.0 { soft((kick.sin() * env + n.next() * (-t * 420.0).fade() * io.p[G + 2] * 0.7) * hard * (1.0 + drive * 0.25)) } else { 0.0 };
                     let w = n.next();
                     let sn = d[1].run(1, sr, 0.85 + io.p[G + 3] * 0.4, 0.0);
                     let sn = sn * 0.7 + f.run(w * sn.abs().sqrt(), svf_g(4200.0, sr), 1.0).bp * io.p[G + 4] * 0.9;
                     let cl = d[2].run(4, sr, 1.0, 0.0);
                     let hat = d[3].run(2, sr, 1.0, 0.0);
-                    let fade = open.lp(0.0, 1.0 - (-1.0 / (io.p[G + 5] * 0.5 * sr)).exp());
+                    let fade = open.lp(0.0, 1.0 - (-1.0 / (io.p[G + 5] * 0.5 * sr)).fade());
                     let op = d[4].run(3, sr, 1.0, 0.0) * fade.max(0.0).sqrt();
                     let rest = [d[5].run(5, sr, 0.9, 0.0), d[6].run(11, sr, 1.0, 0.0) * 0.7, d[7].run(12, sr, 1.0, 0.0) * 0.8];
                     let (k, sn, h) = (k * io.p[G + 8] * 1.1, sn * io.p[G + 9], (hat + op) * io.p[G + 10]);
@@ -115,7 +115,7 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| {
                 for q in io.notes.iter().filter(|q| q.on) { let k = q.note as usize % 8; d[k].hit(q.vel); if k == 2 { d[3].hush() } }
                 let (tune, real) = [(0.92, 0.55), (1.0, 1.0), (1.35, 0.8), (0.55, 0.7)][io.sw(G)];
-                let tune = tune * (io.p[G + 1] / 12.0).exp2();
+                let tune = tune * (io.p[G + 1] / 12.0).two();
                 let steps = [2048.0, 128.0, 32.0][io.sw(G + 2)];
                 for s in 0..BLOCK {
                     let now = sixteenth(io, s, io.p[G + 4]);
@@ -140,7 +140,7 @@ pub fn all() -> Vec<Def> {
                         l += y * (1.0 - pan) * 1.5;
                         r += y * pan * 1.5;
                     }
-                    if take { for (k, y) in [l, r, a[0], a[1]].into_iter().enumerate() { keep[k] = (y * steps).round() / steps } }
+                    if take { for (k, y) in [l, r, a[0], a[1]].into_iter().enumerate() { keep[k] = (y * steps).near() / steps } }
                     let m = keep[0].abs().max(keep[1].abs());
                     let env = { let k = if m > e.0 { 0.02 } else { glide(0.12, sr) }; e.lp(m, k) };
                     let g = (1.0 + io.p[G + 7] * 1.6) / (1.0 + env * io.p[G + 7] * 3.2) * io.p[G + 8];
@@ -184,7 +184,7 @@ pub fn all() -> Vec<Def> {
                     let m = y.iter().sum::<f32>();
                     // (An old small speaker inside, whatever it is plugged into.)
                     let m = f[0].run(m, svf_g(75.0, sr), 1.2).hp;
-                    let m = f[1].run(m, svf_g(6500.0 * (io.p[7] * 1.6).exp2(), sr), 1.2).lp;
+                    let m = f[1].run(m, svf_g(6500.0 * (io.p[7] * 1.6).two(), sr), 1.2).lp;
                     let o = soft(m * 1.3) * 6.0 * io.p[8];
                     beat -= 1.0;
                     io.o(0, s, o);
@@ -201,9 +201,9 @@ pub fn all() -> Vec<Def> {
             const KIND: [usize; 8] = [0, 1, 2, 4, 6, 8, 11, 12];
             let (mut last, mut t) = (-1i64, [0.0f32; 4]);
             Box::new(move |io| {
-                let peg = |io: &Io, k: usize, n: i64| { let p = &io.p[k * 5..]; let (hits, long) = (p[1].round() as i64, p[2].round().max(1.0) as i64); let at = (n - p[3].round() as i64).rem_euclid(long); (at * hits).rem_euclid(long) < hits };
+                let peg = |io: &Io, k: usize, n: i64| { let p = &io.p[k * 5..]; let (hits, long) = (p[1].near() as i64, p[2].near().max(1.0) as i64); let at = (n - p[3].near() as i64).rem_euclid(long); (at * hits).rem_euclid(long) < hits };
                 let (tune, real) = [(1.0, 0.0), (1.0, 1.0), (2.1, 0.3), (0.55, 0.6)][io.sw(20)];
-                let tune = tune * (io.p[21] / 12.0).exp2();
+                let tune = tune * (io.p[21] / 12.0).two();
                 for q in io.notes.iter().filter(|q| q.on) {
                     let k = q.note as usize % 4;
                     d[k].hit(q.vel);
@@ -230,7 +230,7 @@ pub fn all() -> Vec<Def> {
                 // The wheels, pegs only, and where each is now.
                 for x in io.screen.iter_mut() { *x = 0.0 }
                 for k in 0..4 {
-                    let (long, far) = (io.p[k * 5 + 2].round().max(1.0) as usize, 0.95 - k as f32 * 0.2);
+                    let (long, far) = (io.p[k * 5 + 2].near().max(1.0) as usize, 0.95 - k as f32 * 0.2);
                     for n in 0..16 {
                         let q = k * 32 + n * 2;
                         let now = last.max(0) as usize % long;
@@ -260,7 +260,7 @@ pub fn all() -> Vec<Def> {
                     any = 0.012 * sr;
                     if k == 2 { d[3].hush() }
                     if io.on(0) && io.beat.playing {
-                        let near = (io.beat_at(0) * 4.0).round() as i64;
+                        let near = (io.beat_at(0) * 4.0).near() as i64;
                         let at = near.rem_euclid(long) as usize;
                         io.mem[at / 3] = (io.mem[at / 3] as u64 | 1u64 << (at % 3 * 16 + k)) as f64;
                         // (Just heard: not again a moment later.)
@@ -268,7 +268,7 @@ pub fn all() -> Vec<Def> {
                     }
                 }
                 let (tune, real) = [(1.0, 0.0), (1.0, 1.0), (2.1, 0.3), (0.55, 0.6)][io.sw(4)];
-                let tune = tune * (io.p[5] / 12.0).exp2();
+                let tune = tune * (io.p[5] / 12.0).two();
                 for s in 0..BLOCK {
                     let now = sixteenth(io, s, io.p[6]);
                     if now != last && now >= 0 && io.on(3) {
@@ -287,7 +287,7 @@ pub fn all() -> Vec<Def> {
                     io.o(2, s, if any > 0.0 { GATE } else { 0.0 });
                     io.air[s] = (l + r) * io.p[9] * 0.1;
                 }
-                io.leds[0] = io.p[0] * if (io.beat.beat * 2.0).fract() < 0.6 { 1.0 } else { 0.35 };
+                io.leds[0] = io.p[0] * if (io.beat.beat * 2.0).part() < 0.6 { 1.0 } else { 0.35 };
                 // The loop from left to right, taller where more is hit, and where it is now.
                 let here = if last >= 0 { last.rem_euclid(long) } else { -1 };
                 for x in 0..128usize {

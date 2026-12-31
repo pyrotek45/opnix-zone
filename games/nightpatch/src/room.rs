@@ -1,5 +1,6 @@
 //! The room itself: walls with windows in them, floor, ceiling, and the light it is lived in.
 
+use oz_engine::lean;
 use crate::{
     ink::{Canvas, cloud, hash, hex},
     outside,
@@ -30,7 +31,7 @@ pub struct Air {
 }
 
 /// The thickness of walls.
-const THICK: f32 = 0.22;
+pub const THICK: f32 = 0.22;
 
 /// A hole for a window in a wall `long` and `high`: left, right, bottom, top, from the middle
 /// of the wall's foot.
@@ -197,28 +198,35 @@ fn flat(corners: [Vec3; 4], uv: impl Fn(Vec3) -> Vec2, normal: Vec3, into: &mut 
 }
 
 fn to_mesh(m: (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>)) -> Mesh {
-    let mesh = Mesh::new(bevy::render::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::all())
+    Mesh::new(bevy::render::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::all())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, m.0)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, m.1)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, m.2)
-        .with_inserted_indices(bevy::render::mesh::Indices::U32(m.3));
-    let plain = mesh.clone();
-    mesh.with_generated_tangents().unwrap_or(plain)
+        .with_inserted_indices(bevy::render::mesh::Indices::U32(m.3))
+}
+
+/// What colour the walls are, painted like this.
+pub fn painted(room: &Room, paint: Vec3) -> Vec3 {
+    match room.wall { 2 => hex(0x8a5a36).lerp(paint, 0.35), 3 => Vec3::splat(0.42).lerp(paint, 0.3), 1 => hex(0xa8553f).lerp(paint, 0.5), 5 => paint * 0.6, _ => paint }
+}
+
+pub fn floor_tone(room: &Room) -> Vec3 {
+    match room.floor { 0 => hex(0xc08a55), 1 => hex(0x5a3a28), 2 => hex(0x8a8d92), 3 => hex(0x4a4e5e), 4 => hex(0xe8e2d4), _ => hex(0xa06a3c) }
 }
 
 /// Puts the room up. Whatever [`Shell`] stood there before is the caller's to clear.
-pub fn raise(commands: &mut Commands, room: &Room, looks: &Looks, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>, air: &mut Air, shadows: bool) {
+pub fn raise(commands: &mut Commands, room: &Room, looks: &Looks, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>, air: &mut Air, quality: u8) {
+    let live = quality > 1;
     let [w, h, d] = room.size;
     let root = commands.spawn((Shell, Transform::IDENTITY, Visibility::Inherited)).id();
-    let paint = hex(COLORS[room.wall_color as usize % COLORS.len()].1);
-    let paint = match room.wall { 2 => hex(0x8a5a36).lerp(paint, 0.35), 3 => Vec3::splat(0.42).lerp(paint, 0.3), 1 => hex(0xa8553f).lerp(paint, 0.5), 5 => paint * 0.6, _ => paint };
+    let paint = painted(room, hex(COLORS[room.wall_color as usize % COLORS.len()].1));
     let surface = |tone: Vec3, floor: bool, kind: u8, metres: f32, materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image>| {
         let (map, bumps, rough) = skin(floor, kind, images);
         let _ = metres;
         materials.add(StandardMaterial { base_color: LinearRgba::rgb(tone.x, tone.y, tone.z).into(), base_color_texture: Some(map), normal_map_texture: Some(bumps), perceptual_roughness: rough, reflectance: 0.4, ..default() })
     };
     let wall_look = surface(paint, false, room.wall, 2.0, materials, images);
-    let floor_tone = match room.floor { 0 => hex(0xc08a55), 1 => hex(0x5a3a28), 2 => hex(0x8a8d92), 3 => hex(0x4a4e5e), 4 => hex(0xe8e2d4), _ => hex(0xa06a3c) };
+    let floor_tone = floor_tone(room);
     let floor_look = surface(floor_tone, true, room.floor, 2.0, materials, images);
 
     let mut floor = default();
@@ -308,56 +316,30 @@ pub fn raise(commands: &mut Commands, room: &Room, looks: &Looks, meshes: &mut A
     trim.meshes(meshes).spawn(commands, looks, root);
 
     // ---- Light --------------------------------------------------------------------------------
-    let area = w * d;
-    if room.light > 0.01 {
-        let (nx, nz) = (((w / 7.0).round() as i32).clamp(1, 2), ((d / 7.0).round() as i32).clamp(1, 2));
-        for x in 0..nx {
-            for z in 0..nz {
-                let p = Vec3::new(((x as f32 + 0.5) / nx as f32 - 0.5) * w, h - 0.06, ((z as f32 + 0.5) / nz as f32 - 0.5) * d);
-                commands.spawn((
-                    SpotLight { color: Color::srgb(1.0, 0.83, 0.64), intensity: room.light * room.light * 60_000.0 * area / (nx * nz) as f32, range: 26.0, radius: 0.12, inner_angle: 0.7, outer_angle: 1.45, shadow_maps_enabled: shadows, shadow_normal_bias: 1.2, ..default() },
-                    Transform::from_translation(p).looking_at(p - Vec3::Y, Vec3::Z),
-                    ChildOf(root),
-                ));
-            }
-        }
-    }
-    if room.strip_light > 0.02 {
-        for n in 0..4 {
-            let (place, long) = wall(n, room.size);
-            let count = (long / 3.2).round().max(1.0) as i32;
-            for k in 0..count {
-                let p = place.transform_point(Vec3::new(((k as f32 + 0.5) / count as f32 - 0.5) * long, h - 0.12, 0.3));
-                commands.spawn((PointLight { color: LinearRgba::rgb(glow.x, glow.y, glow.z).into(), intensity: room.strip_light * 24_000.0 / glow.element_sum().max(0.3), range: 6.5, radius: 0.0, shadow_maps_enabled: false, ..default() }, Transform::from_translation(p), ChildOf(root)));
-            }
-        }
-    }
     let view = outside::look(room.outside);
     let open = room.windows.iter().enumerate().map(|(n, k)| { let (_, long) = wall(n, room.size); hole(*k, long, h).map_or(0.0, |[a, b, lo, hi]| (b - a) * (hi - lo)) });
     let open: Vec<f32> = open.collect();
-    // The sky comes in at every window as soft light of its own colour.
-    for (n, m2) in open.iter().enumerate().filter(|o| *o.1 > 0.1) {
-        let (place, long) = wall(n, room.size);
-        let Some([a, b, lo, hi]) = hole(room.windows[n], long, h) else { continue };
-        let count = ((b - a) / 3.0).ceil().max(1.0) as i32;
-        for k in 0..count {
-            let p = Vec3::new(a + (b - a) * (k as f32 + 0.5) / count as f32, (lo + hi) * 0.5, 0.15);
-            commands.spawn((
-                SpotLight { color: LinearRgba::rgb(view.sky.x, view.sky.y, view.sky.z).into(), intensity: view.spill * m2 / count as f32 * 9000.0, range: 14.0, radius: 0.5, inner_angle: 0.4, outer_angle: 1.5, shadow_maps_enabled: false, ..default() },
-                Transform::from_translation(place.transform_point(p)).looking_to(place.rotation * Vec3::new(0.0, -0.25, 1.0), Vec3::Y),
-                ChildOf(root),
-            ));
-        }
+    // (Otherwise all of it is in the grid, see `light`, and these are seen in what is shiny and nowhere else.)
+    let radius = |r: f32| if live { r } else { lean::GLEAM };
+    for l in crate::light::sources(room).iter().filter(|_| quality > 0) {
+        let (color, intensity) = l.color();
+        let mut e = commands.spawn((Transform::from_translation(l.at), ChildOf(root)));
+        match l.spot {
+            None => e.insert(PointLight { color, intensity, range: l.range, radius: radius(0.0), shadow_maps_enabled: false, ..default() }),
+            Some((way, whole, none)) => {
+                let down = way.y < -0.9;
+                e.insert((SpotLight { color, intensity, range: l.range, radius: radius(if down { 0.12 } else { 0.5 }), inner_angle: whole.acos(), outer_angle: none.acos(), shadow_maps_enabled: down && live, shadow_normal_bias: 1.2, ..default() }, Transform::from_translation(l.at).looking_to(way, if down { Vec3::Z } else { Vec3::Y })))
+            }
+        };
     }
-    if view.sun_light > 0.0 {
+    if live && view.sun_light > 0.0 {
         commands.spawn((
-            DirectionalLight { color: LinearRgba::rgb(view.sun.x, view.sun.y, view.sun.z).into(), illuminance: view.sun_light, shadow_maps_enabled: shadows, shadow_depth_bias: 0.04, shadow_normal_bias: 1.4, ..default() },
+            DirectionalLight { color: LinearRgba::rgb(view.sun.x, view.sun.y, view.sun.z).into(), illuminance: view.sun_light, shadow_maps_enabled: true, shadow_depth_bias: 0.04, shadow_normal_bias: 1.4, ..default() },
             CascadeShadowConfigBuilder { num_cascades: 2, first_cascade_far_bound: 9.0, maximum_distance: 40.0, ..default() }.build(),
             Transform::default().looking_to(-outside::sun_way(room, view.high), Vec3::Y),
             ChildOf(root),
         ));
     }
-    outside::raise(commands, root, room, looks, meshes, materials);
 
     let inside = glow * room.strip_light * 0.35 + hex(0xffd9a6) * room.light * 0.5 + 0.02;
     air.map = Some(reflections(inside, paint, floor_tone, view.sky * view.spill, &open, images));

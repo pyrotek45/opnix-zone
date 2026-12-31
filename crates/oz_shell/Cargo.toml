@@ -12,10 +12,13 @@ profile = ["bevy/trace", "bevy/debug"]
 [dependencies]
 oz_core.workspace = true
 bevy = { workspace = true, features = [
-  "bevy_asset", "bevy_color", "bevy_core_pipeline", "bevy_render", "bevy_camera", "bevy_image", "bevy_shader",
+  "bevy_asset", "bevy_color", "bevy_core_pipeline", "bevy_post_process", "bevy_render", "bevy_camera", "bevy_image", "bevy_shader",
   "bevy_winit", "bevy_window", "bevy_gilrs", "bevy_text", "bevy_ui", "bevy_ui_render", "default_font",
   "x11", "wayland",
 ] }
+# Named only for OpenGL, which Bevy leaves out. Without it a graphics card from before Vulkan is not
+# used at all, and the processor draws everything.
+wgpu = { version = "30", default-features = false, features = ["gles"] }
 
 [lints]
 workspace = true

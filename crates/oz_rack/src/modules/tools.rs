@@ -104,7 +104,7 @@ pub fn all() -> Vec<Def> {
         def("octave", "TRANSPOSE", Tool, "Moves a pitch by octaves and semitones, exactly.", &[
             knob("OCTAVE", -4.0, 4.0, 0.0).unit("st").big(), semi("SEMI", 12.0), knob("FINE", -50.0, 50.0, 0.0).unit("ct"), inp("PITCH"), inp("PLUS"), out("PITCH"), out("OCT UP"), out("FIFTH"),
         ], |_| Box::new(move |io| for s in 0..BLOCK {
-            let v = io.i(0, s) + io.i(1, s) + io.p[0].round() + io.p[1].round() / 12.0 + io.p[2] / 1200.0;
+            let v = io.i(0, s) + io.i(1, s) + io.p[0].near() + io.p[1].near() / 12.0 + io.p[2] / 1200.0;
             io.o(0, s, v);
             io.o(1, s, v + 1.0);
             io.o(2, s, v + 7.0 / 12.0);
@@ -192,7 +192,7 @@ pub fn all() -> Vec<Def> {
                 for s in 0..BLOCK {
                     let x = io.i(0, s);
                     io.o(0, s, x);
-                    if t.push(x, io.p[0].round() as usize) { for n in 0..128 { io.screen[n] = (t.buf[n] * io.p[1] * 0.15).clamp(-1.0, 1.0) } }
+                    if t.push(x, io.p[0].near() as usize) { for n in 0..128 { io.screen[n] = (t.buf[n] * io.p[1] * 0.15).clamp(-1.0, 1.0) } }
                 }
             })
         }),
@@ -212,7 +212,7 @@ pub fn all() -> Vec<Def> {
             BARS, knob("GAIN", 0.2, 6.0, 1.5), inp("IN"), out("THRU"),
         ], |mk| {
             let (mut f, mut v) = ([Svf::default(); 32], [0.0f32; 32]);
-            let g: [f32; 32] = std::array::from_fn(|n| svf_g(40.0 * (n as f32 * 0.275).exp2(), mk.sr));
+            let g: [f32; 32] = std::array::from_fn(|n| svf_g(40.0 * (n as f32 * 0.275).two(), mk.sr));
             Box::new(move |io| {
                 for s in 0..BLOCK {
                     let x = io.i(0, s);
@@ -246,7 +246,7 @@ pub fn all() -> Vec<Def> {
                 let note = if hz_now > 20.0 && t < sr * 0.5 { 69.0 + 12.0 * (hz_now / 440.0).log2() } else { 0.0 };
                 io.screen[0] = note;
                 io.screen[1] = if note > 0.0 { 1.0 } else { 0.0 };
-                let off = note - note.round();
+                let off = note - note.near();
                 for (n, on) in [off < -0.06, off.abs() <= 0.06, off > 0.06].into_iter().enumerate() { io.leds[n] = (on && note > 0.0) as u8 as f32 }
             })
         }),
@@ -269,7 +269,7 @@ pub fn all() -> Vec<Def> {
             let (mut v, mut e, seed) = (0.0f32, Edge::default(), mk.seed);
             Box::new(move |io| {
                 for s in 0..BLOCK { let x = io.i(0, s); io.o(0, s, x); v = (x.abs() * 0.16).max(v * 0.9998); if e.rise(x) { io.mem[0] += 1.0 } }
-                let t = if io.has(0) { io.mem[0] } else { (io.beat_at(0) * 2.0).floor() };
+                let t = if io.has(0) { io.mem[0] } else { (io.beat_at(0) * 2.0).down() };
                 for n in 0..8 {
                     let on = match io.sw(0) { 0 => (t as i64).rem_euclid(8) == n as i64, 1 => v * 8.0 > n as f32, _ => dice(seed + n as u64, t as u64) > 0.6 };
                     io.led(n, on as u8 as f32);

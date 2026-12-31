@@ -3,6 +3,7 @@
 
 use oz_shell::fit::{fit, set_scale};
 use crate::{
+    close,
     app::Eye,
     hands::{self, Grip, Me},
     ink::hex,
@@ -38,6 +39,7 @@ pub enum Part {
     Notes,
     Hint(usize),
     HintKey(usize),
+    HintWhat(usize),
     /// What to press while sitting at something.
     Seat,
 }
@@ -52,6 +54,15 @@ fn px(v: f32) -> Val {
 
 /// The keys worth a button at the bottom of the screen.
 const HINTS: [(&str, &str); 9] = [("B", "ADD"), ("TAB", "POINTER"), ("P", "PLAY"), ("R", "RECORD"), ("H", "HEADPHONES"), ("L", "CABLES"), ("T", "TALK"), ("Q", "POINT"), ("ESC", "MENU")];
+
+/// The same for a controller, and what its buttons do while the left bumper is held.
+const PAD_HINTS: [[(GamepadButton, &str); 9]; 2] = {
+    use GamepadButton as G;
+    [
+        [(G::South, "STEP UP"), (G::West, "USE, SIT"), (G::North, "ADD GEAR"), (G::DPadUp, "PLAY"), (G::DPadRight, "RECORD"), (G::DPadDown, "HEADPHONES"), (G::DPadLeft, "TAKE BACK"), (G::Start, "MENU"), (G::LeftTrigger, "MORE")],
+        [(G::South, "MOVE IT"), (G::West, "TAKE AWAY"), (G::North, "ONE MORE"), (G::East, "COLOUR"), (G::RightThumb, "TURN ROUND"), (G::DPadRight, "CABLES"), (G::DPadUp, "FASTER"), (G::DPadDown, "SLOWER"), (G::Select, "TALK")],
+    ]
+};
 
 pub fn raise(mut commands: Commands, letters: Res<Letters>) {
     let text = |part: Part, size: f32, c: u32, loud: bool| (words(&letters, "", size, color(c, 1.0), loud), part);
@@ -86,7 +97,7 @@ pub fn raise(mut commands: Commands, letters: Res<Letters>) {
             for (n, (key, what)) in HINTS.iter().enumerate() {
                 p.spawn((Part::Hint(n), Node { border_radius: BorderRadius::all(px(8.0)), align_items: AlignItems::Center, column_gap: px(7.0), padding: UiRect::axes(px(9.0), px(6.0)), ..default() }, BackgroundColor(glass(0.55)))).with_children(|p| {
                     p.spawn((Node { border_radius: BorderRadius::all(px(5.0)), padding: UiRect::axes(px(6.0), px(3.0)), ..default() }, BackgroundColor(color(INK, 0.14)))).with_child((words(&letters, *key, 11.5, color(ACCENT, 1.0), true), Part::HintKey(n)));
-                    p.spawn(words(&letters, *what, 11.5, color(INK, 0.85), false));
+                    p.spawn((words(&letters, *what, 11.5, color(INK, 0.85), false), Part::HintWhat(n)));
                 });
             }
         });
@@ -134,14 +145,18 @@ pub fn tell(
     let beat = sound.view.lock().map_or(0.0, |v| v.beat);
     let s = &session.studio;
     let look = if menu.busy() && menu.chatting().is_none() { None } else { hands::words(&me, &session) };
-    let quiet = settings.hints || matches!(me.grip, Grip::Carry(_) | Grip::Cable { .. });
+    let quiet = settings.hints || matches!(me.grip, Grip::Carry(_) | Grip::Cable(_));
     // Bare walls and furniture say nothing unless hints are wanted.
     for (part, mut text) in &mut texts {
         let want = match part {
             Part::Name => look.as_ref().map_or(String::new(), |l| l.0.clone()),
+            Part::Can if me.close.is_some() && !matches!(me.grip, Grip::Cable(_)) => close::can(&me, s, &pad).unwrap_or_default(),
             Part::Can => look.as_ref().filter(|_| quiet).map_or(String::new(), |l| pad.say(&l.1, !matches!(me.grip, Grip::None))),
+            Part::Seat if me.close.is_some() => close::help(&me, s, &pad).unwrap_or_default(),
             Part::Seat => me.desk.or(me.arcade).and_then(|id| s.things.get(&id)).map_or(String::new(), |t| seat_help(&t.key, pad.device.is_pad(), |b| pad.label(b))),
+            Part::HintKey(n) if pad.device.is_pad() => pad.label(PAD_HINTS[pad.more as usize][*n].0).into(),
             Part::HintKey(n) => pad.key(HINTS[*n].0),
+            Part::HintWhat(n) => if pad.device.is_pad() { PAD_HINTS[pad.more as usize][*n].1 } else { HINTS[*n].1 }.into(),
             Part::Studio => s.name.clone(),
             Part::Beat => {
                 let bar = if s.playing { format!("{}.{}", beat as u64 / 4 + 1, beat as u64 % 4 + 1) } else { "STOPPED".into() };
@@ -174,12 +189,16 @@ pub fn tell(
             Part::Level(n) => {
                 let db = 20.0 * sound.level[*n].max(1e-4).log10();
                 let k = ((db + 48.0) / 48.0).clamp(0.0, 1.0) * 100.0;
-                node.width = Val::Percent(k);
+                // (In steps of a pixel or so: a new width has everything laid out again.)
+                let wide = Val::Percent((k * 1.5).round() / 1.5);
+                if node.width != wide {
+                    node.width = wide;
+                }
                 back.set_if_neq(BackgroundColor(color(if db > -1.5 { RED } else if db > -8.0 { ACCENT } else { COOL }, 0.9)));
             }
             Part::Hint(n) => {
-                let lit = match n { 1 => me.free, 2 => s.playing, 3 => sound.recording.is_some(), 4 => me.phones.is_some(), 5 => me.thin > 0, _ => false };
-                back.set_if_neq(BackgroundColor(if lit { color(if *n == 3 { RED } else { ACCENT }, 0.34) } else { glass(0.55) }));
+                let lit = match n { _ if pad.device.is_pad() => match PAD_HINTS[pad.more as usize][*n].1 { "PLAY" => s.playing, "RECORD" => sound.recording.is_some(), "HEADPHONES" => me.phones.is_some(), "MORE" => pad.more, _ => false }, 1 => me.free, 2 => s.playing, 3 => sound.recording.is_some(), 4 => me.phones.is_some(), 5 => me.thin > 0, _ => false };
+                back.set_if_neq(BackgroundColor(if lit { color(if *n == 3 && !pad.device.is_pad() || *n == 4 && pad.device.is_pad() { RED } else { ACCENT }, 0.34) } else { glass(0.55) }));
             }
             _ => {}
         }
@@ -187,11 +206,11 @@ pub fn tell(
     let open = menu.busy() && menu.chatting().is_none();
     for (part, mut v) in &mut seen {
         let on = match part {
-            Part::Cross => !open && !me.free && me.desk.or(me.arcade).is_none() && !me.third,
+            Part::Cross => !open && !me.free && me.close.is_none() && me.desk.or(me.arcade).is_none() && !me.third,
             Part::Tip => look.is_some(),
             Part::TypeBox => menu.chatting().is_some(),
             Part::Corner | Part::People => !open && me.desk.or(me.arcade).is_none(),
-            Part::Hint(n) => settings.hints && !open && me.desk.or(me.arcade).is_none() && !(*n == 1 && pad.device.is_pad()),
+            Part::Hint(_) => settings.hints && !open && me.close.is_none() && me.desk.or(me.arcade).is_none() && !(pad.device.is_pad() && (me.play.is_some() || !matches!(me.grip, Grip::None))),
             _ => continue,
         };
         v.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
@@ -201,10 +220,19 @@ pub fn tell(
     }
 }
 
+/// Moves what floats, if it moved at all: everything touched is laid out again.
+fn put(node: &mut Mut<Node>, at: Vec2) {
+    let want = ((at.x * 2.0).round() * 0.5, (at.y * 2.0).round() * 0.5);
+    let want = (px(want.0), px(want.1));
+    if (node.left, node.top) != want {
+        (node.left, node.top) = want;
+    }
+}
+
 /// Names over heads.
 #[allow(clippy::type_complexity)]
-pub fn names(mut commands: Commands, letters: Res<Letters>, menu: Res<Menu>, session: Res<Session>, scale: Res<UiScale>, eyes: Query<(&Camera, &GlobalTransform), With<Eye>>, robots: Query<(Entity, &Robot, &Transform)>, mut tags: Query<(Entity, &Tag, &mut Node, &mut Visibility, &Children)>, mut texts: Query<(&mut Text, &mut TextColor), With<Tagged>>) {
-    let Ok((camera, eye)) = eyes.single() else { return };
+pub fn names(mut commands: Commands, windows: Query<&Window>, letters: Res<Letters>, menu: Res<Menu>, session: Res<Session>, scale: Res<UiScale>, eyes: Query<(&Camera, &GlobalTransform), With<Eye>>, robots: Query<(Entity, &Robot, &Transform)>, mut tags: Query<(Entity, &Tag, &mut Node, &mut Visibility, &Children)>, mut texts: Query<(&mut Text, &mut TextColor), With<Tagged>>) {
+    let (Ok((camera, eye)), Ok(w)) = (eyes.single(), windows.single()) else { return };
     for (e, tag, mut node, mut v, below) in &mut tags {
         let Ok((_, r, at)) = robots.get(tag.0) else {
             commands.entity(e).despawn();
@@ -214,8 +242,8 @@ pub fn names(mut commands: Commands, letters: Res<Letters>, menu: Res<Menu>, ses
         let p = at.translation + Vec3::Y * up;
         let spot = (r.who != session.me && menu.hidden == 0).then(|| camera.world_to_viewport(eye, p).ok()).flatten().filter(|_| eye.translation().distance(p) < 14.0);
         v.set_if_neq(if spot.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-        if let Some(s) = spot {
-            (node.left, node.top) = (px(s.x / scale.0 - 100.0), px(s.y / scale.0 - 12.0));
+        if let Some(s) = spot.map(|s| crate::picture::to_window(camera, w, s)) {
+            put(&mut node, s / scale.0 - Vec2::new(100.0, 12.0));
         }
         for c in below {
             if let Ok((mut t, mut c)) = texts.get_mut(*c) {
@@ -239,8 +267,8 @@ pub fn names(mut commands: Commands, letters: Res<Letters>, menu: Res<Menu>, ses
 pub struct Pin(u8);
 
 /// What somebody points out: a mark everybody sees, through walls of gear too.
-pub fn pins(mut commands: Commands, time: Res<Time>, letters: Res<Letters>, menu: Res<Menu>, me: Res<Me>, session: Res<Session>, scale: Res<UiScale>, eyes: Query<(&Camera, &GlobalTransform), With<Eye>>, mut all: Query<(Entity, &Pin, &mut Node, &mut Visibility)>) {
-    let Ok((camera, eye)) = eyes.single() else { return };
+pub fn pins(mut commands: Commands, windows: Query<&Window>, time: Res<Time>, letters: Res<Letters>, menu: Res<Menu>, me: Res<Me>, session: Res<Session>, scale: Res<UiScale>, eyes: Query<(&Camera, &GlobalTransform), With<Eye>>, mut all: Query<(Entity, &Pin, &mut Node, &mut Visibility)>) {
+    let (Ok((camera, eye)), Ok(w)) = (eyes.single(), windows.single()) else { return };
     let mut now: Vec<(u8, Vec3)> = session.poses.iter().filter(|p| p.0 != session.me).filter_map(|p| Some((p.0, Vec3::from(p.1.ping?)))).collect();
     now.extend(me.ping.map(|p| (session.me, p.0)));
     for (e, pin, mut node, mut v) in &mut all {
@@ -251,9 +279,9 @@ pub fn pins(mut commands: Commands, time: Res<Time>, letters: Res<Letters>, menu
         let (_, at) = now.swap_remove(n);
         let spot = camera.world_to_viewport(eye, at).ok().filter(|_| menu.hidden == 0);
         v.set_if_neq(if spot.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-        if let Some(s) = spot {
+        if let Some(s) = spot.map(|s| crate::picture::to_window(camera, w, s)) {
             let hop = 5.0 * (time.elapsed_secs() * 5.0).sin().abs();
-            (node.left, node.top) = (px(s.x / scale.0 - 100.0), px(s.y / scale.0 - 48.0 - hop));
+            put(&mut node, s / scale.0 - Vec2::new(100.0, 48.0 + hop));
         }
     }
     for (who, _) in now {
@@ -290,5 +318,62 @@ pub fn photo(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, mut menu: 
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
             sound.fx(Fx::Click, None, 0.6);
         }
+    }
+}
+
+/// How many lines of [`speed`] are kept in the file: two for each minute.
+const SPEED_LINES: usize = 240;
+
+#[derive(Component)]
+pub struct Speed;
+
+/// F3: how fast it runs and what holds it up. The same goes into `speed.txt` beside the settings
+/// every half minute, so that somebody whose game is slow can send it.
+#[allow(clippy::too_many_arguments)]
+pub fn speed(
+    mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, letters: Res<Letters>, gauge: Res<oz_engine::gauge::Gauge>, sight: Option<Res<crate::picture::Sight>>, sound: Res<Sound>, settings: Res<Settings>, windows: Query<&Window>,
+    mut shown: Query<(Entity, &mut Text), With<Speed>>, mut seen: Local<u32>, mut lines: Local<Vec<String>>,
+) {
+    let mut fresh = false;
+    if keys.just_pressed(KeyCode::F3) {
+        if let Ok((e, _)) = shown.single() {
+            commands.entity(e).despawn();
+        } else {
+            fresh = true;
+            commands.spawn((Speed, words(&letters, "", 14.0, color(COOL, 1.0), false), Node { position_type: PositionType::Absolute, left: px(18.0), top: px(110.0), ..default() }, GlobalZIndex(50)));
+        }
+    }
+    if *seen == gauge.turn && !fresh {
+        return;
+    }
+    *seen = gauge.turn;
+    let (Some(sight), Ok(w)) = (sight, windows.single()) else { return };
+    let (r, size) = (gauge.now, w.physical_size().as_vec2());
+    let all = [
+        format!("{:.0} PICTURES A SECOND, THE LONGEST {:.0} MS, {} HITCHES", r.rate, r.worst, r.hitches),
+        format!("GAME {:.1} MS   DRAWING {:.1} MS   CARD {}   SOUND {:.0} %", r.game, r.draw, r.card.map_or("DOES NOT SAY".into(), |c| format!("{c:.1} MS")), sound.effort() * 100.0),
+        format!("HOLDING IT UP: {}", r.slowest()),
+        format!("{:.0} X {:.0} OF {:.0} X {:.0}   QUALITY {} SHARPNESS {} GIVEN UP {}", size.x * sight.now, size.y * sight.now, size.x, size.y, settings.quality as u8, settings.sharp, sight.gives),
+        sight.name.to_uppercase(),
+    ];
+    for (_, mut t) in &mut shown {
+        t.0 = all.join("\n");
+    }
+    if crate::shots::wanted() {
+        println!("SPEED {}", all.join(" | "));
+    }
+    // (The first seconds are spent putting everything up.)
+    if gauge.turn < 6 || !gauge.turn.is_multiple_of(if lines.len() < 6 { 5 } else { 30 }) {
+        return;
+    }
+    if lines.is_empty() {
+        lines.push(format!("Nightpatch {}, {} processors", env!("CARGO_PKG_VERSION"), std::thread::available_parallelism().map_or(0, |n| n.get())));
+    }
+    lines.push(all.join(" | "));
+    if lines.len() > SPEED_LINES {
+        lines.remove(1);
+    }
+    if let Some(h) = crate::save::home() {
+        let _ = std::fs::write(h.join("speed.txt"), lines.join("\n") + "\n");
     }
 }

@@ -48,6 +48,17 @@ pub struct Pad {
     keys: Vec<(KeyCode, KeyCode)>,
     /// Where the left stick pushes: right, forward.
     pub walk: Vec2,
+    /// Close at a panel ([`crate::close`]): the way to the next control, the next piece of gear,
+    /// how fast what is chosen turns, one step of it, slowly, and away from there. This frame only.
+    pub hop: Option<Direction>,
+    pub gear: i8,
+    pub twist: f32,
+    pub flick: i8,
+    pub fine: bool,
+    pub leave: bool,
+    /// The left bumper is down: buttons do their other job.
+    pub more: bool,
+    flicks: Repeater,
     down: Vec<(Entity, G, Vec<Out>)>,
     /// The stick as arrow keys, for games in the game.
     ways: [bool; 4],
@@ -70,6 +81,9 @@ pub enum Out {
     Mouse(MouseButton),
     /// The wheel, by this many clicks.
     Wheel(i8),
+    /// To the gear beside this, and a step back from it.
+    Gear(i8),
+    Leave,
 }
 
 /// What the hands are doing, as far as buttons are concerned.
@@ -77,6 +91,9 @@ pub enum Out {
 pub enum Way {
     Free,
     Knob,
+    /// Close at a panel, with free hands and with a cable.
+    Close,
+    Wire,
     Cable,
     Carry,
     Arcade,
@@ -158,9 +175,38 @@ pub fn outs(b: G, way: Way, more: bool, sharp: bool) -> Vec<Out> {
         },
         Way::Cable => match b {
             G::South | G::RightTrigger2 => vec![left],
-            G::East => vec![right],
-            G::North | G::West => vec![Key(KeyV)],
-            G::LeftTrigger2 | G::LeftThumb => vec![Key(ShiftLeft)],
+            G::East | G::Start => vec![Key(Escape)],
+            G::West => vec![Key(KeyX)],
+            G::North => vec![Key(KeyV)],
+            G::LeftTrigger2 => vec![right],
+            G::LeftThumb => vec![Key(ShiftLeft)],
+            G::RightThumb => vec![Key(KeyK)],
+            G::DPadLeft => vec![Wheel(-1)],
+            G::DPadRight => vec![Wheel(1)],
+            _ => vec![],
+        },
+        Way::Close => match b {
+            G::South => vec![left],
+            G::RightTrigger2 => vec![Key(ShiftLeft), left],
+            G::East => vec![Out::Leave],
+            G::North => vec![Mouse(MouseButton::Middle)],
+            G::West => vec![Key(KeyK)],
+            G::LeftTrigger => vec![Out::Gear(-1)],
+            G::RightTrigger => vec![Out::Gear(1)],
+            G::Select => vec![Key(KeyF)],
+            G::Start => vec![Key(Escape)],
+            G::LeftThumb => vec![Key(KeyP)],
+            G::RightThumb => vec![Key(ControlLeft), Key(KeyZ)],
+            _ => vec![],
+        },
+        Way::Wire => match b {
+            G::South | G::RightTrigger2 => vec![left],
+            G::East | G::Start => vec![Out::Leave],
+            G::North => vec![Key(KeyV)],
+            G::West => vec![Key(KeyX)],
+            G::LeftTrigger => vec![Out::Gear(-1)],
+            G::RightTrigger => vec![Out::Gear(1)],
+            G::LeftThumb => vec![Wheel(1)],
             G::RightThumb => vec![Key(KeyK)],
             _ => vec![],
         },
@@ -204,7 +250,7 @@ pub fn outs(b: G, way: Way, more: bool, sharp: bool) -> Vec<Out> {
 
 /// What a button is for, in settings.
 pub const JOBS: [(G, &str); 16] = [
-    (G::South, "GRAB, PLUG, PRESS"), (G::East, "CROUCH, NEVER MIND"), (G::West, "USE, SIT"), (G::North, "CATALOGUE"), (G::RightTrigger2, "GRAB, PLUG, PRESS"), (G::LeftTrigger2, "ZOOM, FINER"), (G::LeftTrigger, "HOLD FOR MORE"), (G::RightTrigger, "POINT"),
+    (G::South, "STEP UP, PRESS, PLUG"), (G::East, "CROUCH, NEVER MIND"), (G::West, "USE, SIT"), (G::North, "CATALOGUE"), (G::RightTrigger2, "GRAB, PLUG, PRESS"), (G::LeftTrigger2, "ZOOM, FINER"), (G::LeftTrigger, "HOLD FOR MORE"), (G::RightTrigger, "POINT"),
     (G::DPadUp, "PLAY AND STOP"), (G::DPadDown, "HEADPHONES"), (G::DPadLeft, "TAKE BACK"), (G::DPadRight, "RECORD"), (G::Select, "PLAY AN INSTRUMENT"), (G::Start, "MENU"), (G::LeftThumb, "RUN"), (G::RightThumb, "KNOB AS IT CAME"),
 ];
 
@@ -245,6 +291,7 @@ impl Pad {
             "M" => more(G::RightTrigger),
             "K" => more(G::RightThumb),
             "SHIFT" => self.label(G::LeftTrigger2).into(),
+            "SHIFT + CLICK" => more(G::RightTrigger2),
             "CLICK" => self.label(G::South).into(),
             "RIGHT CLICK" => self.label(G::East).into(),
             "MIDDLE CLICK" => self.label(G::RightThumb).into(),
@@ -260,10 +307,13 @@ impl Pad {
                 let pad = self.device.is_pad();
                 let a = self.label(G::South);
                 match part {
-                    "DRAG OR WHEEL" if pad => return format!("HOLD {a} AND PUSH THE RIGHT STICK"),
+                    "DRAG OR WHEEL" if pad => return format!("{a}: STEP UP TO IT"),
                     "HOLD" | "HOLD AND MOVE: PLAY" if pad => return part.replacen("HOLD", &format!("HOLD {a}"), 1),
                     "CLICK" if pad => return a.into(),
                     "K: TURN IT ROUND" if pad && holding => return format!("{}: TURN IT ROUND", self.label(G::RightThumb)),
+                    "ESC: NEVER MIND" | "ESC: PUT IT BACK" if pad => return part.replacen("ESC", self.label(G::East), 1),
+                    "X: TAKE IT AWAY" if pad && holding => return format!("{}: TAKE IT AWAY", self.label(G::West)),
+                    "WHEEL: WHICH OF THEM" if pad => return format!("{} {}: WHICH OF THEM", self.label(G::DPadLeft), self.label(G::DPadRight)),
                     "V: COLOUR" if pad && holding => return format!("{}: COLOUR", self.label(G::North)),
                     _ if pad && part.starts_with("(OR PLUG") => return part.into(),
                     _ => {}
@@ -396,6 +446,7 @@ fn read(
     }
     (menu.pad, menu.family) = (pad.device.is_pad(), pad.family);
     menu.turn = 0;
+    (pad.hop, pad.gear, pad.twist, pad.flick, pad.fine, pad.leave) = (None, 0, 0.0, 0, false, false);
 
     // Let go: whatever it did, that ends.
     let send = |o: &Out, on: bool, keys: &mut ButtonInput<KeyCode>, mouse: &mut ButtonInput<MouseButton>| match (o, on) {
@@ -403,7 +454,7 @@ fn read(
         (Out::Key(k), false) => keys.release(*k),
         (Out::Mouse(b), true) => mouse.press(*b),
         (Out::Mouse(b), false) => mouse.release(*b),
-        (Out::Wheel(_), _) => {}
+        (Out::Wheel(_) | Out::Gear(_) | Out::Leave, _) => {}
     };
     let map = pad.map;
     let in_menu = menu.busy();
@@ -442,10 +493,13 @@ fn read(
     let Ok((_, p, _)) = pads.get(e) else { return };
     let way = if in_menu { Way::Menu } else if me.arcade.is_some() { Way::Arcade } else if me.desk.is_some() { Way::Desk } else if let Some(id) = me.play {
         if session.studio.things.get(&id).and_then(|t| keyboard(&t.key)).is_some_and(|k| k.2) { Way::Pads } else { Way::Keys }
+    } else if me.close.is_some() {
+        if matches!(me.grip, Grip::Cable(_)) { Way::Wire } else { Way::Close }
     } else {
-        match me.grip { Grip::Carry(_) => Way::Carry, Grip::Cable { .. } => Way::Cable, Grip::None => Way::Free, _ => Way::Knob }
+        match me.grip { Grip::Carry(_) => Way::Carry, Grip::Cable(_) => Way::Cable, Grip::None => Way::Free, _ => Way::Knob }
     };
     let (more, sharp) = (map.pressed(p, G::LeftTrigger), map.pressed(p, G::LeftTrigger2));
+    pad.more = more && way == Way::Free;
     let mut clicks = 0;
     for (role, _) in BUTTONS {
         // (Menus go by the real buttons, so no mapping can lock anybody out of them.)
@@ -459,9 +513,7 @@ fn read(
         let all = outs(role, way, more, sharp);
         for o in &all {
             send(o, true, &mut keys, &mut mouse);
-            if let Out::Wheel(n) = o {
-                clicks += n;
-            }
+            match o { Out::Wheel(n) => clicks += n, Out::Gear(n) => pad.gear += n, Out::Leave => pad.leave = true, _ => {} }
         }
         pad.down.push((e, b, all));
     }
@@ -482,7 +534,15 @@ fn read(
             send(&Out::Key(k), on, &mut keys, &mut mouse);
         }
     }
-    if way != Way::Menu && way != Way::Desk {
+    let close = me.close.is_some() && !matches!(way, Way::Menu | Way::Desk | Way::Arcade);
+    if close {
+        me.free = false;
+        pad.walk = Vec2::ZERO;
+        // (Up and right both turn it up, whichever is pushed more.)
+        pad.twist = if look.x.abs() > look.y.abs() { look.x } else { look.y };
+        pad.fine = way == Way::Close && sharp;
+        pad.flick = match pad.flicks.step([false; 4], b, dt) { Some(Direction::Up | Direction::Right) => 1, Some(_) => -1, None => 0 };
+    } else if way != Way::Menu && way != Way::Desk {
         me.free = false;
         let turning = matches!(me.grip, Grip::Knob { .. } | Grip::Air { .. });
         // Slower over something small, and in a close look: easier to hit.
@@ -491,9 +551,11 @@ fn read(
         let flip = if !turning && settings.pad_flip != settings.upside_down { -1.0 } else { 1.0 };
         motion.delta += Vec2::new(look.x, -look.y * flip) * speed * dt;
     }
-    let digital = [G::DPadUp, G::DPadDown, G::DPadLeft, G::DPadRight].map(|b| p.pressed(b));
+    // (While playing, the D-pad is notes.)
+    let digital = [G::DPadUp, G::DPadDown, G::DPadLeft, G::DPadRight].map(|b| p.pressed(b) && !(close && me.play.is_some()));
     let step = pad.repeat.step(digital, walk, dt);
     menu.step = step.filter(|_| way == Way::Menu);
+    pad.hop = step.filter(|_| close);
 }
 
 const WAYS: [KeyCode; 4] = [KeyCode::KeyW, KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyD];
@@ -598,7 +660,8 @@ mod tests {
         for (k, what) in KEYS.iter().filter(|k| !but.contains(&k.0)) {
             assert!(all.contains(&Out::Key(*k)), "{what} is on no button");
         }
-        for way in [Way::Menu, Way::Arcade, Way::Desk, Way::Keys, Way::Pads] {
+        assert!(outs(G::East, Way::Close, false, false) == [Out::Leave] && outs(G::East, Way::Wire, false, false) == [Out::Leave]);
+        for way in [Way::Menu, Way::Arcade, Way::Desk, Way::Keys, Way::Pads, Way::Close] {
             assert_eq!(outs(G::Start, way, false, false), [Out::Key(KeyCode::Escape)], "{way:?} cannot be left");
         }
         assert!(JOBS.iter().all(|j| BUTTONS.iter().any(|b| b.0 == j.0)));

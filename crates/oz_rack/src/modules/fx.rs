@@ -24,9 +24,9 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| {
                 let sync = io.sw(4);
                 let goal = if sync > 0 { [1.0, 0.75, 0.5, 1.0 / 3.0, 0.25][sync - 1] * 60.0 / io.beat.bpm } else { io.p[0] };
-                let k = pole(16_000.0 * (-io.p[3] * 4.5).exp2(), sr);
+                let k = pole(16_000.0 * (-io.p[3] * 4.5).two(), sr);
                 for s in 0..BLOCK {
-                    t += ((goal * (io.i(2, s) * 0.2).clamp(-3.0, 1.0).exp2() * sr).min(5.2 * sr) - t) * 0.0004;
+                    t += ((goal * (io.i(2, s) * 0.2).clamp(-3.0, 1.0).two() * sr).min(5.2 * sr) - t) * 0.0004;
                     let x = stereo(io, s);
                     let fb = (io.p[1] + io.i(3, s) * 0.1).clamp(0.0, 1.05);
                     let y: [f32; 2] = std::array::from_fn(|c| { let v = lp[c].lp(d[c].read(t), k); hp[c].hp(v, 0.006) });
@@ -48,7 +48,7 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| {
                 let k = pole(7500.0 - 5000.0 * io.p[3], sr);
                 for s in 0..BLOCK {
-                    t += ((io.p[0] * (-io.i(2, s) * 0.2).clamp(-2.0, 1.0).exp2()) * sr - t) * 0.00012;
+                    t += ((io.p[0] * (-io.i(2, s) * 0.2).clamp(-2.0, 1.0).two()) * sr - t) * 0.00012;
                     w.step(0.7 / sr);
                     f.step(8.3 / sr);
                     let wear = io.p[3] * io.p[3];
@@ -96,7 +96,7 @@ pub fn all() -> Vec<Def> {
                     let y = h.run(x[0] + back, x[1] + back, 0.85, io.p[1], 7000.0);
                     d.push((y[0] + y[1]) * 0.5);
                     p.step((1.0 - ratio) / len);
-                    let q = (p.0 + 0.5).fract();
+                    let q = (p.0 + 0.5).part();
                     let v = d.read(p.0 * len + 2.0) * sin1(p.0 * 0.5) + d.read(q * len + 2.0) * sin1(q * 0.5);
                     back = soft(dc.run(v) * io.p[0] * 0.09) * 5.0;
                     for c in 0..2 { io.o(c, s, x[c] * (1.0 - io.p[2] * 0.7) + y[c] * io.p[2] * 1.3) }
@@ -122,7 +122,7 @@ pub fn all() -> Vec<Def> {
                     for c in 0..2 {
                         let t = [0.0371, 0.0453][c];
                         let w = lp[c].lp(d[c].read(t * sr), 0.4);
-                        d[c].push(v - w * (-6.9 * t / io.p[2]).exp());
+                        d[c].push(v - w * (-6.9 * t / io.p[2]).fade());
                         y[c] = w;
                     }
                     io.o(0, s, mix(x[0], x[0] * 0.5 + y[0] * 1.4 + y[1] * 0.4, io.p[0]));
@@ -181,7 +181,7 @@ pub fn all() -> Vec<Def> {
                     let x = stereo(io, s);
                     p.step(io.p[0] / sr);
                     for c in 0..2 {
-                        let f = io.p[2] * (sin1(p.0 + c as f32 * 0.2) * io.p[1] * 1.8 + io.i(2, s) * 0.4).clamp(-6.0, 6.0).exp2();
+                        let f = io.p[2] * (sin1(p.0 + c as f32 * 0.2) * io.p[1] * 1.8 + io.i(2, s) * 0.4).clamp(-6.0, 6.0).two();
                         let g = svf_g(f, sr);
                         let a = (g - 1.0) / (g + 1.0);
                         let mut v = x[c] + last[c] * io.p[3] * 0.85;
@@ -198,13 +198,13 @@ pub fn all() -> Vec<Def> {
             let sr = mk.sr;
             let (mut lp, mut dc, mut last) = ([One(0.0); 2], [Dc::default(); 2], [0.0f32; 2]);
             Box::new(move |io| {
-                let k = pole(700.0 * (io.p[2] * 4.8).exp2(), sr);
+                let k = pole(700.0 * (io.p[2] * 4.8).two(), sr);
                 for s in 0..BLOCK {
                     let x = stereo(io, s);
                     let d = (io.p[0] + io.i(2, s) * 0.1).clamp(0.0, 1.2);
                     let g = 1.0 + d * d * 40.0;
                     for c in 0..2 {
-                        let f = |v: f32| match io.sw(1) { 0 => soft(v), 1 => v.clamp(-1.0, 1.0), 2 => { let v = v * 2.0; v.signum() * (1.0 - (-v.abs() * 2.2).exp()) } _ => soft(v + 0.35) - 0.33 };
+                        let f = |v: f32| match io.sw(1) { 0 => soft(v), 1 => v.clamp(-1.0, 1.0), 2 => { let v = v * 2.0; v.signum() * (1.0 - (-v.abs() * 2.2).fade()) } _ => soft(v + 0.35) - 0.33 };
                         // Two halves of a frame: half the folding back for nearly nothing.
                         let now = x[c] * 0.2 * g;
                         let y = (f((now + last[c]) * 0.5) + f(now)) * 0.5;
@@ -230,11 +230,11 @@ pub fn all() -> Vec<Def> {
         ], |mk| {
             let (sr, mut t, mut h) = (mk.sr, 1.0f32, [0.0f32; 2]);
             Box::new(move |io| {
-                let q = (io.p[0] - 1.0).exp2();
+                let q = (io.p[0] - 1.0).two();
                 for s in 0..BLOCK {
                     let x = stereo(io, s);
-                    t += io.p[1] * (io.i(2, s) * 0.5).clamp(-6.0, 6.0).exp2() / sr;
-                    if t >= 1.0 { t = t.fract(); for c in 0..2 { h[c] = (x[c] * 0.2 * q).round() / q * 5.0 } }
+                    t += io.p[1] * (io.i(2, s) * 0.5).clamp(-6.0, 6.0).two() / sr;
+                    if t >= 1.0 { t = t.part(); for c in 0..2 { h[c] = (x[c] * 0.2 * q).near() / q * 5.0 } }
                     for c in 0..2 { io.o(c, s, mix(x[c], h[c], io.p[2])) }
                 }
             })
@@ -249,7 +249,7 @@ pub fn all() -> Vec<Def> {
                 for s in 0..BLOCK {
                     let x = stereo(io, s);
                     let k = if io.has(2) { io.i(2, s).abs() } else { x[0].abs().max(x[1].abs()) } * 0.2;
-                    let over = (20.0 * k.max(1e-5).log10() - io.p[0]).max(0.0) * (1.0 - 1.0 / io.p[1]);
+                    let over = (6.020_6 * log2(k.max(1e-5)) - io.p[0]).max(0.0) * (1.0 - 1.0 / io.p[1]);
                     env += (over - env) * if over > env { a } else { r };
                     let g = 10f32.powf(-env / 20.0) * up;
                     for c in 0..2 { io.o(c, s, x[c] * mix(1.0, g, io.p[5])) }
@@ -310,7 +310,7 @@ pub fn all() -> Vec<Def> {
                     if wait <= 0.0 {
                         let len = io.p[1] * sr;
                         wait = len / (0.7 + io.p[2] * io.p[2] * 14.0) * (1.0 + n.next() * io.p[4]);
-                        let rate = (io.i(3, s) + io.p[3] / 12.0).clamp(-4.0, 3.0).exp2() * if io.on(7) { -1.0 } else { 1.0 };
+                        let rate = (io.i(3, s) + io.p[3] / 12.0).clamp(-4.0, 3.0).two() * if io.on(7) { -1.0 } else { 1.0 };
                         let span = d[0].len() as f32 - len * 3.0 - 8.0;
                         let at = (io.p[0] + io.i(2, s) * 0.1 + n.next() * io.p[4] * 0.2).clamp(0.0, 1.0);
                         let back = at * span * 0.9 + if rate > 0.0 { len * rate.max(1.0) } else { 4.0 };
@@ -341,10 +341,10 @@ pub fn all() -> Vec<Def> {
             let (mut d, mut p) = ([Line::seconds(0.5, sr), Line::seconds(0.5, sr)], Phase(0.0));
             Box::new(move |io| for s in 0..BLOCK {
                 let x = stereo(io, s);
-                let ratio = (io.p[0] / 12.0 + io.p[1] / 1200.0 + io.i(2, s)).clamp(-3.0, 3.0).exp2();
+                let ratio = (io.p[0] / 12.0 + io.p[1] / 1200.0 + io.i(2, s)).clamp(-3.0, 3.0).two();
                 let len = io.p[3] * sr * 2.0;
                 p.step((1.0 - ratio) / len);
-                let q = (p.0 + 0.5).fract();
+                let q = (p.0 + 0.5).part();
                 for c in 0..2 {
                     d[c].push(x[c]);
                     let (a, b) = (sin1(p.0 * 0.5), sin1(q * 0.5));
@@ -368,7 +368,7 @@ pub fn all() -> Vec<Def> {
                     let w = m.lp(held as u8 as f32, 0.01);
                     let mut y = [0.0; 2];
                     if held || w > 0.001 {
-                        t += (drop / 12.0).exp2();
+                        t += (drop / 12.0).two();
                         if t >= len { t -= len; lvl *= 1.0 - io.p[2] * 0.5; drop += io.p[3] }
                         let edge = (t.min(len - t) / 90.0).clamp(0.0, 1.0);
                         y = std::array::from_fn(|c| d[c].read(len - t) * edge * lvl);
@@ -384,7 +384,7 @@ pub fn all() -> Vec<Def> {
             let sr = mk.sr;
             let (mut d, mut w, mut f, mut a, mut b, mut n, mut pop, mut hiss) = ([Line::seconds(0.05, sr), Line::seconds(0.05, sr)], Phase(0.0), Phase(0.0), [Svf::default(); 2], [One(0.0); 2], Noise::new(mk.seed), 0.0f32, One(0.0));
             Box::new(move |io| {
-                let g = svf_g(16_000.0 * (-io.p[2] * 2.8).exp2(), sr);
+                let g = svf_g(16_000.0 * (-io.p[2] * 2.8).two(), sr);
                 let low = pole(30.0 + io.p[2] * 260.0, sr);
                 for s in 0..BLOCK {
                     let x = stereo(io, s);
@@ -436,7 +436,7 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| for s in 0..BLOCK {
                 let x = stereo(io, s);
                 let sync = io.sw(4);
-                let p = if sync > 0 && io.beat.playing { (io.beat_at(s) / [1.0, 0.5, 1.0 / 3.0, 0.25][sync - 1]).fract() } else { io.mem[0] = (io.mem[0] + (io.p[0] * inv) as f64).fract(); io.mem[0] } as f32;
+                let p = if sync > 0 && io.beat.playing { (io.beat_at(s) / [1.0, 0.5, 1.0 / 3.0, 0.25][sync - 1]).part() } else { io.mem[0] = (io.mem[0] + (io.p[0] * inv) as f64).part(); io.mem[0] } as f32;
                 for c in 0..2 {
                     let w = sin1(p + 0.25 + c as f32 * 0.5 * io.p[2]);
                     let w = soft(w * (1.0 + io.p[3] * 20.0)) * mix(1.25, 1.0, io.p[3]).min(1.2);
@@ -450,12 +450,12 @@ pub fn all() -> Vec<Def> {
             let sr = mk.sr;
             const N: usize = 16;
             let (mut a, mut b, mut v, mut n, mut hp) = ([[Svf::default(); 2]; N], [[Svf::default(); 2]; N], [0.0f32; N], Noise::new(mk.seed), One(0.0));
-            let f: [f32; N] = std::array::from_fn(|n| 110.0 * (n as f32 * 0.4).exp2());
+            let f: [f32; N] = std::array::from_fn(|n| 110.0 * (n as f32 * 0.4).two());
             let ga: [f32; N] = f.map(|f| svf_g(f, sr));
             Box::new(move |io| {
                 let q = 0.7 - io.p[0] * 0.55;
                 let (up, down) = (glide(io.p[1] * 0.3, sr), glide(io.p[1], sr));
-                let gb = f.map(|f| svf_g(f * (io.p[2] * 1.2).exp2(), sr));
+                let gb = f.map(|f| svf_g(f * (io.p[2] * 1.2).two(), sr));
                 for s in 0..BLOCK {
                     let (x, c) = (io.i(0, s), io.i(1, s));
                     let mut sum = 0.0;
@@ -499,7 +499,7 @@ pub fn all() -> Vec<Def> {
                             0 => { io.mem[1] = 0.0; 1 }
                             1 => {
                                 let bar = 240.0 / io.beat.bpm as f64 * sr as f64;
-                                let len = if io.on(7) { ((io.mem[1] / bar).round().max(1.0) * bar).min(reel.frames as f64) } else { io.mem[1].max(64.0) };
+                                let len = if io.on(7) { ((io.mem[1] / bar).near().max(1.0) * bar).min(reel.frames as f64) } else { io.mem[1].max(64.0) };
                                 io.mem[2] = len;
                                 io.mem[1] %= len;
                                 2
@@ -567,7 +567,7 @@ pub fn all() -> Vec<Def> {
                         let at = io.mem[0];
                         let near = ((at - a).min(b - at) / 80.0).clamp(0.0, 1.0) as f32;
                         y = reel.at(0, at) * near * g;
-                        let step = (io.i(3, s) + io.p[2] / 12.0).clamp(-4.0, 4.0).exp2() as f64;
+                        let step = (io.i(3, s) + io.p[2] / 12.0).clamp(-4.0, 4.0).two() as f64;
                         io.mem[0] += if io.on(7) { -step } else { step };
                         if io.mem[0] >= b || io.mem[0] < a { if io.on(6) { io.mem[0] = if io.on(7) { b - 1.0 } else { a } } else { going = false } }
                     }

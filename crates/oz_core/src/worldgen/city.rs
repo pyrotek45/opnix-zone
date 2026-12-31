@@ -162,7 +162,7 @@ impl World {
         }
         // The roof: a plant room and a mast with a red light.
         let top = g + height;
-        self.decor(Aabb::span(Vec3::new(c.x - 1.6, top, c.y - 1.2), Vec3::new(c.x + 1.6, top + 2.4, c.y + 1.2)), Paint::Iron);
+        self.solid(Aabb::span(Vec3::new(c.x - 1.6, top, c.y - 1.2), Vec3::new(c.x + 1.6, top + 2.4, c.y + 1.2)), Paint::Iron);
         let mast = rng.range(6.0, 14.0);
         self.decor(Aabb::span(Vec3::new(c.x - 0.12, top + 2.4, c.y - 0.12), Vec3::new(c.x + 0.12, top + 2.4 + mast, c.y + 0.12)), Paint::Metal);
         self.decor(Aabb::span(Vec3::new(c.x - 0.25, top + 2.4 + mast, c.y - 0.25), Vec3::new(c.x + 0.25, top + 2.9 + mast, c.y + 0.25)), Paint::Red);

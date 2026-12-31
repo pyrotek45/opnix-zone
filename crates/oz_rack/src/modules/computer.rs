@@ -166,7 +166,7 @@ pub fn all() -> Vec<Def> {
             let play = io.beat.playing;
             for s in 0..BLOCK {
                 let b = io.beat_at(s) * 4.0;
-                io.o(TRACKS * 4, s, if play && b.fract() < 0.5 { GATE } else { 0.0 });
+                io.o(TRACKS * 4, s, if play && b.part() < 0.5 { GATE } else { 0.0 });
                 io.o(TRACKS * 4 + 1, s, if play && b < 0.5 { GATE } else { 0.0 });
             }
             // Where it is, for whoever draws it.

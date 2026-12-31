@@ -46,6 +46,7 @@ pub mod material;
 pub mod model;
 pub mod named;
 pub mod noise;
+pub mod quick;
 pub mod rng;
 pub mod robot;
 pub mod sights;

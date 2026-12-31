@@ -70,6 +70,8 @@ pub struct Settings {
     pub fov: f32,
     #[serde(deserialize_with = "oz_core::named::forgiving")]
     pub quality: Picture,
+    /// How much of the window's pixels the world is drawn with: see `picture::SHARP`.
+    pub sharp: u8,
     pub buffer: u8,
     pub fullscreen: bool,
     pub ui: f32,
@@ -79,8 +81,6 @@ pub struct Settings {
     /// 1: cables run tidy.
     pub cables: u8,
     pub vsync: bool,
-    /// Fewer pixels for the world while the machine cannot keep up.
-    pub keep_smooth: bool,
     /// A controller: how fast it looks, upside down or not, how worn its sticks are, how much it shakes.
     pub pad_look: f32,
     pub pad_flip: bool,
@@ -93,7 +93,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { name: "PLAYER".into(), style: Style { body: 6, light: 9, hat: 0 }, code: String::new(), last_code: String::new(), last_studio: String::new(), volume: 0.8, mouse: 1.0, upside_down: false, fov: 68.0, quality: Picture::Good, buffer: 1, fullscreen: false, ui: 1.0, keep_takes: true, hints: true, cables: 1, vsync: true, keep_smooth: true, pad_look: 1.0, pad_flip: false, pad_dead: 0.12, rumble: 0.7, pad_map: String::new(), key_map: vec![] }
+        Self { name: "PLAYER".into(), style: Style { body: 6, light: 9, hat: 0 }, code: String::new(), last_code: String::new(), last_studio: String::new(), volume: 0.8, mouse: 1.0, upside_down: false, fov: 68.0, quality: Picture::Good, sharp: 0, buffer: 1, fullscreen: false, ui: 1.0, keep_takes: true, hints: true, cables: 1, vsync: true, pad_look: 1.0, pad_flip: false, pad_dead: 0.12, rumble: 0.7, pad_map: String::new(), key_map: vec![] }
     }
 }
 
@@ -116,6 +116,7 @@ impl Settings {
         fix(&mut s.pad_look, 0.2, 3.0, 1.0);
         fix(&mut s.pad_dead, 0.02, 0.5, 0.12);
         fix(&mut s.rumble, 0.0, 1.0, 0.7);
+        s.sharp = s.sharp.min(crate::picture::SHARP.len() as u8 - 1);
         s.buffer = s.buffer.min(3);
         s
     }

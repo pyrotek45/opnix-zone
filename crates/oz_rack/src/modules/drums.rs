@@ -40,10 +40,10 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| {
                 for s in 0..BLOCK {
                     if h.run(io, s, 5, dt) { p.0 = 0.0; io.led(0, 1.0) }
-                    let fall = (-h.t * 38.0).exp() * io.p[2] * 3.4 + (-h.t * 240.0).exp() * io.p[2] * 1.6;
-                    p.step((io.p[0] * (fall + io.i(2, s) * 0.5).clamp(-4.0, 8.0).exp2() * dt).min(0.4));
-                    let env = lvl.lp((-h.t * 4.6 / io.p[1]).exp() * h.v, 0.12);
-                    let click = lp.lp(n.next(), 0.4) * (-h.t * 420.0).exp() * io.p[3] * 1.6;
+                    let fall = (-h.t * 38.0).fade() * io.p[2] * 3.4 + (-h.t * 240.0).fade() * io.p[2] * 1.6;
+                    p.step((io.p[0] * (fall + io.i(2, s) * 0.5).clamp(-4.0, 8.0).two() * dt).min(0.4));
+                    let env = lvl.lp((-h.t * 4.6 / io.p[1]).fade() * h.v, 0.12);
+                    let click = lp.lp(n.next(), 0.4) * (-h.t * 420.0).fade() * io.p[3] * 1.6;
                     let x = (p.sin() + click) * env;
                     let d = 1.0 + io.p[4] * 7.0;
                     io.o(0, s, soft(x * d) / soft(d * 0.75).max(0.6) * 6.0);
@@ -60,12 +60,12 @@ pub fn all() -> Vec<Def> {
                 let (g, low) = (svf_g(io.p[4], sr), svf_g(700.0, sr));
                 for s in 0..BLOCK {
                     if h.run(io, s, 5, dt) { a.0 = 0.0; b.0 = 0.0; io.led(0, 1.0) }
-                    let bend = 1.0 + (-h.t * 60.0).exp() * 0.7 * io.p[3];
+                    let bend = 1.0 + (-h.t * 60.0).fade() * 0.7 * io.p[3];
                     a.step(io.p[0] * bend * dt);
                     b.step(io.p[0] * 1.78 * bend * dt);
-                    let skin = (a.sin() + b.sin() * 0.6) * (-h.t * 6.0 / io.p[1]).exp();
+                    let skin = (a.sin() + b.sin() * 0.6) * (-h.t * 6.0 / io.p[1]).fade();
                     let w = n.next();
-                    let wires = g2.run(f.run(w, g, 0.9).bp * 1.3 + w * 0.3, low, 1.0).hp * ((-h.t * 5.0 / io.p[1]).exp() + (-h.t * 160.0).exp() * io.p[3]);
+                    let wires = g2.run(f.run(w, g, 0.9).bp * 1.3 + w * 0.3, low, 1.0).hp * ((-h.t * 5.0 / io.p[1]).fade() + (-h.t * 160.0).fade() * io.p[3]);
                     io.o(0, s, soft((skin * (1.1 - io.p[2]) + wires * io.p[2] * 1.5) * h.v) * 6.0);
                 }
                 io.led(0, 0.0);
@@ -86,7 +86,7 @@ pub fn all() -> Vec<Def> {
                     for k in 0..6 { ph[k].step(F[k] * 1.7 * dt); m += if ph[k].0 < 0.5 { 0.3 } else { -0.3 } }
                     let x = mix(n.next(), m, io.p[3]);
                     let y = g2.run(f.run(x, g, 0.7).bp, hi, 0.8).hp;
-                    let env = lvl.lp((-h.t * 5.0 / if open { io.p[2] } else { io.p[1] }).exp() * h.v, 0.25);
+                    let env = lvl.lp((-h.t * 5.0 / if open { io.p[2] } else { io.p[1] }).fade() * h.v, 0.25);
                     io.o(0, s, soft(y * env * 1.8) * 5.5);
                 }
                 io.led(0, 0.0);
@@ -102,9 +102,9 @@ pub fn all() -> Vec<Def> {
                 let gap = 0.006 + io.p[2] * 0.014;
                 for s in 0..BLOCK {
                     if h.run(io, s, 3, dt) { io.led(0, 1.0) }
-                    let k = (h.t / gap).min(3.0).floor();
+                    let k = (h.t / gap).min(3.0).down();
                     let since = h.t - k * gap;
-                    let env = if k < 3.0 { (-since * 260.0).exp() } else { (-since * 160.0).exp() * 0.7 + (-since * 6.0 / io.p[1]).exp() * 0.45 };
+                    let env = if k < 3.0 { (-since * 260.0).fade() } else { (-since * 160.0).fade() * 0.7 + (-since * 6.0 / io.p[1]).fade() * 0.45 };
                     let y = hp.run(f.run(n.next(), g, 0.55).bp, low, 1.0).hp;
                     io.o(0, s, soft(y * env * h.v * 1.7) * 5.5);
                 }
@@ -119,12 +119,12 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| {
                 for s in 0..BLOCK {
                     if h.run(io, s, 4, dt) { a.0 = 0.0; b.0 = 0.0; io.led(0, 1.0) }
-                    let f = io.p[0] * (io.i(2, s) + (-h.t * 22.0).exp() * io.p[2]).clamp(-4.0, 6.0).exp2() * dt;
+                    let f = io.p[0] * (io.i(2, s) + (-h.t * 22.0).fade() * io.p[2]).clamp(-4.0, 6.0).two() * dt;
                     a.step(f.min(0.4));
                     b.step((f * 1.59).min(0.4));
-                    let env = lvl.lp((-h.t * 5.0 / io.p[1]).exp() * h.v, 0.15);
-                    let skin = lp.lp(n.next(), 0.12) * (-h.t * 45.0).exp() * io.p[3] * 3.0;
-                    io.o(0, s, soft((a.sin() + b.sin() * 0.3 * (-h.t * 14.0).exp() + skin) * env * 1.2) * 6.0);
+                    let env = lvl.lp((-h.t * 5.0 / io.p[1]).fade() * h.v, 0.15);
+                    let skin = lp.lp(n.next(), 0.12) * (-h.t * 45.0).fade() * io.p[3] * 3.0;
+                    io.o(0, s, soft((a.sin() + b.sin() * 0.3 * (-h.t * 14.0).fade() + skin) * env * 1.2) * 6.0);
                 }
                 io.led(0, 0.0);
             })
@@ -137,12 +137,12 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| {
                 for s in 0..BLOCK {
                     if h.run(io, s, 3, dt) { io.led(0, 1.0) }
-                    let k = io.p[0] * io.i(2, s).clamp(-3.0, 3.0).exp2();
+                    let k = io.p[0] * io.i(2, s).clamp(-3.0, 3.0).two();
                     let (da, db) = ((k * dt).min(0.4), (k * (1.35 + io.p[2] * 0.3) * dt).min(0.4));
                     a.step(da);
                     b.step(db);
                     let y = f.run(a.pulse(da, 0.5) + b.pulse(db, 0.5), svf_g(k * 2.4, sr), 0.6).bp;
-                    let env = (-h.t * 5.0 / io.p[1]).exp() * 0.6 + (-h.t * 70.0).exp() * 0.5;
+                    let env = (-h.t * 5.0 / io.p[1]).fade() * 0.6 + (-h.t * 70.0).fade() * 0.5;
                     io.o(0, s, soft(y * env * h.v) * 5.0);
                 }
                 io.led(0, 0.0);
@@ -178,10 +178,10 @@ pub fn all() -> Vec<Def> {
                     if h.run(io, s, 3, dt) { io.led(0, 1.0) }
                     let mut m = [0.0f32; 2];
                     for k in 0..8 { ph[k].step(F[k] * 2.31 * dt); m[k & 1] += if ph[k].0 < 0.5 { 0.25 } else { -0.25 } }
-                    let env = (-h.t * 5.0 / io.p[1]).exp();
-                    let ping = (-h.t * 9.0 / io.p[1]).exp() * io.p[2];
+                    let env = (-h.t * 5.0 / io.p[1]).fade();
+                    let ping = (-h.t * 9.0 / io.p[1]).fade() * io.p[2];
                     for c in 0..2 {
-                        let x = m[c] + m[1 - c] * 0.4 + n.next() * (0.35 + (-h.t * 12.0).exp() * 0.6);
+                        let x = m[c] + m[1 - c] * 0.4 + n.next() * (0.35 + (-h.t * 12.0).fade() * 0.6);
                         let y = f[c][0].run(x, hi, 0.9).hp * env + f[c][1].run(m[c], bell, 0.25).bp * ping;
                         io.o(c, s, soft(y * h.v * 1.3) * 5.0);
                     }
@@ -201,7 +201,7 @@ pub fn all() -> Vec<Def> {
                     if n.unit() < mix(0.6, 0.02, io.p[2]) { bead = n.next() * mix(1.0, 4.0, io.p[2]) }
                     bead *= 0.7;
                     let x = h.t / io.p[1];
-                    let env = if x < 0.3 { x / 0.3 } else { (-(x - 0.3) * 2.6).exp() };
+                    let env = if x < 0.3 { x / 0.3 } else { (-(x - 0.3) * 2.6).fade() };
                     io.o(0, s, soft(f.run(bead, g, 0.7).bp * env * h.v * 1.6) * 5.0);
                 }
                 io.led(0, 0.0);
@@ -215,12 +215,12 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| {
                 for s in 0..BLOCK {
                     if h.run(io, s, 6, dt) { c.0 = 0.0; m.0 = 0.0; io.led(0, 1.0) }
-                    let f = io.p[0] * (io.i(2, s) + io.p[3] * 4.0 * (-h.t * 18.0).exp()).clamp(-5.0, 6.0).exp2() * dt;
+                    let f = io.p[0] * (io.i(2, s) + io.p[3] * 4.0 * (-h.t * 18.0).fade()).clamp(-5.0, 6.0).two() * dt;
                     m.step((f * io.p[1]).min(0.45));
                     c.step(f.min(0.45));
-                    let index = io.p[2] * io.p[2] * 1.6 * (-h.t * 3.0 / io.p[4]).exp();
-                    let env = lvl.lp((-h.t * 5.0 / io.p[4]).exp() * h.v, 0.2);
-                    let y = sin1(c.0 + m.sin() * index) + n.next() * io.p[5] * (-h.t * 12.0 / io.p[4]).exp();
+                    let index = io.p[2] * io.p[2] * 1.6 * (-h.t * 3.0 / io.p[4]).fade();
+                    let env = lvl.lp((-h.t * 5.0 / io.p[4]).fade() * h.v, 0.2);
+                    let y = sin1(c.0 + m.sin() * index) + n.next() * io.p[5] * (-h.t * 12.0 / io.p[4]).fade();
                     io.o(0, s, soft(y * env * 1.1) * 6.0);
                 }
                 io.led(0, 0.0);
@@ -234,18 +234,18 @@ pub fn all() -> Vec<Def> {
             Box::new(move |io| {
                 let len = 0.4 + io.p[4] * 1.8;
                 let tone = (io.p[5] - 0.5) * 1.5;
-                let (gs, gh) = (svf_g(3000.0 * tone.exp2(), sr), svf_g(8200.0 * (tone * 0.4).exp2(), sr));
+                let (gs, gh) = (svf_g(3000.0 * tone.two(), sr), svf_g(8200.0 * (tone * 0.4).two(), sr));
                 for s in 0..BLOCK {
                     for k in 0..4 { t[k] += dt; if e[k].rise(io.i(k, s)) { t[k] = 0.0; p[k].0 = 0.0; io.led(k, 1.0) } }
-                    p[0].step(46.0 * ((-t[0] * 40.0).exp() * 2.6 + tone * 0.3).exp2() * dt);
-                    p[1].step(190.0 * (tone * 0.4 + (-t[1] * 60.0).exp() * 0.5).exp2() * dt);
-                    p[3].step(420.0 * (tone + (-t[3] * 35.0).exp() * 0.8).exp2() * dt);
+                    p[0].step(46.0 * ((-t[0] * 40.0).fade() * 2.6 + tone * 0.3).two() * dt);
+                    p[1].step(190.0 * (tone * 0.4 + (-t[1] * 60.0).fade() * 0.5).two() * dt);
+                    p[3].step(420.0 * (tone + (-t[3] * 35.0).fade() * 0.8).two() * dt);
                     let w = n.next();
                     let v = [
-                        soft(p[0].sin() * (-t[0] * 9.0 / len).exp() * 1.6),
-                        soft(p[1].sin() * (-t[1] * 22.0 / len).exp() * 0.7 + f[0].run(w, gs, 0.9).bp * (-t[1] * 16.0 / len).exp()),
-                        f[1].run(w, gh, 0.5).bp * (-t[2] * 60.0 / len).exp() * 1.1,
-                        p[3].sin() * (-t[3] * 20.0 / len).exp(),
+                        soft(p[0].sin() * (-t[0] * 9.0 / len).fade() * 1.6),
+                        soft(p[1].sin() * (-t[1] * 22.0 / len).fade() * 0.7 + f[0].run(w, gs, 0.9).bp * (-t[1] * 16.0 / len).fade()),
+                        f[1].run(w, gh, 0.5).bp * (-t[2] * 60.0 / len).fade() * 1.1,
+                        p[3].sin() * (-t[3] * 20.0 / len).fade(),
                     ];
                     let mut sum = 0.0;
                     for k in 0..4 { io.o(k + 1, s, v[k] * 5.5); sum += v[k] * io.p[k] }
