@@ -106,8 +106,6 @@ pub struct Desk {
     pub unread: usize,
     /// Files someone holds over the window.
     pub hovering: usize,
-    /// Files can be dropped onto the window here.
-    pub drops: bool,
     /// How far everything on its way here is, and how many are.
     pub overall: Option<(f32, usize)>,
     /// Seconds, for what blinks and for ages.
@@ -158,7 +156,6 @@ impl Default for Desk {
             graph: VecDeque::new(),
             unread: 0,
             hovering: 0,
-            drops: true,
             overall: None,
             clock: 0.0,
             size: Vec2::new(1280.0, 720.0),

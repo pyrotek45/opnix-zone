@@ -22,6 +22,8 @@ pub mod face;
 pub mod field;
 pub mod home;
 pub mod kit;
+#[cfg(target_os = "linux")]
+pub mod landing;
 pub mod options;
 pub mod outside;
 pub mod overs;

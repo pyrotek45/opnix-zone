@@ -182,7 +182,7 @@ fn nothing(desk: &Desk) -> El {
             n.max_width = Val::Px(460.0);
         })
         .kid(icon(sign::DOWN, 56.0, hue::AQUA))
-        .kid(bold(if desk.drops { "Drop files or folders here" } else { "Pick files, or paste them with Ctrl V" }, 26.0, hue::INK))
+        .kid(bold("Drop files or folders here", 26.0, hue::INK))
         .kid(text(steps, 16.0, hue::SOFT).wraps().centre())
         .kid(row().gap(10.0).kid(big(desk, sign::FOLDER, "Pick files", Act::AddFiles, Tone::Plain)).maybe(alone.then(|| big(desk, sign::COPY, "Copy the code", Act::CopyCode, Tone::Plain))));
     el().full().grow().round(20.0).back(hue::PANEL.with_alpha(0.55)).edge(hue::EDGE).centre().pad(20.0, 20.0).kid(inner)
