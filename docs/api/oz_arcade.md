@@ -175,6 +175,7 @@ pub struct Sculpt {
 A shape put together from simple ones, each with a color, a surface, or its own light.
 
 * `pub fn new() -> Self`
+* `pub fn coarse() -> Self` - For games that look on from far above: small round things get only as many corners as can be told apart from there, which is a fraction of the work.
 * `pub fn of(&mut self, surface: Surface) -> &mut Self` - What follows is made of this.
 * `pub fn glow(&mut self, power: f32) -> &mut Self` - What follows shines this many times as bright as white.
 * `pub fn plain(&mut self) -> &mut Self` - What follows is plain and does not shine.
@@ -254,6 +255,10 @@ pub struct Easel {
     pub fov: f32,
     /// 0..1: brightness of the picture, for fades.
     pub dim: f32,
+    /// How many times as wide as tall the window is.
+    pub aspect: f32,
+    /// The eye is far from everything: no shadows are kept finer for what is right before it.
+    pub aloof: bool,
     // and private fields
 }
 ```
@@ -266,7 +271,14 @@ pub struct Easel {
 * `pub fn lamp(&mut self, at: Vec3, color: Vec3, power: f32, reach: f32)` - This frame, light comes from here. The strongest near the camera are kept.
 * `pub fn clear(&mut self)` - Takes down what was built before.
 * `pub fn build(&mut self, sculpt: Sculpt)` - Puts something up to stay.
+* `pub fn seen(&self, at: Vec3, size: f32) -> bool` - Whether something this large could be in the picture (or its shadow, with some room added).
 * `pub fn sky_ready(&self) -> bool`
+
+```rust
+pub fn apart(mesh: Mesh, piece: f32) -> Vec<Mesh>
+```
+
+Cuts a large mesh into squares as seen from above, so that what is out of sight costs nothing.
 
 ```rust
 pub fn still(
@@ -940,6 +952,20 @@ pub const START_IN: f64 = 2.5;
 ```
 
 Everyone gets this long to look around before a round begins.
+
+```rust
+pub fn away(
+    mut focus: MessageReader<WindowFocused>,
+    mut pads: MessageReader<GamepadConnectionEvent>,
+    menu: Res<Menu>,
+    room: Res<Room>,
+    settings: Res<Settings>,
+    mut shell: ResMut<Shell>,
+)
+```
+
+Nobody loses a game because a message came up or a battery ran out: alone, it pauses.
+(With others it cannot: there the line goes on and so does the game.)
 
 ```rust
 pub fn run(world: &mut World)

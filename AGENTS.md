@@ -2,7 +2,8 @@
 
 For every agent and contributor, whether you fix one thing or make a new game. Read this
 first, then [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); for a new game also
-[docs/MAKING_A_GAME.md](docs/MAKING_A_GAME.md).
+[docs/MAKING_A_GAME.md](docs/MAKING_A_GAME.md). [docs/LESSONS.md](docs/LESSONS.md) holds what was learned about designing,
+testing, balancing and speeding up games here, and a list of what to check: read it before you do any of that.
 
 ## What the owner wants in every game
 
@@ -111,7 +112,11 @@ dropped), and keeps its files in a folder of its own under
    shooters take pictures with the variables in `oz_client::devshots`.
 3. Go through it once with only a controller in mind and once with only a mouse.
 4. Update the README and `docs/` for what changed for players or for the next contributor.
-5. Say plainly what you could not try: how it sounds, a real controller, a real GPU, Windows.
+5. Go through **What to check** in [docs/LESSONS.md](docs/LESSONS.md), edge cases included.
+6. **Leave the guide better than you found it.** Put what you learned about making or testing games into
+   `docs/LESSONS.md` (it says how), and correct what turned out wrong. This is part of the work, not an extra:
+   every agent does it, so that the next one starts further along.
+7. Say plainly what you could not try: how it sounds, a real controller, a real GPU, Windows.
 
 ## Style
 

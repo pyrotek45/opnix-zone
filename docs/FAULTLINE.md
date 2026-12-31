@@ -54,7 +54,7 @@ in practice and it is shown step by step while you play. The bots play the same 
 | A, S, D, F | attack on the way, stop, hold, patrol (with units chosen) |
 | Shift with an order | afterwards, not now |
 | 1 to 9 | groups: Ctrl sets, Shift adds, twice goes there |
-| F1, F2, Tab, Backspace, Space | idle worker, whole army, next kind, next base, where the alarm was |
+| F1, F2, Tab, Backspace, Space | an idle worker (or one from the ore), whole army, next kind, next base, where the alarm was |
 | Edge of the screen, arrow keys, middle button, wheel, the small map | the view |
 
 ### Controller
@@ -65,6 +65,19 @@ attacks where the pointer is, North is the whole army. Everything, the map
 maker too, can be done without a mouse.
 
 All of it can be changed in the settings.
+
+### Building, and what one can see
+
+Buildings can be ordered anywhere, in the dark too and before the ore for them is there: a pale shape stands where it
+will be, and the worker goes, waits a while if it must, and tries from another side when something is in the way.
+Nobody on the ground sees up a cliff; who flies does. Whoever shoots from out of sight is seen for a moment as a shape in the haze.
+
+**SAY WHAT IS MISSING** names the one thing to do next, with its key, against easy and medium bots.
+
+### On slower machines
+
+**KEEP IT SMOOTH** (on from the start) lowers sharpness and quality by itself while the picture stutters, and raises them again when there is
+room. **PAUSE WHEN AWAY** stops a game played alone while another window is in front.
 
 ### Who is chosen, who is struck
 
@@ -135,7 +148,8 @@ all buildings, and why the bot could not do what it wanted.
 
 `tests/cheats.rs` plays the cheat: orders for others' units, orders for things that are not there or not seen,
 being paid back twice, looking through the dark by trying to build, and so on. A new order or skill
-belongs in there. `tests/soak.rs` plays whole games between bots and looks for anyone stuck, in a wall, or with
+belongs in there. `tests/edges.rs` has every unit take every order and use every skill on friend and foe who stay, die, hide, leave
+or change sides halfway; `tests/builders.rs` sends workers into the dark, without money and behind walls. `tests/soak.rs` plays whole games between bots and looks for anyone stuck, in a wall, or with
 numbers that cannot be. What the rules say on what is not a matter of taste:
 
 * An order counts only for one's own, living, finished units, only at what one can see, and at most
@@ -145,8 +159,18 @@ numbers that cannot be. What the rules say on what is not a matter of taste:
 * Four minutes in which nobody mines, makes, builds or loses anything end in a draw, with a warning a
   minute before.
 * A sentry needs a house with a crew near it, as a spine needs growth and a beamer a node.
+* Whoever chases somebody out of sight goes on to where they were last. A gun that is dug in stays until it is told to get up.
+* Energy is spent when the thing happens, never before, and not at all if it would change nothing.
+* What was paid comes back whole from a queue and to three quarters from a building site. Those who get up from the dead were not paid for.
+* A builder may be sent into the dark and without enough ore: it goes there, waits, tries another side, and says so when it gives up.
+* On board nobody can be hit, but they take room, their guns load, and half of them are lost with the transport.
 * What does not hold: every machine works out the whole battle, so a changed program could show its
   player the map without the dark. It cannot do anything the others' machines would not allow.
+
+### Keeping it quick
+
+`cargo run --release -p faultline --example crowd` measures the battle alone, with up to 2000 fighters; the script's
+`bench name frames` measures the picture and lists what the triangles went into. See [LESSONS.md](LESSONS.md).
 
 ## Filming it
 

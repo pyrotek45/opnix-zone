@@ -83,6 +83,8 @@ models. The menu, the command line and the way back follow from that. Name it in
 Copy `games/iron_town/tests/versus.rs`: `MinimalPlugins + StatesPlugin + SimPlugin + YourPlugin`,
 a fixed timestep, and assertions on `MatchState`.
 
+Then go through the list in [LESSONS.md](LESSONS.md), and add to it what you learned.
+
 ## 7. Bevy comes from one place
 
 Take Bevy with `bevy.workspace = true` (or `{ workspace = true, features = [...] }`), never with a
