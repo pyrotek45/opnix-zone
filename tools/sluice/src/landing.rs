@@ -302,13 +302,13 @@ fn let_go(mut landing: ResMut<Landing>, mut moves: MessageReader<CursorMoved>, m
         files.p0().clear();
         return;
     }
-    x11.settled = !x11.over.is_empty();
     for file in files.p0().read() {
         match file {
             FileDragAndDrop::HoveredFile { path_buf, .. } => x11.over.push(path_buf.clone()),
             _ => x11.over.clear(),
         }
     }
+    x11.settled = !x11.over.is_empty();
 }
 
 #[cfg(test)]
