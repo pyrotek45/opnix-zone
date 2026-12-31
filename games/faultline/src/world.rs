@@ -2577,6 +2577,10 @@ impl World {
             if armed {
                 /// Tiles someone who was not sent will run after an enemy.
                 const LEASH: f32 = 9.0;
+                // (Whoever is dug in runs after nobody: where they lie is their place.)
+                if b.dug() {
+                    b.post = b.at;
+                }
                 let strayed = b.at.distance(b.post) > LEASH;
                 if strayed {
                     b.target = 0;

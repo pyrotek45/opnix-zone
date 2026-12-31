@@ -289,3 +289,27 @@ fn a_site_whose_builder_falls_waits_for_the_next() {
     run(&mut w, 30.0);
     assert!(w.get(site).unwrap().done());
 }
+
+#[test]
+fn a_gun_that_digs_in_on_the_march_shoots() {
+    for k in units().filter(|k| k.def().skills.contains(&Skill::Dig) && k.def().arms.iter().any(|a| a.dug == Some(true))) {
+        let mut w = field(k.def().people, People::Bloom);
+        let gun = put(&mut w, k, 0, 15.0, 24.0);
+        wake(&mut w);
+        tell(&mut w, gun, Want::Move(Vec2::new(50.0, 24.0)));
+        while w.get(gun).unwrap().at.x < 28.0 {
+            w.step(Vec::new());
+        }
+        let at = w.get(gun).unwrap().at;
+        w.step(vec![(0, Cmd::Cast { units: vec![gun], skill: Skill::Dig, at, who: 0, queue: false })]);
+        run(&mut w, 5.0);
+        let prey = put(&mut w, Kind::Behemoth, 1, at.x + k.def().reach().min(6.0) - 0.5, 24.0);
+        w.get_mut(prey).unwrap().orders.push_back(Order::Hold);
+        let mut shot = false;
+        for _ in 0..4 * TICKS {
+            w.step(Vec::new());
+            shot |= w.events.iter().any(|e| matches!(e, Event::Fired { id, .. } if *id == gun));
+        }
+        assert!(shot, "{} lies there and watches", k.def().name);
+    }
+}

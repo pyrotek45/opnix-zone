@@ -1195,6 +1195,7 @@ impl Mind {
                     self.mood = Mood::Attack(foe);
                     self.mood_since = w.tick;
                     let ids: Vec<u32> = army.iter().map(|b| b.id).collect();
+                    self.up(v, &ids);
                     v.say(ids, Want::Fight(foe));
                 }
             }
@@ -1249,9 +1250,11 @@ impl Mind {
     }
 
     /// Gets those up who are dug in and should move.
+    /// (Not at the first quiet moment: whoever gets up between two waves meets the second one standing.)
     fn up(&self, v: &mut View, ids: &[u32]) {
+        const QUIET: f32 = 2.5;
         for k in [Kind::Howitzer, Kind::Thornback, Kind::Mantid, Kind::Skitter, Kind::Spitter] {
-            let dug: Vec<u32> = ids.iter().copied().filter(|id| v.w.get(*id).is_some_and(|b| b.kind == k && b.dug() && b.target == 0)).collect();
+            let dug: Vec<u32> = ids.iter().copied().filter(|id| v.w.get(*id).is_some_and(|b| b.kind == k && b.dug() && b.target == 0 && b.firing + ticks(QUIET) < v.w.tick)).collect();
             if !dug.is_empty() {
                 v.out.push(Cmd::Cast { units: dug, skill: Skill::Dig, at: Vec2::ZERO, who: 0, queue: false });
             }

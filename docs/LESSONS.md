@@ -94,6 +94,7 @@ nothing below zero, nothing paid for nothing, no order left about somebody who i
 | Use an ability that would change nothing | Cost its energy all the same. It should be refused, and say why |
 | Send new workers to a rock that is used up | Stood beside it. They should take the next one |
 | Send a group at a flier | Those who cannot shoot up stayed behind. They should come along |
+| March a gun up and dig it in | It never fired: idle ones do not shoot far from their post, and the post was where the march had begun |
 | Unplug the pad, look at another window | The game went on without its player |
 
 ## Testing
@@ -123,6 +124,9 @@ nothing below zero, nothing paid for nothing, no order left about somebody who i
   piece by piece loses with any numbers.
 - Change one thing, a little (5 to 10 %), and play all pairs again: what helps against one hurts against another.
 - Every change to path finding, building or sight moves the balance. Do those first, then balance.
+- **The balance table finds bugs.** One gun fell from 1.0 to 0.4 of its price after a change of rules that had nothing to do with
+  its numbers. Making it stronger would have hidden that it had stopped shooting. When a number jumps, look for what broke first,
+  and keep the old tables to compare with.
 - Keep the strange ideas in the test (`odd`: all workers attack, only towers, nothing but one unit). None may win everywhere.
 
 ## Speed

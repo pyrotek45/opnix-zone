@@ -95,7 +95,7 @@ pub static PLANS: &[Plan] = &[
     // ---- Lattice ----------------------------------------------------------------------------
     Plan {
         name: "FOUR CORNERS", people: People::Lattice, push: 325, about: "FOUR GATES, ONE NODE NEAR THEIR BASE, AND EVERYTHING PROJECTED STRAIGHT INTO THE FIGHT. FIND THE NODE AND IT IS OVER.",
-        steps: &[(14, Put(K::Node)), (15, Put(K::Gate)), (16, Put(K::Tap)), (19, Put(K::Focus)), (20, Put(K::Node)), (21, Put(K::Gate)), (22, Put(K::Gate)), (23, Have(K::Sentinel, 2)), (24, Put(K::Gate)), (28, Have(K::Prism, 3)), (30, Put(K::Node)), (44, Expand)],
+        steps: &[(14, Put(K::Node)), (15, Put(K::Gate)), (16, Put(K::Tap)), (19, Put(K::Focus)), (20, Put(K::Node)), (21, Put(K::Gate)), (22, Put(K::Gate)), (23, Have(K::Sentinel, 2)), (28, Have(K::Prism, 3)), (29, Put(K::Gate)), (30, Put(K::Node)), (44, Expand)],
         army: &[(K::Sentinel, 6), (K::Prism, 3), (K::Glint, 1), (K::Warden, 1)],
     },
     Plan {
