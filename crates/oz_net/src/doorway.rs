@@ -6,7 +6,7 @@
 //! socket it does not own: feed it the packets that are not yours, poll it now and then.
 
 use crate::{
-    dht::Dht,
+    dht::{Dht, Side},
     lan::{PortStatus, open_port},
     meet::candidates,
     rendezvous::{Boards, Rendezvous},
@@ -46,13 +46,13 @@ impl Doorway {
 
     /// Lets those who look for `code` find us.
     pub fn host(&mut self, code: &str, boards: Boards) {
-        self.dht = self.lookup.then(|| Dht::meet(code));
+        self.dht = self.lookup.then(|| Dht::meet(code, Side::Host));
         self.board = self.router.is_some().then(|| Rendezvous::host(boards, code.into()));
     }
 
     /// Looks for whoever hosts `code`.
     pub fn join(&mut self, code: &str, boards: Boards) {
-        self.dht = self.lookup.then(|| Dht::meet(code));
+        self.dht = self.lookup.then(|| Dht::meet(code, Side::Guest));
         self.board = self.router.is_some().then(|| Rendezvous::join(boards, code.into()));
     }
 
@@ -102,7 +102,9 @@ impl Doorway {
         if let Some(stun) = &mut self.stun {
             stun.poll(socket);
         }
+        let all = self.ours();
         if let Some(dht) = &mut self.dht {
+            dht.tell(all);
             dht.poll(socket);
             found.extend(dht.take_peers());
         }

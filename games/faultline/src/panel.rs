@@ -50,14 +50,20 @@ const GOLD: Vec3 = Vec3::new(1.0, 0.82, 0.35);
 const GO: Vec3 = Vec3::new(0.45, 0.95, 0.5);
 
 /// Along each side of the small map, and of a place on the card, and between them.
-pub const MAP: f32 = 196.0;
-pub const PLACE: f32 = 57.0;
-pub const HIGH: f32 = 176.0;
+pub const MAP: f32 = 156.0;
+pub const PLACE: f32 = 48.0;
+pub const HIGH: f32 = 148.0;
 pub const RIM: f32 = 8.0;
 pub const CARD: f32 = PLACE * 5.0 + RIM * 2.0;
-const KIND: f32 = 48.0;
-const ONE: f32 = 33.0;
-const HERD: f32 = 44.0;
+const KIND: f32 = 40.0;
+const ONE: f32 = 29.0;
+const HERD: f32 = 38.0;
+/// How wide the panel in the middle is, how large the picture in it, and where the words beside it begin.
+const WIDE: f32 = 450.0;
+/// How tall it is: no more than what is in it.
+const MID: f32 = 114.0;
+const FACE: f32 = 80.0;
+const BESIDE: f32 = FACE + RIM * 2.0 + 4.0;
 
 /// Pictures of units and buildings in the players' colors, drawn when first needed.
 #[derive(Resource, Default)]
@@ -135,29 +141,29 @@ pub fn place_at(i: usize) -> Vec2 {
 fn middle(hud: &Hud) -> (f32, f32) {
     let from = MAP + RIM * 3.0;
     let wide = hud.area.x / hud.grown().max(0.1) - from - CARD - RIM * 2.0;
-    (from + (wide - wide.min(720.0)) * 0.5, wide.clamp(200.0, 720.0))
+    (from + (wide - wide.min(WIDE)) * 0.5, wide.clamp(200.0, WIDE))
 }
 fn kind_at(hud: &Hud, i: usize) -> Vec2 {
-    Vec2::new(middle(hud).0 + RIM + i as f32 * (KIND + 4.0), -HIGH + 4.0)
+    Vec2::new(middle(hud).0 + RIM + i as f32 * (KIND + 4.0), -MID + 4.0)
 }
 fn ones_in_row(hud: &Hud) -> usize {
     ((middle(hud).1 - RIM * 2.0) / ONE) as usize
 }
 fn one_at(hud: &Hud, i: usize) -> Vec2 {
     let n = ones_in_row(hud).max(1);
-    Vec2::new(middle(hud).0 + RIM + (i % n) as f32 * ONE, -HIGH + KIND + 14.0 + (i / n) as f32 * (ONE + 2.0))
+    Vec2::new(middle(hud).0 + RIM + (i % n) as f32 * ONE, -MID + KIND + 9.0 + (i / n) as f32 * (ONE + 2.0))
 }
-const JOB: f32 = 42.0;
+const JOB: f32 = 31.0;
 fn job_at(hud: &Hud, i: usize, single: bool) -> Vec2 {
-    let (x, y) = if single { (142.0, -56.0) } else { (RIM, -52.0) };
+    let (x, y) = if single { (BESIDE, -58.0) } else { (RIM, -38.0) };
     Vec2::new(middle(hud).0 + x + i as f32 * (JOB + 4.0), y)
 }
 fn herd_at(hud: &Hud, i: usize) -> Vec2 {
-    Vec2::new(middle(hud).0 + RIM + i as f32 * (HERD + 3.0), -HIGH - 34.0)
+    Vec2::new(middle(hud).0 + RIM + i as f32 * (HERD + 3.0), -MID - 31.0)
 }
-const IDLE_AT: Vec2 = Vec2::new(RIM, -MAP - RIM * 2.0 - 30.0);
-const ARMY_AT: Vec2 = Vec2::new(RIM + 100.0, -MAP - RIM * 2.0 - 30.0);
-const TAB: Vec2 = Vec2::new(94.0, 28.0);
+const IDLE_AT: Vec2 = Vec2::new(RIM, -MAP - RIM * 2.0 - 25.0);
+const ARMY_AT: Vec2 = Vec2::new(RIM + 82.0, -MAP - RIM * 2.0 - 25.0);
+const TAB: Vec2 = Vec2::new(78.0, 23.0);
 
 /// What those the card is about are making.
 fn jobs<'a>(d: &Desk, w: &'a Battle) -> Vec<(u32, u8, &'a Job)> {
@@ -196,7 +202,7 @@ pub fn under(hud: &Hud, d: &Desk, w: &Battle, at: Vec2) -> Option<Under> {
         return Some(Under::Army);
     }
     for (i, h) in my_herds(d).enumerate() {
-        if hit(At::BottomLeft, herd_at(hud, i), Vec2::new(HERD, 26.0)) {
+        if hit(At::BottomLeft, herd_at(hud, i), Vec2::new(HERD, 23.0)) {
             return Some(Under::Herd(h));
         }
     }
@@ -225,12 +231,12 @@ pub fn under(hud: &Hud, d: &Desk, w: &Battle, at: Vec2) -> Option<Under> {
         }
     }
     let (from, wide) = middle(hud);
-    hit(At::BottomLeft, Vec2::new(from, -HIGH - RIM), Vec2::new(wide, HIGH + RIM)).then_some(Under::Plate)
+    hit(At::BottomLeft, Vec2::new(from, -MID - RIM), Vec2::new(wide, MID + RIM)).then_some(Under::Plate)
 }
 
 /// How many small pictures fit.
 fn ones(hud: &Hud, d: &Desk, w: &Battle) -> usize {
-    ones_in_row(hud) * if jobs(d, w).is_empty() { 3 } else { 2 }
+    ones_in_row(hud) * if jobs(d, w).is_empty() { 2 } else { 1 }
 }
 
 /// Words in lines no longer than so many letters.
@@ -594,7 +600,7 @@ impl Look<'_> {
         let full = q.used + 4 > q.room && q.room < crate::world::CROWD;
         let workers = w.mine(m).filter(|b| b.kind.is_worker()).count();
         let army = w.mine(m).filter(|b| b.kind.is_army()).map(|b| b.kind.def().supply as u32).sum::<u32>() / 2;
-        board(self.hud, At::Top, Vec2::new(-330.0, -8.0), Vec2::new(660.0, 52.0));
+        board(self.hud, At::Top, Vec2::new(-232.0, -8.0), Vec2::new(464.0, 47.0));
         let cells: [(&str, Vec3, String, String, Vec3); 4] = [
             ("ORE", ORE, format!("{:.0}", p.swell[0]), format!("+{:.0} A MINUTE", rate[0]), INK),
             ("FLUX", FLUX, format!("{:.0}", p.swell[1]), format!("+{:.0} A MINUTE", rate[1]), INK),
@@ -602,12 +608,12 @@ impl Look<'_> {
             ("WORK / ARMS", DIM, format!("{workers} / {army}"), String::new(), INK),
         ];
         for (i, (name, tint, big, small, ink)) in cells.into_iter().enumerate() {
-            let x = -316.0 + i as f32 * 164.0;
+            let x = -224.0 + i as f32 * 115.0;
             let mark = At::Top;
-            self.hud.diamond(mark, Vec2::new(x + 9.0, 18.0), 8.0, tint, 1.0);
+            self.hud.diamond(mark, Vec2::new(x + 8.0, 15.0), 6.0, tint, 1.0);
             // (Hung from the middle, words are centered; so these are laid out by their middles.)
-            self.hud.loud(mark, Vec2::new(x + 66.0, 17.0), 23.0, ink, big);
-            self.hud.word(mark, Vec2::new(x + 66.0, 36.0), 12.0, if small.is_empty() { DIM } else { tint }, if small.is_empty() { name.into() } else { small });
+            self.hud.loud(mark, Vec2::new(x + 60.0, 14.0), 18.0, ink, big);
+            self.hud.word(mark, Vec2::new(x + 60.0, 30.0), 11.0, if small.is_empty() { DIM } else { tint }, if small.is_empty() { name.into() } else { small });
         }
     }
 
@@ -774,7 +780,7 @@ impl Look<'_> {
         for (off, text, lit, hot) in [(IDLE_AT, format!("{idle} IDLE"), idle > 0, over(Under::Idle)), (ARMY_AT, "ARMY".into(), false, over(Under::Army))] {
             self.hud.plate(At::BottomLeft, off, TAB, if hot { EDGE } else { BACK }, 0.86, 6.0);
             self.hud.frame(At::BottomLeft, off, TAB, if lit { GOLD } else { EDGE }, 0.9, 6.0, 1.5);
-            self.hud.word(At::BottomLeft, off + Vec2::new(36.0, 14.0), 14.0, if lit { GOLD } else { DIM }, text);
+            self.hud.word(At::BottomLeft, off + Vec2::new(31.0, 12.0), 12.0, if lit { GOLD } else { DIM }, text);
         }
         for (off, act) in [(IDLE_AT, desk::WORKER), (ARMY_AT, desk::ARMY)] {
             let key = self.prompt(act);
@@ -786,7 +792,7 @@ impl Look<'_> {
                 "D-PAD DOWN" => "DV".to_string(),
                 _ => key.chars().take(3).collect(),
             };
-            self.hud.word(At::BottomLeft, off + Vec2::new(7.0, 14.0), 12.0, INK, short);
+            self.hud.word(At::BottomLeft, off + Vec2::new(6.0, 12.0), 11.0, INK, short);
         }
     }
 
@@ -795,9 +801,9 @@ impl Look<'_> {
         for (i, h) in all.into_iter().enumerate() {
             let off = herd_at(self.hud, i);
             let on = self.d.herds[h] == self.d.chosen;
-            self.hud.plate(At::BottomLeft, off, Vec2::new(HERD, 26.0), if on || self.d.under == Some(Under::Herd(h)) { EDGE } else { BACK }, 0.88, 5.0);
-            self.hud.loud(At::BottomLeft, off + Vec2::new(6.0, 13.0), 15.0, GOLD, ((h + 1) % 10).to_string());
-            self.hud.word(At::BottomLeft, off + Vec2::new(22.0, 13.0), 13.0, DIM, self.d.herds[h].len().to_string());
+            self.hud.plate(At::BottomLeft, off, Vec2::new(HERD, 23.0), if on || self.d.under == Some(Under::Herd(h)) { EDGE } else { BACK }, 0.88, 5.0);
+            self.hud.loud(At::BottomLeft, off + Vec2::new(5.0, 12.0), 14.0, GOLD, ((h + 1) % 10).to_string());
+            self.hud.word(At::BottomLeft, off + Vec2::new(19.0, 12.0), 12.0, DIM, self.d.herds[h].len().to_string());
         }
     }
 
@@ -835,7 +841,7 @@ impl Look<'_> {
             return;
         }
         let (from, wide) = middle(self.hud);
-        board(self.hud, At::BottomLeft, Vec2::new(from, -HIGH - RIM), Vec2::new(wide, HIGH + RIM));
+        board(self.hud, At::BottomLeft, Vec2::new(from, -MID - RIM), Vec2::new(wide, MID + RIM));
         let work = jobs(d, w);
         if d.chosen.len() == 1 {
             let b = kinds[0].1[0];
@@ -888,27 +894,27 @@ impl Look<'_> {
     /// One of them, with all there is to know.
     fn one(&mut self, b: &Body, from: f32, wide: f32, works: bool) {
         let (w, def) = (self.w, b.kind.def());
-        let (hang, y) = (At::BottomLeft, -HIGH);
-        self.face(b.kind, b.owner, hang, Vec2::new(from + RIM, y + 4.0), 118.0, Vec3::ONE);
+        let (hang, y) = (At::BottomLeft, -MID);
+        self.face(b.kind, b.owner, hang, Vec2::new(from + RIM, y + 2.0), FACE, Vec3::ONE);
         let full = w.full(b.kind);
         let k = b.hp / full.max(1.0);
         if !b.kind.is_land() {
-            self.hud.word(hang, Vec2::new(from + RIM + 4.0, y + 134.0), 14.0, Vec3::new(1.0 - (k - 0.4).clamp(0.0, 0.5) * 1.6, 0.35 + k * 0.6, 0.35), format!("{:.0}/{:.0}", b.hp.max(1.0), full));
+            self.hud.word(hang, Vec2::new(from + RIM + 4.0, y + 89.0), 12.0, Vec3::new(1.0 - (k - 0.4).clamp(0.0, 0.5) * 1.6, 0.35 + k * 0.6, 0.35), format!("{:.0}/{:.0}", b.hp.max(1.0), full));
             if def.shield > 0.0 {
-                self.hud.word(hang, Vec2::new(from + RIM + 4.0, y + 152.0), 13.0, Vec3::new(0.4, 0.75, 1.0), format!("SHIELD {:.0}/{:.0}", b.shield, def.shield));
+                self.hud.word(hang, Vec2::new(from + RIM + 4.0, y + 101.0), 11.0, Vec3::new(0.4, 0.75, 1.0), format!("SHIELD {:.0}/{:.0}", b.shield, def.shield));
             } else if def.energy > 0.0 {
-                self.hud.word(hang, Vec2::new(from + RIM + 4.0, y + 152.0), 13.0, Vec3::new(0.78, 0.5, 1.0), format!("ENERGY {:.0}", b.energy));
+                self.hud.word(hang, Vec2::new(from + RIM + 4.0, y + 101.0), 11.0, Vec3::new(0.78, 0.5, 1.0), format!("ENERGY {:.0}", b.energy));
             }
             if def.shield > 0.0 && def.energy > 0.0 {
-                self.hud.word(hang, Vec2::new(from + RIM + 4.0, y + 168.0), 12.0, Vec3::new(0.78, 0.5, 1.0), format!("ENERGY {:.0}", b.energy));
+                self.hud.word(hang, Vec2::new(from + RIM + 4.0, y + 112.0), 11.0, Vec3::new(0.78, 0.5, 1.0), format!("ENERGY {:.0}", b.energy));
             }
         }
-        let x = from + 142.0;
-        self.hud.loud(hang, Vec2::new(x, y + 14.0), 23.0, INK, def.name);
+        let x = from + BESIDE;
+        self.hud.loud(hang, Vec2::new(x, y + 11.0), 19.0, INK, def.name);
         let whose = if b.owner == NOBODY { String::new() } else { self.r.name(b.owner) };
-        self.hud.word(hang, Vec2::new(x, y + 36.0), 13.0, self.r.color(b.owner), whose);
-        let letters = ((wide - 150.0) / 7.6) as usize;
-        let mut line = y + 56.0;
+        self.hud.word(hang, Vec2::new(x, y + 29.0), 12.0, self.r.color(b.owner), whose);
+        let letters = ((wide - BESIDE - RIM) / 7.6) as usize;
+        let mut line = y + 46.0;
         if b.kind.is_land() {
             let left = w.left_in(self.r.eyes().map(|m| w.team(m)), b);
             if left > 0 {
@@ -919,27 +925,30 @@ impl Look<'_> {
             let tags: Vec<&str> = (0..7).map(|i| 1u8 << i).filter(|t| def.tags & t != 0 && *t != tag::BUILDING).map(tag::name).collect();
             if !tags.is_empty() {
                 self.hud.word(hang, Vec2::new(x, line), 13.0, DIM, format!("{}   ARMOR {:.0}{}", tags.join(", "), w.armor(b), if b.kills > 0 { format!("   {} KILLS", b.kills) } else { String::new() }));
-                line += 18.0;
+                line += 16.0;
             }
             for (i, a) in def.arms.iter().enumerate() {
                 let extra = if a.versus != 0 { format!(", {:.0} TO {}", a.damage + a.bonus, tag::name(a.versus)) } else { String::new() };
                 let level = w.players.get(b.owner as usize).map_or(1.0, |p| 1.0 + 0.1 * p.level(crate::data::Study::Arms) as f32);
                 self.hud.word(hang, Vec2::new(x, line), 13.0, INK, format!("{}: {:.0}{}{extra}   REACH {:.1}", a.name, a.damage * level, if a.hits > 1 { format!(" x{}", a.hits) } else { String::new() }, w.range(b, i)));
-                line += 18.0;
+                line += 16.0;
             }
         }
         // (What someone else is making is their secret.)
         if b.kind == Kind::Hive && self.r.me.is_none_or(|m| !w.hostile(m, b.owner)) {
-            self.hud.word(hang, Vec2::new(x + 200.0, y + 36.0), 14.0, FLUX, format!("{} EGGS", b.eggs));
+            self.hud.word(hang, Vec2::new(x + 200.0, y + 29.0), 13.0, FLUX, format!("{} EGGS", b.eggs));
         }
         if !works {
             for t in wrap(def.about, letters.max(20)).into_iter().take(3) {
+                if line > -RIM {
+                    break;
+                }
                 self.hud.word(hang, Vec2::new(x, line), 13.0, DIM, t);
                 line += 16.0;
             }
         }
         if b.kind.is_building() && !w.works(b) && b.done() {
-            self.hud.loud(hang, Vec2::new(x, y + 56.0), 16.0, WARN, "DARK: A NODE IS NEEDED NEAR IT");
+            self.hud.loud(hang, Vec2::new(x, y + 46.0), 15.0, WARN, "DARK: A NODE IS NEEDED NEAR IT");
         }
     }
 
@@ -970,8 +979,8 @@ impl Look<'_> {
                 let tone = if s.energy > 0.0 { Vec3::new(0.82, 0.6, 1.0) } else if matches!(s.press, desk::Press::Learn(_)) { GOLD } else { INK } * if gone { 0.4 } else { 1.0 };
                 for (n, word) in words.iter().enumerate() {
                     // (A long name is written smaller, to stay inside.)
-                    let size = 11.0 * (7.0 / word.chars().count().clamp(7, 10) as f32);
-                    self.hud.word(At::BottomRight, off + Vec2::new(PLACE - 8.0, 28.0 + (n as f32 - (words.len() - 1) as f32 * 0.5) * 12.0 + 6.0), size, tone, word.chars().take(10).collect::<String>());
+                    let size = 10.0 * (7.0 / word.chars().count().clamp(7, 10) as f32);
+                    self.hud.word(At::BottomRight, off + Vec2::new(PLACE - 7.0, PLACE * 0.5 + (n as f32 - (words.len() - 1) as f32 * 0.5) * 11.0 + 5.0), size, tone, word.chars().take(10).collect::<String>());
                 }
             }
             if lit > 0.0 {

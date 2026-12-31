@@ -50,7 +50,7 @@ pub struct Tape {
 
 impl Tape {
     /// Goes up when old tapes would play out differently: with every change to rules or numbers.
-    const VERSION: u16 = 7;
+    const VERSION: u16 = 8;
 
     fn file() -> Option<std::path::PathBuf> {
         Some(crate::folder()?.join("last.game"))

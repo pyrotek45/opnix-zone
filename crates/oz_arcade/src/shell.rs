@@ -145,7 +145,11 @@ impl Shell {
         self.waiting = None;
     }
     pub fn say(&mut self, note: impl Into<String>) {
-        self.note = Some((note.into(), 6.0));
+        // (Long enough to be read, however long it is.)
+        const LETTERS_A_SECOND: f32 = 8.0;
+        let note = note.into();
+        let seconds = (note.chars().count() as f32 / LETTERS_A_SECOND).max(6.0);
+        self.note = Some((note, seconds));
     }
     /// Asks before it does something that cannot be taken back: `act` is done after a yes.
     pub fn sure(&mut self, question: impl Into<String>, about: impl Into<String>, act: Act) {

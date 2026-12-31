@@ -6,7 +6,7 @@ finish, add what you learned**: that is a rule (see `AGENTS.md`). How to add to 
 
 - [What to check](#what-to-check): the list to go through before saying it is done
 - [Designing](#designing) · [Feel and clarity](#feel-and-clarity) · [Hard to play is a bug](#hard-to-play-is-a-bug)
-- [Edge cases](#edge-cases) · [Testing](#testing) · [Balance](#balance) · [Speed](#speed) · [Working here](#working-here)
+- [Edge cases](#edge-cases) · [Testing](#testing) · [Playing together](#playing-together) · [Balance](#balance) · [Speed](#speed) · [Working here](#working-here)
 
 ## What to check
 
@@ -21,6 +21,8 @@ Pick what applies; each line has caught something real.
 **Input**
 - [ ] All of it with a pad only. All of it with mouse and keyboard only.
 - [ ] The pad is unplugged in the middle; the window loses focus with keys held; both come back.
+- [ ] A click where two things lie on each other (a building on its vent), and one with a hand that slips while pressing.
+- [ ] Every order once to somebody who has done nothing for half a minute, and to somebody just made.
 - [ ] A click a little beside something small and moving still hits it. A box around half of someone takes them.
 
 **Picture**
@@ -38,6 +40,7 @@ Pick what applies; each line has caught something real.
 **Around it**
 - [ ] Paused, left, restarted and joined again from everywhere. No screen without a way back.
 - [ ] An old save, a broken save, no save. A guest who drops out, and one with another version.
+- [ ] Two copies meet by a code: `sudo tools/nat_test.sh` (routers in between) and the real program twice (`open` and `join` in a script).
 - [ ] The tests, `clippy`, `docs/api` and the documents.
 
 ## Designing
@@ -100,6 +103,11 @@ nothing below zero, nothing paid for nothing, no order left about somebody who i
 
 ## Testing
 
+- **Rest before you test.** All tests of orders gave them to people who had only just been put there. In the game they had stood about, a
+  clock had gone on running meanwhile (*how long has this one been treading on the spot?*), and after 15 s everyone ignored the first order
+  they got. No test saw it, the first real player did. *Whatever measures how long, must begin again when there is nothing to measure.*
+- **When a player says one thing does not work, try that thing for every kind there is.** Go through the list of all peoples and units, not the
+  one that was named (`every_unit_goes_from_waypoint_to_waypoint` and its neighbors in `games/faultline/tests/edges.rs`).
 - **A test that cannot fail is worse than none.** Our table of all abilities passed at once, because the targets stood out of
   sight and half the abilities never happened. *Assert that the thing under test took place*, then what it did.
 - **Things need a moment.** Sight, paths and counts are often only renewed every few steps. After placing something by hand let the
@@ -114,6 +122,29 @@ nothing below zero, nothing paid for nothing, no order left about somebody who i
   gives the decision; test that. See `Pace` in `oz_engine` and `called_away` in `oz_arcade::shell`.
 - **When a test fails, first ask whether the test is right**, and look at the state before guessing. Print it.
 - **Say what was not tried.** A sound nobody heard and a pad nobody held are not "working".
+
+## Playing together
+
+How two players find each other: `oz_net::meet` (`Lobby`, `Attempt`) over `oz_net::dht`, the DHT of BitTorrent. Nobody runs a server for us. A
+code becomes a number; both sides leave their address under it, and a sealed note with every other address they have. Then both send to
+all addresses of the other until something comes through (hole punching). When "it says found it, and then nothing happens":
+
+- **"Found" must mean found.** The joiner read its own address back under the code and took it for the host's. The screen said
+  FOUND IT though there was nobody. *Leave yourself out of every list you get back.*
+- **One address is not enough.** The DHT sees only the outside of the router. Two in one house, whoever has IPv6, and whoever has a port
+  opened (by hand or UPnP) need the other addresses: they are in the note (`Client::tell`, `Host::tell`, call them every frame).
+- **Both sides have to try at the same time, and as long.** The host stopped knocking after 30 s while the guest tried for 60. `PUNCH_FOR`
+  is longer than an attempt now.
+- **What is old must give way.** Codes are used again, and addresses from yesterday stay in the DHT for half an hour. A full list
+  that takes nothing new keeps out the one that is right.
+- **Do not wait for what may never come.** The nodes known from last time were only asked after names had been looked up, and where those are not
+  answered that takes half a minute. Start with what is there.
+- **What cannot work:** a router that gives every line another port (many mobile and company networks), and nothing opened on
+  the other side. That would need a computer in between. Say so on the screen, with what to try: the other one hosts, a phone's hotspot.
+- **Test it with routers.** Two copies on one computer reach each other over the loopback and prove little. `tools/nat_test.sh` builds
+  two houses, their routers and a DHT out of network namespaces, and takes seconds. A pretended router has to *drop* what nobody asked for: one
+  that takes it for itself holds the port, and a connection fails that would work at home.
+- **Whatever is sent or worked out alike changes: raise the game's `version`.** Then an old copy is told so and does not drift apart.
 
 ## Balance
 

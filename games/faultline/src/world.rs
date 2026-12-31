@@ -13,6 +13,9 @@ use glam::{IVec2, Vec2};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, sync::Arc};
 
+/// How many places a building sends its people through, one after the other.
+const RALLY_PLACES: usize = 8;
+
 /// The owner of what belongs to nobody, and of the creatures of the land.
 pub const NOBODY: u8 = 250;
 pub const WILD: u8 = 6;
@@ -172,7 +175,8 @@ pub struct Body {
     pub built: f32,
     pub stance: Stance,
     pub queue: Vec<Job>,
-    pub rally: Option<(Vec2, u32)>,
+    /// Where those made here go, one place after the other, and what they were sent to there (0: nothing).
+    pub rally: Vec<(Vec2, u32)>,
     pub target: u32,
     /// Ticks until each arm is ready.
     pub cool: [u16; 2],
@@ -451,7 +455,7 @@ pub enum Cmd {
     Project { kind: Kind, at: Vec2 },
     /// The nth job, or the building itself.
     Cancel { id: u32, job: Option<u8> },
-    Rally { from: Vec<u32>, at: Vec2, on: u32 },
+    Rally { from: Vec<u32>, at: Vec2, on: u32, queue: bool },
     Cast { units: Vec<u32>, skill: Skill, at: Vec2, who: u32, queue: bool },
     Gift { to: u8, ore: u32, flux: u32 },
     Share(bool),
@@ -1045,13 +1049,20 @@ impl World {
             Cmd::Learn { from, study } => self.learn(player, &from, study),
             Cmd::Project { kind, at } => self.project(player, kind, at),
             Cmd::Cancel { id, job } => self.cancel(player, id, job),
-            Cmd::Rally { from, at, on } => {
+            Cmd::Rally { from, at, on, queue } => {
                 if !at.is_finite() {
                     return;
                 }
+                let on = self.tap_on(player, on);
                 for id in from.iter().take(200) {
                     if let Some(i) = self.place(*id) && self.commands(player, self.bodies[i].owner) && (self.bodies[i].kind.is_building() || self.bodies[i].kind.is_pod()) {
-                        self.bodies[i].rally = Some((at, on));
+                        let way = &mut self.bodies[i].rally;
+                        if !queue {
+                            way.clear();
+                        }
+                        if way.len() < RALLY_PLACES {
+                            way.push((at, on));
+                        }
                     }
                 }
             }
@@ -1094,6 +1105,12 @@ impl World {
         if b.orders.len() < 24 {
             b.orders.push_back(order);
         }
+    }
+
+    /// The vent stays under what was built on it: whoever is sent to it means the building.
+    fn tap_on(&self, player: u8, id: u32) -> u32 {
+        let Some(vent) = self.get(id).filter(|t| t.kind == Kind::Vent) else { return id };
+        self.bodies.iter().find(|b| b.kind.is_tap() && b.alive() && b.at == vent.at && self.commands(player, b.owner)).map_or(id, |b| b.id)
     }
 
     fn order(&mut self, player: u8, units: &[u32], want: Want, queue: bool) {
@@ -1156,6 +1173,11 @@ impl World {
                 }
             }
             Want::Strike(id) | Want::Smart(id) => {
+                let id = self.tap_on(player, id);
+                let bare = self.get(id).is_some_and(|t| t.kind == Kind::Vent && t.amount > 0 && !self.bodies.iter().any(|b| b.kind.is_tap() && b.at == t.at));
+                if bare && who.iter().any(|i| self.bodies[*i].kind.is_worker()) {
+                    self.cannot(player, "BUILD ON THE VENT FIRST, THEN SEND THREE WORKERS");
+                }
                 let Some(t) = self.get(id).filter(|t| t.alive()).cloned() else { return };
                 let foe = self.hostile(player, t.owner) && t.owner != NOBODY;
                 if foe && !self.sees(self.team(player), &t) {
@@ -1316,7 +1338,7 @@ impl World {
                 return;
             }
             self.bodies[i].eggs -= 1;
-            let (at, rally, n) = (self.bodies[i].at, self.bodies[i].rally, self.bodies[i].id + self.next);
+            let (at, rally, n) = (self.bodies[i].at, self.bodies[i].rally.clone(), self.bodies[i].id + self.next);
             // In rows on the side away from the ore.
             let place = at + Vec2::new((n % 7) as f32 * 0.8 - 2.4, 3.1 + (n / 7 % 3) as f32 * 0.7);
             let place = self.paths.0.nearest(place);
@@ -2034,7 +2056,7 @@ impl World {
                     let at = if egg { b.at + Vec2::new(n as f32 * 0.4 - 0.2 * (k.def().brood - 1) as f32, 0.0) } else { self.door(b) };
                     let at = if k.def().flies() { at } else { self.paths.0.nearest(at) };
                     let mut orders = VecDeque::new();
-                    if let Some((to, on)) = b.rally {
+                    for &(to, on) in &b.rally {
                         let ore = self.get(on).filter(|t| t.kind == Kind::Ore || t.kind.is_tap()).map(|t| t.id);
                         // (That rock is used up: then the next one beside it.)
                         let ore = ore.or_else(|| if k.is_worker() && on != 0 && self.get(on).is_none() { self.next_ore(to, 0) } else { None });
@@ -2044,7 +2066,8 @@ impl World {
                             _ if cinder => Order::Fight(self.paths.0.nearest(to), to),
                             _ => Order::Move(self.paths.0.nearest(to), to),
                         });
-                    } else if k.is_worker() && let Some(id) = self.next_ore(b.at, 0) {
+                    }
+                    if b.rally.is_empty() && k.is_worker() && let Some(id) = self.next_ore(b.at, 0) {
                         orders.push_back(Order::Gather(id));
                     }
                     let (id, face) = {
@@ -2072,7 +2095,7 @@ impl World {
 
     /// Where someone comes out of a building: on the side they are going to.
     fn door(&self, b: &Body) -> Vec2 {
-        let to = b.rally.map_or(b.at + Vec2::new(0.0, 9.0), |r| r.0);
+        let to = b.rally.last().map_or(b.at + Vec2::new(0.0, 9.0), |r| r.0);
         let half = b.size() as f32 * 0.5 + 0.5;
         let way = to - b.at;
         let k = half / way.x.abs().max(way.y.abs()).max(0.01);
@@ -2573,6 +2596,11 @@ impl World {
         let armed = d.armed() && !b.kind.is_worker();
         // (Workers do not start anything, but fight when they are sent to.)
         let fights = d.armed();
+        // (Whoever rests, lies in the ground or was carried here is not treading on the spot. This once ran
+        // on while they stood about, and the next order they got was over before it began.)
+        if b.orders.is_empty() || b.dug() || b.tread.0.distance_squared(b.at) > TREAD.powi(2) {
+            b.tread = (b.at, self.tick);
+        }
         let Some(order) = b.orders.front().cloned() else {
             if armed {
                 /// Tiles someone who was not sent will run after an enemy.
@@ -2692,7 +2720,7 @@ impl World {
         // Whoever dances on the spot is as near as they will get.
         let still = self.tick.saturating_sub(b.tread.1);
         let done = done || goal.is_some_and(|to| still >= ticks(TREAD_SHORT) && (b.at.distance(to) < TREAD_NEAR || still >= ticks(TREAD_LONG)));
-        if done || goal.is_none() || b.firing == self.tick || b.tread.0.distance_squared(b.at) > TREAD.powi(2) {
+        if done || goal.is_none() || b.firing == self.tick {
             b.tread = (b.at, self.tick);
         }
         if done {
@@ -3368,7 +3396,7 @@ impl World {
             let to = b.orders.iter().rev().find_map(|o| if let Order::Fight(_, to) | Order::Move(_, to) = o { Some(*to) } else { None });
             let c = self.add(Kind::Cinder, b.owner, b.at);
             c.queue = vec![Job { task: Task::Make(b.kind), left: all, all, on: true }];
-            (c.rally, c.face, c.kills) = (to.map(|t| (t, 0)), b.face, b.kills);
+            (c.rally, c.face, c.kills) = (to.map(|t| (t, 0)).into_iter().collect(), b.face, b.kills);
         }
         if let Some((piece, n)) = d.splits {
             let parts = self.players.get(b.owner as usize).is_some_and(|p| p.knows(Study::Parting));

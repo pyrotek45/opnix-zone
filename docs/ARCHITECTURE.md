@@ -133,7 +133,9 @@ Listen-server model: the host owns the simulation and also plays.
 (segments, cumulative + selective acks, RTT-based resends) and a latest-only
 lane (fragmented, never resent, stale messages dropped). Players find
 each other under a join code through `oz_net::dht`, the BitTorrent DHT, which
-nobody runs; it also reports the socket's internet address.
+nobody runs; it also reports the socket's internet address. Beside the address lies a sealed, signed note (BEP 44)
+with all other addresses of that side: at home, IPv6, a port that was opened. `tools/nat_test.sh` tries it with routers
+in between; what went wrong before is in [LESSONS.md](LESSONS.md#playing-together).
 In one house `oz_net::house` finds the other side without any of that, and `oz_net::doorway`
 watches the ways in for whoever holds the socket (Sluice does, QUIC and all). No company's
 service is used by default: `oz_net::rendezvous` (encrypted posts on message boards) and

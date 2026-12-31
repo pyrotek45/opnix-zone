@@ -183,6 +183,11 @@ fn step(world: &mut World, script: &mut Script) {
             room.open(&mut world.resource_mut::<Settings>(), true);
             eprintln!("HOSTING on {:?}", room.port());
         }),
+        // As through the menu, for friends elsewhere; the code goes to the log for whoever joins.
+        "open" => world.resource_scope(|world, mut room: Mut<Room>| {
+            room.open(&mut world.resource_mut::<Settings>(), false);
+            eprintln!("ROOM {}", room.code().unwrap_or("WITHOUT A CODE"));
+        }),
         "join" => world.resource_scope(|world, mut room: Mut<Room>| room.join(word(1), &mut world.resource_mut::<Settings>())),
         "begin" => {
             let settings = world.resource::<Settings>().clone();

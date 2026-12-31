@@ -1301,9 +1301,9 @@ impl Mind {
             }
         }
         // New ones come here by themselves.
-        let from: Vec<u32> = v.mine.iter().filter(|b| b.kind.is_building() && !b.kind.def().makes.is_empty() && b.kind != Kind::Gate && !b.kind.is_hq() && b.rally.is_none_or(|r| r.0.distance(post) > 4.0)).map(|b| b.id).collect();
+        let from: Vec<u32> = v.mine.iter().filter(|b| b.kind.is_building() && !b.kind.def().makes.is_empty() && b.kind != Kind::Gate && !b.kind.is_hq() && b.rally.last().is_none_or(|r| r.0.distance(post) > 4.0)).map(|b| b.id).collect();
         if !from.is_empty() {
-            v.out.push(Cmd::Rally { from, at: post, on: 0 });
+            v.out.push(Cmd::Rally { from, at: post, on: 0, queue: false });
         }
     }
 

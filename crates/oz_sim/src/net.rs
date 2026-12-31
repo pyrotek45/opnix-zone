@@ -870,6 +870,7 @@ pub fn poll_joining(time: Res<Time>, joining: Option<ResMut<Joining>>, mut pendi
         let router = joining.router.as_ref().and_then(|status| status.lock().ok().map(|s| s.clone()));
         let ours = oz_net::meet::candidates(client.local_port(), client.public_addr(), client.v6_addr(), router.as_ref());
         if client.public_addr().is_some() || joining.waited > 2.0 {
+            client.tell(&ours);
             rendezvous.set_ours(ours);
         }
         client.add_candidates(&rendezvous.host_addrs());
@@ -1006,6 +1007,7 @@ pub fn host_receive(
         link.rendezvous_timer = 1.0;
         let candidates = link.candidates();
         if let Some(rendezvous) = &link.rendezvous {
+            link.host.tell(&candidates);
             rendezvous.set_ours(candidates);
         }
     }

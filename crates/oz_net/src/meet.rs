@@ -23,6 +23,8 @@ pub fn candidates(port: u16, public: Option<SocketAddr>, v6: Option<SocketAddr>,
     out.extend(local_ip().map(|ip| SocketAddr::new(ip, port)));
     out.extend(v6);
     out.extend(public);
+    // (The router may show another port than one that was opened by hand.)
+    out.extend(public.map(|a| SocketAddr::new(a.ip(), port)));
     if let Some(PortStatus::Open(ip)) = router {
         out.push(SocketAddr::new(*ip, port));
     }
@@ -152,7 +154,9 @@ impl<In: DeserializeOwned, Out: Serialize> Lobby<In, Out> {
     pub fn poll(&mut self) -> Vec<HostEvent<In>> {
         if let Some(rendezvous) = &self.rendezvous {
             let router = router_status(&self.router);
-            rendezvous.set_ours(candidates(self.port, self.host.public_addr(), self.host.v6_addr(), router.as_ref()));
+            let ours = candidates(self.port, self.host.public_addr(), self.host.v6_addr(), router.as_ref());
+            self.host.tell(&ours);
+            rendezvous.set_ours(ours);
             for addr in rendezvous.take_joiners().into_iter().flatten() {
                 self.host.punch(addr);
             }
@@ -216,7 +220,7 @@ impl<In: DeserializeOwned, Out: Serialize> Attempt<In, Out> {
             None if self.invited => Progress::Connecting,
             None if waited > Duration::from_secs(8) => Progress::Failed("THE HOST DID NOT ANSWER"),
             // (The DHT can take a while to search.)
-            Some(_) if waited > Duration::from_secs(60) => Progress::Failed(if self.client.has_candidates() { "FOUND THE HOST, BUT NEITHER ROUTER LETS THE OTHER IN" } else { "NO LOBBY WITH THAT CODE" }),
+            Some(_) if waited > Duration::from_secs(60) => Progress::Failed(if self.client.has_candidates() { "FOUND THE HOST, BUT THE ROUTERS BLOCK IT. LET THE OTHER ONE OPEN THE ROOM, OR TRY A PHONE'S HOTSPOT" } else { "NOBODY FOUND WITH THAT CODE. IS THE ROOM STILL OPEN, AND THE CODE RIGHT?" }),
             Some(_) if !self.client.has_candidates() => Progress::LookingUp,
             _ => Progress::Connecting,
         }
@@ -230,7 +234,9 @@ impl<In: DeserializeOwned, Out: Serialize> Attempt<In, Out> {
             // Give STUN a moment, so the first post already carries the public address.
             if self.client.public_addr().is_some() || self.started.elapsed() > Duration::from_secs(2) {
                 let router = router_status(&self.router);
-                rendezvous.set_ours(candidates(self.client.local_port(), self.client.public_addr(), self.client.v6_addr(), router.as_ref()));
+                let ours = candidates(self.client.local_port(), self.client.public_addr(), self.client.v6_addr(), router.as_ref());
+                self.client.tell(&ours);
+                rendezvous.set_ours(ours);
             }
             self.client.add_candidates(&rendezvous.host_addrs());
         } else {
@@ -287,5 +293,31 @@ mod tests {
         }
         guest.poll();
         assert_eq!(guest.progress(), Progress::Connected);
+    }
+
+    /// One player of `tools/nat_test.sh`, in a house of their own: hosts, or joins.
+    #[test]
+    #[ignore = "a part of tools/nat_test.sh"]
+    fn one_side_of_two_houses() {
+        const CODE: &str = "K7Q4MZ";
+        let start = Instant::now();
+        if std::env::var("OZ_SIDE").unwrap() == "host" {
+            let mut lobby: Lobby<u32, u32> = Lobby::open_as(27_681, Some(Boards::chosen()), Some(CODE)).unwrap();
+            while start.elapsed() < Duration::from_secs(40) {
+                if lobby.poll().into_iter().any(|e| matches!(e, HostEvent::Message(_, 5))) {
+                    println!("HOST: SOMEBODY IS IN");
+                }
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            return;
+        }
+        let mut guest: Attempt<u32, u32> = Attempt::join(CODE, Boards::chosen()).unwrap();
+        guest.client.send(&5);
+        while guest.progress() != Progress::Connected {
+            guest.poll();
+            assert!(start.elapsed() < Duration::from_secs(25), "NOT THROUGH: {:?}", guest.progress());
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        println!("GUEST: IN AFTER {:.1} s, AT {:?}", start.elapsed().as_secs_f32(), guest.client.host_addr());
     }
 }

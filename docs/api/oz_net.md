@@ -62,6 +62,7 @@ The listening side. `In` is what clients send, `Out` is what the host sends.
 * `pub fn v6_addr(&self) -> Option<SocketAddr>` - Our IPv6 address on the internet, if this machine has one. IPv6 has no address translation, so it gets through where IPv4 hole punching cannot.
 * `pub fn peer_count(&self) -> usize`
 * `pub fn meet_by_code(&mut self, code: &str)` - Meets the other side under a join code through the DHT, which nobody runs (see `dht`).
+* `pub fn tell(&mut self, ours: &[SocketAddr])` - Where we can be reached, for the note beside our address in the DHT: what it cannot see by itself. Call it every frame.
 * `pub fn discover_public_address(&mut self)` - Finds out what this socket looks like from the internet, without any company's server.
 * `pub fn public_addr(&self) -> Option<SocketAddr>` - This host's address as the internet sees it, once somebody has said so.
 * `pub fn punch(&mut self, addr: SocketAddr)` - Fires packets at `addr` for a few seconds so this side's router lets it in.
@@ -100,6 +101,7 @@ of them until one answers.
 * `pub fn open() -> io::Result<Self>` - A client with no host yet.
 * `pub fn add_candidates(&mut self, addrs: &[SocketAddr])` - More places the host might be reachable (LAN, public, forwarded).
 * `pub fn meet_by_code(&mut self, code: &str)` - Meets the other side under a join code through the DHT, which nobody runs (see `dht`).
+* `pub fn tell(&mut self, ours: &[SocketAddr])` - Where we can be reached, for the note beside our address in the DHT: what it cannot see by itself. Call it every frame.
 * `pub fn discover_public_address(&mut self)` - Finds out what this socket looks like from the internet, without any company's server.
 * `pub fn public_addr(&self) -> Option<SocketAddr>`
 * `pub fn v6_addr(&self) -> Option<SocketAddr>` - See [`Host::v6_addr`].

@@ -210,13 +210,18 @@ pub fn pretty_code(code: &str) -> String {
 /// The number both sides look a code up under in the DHT (see [`crate::dht`]). Slow on
 /// purpose, like the other secrets here.
 pub(crate) fn lookup_id(code: &str) -> [u8; 20] {
-    let mut out = [0u8; 20];
-    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, NonZeroU32::new(60_000).unwrap(), b"opnix-zone-dht-v2", code.as_bytes(), &mut out);
+    stretched(code, b"opnix-zone-dht-v2")
+}
+
+/// Bytes made from a code, slowly; others for each purpose.
+pub(crate) fn stretched<const N: usize>(code: &str, purpose: &[u8]) -> [u8; N] {
+    let mut out = [0u8; N];
+    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, NonZeroU32::new(60_000).unwrap(), purpose, code.as_bytes(), &mut out);
     out
 }
 
 /// What a code turns into: the topic to meet on and the key posts are sealed with.
-struct Secret {
+pub(crate) struct Secret {
     topic: String,
     key: aead::LessSafeKey,
 }
@@ -224,7 +229,7 @@ struct Secret {
 impl Secret {
     /// Deliberately slow (tens of milliseconds): someone reading a public board cannot try
     /// every code to find the one behind a topic.
-    fn new(code: &str) -> Self {
+    pub(crate) fn new(code: &str) -> Self {
         let mut out = [0u8; 48];
         let rounds = NonZeroU32::new(60_000).unwrap();
         pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, rounds, b"opnix-zone-meet-v2", code.as_bytes(), &mut out);
@@ -232,7 +237,7 @@ impl Secret {
         Self { topic: format!("oz2{}", hex(&out[..16])), key: aead::LessSafeKey::new(key) }
     }
 
-    fn seal(&self, text: &str) -> String {
+    pub(crate) fn seal(&self, text: &str) -> String {
         let mut nonce = [0u8; 12];
         nonce[..8].copy_from_slice(&super::random_u64().to_le_bytes());
         nonce[8..].copy_from_slice(&super::random_u64().to_le_bytes()[..4]);
@@ -243,7 +248,7 @@ impl Secret {
         hex(&nonce) + &hex(&body)
     }
 
-    fn open(&self, line: &str) -> Option<String> {
+    pub(crate) fn open(&self, line: &str) -> Option<String> {
         let bytes = unhex(line.trim())?;
         let (nonce, body) = bytes.split_at_checked(12)?;
         let mut body = body.to_vec();
@@ -261,11 +266,11 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
     digits.filter(|d| d.len() % 2 == 0).map(|d| d.chunks(2).map(|p| p[0] << 4 | p[1]).collect())
 }
 
-fn list(addrs: &[SocketAddr]) -> String {
+pub(crate) fn list(addrs: &[SocketAddr]) -> String {
     addrs.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")
 }
 
-fn parse_list(text: &str) -> Vec<SocketAddr> {
+pub(crate) fn parse_list(text: &str) -> Vec<SocketAddr> {
     text.split(',').filter_map(|a| a.trim().parse().ok()).collect()
 }
 

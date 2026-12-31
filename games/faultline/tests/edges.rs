@@ -6,7 +6,7 @@ use faultline::{
     data::{Aim, Kind, People, Skill, Study, TICKS},
     land::Land,
     rules::Mode,
-    world::{Cmd, Event, Order, Seat, Stance, Want, World},
+    world::{Cmd, Event, NOBODY, Order, Seat, Stance, Want, World},
 };
 use glam::Vec2;
 use std::sync::Arc;
@@ -311,5 +311,153 @@ fn a_gun_that_digs_in_on_the_march_shoots() {
             shot |= w.events.iter().any(|e| matches!(e, Event::Fired { id, .. } if *id == gun));
         }
         assert!(shot, "{} lies there and watches", k.def().name);
+    }
+}
+
+/// The vent lies under what is built on it: a click may find either, and both mean the building.
+#[test]
+fn workers_sent_to_a_vent_that_is_built_on_draw_from_it() {
+    for people in FIVE {
+        let (tap, worker) = (people.tap(), people.worker());
+        let mut w = field(people, People::Bloom);
+        w.add(people.hq(), 0, Vec2::new(12.0, 24.0));
+        w.add(people.feeder(), 0, Vec2::new(12.0, 34.0));
+        let at = Vec2::new(20.5, 24.5);
+        let vent = put(&mut w, Kind::Vent, NOBODY, at.x, at.y);
+        w.bodies.iter_mut().find(|b| b.id == vent).unwrap().amount = 500;
+        let who: Vec<u32> = (0..3).map(|i| put(&mut w, worker, 0, 17.0, 22.0 + i as f32)).collect();
+        let send = |w: &mut World| w.step(vec![(0, Cmd::Order { units: who.clone(), want: Want::Smart(vent), queue: false })]);
+        send(&mut w);
+        assert_eq!(refused(&w), ["BUILD ON THE VENT FIRST, THEN SEND THREE WORKERS"]);
+        put(&mut w, tap, 0, at.x, at.y);
+        w.bodies.last_mut().unwrap().amount = 500;
+        let before = w.players[0].flux;
+        send(&mut w);
+        run(&mut w, 25.0);
+        assert!(w.players[0].flux > before + 20, "{:?} brought {}", people, w.players[0].flux - before);
+    }
+}
+
+/// Places a building sends its people through are walked one after the other.
+#[test]
+fn a_building_sends_its_people_through_every_place() {
+    let mut w = field(People::Anvil, People::Bloom);
+    let hall = put(&mut w, Kind::Muster, 0, 14.0, 24.0);
+    let places = [Vec2::new(24.0, 14.0), Vec2::new(36.0, 14.0), Vec2::new(36.0, 34.0)];
+    for (i, at) in places.into_iter().enumerate() {
+        w.step(vec![(0, Cmd::Rally { from: vec![hall], at, on: 0, queue: i > 0 })]);
+    }
+    put(&mut w, Kind::Hab, 0, 8.0, 12.0);
+    run(&mut w, 1.0);
+    w.step(vec![(0, Cmd::Make { from: vec![hall], kind: Kind::Pike })]);
+    assert_eq!(refused(&w), [""; 0]);
+    let mut next = 0;
+    for _ in 0..90 * TICKS {
+        w.step(Vec::new());
+        if next < places.len() && w.bodies.iter().any(|b| b.kind == Kind::Pike && b.at.distance(places[next]) < 1.5) {
+            next += 1;
+        }
+    }
+    assert_eq!(next, places.len());
+}
+
+const FIVE: [People; 5] = [People::Anvil, People::Bloom, People::Lattice, People::Toll, People::Gale];
+
+/// Workers of every people bring ore, and workers made with the rally on a vent go to draw flux.
+#[test]
+fn every_people_mines_and_its_new_workers_go_where_they_are_sent() {
+    for people in FIVE {
+        let mut w = field(people, People::Bloom);
+        w.add(people.feeder(), 0, Vec2::new(12.0, 34.0));
+        let hq = w.add(people.hq(), 0, Vec2::new(12.0, 24.0)).id;
+        let rock = put(&mut w, Kind::Ore, NOBODY, 19.5, 20.5);
+        w.bodies.last_mut().unwrap().amount = 500;
+        let vent = put(&mut w, Kind::Vent, NOBODY, 20.5, 28.5);
+        put(&mut w, people.tap(), 0, 20.5, 28.5);
+        w.bodies.last_mut().unwrap().amount = 500;
+        let digger = put(&mut w, people.worker(), 0, 17.0, 22.0);
+        tell(&mut w, digger, Want::Smart(rock));
+        let (ore, flux) = (w.players[0].tale.mined, w.players[0].tale.drawn);
+        run(&mut w, 20.0);
+        assert!(w.players[0].tale.mined > ore, "{people:?} digs");
+        w.step(vec![(0, Cmd::Rally { from: vec![hq], at: Vec2::new(20.5, 28.5), on: vent, queue: false })]);
+        w.step(vec![(0, Cmd::Make { from: vec![hq], kind: people.worker() })]);
+        run(&mut w, 60.0);
+        assert!(w.players[0].tale.drawn > flux, "{people:?} sends new workers to the vent");
+    }
+}
+
+/// Three waypoints, one after the other, for everyone who moves: walking, fighting, and in a group.
+#[test]
+fn every_unit_goes_from_waypoint_to_waypoint() {
+    let places = [Vec2::new(22.0, 14.0), Vec2::new(34.0, 16.0), Vec2::new(30.0, 34.0)];
+    for k in units().filter(|k| k.def().speed > 0.0) {
+        for fight in [false, true] {
+            let mut w = field(k.def().people, People::Bloom);
+            for n in 0..3 {
+                w.add(k.def().people.feeder(), 0, Vec2::new(5.0 + 4.0 * n as f32, 42.0));
+            }
+            let who: Vec<u32> = (0..4).map(|i| put(&mut w, k, 0, 12.0 + (i % 2) as f32 * 2.0, 22.0 + (i / 2) as f32 * 2.0)).collect();
+            for (i, at) in places.into_iter().enumerate() {
+                w.step(vec![(0, Cmd::Order { units: who.clone(), want: if fight { Want::Fight(at) } else { Want::Move(at) }, queue: i > 0 })]);
+            }
+            // How far each of them has come.
+            let mut next = [0; 4];
+            for _ in 0..80 * TICKS {
+                w.step(Vec::new());
+                for (n, id) in next.iter_mut().zip(&who) {
+                    if *n < places.len() && w.get(*id).is_some_and(|b| b.at.distance(places[*n]) < 4.5) {
+                        *n += 1;
+                    }
+                }
+                if next == [places.len(); 4] {
+                    break;
+                }
+            }
+            assert_eq!(next, [places.len(); 4], "{} on its way{}", k.def().name, if fight { ", fighting" } else { "" });
+        }
+    }
+}
+
+/// Everyone who is armed hurts whom they are sent at, and stops nowhere on the way.
+#[test]
+fn every_armed_unit_strikes_whom_it_is_told_to() {
+    // (Those who strike only from under the ground have to dig in first: that is what they are.)
+    for k in units().filter(|k| k.def().speed > 0.0 && k.def().arms.iter().any(|a| a.dug != Some(true))) {
+        for (name, want) in [("right click", Want::Smart as fn(u32) -> Want), ("attack", Want::Strike)] {
+            let mut w = field(k.def().people, People::Anvil);
+            let ground = k.def().arms.iter().any(|a| a.ground);
+            // (Some reach only what flies, and some of what flies only the ground.)
+            let foe = put(&mut w, if ground { Kind::Hab } else { Kind::Kestrel }, 1, 30.0, 24.0);
+            let us = put(&mut w, k, 0, 20.0, 24.0);
+            put(&mut w, k.def().people.eyes(), 0, 26.0, 20.0);
+            wake(&mut w);
+            let full = w.get(foe).unwrap().hp;
+            tell(&mut w, us, want(foe));
+            let hurt = (0..40 * TICKS).any(|_| {
+                w.step(Vec::new());
+                w.get(foe).is_none_or(|b| b.hp < full)
+            });
+            assert!(hurt, "{} by {name}", k.def().name);
+        }
+    }
+}
+
+/// An order is heard the first time, however long somebody has stood about: walking, attacking, and
+/// for those who have only just been made.
+#[test]
+fn who_has_rested_goes_at_the_first_word() {
+    /// Longer than it takes to be seen as treading on the spot.
+    const REST_SECONDS: f32 = 20.0;
+    for k in units().filter(|k| k.def().speed > 0.0) {
+        for fight in [false, true] {
+            let mut w = field(k.def().people, People::Bloom);
+            let one = put(&mut w, k, 0, 20.0, 24.0);
+            run(&mut w, REST_SECONDS);
+            let (from, to) = (w.get(one).unwrap().at, Vec2::new(38.0, 24.0));
+            tell(&mut w, one, if fight { Want::Fight(to) } else { Want::Move(to) });
+            run(&mut w, 3.0);
+            assert!(w.get(one).unwrap().at.distance(from) > 2.0, "{} did not hear it", k.def().name);
+        }
     }
 }

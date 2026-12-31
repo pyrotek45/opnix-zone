@@ -589,7 +589,7 @@ fn nonsense_and_hammering_get_nobody_anything() {
                     6 => Cmd::Learn { from: ids.clone(), study: Study::ALL[rng.below(Study::COUNT)] },
                     7 => Cmd::Project { kind: kind(&mut rng), at: place(&mut rng) },
                     8 => Cmd::Cancel { id: one(&mut rng), job: rng.chance(0.6).then(|| rng.below(6) as u8) },
-                    9 => Cmd::Rally { from: some(&mut rng), at: place(&mut rng), on: one(&mut rng) },
+                    9 => Cmd::Rally { from: some(&mut rng), at: place(&mut rng), on: one(&mut rng), queue: rng.chance(0.5) },
                     10 if rng.chance(0.1) => Cmd::Ping(Vec2::splat(f32::MAX)),
                     10 => Cmd::Gift { to: rng.below(8) as u8, ore: u32::MAX, flux: u32::MAX },
                     _ => Cmd::Cast { units: ids.clone(), skill: SKILLS[rng.below(SKILLS.len())], at: place(&mut rng), who: one(&mut rng), queue },

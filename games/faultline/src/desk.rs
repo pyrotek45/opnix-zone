@@ -41,10 +41,13 @@ pub const HERDS: usize = 10;
 pub const GROUP_KEYS: [Do; 8] = [CHOOSE, ACT, ARMY, CANCEL, WORKER, NEXT, BASE, ALARM];
 
 const NEAREST: f32 = 17.0;
-const FARTHEST: f32 = 74.0;
-const USUAL: f32 = 39.0;
+const FARTHEST: f32 = 112.0;
+/// How far one has to pull for a line to be meant: over the ground, and over the screen.
+const LINE_TILES: f32 = 1.4;
+const LINE_DRAWN: f32 = 26.0;
+const USUAL: f32 = 46.0;
 /// From here on units are drawn as marks.
-const MARKS_FROM: f32 = 58.0;
+const MARKS_FROM: f32 = 94.0;
 /// How wide the picture is, in degrees: narrow, so that nothing leans at the edges.
 const WIDE: f32 = 46.0;
 /// Wider pictures than this see farther to the sides.
@@ -165,6 +168,10 @@ pub struct Desk {
     prey: Option<(u32, f32)>,
     line: Option<Vec2>,
     line_far: bool,
+    /// Where the pointer was when it began.
+    line_from: Vec2,
+    /// What was under it then.
+    line_on: Option<u32>,
     pub aim: Option<Aiming>,
     pub building: bool,
     pub card: [Option<Slot>; PLACES],
@@ -232,6 +239,8 @@ impl Default for Desk {
             prey: None,
             line: None,
             line_far: false,
+            line_from: Vec2::ZERO,
+            line_on: None,
             aim: None,
             building: false,
             card: Default::default(),
@@ -656,6 +665,10 @@ fn nearest(w: &Battle, stage: &Stage, hud: &Hud, easel: &Easel, pointer: Vec2, t
     let at = pointer * hud.area;
     let mut best: Option<(f32, u32)> = None;
     for b in w.bodies.iter().filter(|b| b.alive() && team.is_none_or(|t| w.shows(t, b))) {
+        // (A vent that is built on lies under the building: one means the building.)
+        if b.kind == Kind::Vent && w.bodies.iter().any(|o| o.kind.is_tap() && o.at == b.at && o.alive() && team.is_none_or(|t| w.shows(t, o))) {
+            continue;
+        }
         let mid = body_at(stage, b, part);
         let Some(p) = hud.find(&easel.eye, easel.fov, mid) else { continue };
         let Some(q) = hud.find(&easel.eye, easel.fov, mid + easel.eye.rotation * Vec3::X * b.radius().max(0.35)) else { continue };
@@ -954,7 +967,7 @@ fn pointer(d: &mut Desk, r: &mut Round, w: &Battle, stage: &Stage, hud: &Hud, ea
         match (d.aim, d.under.clone()) {
             (Some(a), None | Some(Under::Map(_))) if !(a == Aiming::Fight && on_map.is_none()) => aimed(d, r, w, a, ground, me, queue),
             // (An attack can also be drawn as a line: told when the button is let go.)
-            (Some(Aiming::Fight), None) => (d.line, d.line_far) = (Some(ground), false),
+            (Some(Aiming::Fight), None) => (d.line, d.line_far, d.line_from) = (Some(ground), false, d.pointer),
             (_, Some(Under::Place(i))) => press(d, i, todo),
             (_, Some(Under::One(id))) => {
                 if queue {
@@ -996,7 +1009,7 @@ fn pointer(d: &mut Desk, r: &mut Round, w: &Battle, stage: &Stage, hud: &Hud, ea
             release(d, w, stage, hud, easel, from, me, part, play.held(GROUPS), queue);
         }
         if let Some(from) = d.line.take().filter(|_| d.aim == Some(Aiming::Fight)) {
-            if from.distance(d.on_ground) > 1.4 && d.chosen.len() > 1 {
+            if d.line_far && from.distance(d.on_ground) > LINE_TILES && d.chosen.len() > 1 {
                 give(d, r, w, Want::Line(from, d.on_ground, true), queue);
                 d.aim = if queue { d.aim } else { None };
             } else {
@@ -1014,20 +1027,26 @@ fn pointer(d: &mut Desk, r: &mut Round, w: &Battle, stage: &Stage, hud: &Hud, ea
             return;
         }
         smart(d, r, w, ground, on_map.is_some(), me, queue, false);
+        // (Who is sent to somebody or something is not lined up beside it because the hand moved.)
+        d.line_on = d.over.filter(|i| !d.chosen.contains(i));
         if on_map.is_none() {
-            (d.line, d.line_far) = (Some(ground), false);
+            (d.line, d.line_far, d.line_from) = (Some(ground), false, d.pointer);
         }
     }
     if let Some(from) = d.line {
-        d.line_far |= from.distance(d.on_ground) > 1.4;
+        // (By how far the hand went, too: the ground also moves under it when the view does.)
+        let drawn = ((d.pointer - d.line_from) * hud.area).length() > LINE_DRAWN;
+        d.line_far |= drawn && from.distance(d.on_ground) > LINE_TILES && (d.line_on.is_none() || d.aim == Some(Aiming::Fight));
         if play.off(ACT) {
             d.line = None;
-            if d.line_far && d.chosen.len() > 1 && from.distance(d.on_ground) > 1.0 {
+            if d.line_far && d.chosen.len() > 1 && from.distance(d.on_ground) > LINE_TILES * 0.7 {
                 let to = d.on_ground;
                 give(d, r, w, Want::Line(from, to, play.held(GROUPS)), queue);
                 d.mark(from, GO);
                 d.mark(to, GO);
             } else if queue {
+                // (What was pointed at when the button went down.)
+                d.over = d.line_on.filter(|i| w.get(*i).is_some_and(Body::alive));
                 smart(d, r, w, from, false, me, true, true);
             }
         }
@@ -1045,7 +1064,7 @@ fn smart(d: &mut Desk, r: &mut Round, w: &Battle, at: Vec2, map: bool, me: Optio
     let over = if map { None } else { d.over };
     if house {
         let from = d.chosen.clone();
-        r.say(Cmd::Rally { from, at, on: over.unwrap_or(0) });
+        r.say(Cmd::Rally { from, at, on: over.unwrap_or(0), queue });
         d.mark(at, Vec3::new(1.0, 0.85, 0.3));
         d.told.push(Told::Placed);
         return;
@@ -1402,18 +1421,21 @@ pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<E
     }
     let chosen: Vec<&Body> = d.chosen.iter().filter_map(|i| w.get(*i)).filter(|b| r.me.is_none_or(|m| w.commands(m, b.owner))).collect();
     // Ways: rally points always, orders while more of them are being added.
+    // (As easy to see from high above.)
+    let thick = (d.far / USUAL).clamp(1.0, 3.0);
     for b in chosen.iter().take(24) {
-        if let Some((to, _)) = b.rally.filter(|_| b.kind.is_building()) {
-            let c = Vec3::new(1.0, 0.85, 0.3);
-            easel.beam(stage.at(b.at) + Vec3::Y * 0.25, stage.at(to) + Vec3::Y * 0.25, 0.02, Paint::Light(c * 0.55));
-            rim(&mut easel, stage.at(to), 0.4 + (d.clock * 3.0).sin() * 0.05, c);
+        let mut from = b.at;
+        for (to, _) in b.rally.iter().filter(|_| b.kind.is_building()) {
+            let (to, c) = (*to, Vec3::new(1.0, 0.85, 0.3));
+            easel.beam(stage.at(from) + Vec3::Y * 0.25, stage.at(to) + Vec3::Y * 0.25, 0.03 * thick, Paint::Light(c * 0.55));
+            rim(&mut easel, stage.at(to), 0.4 * thick + (d.clock * 3.0).sin() * 0.05, c);
             // Sparks that run along it, the way they will go.
-            let long = b.at.distance(to);
-            let n = (long / 3.0).ceil().max(1.0);
+            let n = (from.distance(to) / 3.0).ceil().max(1.0);
             for i in 0..n as usize {
                 let k = ((i as f32 + (d.clock * 0.9).fract()) / n).min(1.0);
-                easel.put_light("ball", Transform::from_translation(stage.at(b.at.lerp(to, k)) + Vec3::Y * 0.28).with_scale(Vec3::splat(0.09)), Paint::Light(c * 1.3));
+                easel.put_light("ball", Transform::from_translation(stage.at(from.lerp(to, k)) + Vec3::Y * 0.28).with_scale(Vec3::splat(0.09 * thick)), Paint::Light(c * 1.3));
             }
+            from = to;
         }
         if play.held(QUEUE) || b.orders.len() > 1 {
             let mut from = b.was.lerp(b.at, r.part);
@@ -1425,10 +1447,11 @@ pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<E
                     Order::Build(k, s) => (heart(*s, k.def().size), Vec3::new(1.0, 0.8, 0.3)),
                     Order::Cast(_, p, 0) => (*p, Vec3::new(0.8, 0.5, 1.0)),
                     Order::Strike(i) => match w.get(*i) { Some(t) => (t.at, BAD), None => continue },
-                    Order::Follow(i) | Order::Help(i) | Order::Board(i) => match w.get(*i) { Some(t) => (t.at, GO), None => continue },
+                    Order::Follow(i) | Order::Help(i) | Order::Board(i) | Order::Gather(i) => match w.get(*i) { Some(t) => (t.at, GO), None => continue },
                     _ => continue,
                 };
-                easel.beam(stage.at(from) + Vec3::Y * 0.2, stage.at(to) + Vec3::Y * 0.2, 0.016, Paint::Light(c * 0.5));
+                easel.beam(stage.at(from) + Vec3::Y * 0.2, stage.at(to) + Vec3::Y * 0.2, 0.035 * thick, Paint::Light(c * 0.7));
+                rim(&mut easel, stage.at(to), 0.28 * thick, c * 0.9);
                 from = to;
             }
         }
@@ -1445,7 +1468,7 @@ pub fn marks(d: Res<Desk>, r: Res<Round>, stage: Res<Stage>, mut easel: ResMut<E
         }
     }
     // Being drawn: a line for them to stand on.
-    if let Some(from) = d.line.filter(|f| f.distance(d.on_ground) > 1.4 && d.chosen.len() > 1) {
+    if let Some(from) = d.line.filter(|f| d.line_far && f.distance(d.on_ground) > LINE_TILES * 0.7 && d.chosen.len() > 1) {
         let c = if d.aim == Some(Aiming::Fight) || play.held(GROUPS) { BAD } else { GO };
         let n = d.chosen.len().min(40);
         for i in 0..n {
