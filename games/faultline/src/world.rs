@@ -920,8 +920,6 @@ impl World {
         self.hindrance(player, kind, spot, false)
     }
 
-    /// The same; with `truly`, also for reasons the player has not seen. Those must not be told
-    /// before a worker is there, or holding a building over the dark would show who is in it.
     /// Whether somebody from a house nearby can man a gun there.
     pub fn crewed(&self, player: u8, at: Vec2) -> bool {
         self.bodies.iter().any(|b| b.alive() && b.done() && b.solid() && !b.kind.def().makes.is_empty() && b.kind.def().people == People::Anvil && self.team(b.owner) == self.team(player) && b.at.distance(at) <= CREW_REACH)
@@ -952,6 +950,8 @@ impl World {
     pub fn lit(&self, player: u8, at: Vec2) -> bool {
         self.bodies.iter().any(|b| b.owner == player && b.alive() && b.done() && matches!(b.kind, Kind::Lantern | Kind::Belfry) && b.at.distance(at) <= LIGHT_REACH)
     }
+    /// The same; with `truly`, also for reasons the player has not seen. Those must not be told
+    /// before a worker is there, or holding a building over the dark would show who is in it.
     fn hindrance(&self, player: u8, kind: Kind, spot: Spot, truly: bool) -> Option<&'static str> {
         let d = kind.def();
         let from = corner(spot, d.size);

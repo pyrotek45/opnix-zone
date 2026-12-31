@@ -64,7 +64,7 @@ pub fn run(game: &'static Game, plugin: impl FnOnce(&mut App)) {
         .configure_sets(Update, GameSet.after(shell::run))
         .add_systems(Startup, ui::overlay)
         .add_systems(PreUpdate, (room::poll, controls::read).chain().after(oz_shell::Deaf))
-        .add_systems(Update, (shell::run, around.after(GameSet), window, ui::scale, ui::slide))
+        .add_systems(Update, (shell::away.before(shell::run), shell::run, around.after(GameSet), window, ui::scale, ui::slide))
         .add_systems(PostUpdate, controls::shake)
         .add_systems(Last, keep.run_if(on_message::<AppExit>.or_else(on_message::<oz_shell::Leave>)));
     plugin(&mut app);

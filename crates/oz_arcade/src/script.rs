@@ -199,6 +199,18 @@ fn step(world: &mut World, script: &mut Script) {
             script.pad = Some(gamepad);
             script.wait = 2;
         }
+        // The pad's battery ran out; another window came to the front.
+        "unplug" => {
+            if let Some(gamepad) = script.pad.take() {
+                world.write_message(GamepadConnectionEvent { gamepad, connection: GamepadConnection::Disconnected });
+                script.wait = 2;
+            }
+        }
+        "away" => {
+            let window = world.query_filtered::<Entity, With<Window>>().iter(world).next().unwrap_or(Entity::PLACEHOLDER);
+            world.write_message(bevy::window::WindowFocused { window, focused: false });
+            script.wait = 2;
+        }
         // (`press` goes on at once, so that something else can be pressed meanwhile.)
         "button" | "press" => {
             if let (Some(pad), Some(b)) = (script.pad, oz_input::pad::button_named(word(1))) {

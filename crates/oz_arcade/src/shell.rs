@@ -13,9 +13,10 @@ use crate::{
     ui::{self, Choice, DIM, INK, Item, Overlay, Press, Shape, Sheet, View, big, gap, line, pair},
 };
 use bevy::{
-    input::{ButtonState, keyboard::{Key, KeyboardInput}, mouse::AccumulatedMouseScroll},
+    input::{ButtonState, gamepad::{GamepadConnection, GamepadConnectionEvent}, keyboard::{Key, KeyboardInput}, mouse::AccumulatedMouseScroll},
     prelude::*,
     ui::RelativeCursorPosition,
+    window::WindowFocused,
 };
 use oz_input::{actions::Action, bind::{Bind, KEYS}, pad};
 
@@ -504,6 +505,28 @@ fn follow(world: &mut World) {
     });
 }
 
+/// Why a game that is played alone should wait, though nobody pressed anything.
+fn called_away(alone: bool, open: bool, waits: bool, window_left: bool, pad_lost: bool) -> Option<&'static str> {
+    if !alone || open {
+        None
+    } else if pad_lost {
+        Some("THE CONTROLLER IS GONE. PLUG IT IN, OR GO ON WITH THE KEYBOARD")
+    } else {
+        (waits && window_left).then_some("WAITED FOR YOU")
+    }
+}
+
+/// Nobody loses a game because a message came up or a battery ran out: alone, it pauses.
+/// (With others it cannot: there the line goes on and so does the game.)
+pub fn away(mut focus: MessageReader<WindowFocused>, mut pads: MessageReader<GamepadConnectionEvent>, menu: Res<Menu>, room: Res<Room>, settings: Res<Settings>, mut shell: ResMut<Shell>) {
+    let window_left = focus.read().any(|e| !e.focused);
+    let pad_lost = pads.read().any(|e| matches!(e.connection, GamepadConnection::Disconnected)) && menu.device.is_pad();
+    if let Some(why) = called_away(room.playing() && !room.online(), shell.busy(), settings.on("pause_away"), window_left, pad_lost) {
+        shell.go(Page::Pause);
+        shell.say(why);
+    }
+}
+
 /// All of it, once a frame.
 pub fn run(world: &mut World) {
     follow(world);
@@ -740,4 +763,18 @@ fn show(world: &mut World) {
         shell.page_drawn = page;
         shell.drawn = want;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_game_waits_only_for_who_plays_alone() {
+        assert!(called_away(true, false, true, true, false).is_some());
+        assert!(called_away(true, false, false, true, false).is_none(), "turned off");
+        assert!(called_away(true, false, false, false, true).is_some(), "without its pad always");
+        assert!(called_away(true, true, true, true, true).is_none(), "something is open already");
+        assert!(called_away(false, false, true, true, true).is_none(), "others are playing");
+    }
 }
