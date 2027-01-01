@@ -43,7 +43,8 @@ pub fn run() {
     app.add_plugins(oz_shell::frame::plugins(window, default())).add_plugins(oz_shell::ShellPlugin);
     let settings = Settings::load();
     let frames = [128, 256, 512, 1024][settings.buffer as usize % 4];
-    app.add_plugins((oz_engine::swift::SwiftPlugin, oz_engine::small::SmallPlugin, oz_engine::frugal::FrugalPlugin, oz_engine::turns::TurnsPlugin));
+    // (`LodPlugin` below brings `FrugalPlugin` along; twice is a panic.)
+    app.add_plugins((oz_engine::swift::SwiftPlugin, oz_engine::small::SmallPlugin, oz_engine::turns::TurnsPlugin));
     // (Every ceiling lamp shines on a whole studio: one of them in a frame is enough.)
     app.insert_resource(oz_engine::turns::Turns(1));
     ui::install(&mut app);
