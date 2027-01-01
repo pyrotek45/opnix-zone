@@ -33,15 +33,21 @@ one() {
     kill -0 $run 2>/dev/null || said="stopped by itself"
     [ "$(convert "$out/$game.png" -format '%[fx:standard_deviation>0.004]' info:)" = 1 ] || said="$said, shows nothing"
     grep -aqE 'ERROR|panicked' "$out/$game.log" && said="$said, $(grep -aE -A1 'ERROR|panicked' "$out/$game.log" | head -2 | cut -c1-300 | tr '\n' ' ')"
-    kill $run $screen 2>/dev/null; wait $run $screen 2>/dev/null
+    # (The game first: one that loses its display says so as an ERROR.)
+    kill $run 2>/dev/null; wait $run 2>/dev/null; kill $screen 2>/dev/null; wait $screen 2>/dev/null
     if [ -n "$said" ]; then echo "WRONG $game: ${said#, }"; return 1; fi
     echo "ok    $game"
 }
 
 bad=0 jobs=() display=40
 for game in "${games[@]}"; do
-    one "$game" $((display++)) & jobs+=($!)
+    # (Counted up out here: inside a line that ends in `&` it would be counted in a copy, and all share one display.)
+    display=$((display + 1))
+    one "$game" "$display" & jobs+=($!)
     if [ ${#jobs[@]} -ge "${AT_ONCE:-2}" ]; then wait "${jobs[0]}" || bad=1; jobs=("${jobs[@]:1}"); fi
 done
 for job in "${jobs[@]}"; do wait "$job" || bad=1; done
+# Two that look alike to the dot are one screen seen twice, and say nothing of the second game.
+twice=$(for game in "${games[@]}"; do md5sum "$out/$game.png"; done 2>/dev/null | sort | uniq -D -w32 | awk '{n=$2; sub(".*/", "", n); printf "%s ", n}')
+[ -z "$twice" ] || { echo "WRONG the same picture: $twice"; bad=1; }
 exit $bad

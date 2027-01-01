@@ -195,6 +195,9 @@ Tell whoever asked which line you added or changed. Nothing about persons goes i
    DISPLAY=:7 WAYLAND_DISPLAY= cargo run -p opnix_zone -- slipstone
    ```
 
+   `tools/playtest/start_all.sh /tmp/starts` does that for every game at once and fails for one that stops, logs an `ERROR` or shows
+   nothing. Run it after every change to a crate and after bringing branches together, then open the pictures.
+
    Begin at the title and play from there, as a player does, not only in a scene set up by a
    script: what is wrong between two screens shows nowhere else. Take pictures of what changed
    and look at them: is it lit, readable, inside its box? Read

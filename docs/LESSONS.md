@@ -222,6 +222,10 @@ all addresses of the other until something comes through (hole punching). When "
   (`mesa-vulkan-drivers` makes one in software).
 - **What grows with the number of things breaks when there are more of them.** The shelf's view leaned by a share of the way to the chosen game:
   nice with five, and with thirteen the last one was cut off. Give such a thing an end, and a test over all of them.
+- **Start every game after bringing branches together**: `tools/playtest/start_all.sh /tmp/starts`. Two branches each added a plugin, and
+  Nightpatch ended at once with everything compiled and every test green.
+- **A check has to be able to fail.** The first run of that script said "ok" thirteen times while three games at a time shared one display
+  and the pictures were of one of them. Open the pictures, and let the script compare them.
 - **Tests with a clock in them fail on a busy machine.** Run them alone before you look for the fault; joining friends always.
 - **A box that is turned is not the square round it.** `Aabb::min` and `max` are of the square. For how thick something is take `half`: a test
   took a thin turned board for a thick wall that one walks through.
