@@ -112,8 +112,8 @@ how many ways in are left. Any blade cuts boards out of a tree, two at a blow; a
 When something is locked a needle runs over a dial: press while it is on the mark. A miss costs a moment and never the
 thing. STEADY HAND GAMES in the settings turns it off.
 
-Changing what you hold: Q (top button on a pad) for the next weapon; twice, quickly, for a wheel of what you
-wear and the best of your pack. X (D-pad down) does the same with patch kits, food and
+Changing what you hold: Q (top button on a pad) for the next weapon. Hold it for a wheel of what you
+wear and the best of your pack: point with the left stick or the mouse, and let go to take it. X (D-pad down) does the same with patch kits, food and
 things to throw. For what lies on the ground, one press takes it, and the second button swaps it for what you wear, even
 with a full pack. In the pack, choosing a place shows only what goes there, the best first; with the mouse
 things can be pulled onto a place, off it, or out to drop them; G (right trigger) drops what is chosen.

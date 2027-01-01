@@ -510,8 +510,8 @@ struct Flick {
     /// How long the button that points things out has been held.
     /// Seconds in which another press on it brings the wheel of what can be shouted.
     ping: f32,
-    /// The button for weapons or things that was pressed last, for how long it still counts, and what was in hand before.
-    pressed: Option<(Do, f32, (crate::sim::body::Hand, crate::data::stuff::Stuff))>,
+    /// The button for weapons or things that is down, and for how many seconds: not yet a tap, nor held.
+    pressed: Option<(Do, f32)>,
     /// A page was open a frame ago: what is still held then was meant for it.
     page: bool,
 }
@@ -663,35 +663,46 @@ fn step(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, windows: Query
             (play.shout, flick.ping) = (Some(Vec2::ZERO), 0.0);
             play.heard.push(Heard::Accept);
         } else if hit(Do::Ping) { (new.ping, flick.ping) = (true, PRESSED_TWICE) }
-        // Pressed, the next one; pressed twice, the wheel of all of them.
+        // Tapped, the next one; held, the wheel of all of them.
         let able = game.hero.down.is_none() && game.task.is_none() && game.fiddle.is_none() && play.build.is_none() && play.shout.is_none() && !(game.hero.seat.is_some_and(|s| s.1 == 0));
-        if let Some(p) = &mut flick.pressed { p.1 -= dt; if p.1 < 0.0 { flick.pressed = None } }
         if !able { (flick.pressed, play.quick) = (None, None) }
         else if let Some(q) = &mut play.quick {
             let was = q.on();
-            let at = points(&d, q.at);
-            if at != q.at { (q.at, q.idle) = (at, 0.0) }
-            let by = -(d.scroll.clamp(-1.0, 1.0) as i32) + i32::from(hit(q.by));
+            q.at = points(&d, q.at);
+            let waits = q.stick(shape(d.left, o.part(Set::Dead)));
+            let by = -(d.scroll.clamp(-1.0, 1.0) as i32);
             if by != 0 { q.turn(by) }
-            if hit(Do::Throw) { let did = q.drop(game); q.idle = 0.0; play.heard.push(if did { Heard::Accept } else { Heard::Deny }) }
+            if hit(Do::Throw) { let did = q.drop(game); play.heard.push(if did { Heard::Accept } else { Heard::Deny }) }
             if q.on() != was { play.heard.push(Heard::Move) }
-            q.idle += dt;
-            // It shuts by itself, with what was chosen: nobody has to say yes.
-            let done = yes || q.idle > quick::STAYS && !play.still;
+            // Letting go takes what was pointed at.
+            let done = yes || !o.binds.down(&d, q.by) && !play.still;
             new = only_walks(new);
+            if waits && d.is_pad() { new.go = Vec2::ZERO }
             flick.page = true;
             play.slow = (quick::PACE.0, quick::PACE.1);
-            if done || no { if done { q.take(game); } play.heard.push(if done { Heard::Accept } else { Heard::Back }); play.quick = None }
-        } else if let Some(b) = [Do::Swap, Do::ItemNext].into_iter().find(|b| hit(*b)) {
-            let had = (game.hero.life.hand, game.hero.life.item);
-            if let Some((by, _, before)) = flick.pressed.take() && by == b {
-                let mut q = quick::Quick::new(game, b, before);
-                q.starts(game);
-                q.turn(1);
-                play.quick = Some(q);
-                (new.swap, new.item) = (0, 0);
-                play.heard.push(Heard::Move);
-            } else { flick.pressed = Some((b, PRESSED_TWICE, had)) }
+            if done || no { if done && !no { q.take(game); } play.heard.push(if no { Heard::Back } else { Heard::Accept }); play.quick = None }
+        } else {
+            if let Some(b) = [Do::Swap, Do::ItemNext].into_iter().find(|b| hit(*b)) {
+                flick.pressed = Some((b, 0.0));
+                // What it does shows once it is let go of; the wheel of the mouse goes on by itself.
+                if b == Do::Swap { new.swap -= 1 } else { new.item = 0 }
+            }
+            if let Some((b, t)) = &mut flick.pressed {
+                let b = *b;
+                *t += dt;
+                match quick::press(o.binds.down(&d, b), *t) {
+                    quick::Press::Waits => {}
+                    quick::Press::Tapped => { if b == Do::Swap { new.swap = 1 } else { new.item = 1 } flick.pressed = None }
+                    quick::Press::Held => {
+                        let mut q = quick::Quick::new(game, b, (game.hero.life.hand, game.hero.life.item));
+                        q.starts(game);
+                        q.walked = Some(shape(d.left, o.part(Set::Dead)));
+                        play.quick = Some(q);
+                        flick.pressed = None;
+                        play.heard.push(Heard::Move);
+                    }
+                }
+            }
         }
         // Down, it takes two presses to give up: one alone could be an accident.
         play.gives_up = if game.hero.down.is_some() { (play.gives_up - dt).max(0.0) } else { 0.0 };

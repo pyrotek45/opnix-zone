@@ -1,6 +1,6 @@
-//! The wheel of what one has: pressed twice, the button that changes weapons shows the guns and blades worn and
-//! the best out of the bag, and the one for things what can be eaten, used and thrown. Every further press goes
-//! on by one, stick and mouse point, and it shuts by itself with what was chosen. Nothing is held down.
+//! The wheel of what one has. A tap on the button that changes weapons only brings the next one. Held, it shows
+//! the guns and blades worn and the best out of the bag, and the button for things what can be eaten, used and
+//! thrown. Stick and mouse point, and letting go takes what is pointed at.
 
 use super::{icons::Icons, options::{Do, name_buttons}, pages::{merit, rare_ink}, ui::short};
 use crate::{
@@ -11,8 +11,10 @@ use bevy::math::Vec2;
 use oz_engine::canvas::{self, AMBER, BLACK, Canvas, DIM, LINE, PALE, SHADE, fade};
 use std::f32::consts::TAU;
 
-/// Seconds after the last press until what is chosen is taken.
-pub const STAYS: f32 = 1.1;
+/// Seconds a button is down before it is held and no longer a tap.
+pub const HELD: f32 = 0.2;
+/// How far the walking stick has to go from where it was before it points, and how far out it has to be.
+const STIRS: f32 = 0.4;
 /// While somebody who is alone chooses, the world goes on at a part of its pace, and for a moment after: seconds, share.
 pub const PACE: (f32, f32) = (0.08, 0.3);
 /// The most there is on it at once.
@@ -30,6 +32,15 @@ const CELL: (i32, i32) = (74, 40);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Entry { Arm(Slot, Item), Thing(Stuff) }
 
+/// What became of a button that went down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Press { Waits, Tapped, Held }
+
+/// Whether a button that has been down for so many seconds was tapped or is held.
+pub fn press(down: bool, seconds: f32) -> Press {
+    if !down { Press::Tapped } else if seconds >= HELD { Press::Held } else { Press::Waits }
+}
+
 /// The wheel while it is open.
 pub struct Quick {
     /// The button that brought it, and goes on by one.
@@ -39,13 +50,13 @@ pub struct Quick {
     pub all: Vec<Entry>,
     /// What was in hand before the button was pressed.
     pub had: (Hand, Stuff),
-    /// Seconds since anything was chosen on it.
-    pub idle: f32,
+    /// Where the walking stick was when it opened. Whoever was walking goes on, and points at nothing, until it moves.
+    pub walked: Option<Vec2>,
 }
 
 impl Quick {
     pub fn new(g: &Game, by: Do, had: (Hand, Stuff)) -> Self {
-        let mut q = Self { by, at: Vec2::ZERO, all: Vec::new(), had, idle: 0.0 };
+        let mut q = Self { by, at: Vec2::ZERO, all: Vec::new(), had, walked: None };
         q.fill(g);
         q
     }
@@ -76,9 +87,14 @@ impl Quick {
         let at = self.all.iter().position(|e| match e { Entry::Arm(Slot::Gun(n), _) => g.hero.life.hand == Hand::Gun(*n), Entry::Arm(Slot::Blade, _) => g.hero.life.hand == Hand::Blade, Entry::Thing(s) => g.hero.life.item == *s, Entry::Arm(..) => false });
         if let Some(n) = at { self.points_at(n) }
     }
+    /// The walking stick points as well, once it has moved from where it was. Whether the legs have to wait for it.
+    pub fn stick(&mut self, left: Vec2) -> bool {
+        if self.walked.is_some_and(|w| w.distance(left) > STIRS) { self.walked = None }
+        if self.walked.is_none() && left.length() > STIRS { self.at = left.clamp_length_max(1.0) }
+        self.walked.is_none()
+    }
     /// The next one round.
     pub fn turn(&mut self, by: i32) {
-        self.idle = 0.0;
         let n = self.all.len() as i32;
         if n == 0 { return }
         self.points_at(self.on().map_or(0, |o| (o as i32 + by).rem_euclid(n)) as usize);
@@ -146,7 +162,7 @@ impl Quick {
         let wide = canvas::width(&title) + 14;
         c.rect(mx - wide / 2, my - 7, wide, 15, fade(BLACK, 0.7));
         c.centred(mx, my - 3, 1, ink, &title);
-        let hint = name_buttons(&format!("{{{}}} NEXT   {{use}} TAKE   {{throw}} THROW DOWN   {{dodge}} BACK", oz_input::hands::Action::id(self.by)), o, d);
+        let hint = name_buttons(&format!("LET GO OF {{{}}} TO TAKE   {{throw}} THROW DOWN   {{dodge}} BACK", oz_input::hands::Action::id(self.by)), o, d);
         let wide = canvas::width(&hint) + 10;
         let y = my + HIGH as i32 + CELL.1 / 2 + 6;
         c.rect(mx - wide / 2, y, wide, 13, fade(BLACK, 0.6));
@@ -182,6 +198,32 @@ mod tests {
             assert_eq!(now, Some(want));
             assert_eq!(many, g.hero.life.bag.items.len() + g.hero.life.guns.iter().flatten().count());
         }
+    }
+
+    #[test]
+    fn a_tap_is_no_hold() {
+        assert_eq!(press(false, 0.0), Press::Tapped);
+        assert_eq!(press(false, HELD * 0.9), Press::Tapped);
+        assert_eq!(press(true, HELD * 0.9), Press::Waits);
+        assert_eq!(press(true, HELD), Press::Held);
+    }
+
+    /// Whoever runs forward and holds the button has not pointed at what is on top.
+    #[test]
+    fn the_stick_that_walks_points_once_it_moves() {
+        let g = armed();
+        let mut q = Quick::new(&g, Do::Swap, (g.hero.life.hand, g.hero.life.item));
+        q.turn(1);
+        q.turn(1);
+        q.walked = Some(Vec2::Y);
+        let was = q.on();
+        assert!(!q.stick(Vec2::Y));
+        assert_eq!(q.on(), was);
+        assert!(q.stick(Vec2::X));
+        assert_eq!(q.on(), Some(MOST / 4));
+        // Let go of, it stays where it pointed.
+        assert!(q.stick(Vec2::ZERO));
+        assert_eq!(q.on(), Some(MOST / 4));
     }
 
     #[test]

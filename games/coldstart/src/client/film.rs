@@ -488,12 +488,14 @@ fn plays(name: &str, play: &mut Play, dt: f32) {
         "camp" => { let a = 0.2 + 0.5 * k; let mid = me + ahead * 5.0; view.camera = film(mid + Vec3::new(a.sin() * 6.4, 1.5 + 0.2 * k, a.cos() * 6.4), mid + up * 0.8, 50.0) }
         "build" => {
             let c = IVec2::new(1, 0);
-            for n in 0..6_u8 { if once(0.2 + f32::from(n) * 0.3) { let gate = if n < 3 { 31 } else { 32 }; g.settle(g.me, Ask::Board { chunk: c, gate, health: 400.0 }); let at = g.places.chunk(c).gates[usize::from(gate)].mid; g.news.push(News::Flash { at, blinds: false }); g.hero.shake = 0.35; if let Some(m) = g.mates.get_mut(usize::from(n / 3)) { (m.pose.doing, m.pose.t, m.pose.blow) = (1, 0.0, n) } } }
+            let window = g.places.chunk(c).gates[31].mid;
+            if once(-1.0) { for (m, (a, r)) in g.mates.iter_mut().zip([(-0.85, 0.75), (-1.0, -1.0)]) { let p = window + ahead * a + right * r; m.at = Vec3::new(p.x, me.y, p.z); m.pose.at = m.at; let d = window - m.at; m.pose.yaw = toward(Vec2::new(d.x, d.z)) } }
+            for n in 0..6_u8 { if n < 3 && once(0.3 + f32::from(n) * 0.5) { let gate = 31; g.settle(g.me, Ask::Board { chunk: c, gate, health: 400.0 }); let at = g.places.chunk(c).gates[usize::from(gate)].mid; g.news.push(News::Flash { at, blinds: false }); g.hero.shake = 0.35; if let Some(m) = g.mates.get_mut(usize::from(n % 2)) { (m.pose.doing, m.pose.t, m.pose.blow) = (1, 0.0, n) } } }
             for m in &mut g.mates { if m.pose.t > 0.32 { m.pose.doing = 0 } }
             // And then somebody wants to come in.
-            if t > 0.9 { for (n, f) in g.foes.iter_mut().enumerate() { let to = Vec3::new([81.5, 78.6, 80.0][n % 3], f.at.y, 39.6 - 0.2 * n as f32) - f.at; f.at += to.normalize_or_zero() * (TO_THE_WINDOW * dt).min(to.length()) } }
-            if each(2.4, 0.36) && t > 2.4 { g.news.push(News::CueAt(crate::data::cues::Cue::Thud, Vec3::new(81.6, 1.7, 40.8))); g.hero.shake = 0.7 }
-            view.camera = film(me + right * (0.9 - 0.5 * k) + up * 1.5 - ahead * (0.6 + 0.6 * k), Vec3::new(80.3, 1.6 + me.y, 40.8), 62.0);
+            if t > 0.9 { for (n, f) in g.foes.iter_mut().enumerate() { let to = Vec3::new(window.x + [0.1, -1.5, 1.4][n % 3], f.at.y, window.z - 0.9 - 0.2 * n as f32) - f.at; f.at += to.normalize_or_zero() * (TO_THE_WINDOW * dt).min(to.length()) } }
+            if each(2.4, 0.36) && t > 2.4 { g.news.push(News::CueAt(crate::data::cues::Cue::Thud, window)); g.hero.shake = 0.7 }
+            view.camera = film(window + right * (0.5 - 1.1 * k) - ahead * (3.9 - 0.9 * k) + up * (1.55 - window.y + me.y), window - right * 0.4 + up * (1.45 - window.y + me.y), 66.0);
         }
         // One after another, on the beat.
         "gear" => if each(0.0, 0.25) { g.hero.life.guns[0] = Some(gun(200 + (t * 4.0) as u64 * 17, [Rare::Great, Rare::Storied][(t * 4.0) as usize % 2], |_| true)); g.news.push(News::Cue(crate::data::cues::Cue::Swap)) },
@@ -553,7 +555,13 @@ fn plays(name: &str, play: &mut Play, dt: f32) {
         }
         "horde" => {
             if once(-1.1) { wakes(g) }
-            for f in &mut g.foes { f.mind.wait = 5.0; f.at -= Vec3::new(ahead.x, 0.0, ahead.z) * 1.6 * dt }
+            // Row after row, each in a lane of its own, over the whole street.
+            for (n, f) in g.foes.iter_mut().enumerate() {
+                let odd = |s: i32| oz_core::noise::hash3(n as i32, s, 7) - 0.5;
+                let (row, lane) = ((n / 5) as f32, (n % 5) as f32 - 2.0);
+                let to = me + ahead * (9.0 + row * 2.5 + odd(1) * 1.4 - 2.6 * (t + 1.1).max(0.0)) + right * (lane * 1.9 + (row % 2.0 - 0.5) * 0.9 + odd(2) * 0.5);
+                (f.mind.wait, f.yaw, f.at) = (5.0, yaw + PI, Vec3::new(to.x, g.places.ground(to.x, to.z), to.z));
+            }
             view.camera = film(me - ahead * 8.5 * k + up * (0.7 + 0.4 * k), me + ahead * 12.0 + up * 1.9, 52.0);
             g.hero.shake = 0.25;
         }
