@@ -43,7 +43,7 @@ const DRAWS: usize = 14;
 /// Steps between one thing falling from the sky and the next.
 const RAIN_EVERY: u64 = 40;
 /// How many of the falling stars have a piece of the sun in them.
-const STAR_EMBER: f32 = 0.04;
+const STAR_EMBER: f32 = 0.02;
 /// Days until somebody has moved in again.
 const EMPTY_FOR: u32 = 3;
 /// The day up to which a place is empty that somebody has cleared: there is none so late.
@@ -80,6 +80,9 @@ const LEVEL: (f32, f32) = (0.9, 1.2);
 /// Steps between one wail of an alarm and the next: as long as the siren lasts.
 const ALARM_EVERY: u64 = 60 * 11 / 2;
 
+/// How many levels whoever sits on top of a tower is above what is round it.
+const GREAT_ABOVE: u8 = 2;
+
 /// What the director keeps in mind.
 #[derive(Default)]
 pub struct Director {
@@ -87,6 +90,8 @@ pub struct Director {
     filled: HashMap<IVec2, u32>,
     /// Who sits at the top of a tower: nobody, when they were let go alive and have to come back.
     thrones: HashMap<IVec2, Option<u32>>,
+    /// Those who hold the floor of a tower that is fought for now.
+    pub(super) garrisons: super::garrison::Garrisons,
     /// Who lives in each chunk and is still to be dealt with: when the last of them has fallen, nobody moves in there again.
     lives: HashMap<IVec2, Vec<u32>>,
     cars: HashMap<IVec2, bool>,
@@ -161,6 +166,7 @@ impl Game {
             self.director.day = Some(self.day());
         }
         self.fill();
+        self.garrisons();
         self.bring_cars();
         self.let_go();
         for (at, many) in std::mem::take(&mut self.director.owed) { self.wave(at, many, 26.0, 40.0) }
@@ -192,10 +198,11 @@ impl Game {
             let near_someone = |g: &Self, p: Vec3, r: f32| g.everybody().any(|e| e.distance(p) < r);
             if let Some(t) = chunk.throne && !quiet && self.quests.iter().all(|q| q.at.distance(t) > 12.0) && !near_someone(self, t, 12.0) && !self.sits(c) {
                 let kind = if chunk.home(t).is_some_and(|h| h.1.sort == super::build::Sort::Hotel) || rng.chance(0.4) { Kind::Concierge } else { Kind::Foreman };
-                let boss = self.comes_in(kind, level + 1, t);
+                let boss = self.comes_in(kind, level + GREAT_ABOVE, t);
                 boss.mind.goal = None;
                 let id = boss.id;
                 self.director.thrones.insert(c, Some(id));
+                self.holds_tower(c);
             }
             if only_the_great { self.live_there(c, from); continue }
             let homes = chunk.homes.iter().filter(|h| h.tower).count();

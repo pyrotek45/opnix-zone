@@ -332,6 +332,8 @@ pub enum Tell {
     Shared(Shared),
     /// Somebody found one.
     Secret { n: u8, who: Who, at: Vec3 },
+    /// How far a tower has been climbed, or that it is nobody's any more.
+    Climb { chunk: IVec2, climb: Option<super::garrison::Climb> },
     /// How an elevator is.
     Cab { chunk: IVec2, n: u8, lift: super::lift::Lift },
     /// A lift lets one out there.
@@ -1470,6 +1472,7 @@ impl Game {
             Tell::Rounds(h) => { self.hero.life.bag.put(h); }
             Tell::Quests(q, chapter) => (self.quests, self.chapter) = (q, chapter),
             Tell::Tale(n, beat) => self.tale(n, beat),
+            Tell::Climb { chunk, climb } => self.hears_climb(chunk, climb),
             Tell::Cab { chunk, n, lift } => { self.places.lifts.insert((chunk, n), lift); }
             Tell::Events(e) => self.events = e,
             Tell::Encounters(e) => self.encounters = e,

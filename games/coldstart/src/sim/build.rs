@@ -81,6 +81,8 @@ const GABLE_STEPS: usize = 12;
 /// How far a pitched roof reaches over its walls, and how high its steps are at most.
 const EAVES: f32 = 0.45;
 const ROOF_STEP: f32 = 0.38;
+/// How far before the foot of a flight, and how far up it, the black grows that shuts one (m): so far that nobody gets over the rail behind it.
+const GROWS: (f32, f32) = (0.15, 2.3);
 /// Where the first flight begins, from the front.
 const FIRST_FLIGHT: f32 = 2.0;
 
@@ -657,6 +659,10 @@ pub fn raise(c: &mut Chunk, plan: Plan, rng: &mut Rng) -> usize {
                 for v in [a + 0.04, a + RUN - 0.06] {
                     let q = place(mid, v, 0.0);
                     c.seen(inside, paints.rail, q - Vec3::new(0.055, 0.1, 0.055), q + Vec3::new(0.055, SIDE_TALL + 0.14, 0.055));
+                }
+                if sort.tower() {
+                    let (lo, hi) = f.rect(Vec2::new(WALL, a - GROWS.0), Vec2::new(FLIGHT + RAIL, a + GROWS.1));
+                    c.feet.push(super::garrison::Foot { floor: n, min: Vec3::new(lo.x, y, lo.y) + corner, max: Vec3::new(hi.x, y + tall - 0.3, hi.y) + corner });
                 }
                 if blocked == Some(i) {
                     // Somebody did not want to be followed.

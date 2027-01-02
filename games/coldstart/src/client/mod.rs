@@ -20,6 +20,7 @@ mod guide;
 mod hands;
 mod hud;
 mod icons;
+mod growths;
 mod lifts;
 pub mod options;
 mod opened;

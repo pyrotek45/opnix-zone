@@ -212,9 +212,15 @@ impl Game {
     }
 
     /// Somebody wants one of them on a floor.
-    pub(super) fn lift_called(&mut self, _who: Who, c: IVec2, n: u8, floor: u8) {
+    pub(super) fn lift_called(&mut self, who: Who, c: IVec2, n: u8, floor: u8) {
         let Some((s, mut l)) = self.places.lift(c, n) else { return };
         if floor >= s.floors { return }
+        // It goes as far up as one has fought, and no further.
+        if floor > self.places.lift_goes_to(c) && floor > l.goal {
+            self.tell_one(who, Tell::Toast("IT GOES NO HIGHER THAN YOU HAVE CLEARED. TAKE THE STAIRS.".into()));
+            self.tell(Tell::Cue { cue: Cue::Locked, at: s.place(Vec3::Y * (l.up * s.tall + 1.0)) });
+            return;
+        }
         let first = !self.places.lifts.contains_key(&(c, n));
         l.called(floor);
         self.tell(Tell::Cab { chunk: c, n, lift: l });
@@ -269,7 +275,7 @@ impl Game {
     pub(super) fn lift_words(&self, c: IVec2, n: u8, floor: u8) -> Option<String> {
         let (s, l) = self.places.lift(c, n)?;
         if !s.is_in(self.hero.at, l.up) { return (!l.lets_in(floor)).then(|| if l.calls & (1 << floor) != 0 || l.goal == floor && !l.stands() { "IT IS COMING".into() } else { "CALL THE ELEVATOR".to_string() }) }
-        Some(if l.stands_at(floor) { "OPEN THE DOORS".into() } else { format!("FLOOR {} OF {}", floor + 1, s.floors) })
+        Some(if l.stands_at(floor) { "OPEN THE DOORS".into() } else if floor > self.places.lift_goes_to(c) { format!("FLOOR {} IS NOT CLEARED", floor + 1) } else { format!("FLOOR {} OF {}", floor + 1, s.floors) })
     }
 }
 

@@ -18,6 +18,33 @@ const HEARD: f32 = 55.0;
 /// Metres up or down from which a sign says so.
 pub const STOREY: f32 = 3.2;
 
+/// Metres from which a place still is on the compass.
+const PLACES_FROM: f32 = 160.0;
+/// How many errands besides the story are on the screen at once, and how many of the cars one has driven are remembered.
+const ERRANDS: usize = 2;
+const CARS: usize = 3;
+/// Signs nearer to each other than this lie on one another (dots): of places, only the first is drawn then.
+const APART: i32 = 20;
+const DOTS_APART: i32 = 9;
+
+/// What the list beside the map is about. One thing at a time, for after a few nights there is a lot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shelf {
+    /// Whom and what one is on the way to.
+    #[default]
+    Todo,
+    /// Camps, cars and notes.
+    Yours,
+    /// Every place somebody has been to or heard of.
+    Places,
+}
+impl Shelf {
+    pub const ALL: [Self; 3] = [Self::Todo, Self::Yours, Self::Places];
+    pub fn name(self) -> &'static str {
+        match self { Self::Todo => "TO DO", Self::Yours => "YOURS", Self::Places => "PLACES" }
+    }
+}
+
 /// What a sign is for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
@@ -54,6 +81,10 @@ impl Sign {
     pub fn keeps(&self) -> bool {
         matches!(self.look, Look::Errand { .. } | Look::Way { .. } | Look::Ping { .. } | Look::Mate { .. } | Look::Ring | Look::Cross)
     }
+    /// Under what it stands in the list beside the map.
+    pub fn shelf(&self) -> Shelf {
+        match self.look { Look::Place(_) => Shelf::Places, Look::Camp | Look::Car | Look::Note(_) => Shelf::Yours, _ => Shelf::Todo }
+    }
     /// The world has a mark for it as well, from so many metres.
     pub fn stands(&self) -> f32 {
         match self.look { Look::Foe(_) => 0.0, Look::Place(_) => 0.0, Look::Camp | Look::Car | Look::Note(_) => 170.0, _ => f32::MAX }
@@ -70,7 +101,10 @@ pub fn all(g: &Game) -> Vec<Sign> {
     let mut all: Vec<Sign> = g.known.iter().map(|k| sign(k.spot, Look::Place(k.what), if matches!(k.what, Place::Home | Place::Settlement | Place::Fair) { AMBER } else if matches!(k.what, Place::Race | Place::Range | Place::Mast | Place::Vault) { [126, 220, 206, 255] } else { [206, 192, 166, 255] }, k.name.clone())).collect();
     for k in g.places.changed.values() { all.extend(k.placed.iter().filter(|p| p.what == Works::Cot).map(|p| sign(p.at, Look::Camp, GOOD, "YOUR CAMP".into()))) }
     all.extend(g.wakes.map(|at| sign(at, Look::Camp, GOOD, "YOUR BED".into())));
-    all.extend(g.cars.iter().filter(|c| c.used && g.hero.seat.is_none_or(|s| s.0 != c.id)).map(|c| sign(c.at, Look::Car, STEEL, format!("YOUR {}", c.kind.facts().name))));
+    // Whoever drives a lot leaves a lot of them about: only the nearest are worth a sign.
+    let mut cars: Vec<_> = g.cars.iter().filter(|c| c.used && g.hero.seat.is_none_or(|s| s.0 != c.id)).collect();
+    cars.sort_by(|a, b| a.at.distance(g.hero.at).total_cmp(&b.at.distance(g.hero.at)));
+    all.extend(cars.into_iter().take(CARS).map(|c| sign(c.at, Look::Car, STEEL, format!("YOUR {}", c.kind.facts().name))));
     all.extend(g.notes.iter().map(|n| Sign { who: n.who, ..sign(n.at, Look::Note(n.what), if n.what == Note::Danger { BAD } else { ink(paint_of(g, n.who)) }, n.what.words().into()) }));
     all.extend(g.foes.iter().filter(|f| f.side != Side::Friend && f.alive() && f.wild() && f.hunts() && f.at.distance(g.hero.at) < HEARD).map(|f| sign(f.at, Look::Foe(f.kind), BAD, f.kind.facts().name.into())));
     all.extend(g.quests.iter().filter(|q| q.at != Vec3::ZERO).map(|q| sign(q.at, Look::Errand { story: q.chapter.is_some() }, if q.chapter.is_some() { AMBER } else { [240, 232, 214, 255] }, q.name.clone())));
@@ -80,6 +114,14 @@ pub fn all(g: &Game) -> Vec<Sign> {
     all.extend(g.marks.iter().map(|(who, at)| Sign { who: *who, ..sign(*at, Look::Way { mine: *who == g.me }, ink(paint_of(g, *who)), if *who == g.me { "YOUR MARK".into() } else { format!("{}'S MARK", g.name_of(*who)) }) }));
     all.extend(g.mates.iter().map(|m| Sign { yaw: m.pose.yaw, who: m.id, ..sign(m.at, Look::Mate { down: m.down }, ink(m.paint), m.name.clone()) }));
     all
+}
+
+/// Those of them that belong on the screen while one walks about: what is far off and not pressing stays on the map.
+pub fn pressing(all: &[Sign], at: Vec3) -> Vec<Sign> {
+    let mut errands: Vec<f32> = all.iter().filter(|s| matches!(s.look, Look::Errand { story: false })).map(|s| s.at.distance(at)).collect();
+    errands.sort_by(f32::total_cmp);
+    let errand = errands.get(ERRANDS - 1).copied().unwrap_or(f32::MAX);
+    all.iter().filter(|s| match s.look { Look::Errand { story: false } => s.at.distance(at) <= errand, Look::Place(_) | Look::Note(_) | Look::Cross => s.at.distance(at) < PLACES_FROM, _ => true }).cloned().collect()
 }
 
 // Letters say which ink: a is its own colour, b that in shade, w what is lit, k black.
@@ -173,12 +215,31 @@ pub fn in_row(c: &mut Canvas, s: &Sign, x: i32, y: i32) {
     }
 }
 
-/// All of them on a map, and oneself. `small` leaves out what is only of use on the page.
-pub fn on_map(c: &mut Canvas, g: &Game, atlas: &Atlas, v: &View, all: &[Sign], small: bool, look: f32, now: f32) {
+/// All of them on a map, and oneself. `open` is what the list beside the map is about: places and things of other kinds are
+/// dots then. Without one it is the little map, which leaves out what is only of use on the page.
+pub fn on_map(c: &mut Canvas, g: &Game, atlas: &Atlas, v: &View, all: &[Sign], open: Option<Shelf>, look: f32, now: f32) {
+    let small = open.is_none();
     atlas.way_on(c, g, v, now);
-    for s in all {
+    // Where there is a picture already. What is hidden by it comes out as one goes nearer, and is in the list all the time.
+    let mut taken: Vec<(i32, i32)> = Vec::new();
+    let quiet = |s: &Sign| matches!(s.shelf(), Shelf::Places | Shelf::Yours);
+    // Home and where people live come first, then what is nearest.
+    let rank = |s: &Sign| match s.look { Look::Place(Place::Home | Place::Settlement | Place::Fair) => 0, Look::Camp => 1, Look::Place(Place::Odd) => 3, _ => 2 };
+    let mut still: Vec<&Sign> = all.iter().filter(|s| quiet(s)).collect();
+    still.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.at.distance(g.hero.at).total_cmp(&b.at.distance(g.hero.at))));
+    for s in still {
         let (x, y, on) = v.held(Vec2::new(s.at.x, s.at.z), if small { 2 } else { 9 });
-        if !on && !s.keeps() || small && s.at.distance(g.hero.at) > 2500.0 && !s.keeps() { continue }
+        if !on { continue }
+        let plain = open.is_some_and(|o| o != s.shelf()) && rank(s) > 0;
+        let apart = if plain { DOTS_APART } else { APART };
+        if taken.iter().any(|t| (t.0 - x).abs() < apart && (t.1 - y).abs() < apart) { continue }
+        taken.push((x, y));
+        if plain { c.disc(x, y, 2, fade([8, 8, 12, 255], 0.7)); c.rect(x - 1, y - 1, 2, 2, fade(s.ink, 0.6)); continue }
+        draw(c, s, x, y, Some(v.yaw), 1.0, now);
+    }
+    for s in all.iter().filter(|s| !quiet(s)) {
+        let (x, y, on) = v.held(Vec2::new(s.at.x, s.at.z), if small { 2 } else { 9 });
+        if !on && !s.keeps() { continue }
         draw(c, s, x, y, Some(v.yaw), if on { 1.0 } else { 0.75 }, now);
         let far_up = s.at.y - g.hero.at.y;
         if small && on && far_up.abs() > STOREY && s.keeps() { let d = if far_up > 0.0 { -1 } else { 1 }; for k in 0..3 { c.rect(x + 7 + k, y + d * (2 - k).abs() - i32::from(d > 0), 5 - 2 * k, 1, PALE) } }
@@ -217,6 +278,20 @@ mod tests {
         // The note goes round and is gone in the end.
         for _ in 0..3 { let at = g.notes[0].at; g.next_note(at); }
         assert!(g.notes.is_empty());
+    }
+
+    #[test]
+    fn only_what_matters_now_is_on_the_screen() {
+        let sign = |x: f32, look| Sign { at: Vec3::X * x, look, ink: PALE, name: String::new(), yaw: 0.0, who: 0 };
+        let mut l: Vec<Sign> = (0..40).map(|n| sign(20.0 + 50.0 * n as f32, Look::Place(Place::Odd))).collect();
+        l.extend((0..6).map(|n| sign(300.0 + 100.0 * n as f32, Look::Errand { story: false })));
+        l.push(sign(3000.0, Look::Errand { story: true }));
+        let few = pressing(&l, Vec3::ZERO);
+        assert_eq!(few.iter().filter(|s| matches!(s.look, Look::Errand { .. })).count(), ERRANDS + 1);
+        assert!(few.len() < 8, "{}", few.len());
+        // And everything is under one of the headings.
+        for s in Shelf::ALL { assert!(!s.name().is_empty()) }
+        assert_eq!(l.iter().filter(|s| s.shelf() == Shelf::Places).count(), 40);
     }
 
     #[test]

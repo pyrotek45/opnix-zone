@@ -228,6 +228,7 @@ impl Hosting {
         out.push(Tell::Quests(game.quests.clone(), game.chapter));
         out.push(Tell::Events(game.events.clone()));
         out.extend(game.places.lifts.iter().map(|(k, l)| Tell::Cab { chunk: k.0, n: k.1, lift: *l }));
+        out.extend(game.places.climbs.iter().map(|(c, k)| Tell::Climb { chunk: *c, climb: Some(*k) }));
         out.push(Tell::Encounters(game.encounters.clone()));
         out.push(Tell::Hearth(game.embers));
         out.push(Tell::Bout { now: game.bout, best: game.best_round });

@@ -86,6 +86,48 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
         let day = (0..400).find(|d| crate::data::nights::Night::of(g.places.world.seed, *d) as u32 == n).unwrap_or(0);
         g.clock = f64::from(day) * crate::sim::game::DAY_SECONDS + crate::sim::game::GREY_SECONDS + 60.0;
     }
+    // `lift:n,inside,floor`: before the n-th elevator of the town, or in it, with its doors open there.
+    if &*name == "lift" {
+        use crate::sim::lift::{DEEP, FRONT, Lift};
+        let d = g.places.world.downtown;
+        let found = (-4..=4).flat_map(|x| (-4..=4).map(move |z| d + IVec2::new(x, z))).flat_map(|c| (0..g.places.chunk(c).shafts.len()).map(|n| (c, n as u8)).collect::<Vec<_>>()).nth(at(0, 0.0) as usize);
+        if let Some((c, n)) = found {
+            let (s, _) = g.places.lift(c, n).expect("it was just there");
+            let (inside, floor) = (at(1, 0.0) > 0.0, at(2, 0.0) as u8);
+            g.places.lifts.insert((c, n), Lift { up: f32::from(floor), pace: 0.0, goal: floor, open: 1.0, wait: 1.0e6, calls: 0, tune: 0.0 });
+            let spot = s.place(Vec3::new(if inside { -0.3 } else { 0.0 }, f32::from(floor) * s.tall + 0.05, if inside { -0.35 } else { DEEP + FRONT + 1.1 }));
+            g.need_land(spot);
+            g.move_to(spot);
+            g.hero.yaw = crate::sim::body::toward(crate::sim::body::xz(s.place(if inside { Vec3::new(0.8, 0.0, 0.3) } else { Vec3::ZERO }) - spot));
+            g.hero.pitch = at(3, 0.0);
+        }
+    }
+    // `held:n`: before the stairs of the n-th held tower of the town, where they are shut.
+    if &*name == "held" {
+        let d = g.places.world.downtown;
+        let all: Vec<IVec2> = (-4..=4).flat_map(|x| (-4..=4).map(move |z| d + IVec2::new(x, z))).filter(|c| g.places.chunk(*c).throne.is_some()).collect();
+        if let Some(c) = all.get(at(0, 0.0) as usize) {
+            g.places.climbs.insert(*c, crate::sim::garrison::Climb { held: 0, left: 5 });
+            if let Some(f) = (0..30).find_map(|n| g.places.shut_stairs(*c).find(|f| f.floor == n).copied()) {
+                g.places.climbs.insert(*c, crate::sim::garrison::Climb { held: f.floor, left: 5 });
+                let mid = ((f.min + f.max) / 2.0).with_y(f.min.y + 0.05);
+                let side = (0..16).map(|n| { let a = n as f32 * 0.3927; mid + Vec3::new(a.sin(), 0.0, a.cos()) * 3.6 }).find(|p| g.places.blocked(*p + Vec3::Y * 0.1, 0.3, 1.7).is_none() && g.places.sees(*p + Vec3::Y * 1.5, mid + Vec3::Y * 1.5 + (*p - mid).with_y(0.0).normalize() * 1.9)).unwrap_or(mid);
+                g.need_land(side);
+                g.move_to(side);
+                g.hero.yaw = crate::sim::body::toward(crate::sim::body::xz(mid - side));
+            }
+        }
+    }
+    // `climbs:what,up`: a lighthouse (0), a lookout (1) or a radio mast (2), from its foot or so many metres up.
+    if &*name == "climbs" {
+        use crate::{data::finds::Find, sim::chunk::Station};
+        let what = at(0, 0.0) as u8;
+        let spot = (-22..22).flat_map(|x| (-22..22).map(move |z| IVec2::new(x, z))).find_map(|c| {
+            let k = crate::sim::make::make(&g.places.world, c);
+            match what { 2 => k.stations.iter().find(|s| s.0 == Station::Mast).map(|s| s.1 - Vec3::new(4.85, 0.9, 0.6)), w => k.finds.iter().find(|f| f.what == if w == 0 { Find::Lighthouse } else { Find::Lookout }).map(|f| f.at) }
+        });
+        if let Some(spot) = spot { let from = spot + Vec3::new(at(1, 9.0), 0.0, at(2, -9.0)); place(&mut g, from.x, from.z, crate::sim::body::toward(crate::sim::body::xz(spot - from))); g.hero.at.y += at(3, 0.0); g.hero.pitch = at(4, 0.3) }
+    }
     let face = |g: &Game| crate::sim::body::flat(g.hero.yaw);
     // `aimed:x,z,yaw,pitch,sight,charm,coat,aim`: a rifle in hand, with this on it.
     if &*name == "aimed" {
@@ -327,6 +369,17 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
         _ => None,
     };
     if name == "build" { play.build = Some((at(4, 0.0) as usize, 0)) }
+    // `known:shelf,scale`: the map after many nights, with everything found that is anywhere near.
+    if name == "known" && let Some(g) = &mut play.game {
+        let (chunks, found) = (-5..=5).flat_map(|x| (-5..=5).map(move |z| IVec2::new(x * 8, z * 8))).fold((Vec::new(), Vec::new()), |mut all, c| { let (a, b) = g.mast_shows(c); all.0.extend(a); all.1.extend(b); all });
+        g.seen.extend(chunks);
+        for k in found { if !g.known.iter().any(|o| o.at == k.at) { g.known.push(k) } }
+        for n in 0..5 { let from = g.hero.at + Vec3::X * n as f32 * 120.0; if let Some(q) = g.offer_near(from) { g.quests.push(q) } }
+        let mid = Vec2::new(g.hero.at.x, g.hero.at.z);
+        play.desk.shelf = super::signs::Shelf::ALL[at(0, 0.0) as usize % 3];
+        play.desk.map = Some((mid, at(1, 0.1)));
+        play.open = if at(2, 1.0) > 0.0 { Some(Open::Pack(1)) } else { None };
+    }
     if name == "map" && let Some(g) = &mut play.game { for x in -22_i32..=22 { for z in -20_i32..=20 { if x * x + z * z > 330 { continue } g.seen.insert(IVec2::new(x, z)); } } }
 }
 

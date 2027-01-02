@@ -81,6 +81,8 @@ pub struct Desk {
     pub map: Option<(Vec2, f32)>,
     /// Where it is on its way to, and that it is a pointer that points at it.
     fly: Option<Vec2>,
+    /// What the list beside the map is about.
+    pub shelf: signs::Shelf,
     pointed: bool,
     /// The errand that is let go when asked once more.
     lets_go: Option<u32>,
@@ -122,7 +124,7 @@ pub struct Desk {
 impl Desk {
     pub fn new(lives: Vec<Option<saves::Kept>>) -> Self {
         let last = saves::latest(&super::options::home()).filter(|n| lives.get(*n).is_some_and(Option::is_some)).or_else(|| lives.iter().position(Option::is_some)).unwrap_or(0);
-        Self { front: Front::Title, many: (usize::MAX, 1), settings: false, guide: false, guide_at: (0, 0), page: 0, waiting: false, typed: String::new(), paint: 0, code: String::new(), word: String::new(), more: None, fits: None, pulls: None, held: None, sort: 0, offs: Vec::new(), order: Order::Best, map: None, fly: None, pointed: false, lets_go: None, empty: 0, atlas: Atlas::default(), tab: 0, tree: 0, shown: None, turned: Vec2::ZERO, window: Vec2::splat(0.5), close: 1.0, place: 0, to: None, lays: None, picks: None, theirs: false, picked_at: 400, note: 0, lives, last, icons: super::icons::Icons::default(), away: false }
+        Self { front: Front::Title, many: (usize::MAX, 1), settings: false, guide: false, guide_at: (0, 0), page: 0, waiting: false, typed: String::new(), paint: 0, code: String::new(), word: String::new(), more: None, fits: None, pulls: None, held: None, sort: 0, offs: Vec::new(), order: Order::Best, map: None, fly: None, shelf: signs::Shelf::Todo, pointed: false, lets_go: None, empty: 0, atlas: Atlas::default(), tab: 0, tree: 0, shown: None, turned: Vec2::ZERO, window: Vec2::splat(0.5), close: 1.0, place: 0, to: None, lays: None, picks: None, theirs: false, picked_at: 400, note: 0, lives, last, icons: super::icons::Icons::default(), away: false }
     }
     /// Something lies over the page there was.
     pub fn covers(&self) -> bool { self.settings || self.guide }
@@ -942,13 +944,14 @@ fn map(ui: &mut Ui, desk: &mut Desk, g: &mut Game, now: f32) -> String {
     for i in (a.x / net).ceil() as i32..=(b.x / net) as i32 { let x = v.to(Vec2::new(i as f32 * net, 0.0)).0; if x > area[0] && x < area[0] + area[2] { ui.c.rect(x, area[1], 1, area[3], [255, 240, 210, 14]) } }
     for i in (a.y / net).ceil() as i32..=(b.y / net) as i32 { let y = v.to(Vec2::new(0.0, i as f32 * net)).1; if y > area[1] && y < area[1] + area[3] { ui.c.rect(area[0], y, area[2], 1, [255, 240, 210, 14]) } }
     let all = signs::all(g);
-    signs::on_map(&mut ui.c, g, &desk.atlas, &v, &all, false, g.hero.yaw, now);
+    signs::on_map(&mut ui.c, g, &desk.atlas, &v, &all, Some(desk.shelf), g.hero.yaw, now);
 
     // What is worth knowing, for the list beside it.
     let me = Sign { at: g.hero.at, look: Look::Mate { down: false }, ink: PALE, name: "YOU".into(), yaw: g.hero.yaw, who: g.me };
-    let mut list: Vec<&Sign> = vec![&me];
+    let mut list: Vec<&Sign> = Vec::new();
+    if desk.shelf == signs::Shelf::Todo { list.push(&me) }
     let rank = |s: &Sign| match s.look { Look::Mate { .. } => 0, Look::Way { .. } => 1, Look::Errand { story } => 3 - i32::from(story), Look::Ping { .. } => 4, Look::Camp => 5, Look::Car => 6, Look::Note(_) => 7, _ => 8 };
-    let mut rest: Vec<&Sign> = all.iter().filter(|s| !matches!(s.look, Look::Foe(_))).collect();
+    let mut rest: Vec<&Sign> = all.iter().filter(|s| !matches!(s.look, Look::Foe(_)) && s.shelf() == desk.shelf).collect();
     rest.sort_by_key(|s| (rank(s), s.at.distance(g.hero.at) as i32));
     list.extend(rest);
 
@@ -993,15 +996,36 @@ fn map(ui: &mut Ui, desk: &mut Desk, g: &mut Game, now: f32) -> String {
     let mut fly = None;
     let (hero, stepped, clicked) = (g.hero.at, ui.said.step.is_some(), ui.said.click);
     let mut chosen = false;
-    ui.list(100, [x, 34, 160, h - 54 - 74], 17, list.len(), |ui, n, at, did| {
+    // Three headings, each with how much there is of it. Left and right go from one to the next.
+    let mut turn = 0;
+    for (n, s) in signs::Shelf::ALL.into_iter().enumerate() {
+        let (at, open) = ([x + n as i32 * 54, 34, 52, 27], desk.shelf == s);
+        let over = ui.said.at.is_some_and(|p| super::ui::inside(&at, p));
+        ui.c.rect(at[0], at[1], at[2], at[3], if open { [74, 52, 30, 235] } else { [16, 16, 23, 210] });
+        if open { ui.c.rect(at[0], at[1] + at[3] - 2, at[2], 2, AMBER) }
+        if open { ui.c.text(at[0] + 2, at[1] + 14, 1, AMBER, "<"); ui.c.right(at[0] + at[2] - 2, at[1] + 14, 1, AMBER, ">"); }
+        ui.c.centred(at[0] + 26, at[1] + 4, 1, if open { PALE } else if over { AMBER } else { DIM }, s.name());
+        ui.c.centred(at[0] + 26, at[1] + 14, 1, if open { AMBER } else { DIM }, &all.iter().filter(|q| q.shelf() == s && !matches!(q.look, Look::Foe(_))).count().to_string());
+        if over && ui.said.click && !ui.still && !open { turn = n as i32 - signs::Shelf::ALL.iter().position(|o| *o == desk.shelf).unwrap_or(0) as i32 }
+    }
+    if list.is_empty() { for (n, l) in wrap(if desk.shelf == signs::Shelf::Yours { "CAMPS, CARS AND NOTES OF YOURS ARE HERE." } else { "NOTHING YET. WHAT YOU COME ACROSS IS KEPT HERE." }, 150).iter().enumerate() { ui.c.text(x + 5, 70 + n as i32 * 11, 1, DIM, l); } }
+    if list.is_empty() && let Some((side, _)) = ui.said.step { turn = side }
+    ui.list_of_many(100, [x, 64, 160, h - 84 - 74], 17, list.len(), |ui, n, at, did| {
+        if did.side != 0 { turn = did.side }
         let s = list[n];
         ui.plate(at, did.on);
         signs::in_row(&mut ui.c, s, at[0] + 12, at[1] + 8);
         ui.c.text(at[0] + 23, at[1] + 5, 1, if did.on { PALE } else { s.ink }, &cut(&s.name, 15));
-        if n > 0 { ui.c.right(at[0] + at[2] - 4, at[1] + 5, 1, DIM, &distance(s.at.distance(hero))) }
+        if s.who != g.me || !matches!(s.look, Look::Mate { .. }) { ui.c.right(at[0] + at[2] - 4, at[1] + 5, 1, DIM, &distance(s.at.distance(hero))) }
         if did.on { row_of = Some(n); chosen = did.accept; if stepped || did.accept && clicked { fly = Some(flat(s.at)) } }
     });
     if fly.is_some() { desk.pointed = false; desk.fly = fly }
+    if turn != 0 {
+        let n = signs::Shelf::ALL.iter().position(|o| *o == desk.shelf).unwrap_or(0) as i32;
+        desk.shelf = signs::Shelf::ALL[(n + turn).rem_euclid(signs::Shelf::ALL.len() as i32) as usize];
+        ui.at = 100;
+        ui.heard.push(super::ui::Heard::Move);
+    }
     let errand = near.filter(|s| matches!(s.look, Look::Errand { .. })).or_else(|| row_of.map(|n| list[n])).and_then(|s| g.quests.iter().find(|q| q.at == s.at && matches!(s.look, Look::Errand { .. }))).cloned();
     let y = h - 90;
     ui.c.plate(x, y, 160, 70, [12, 12, 18, 226], LINE);

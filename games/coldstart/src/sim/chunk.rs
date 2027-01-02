@@ -168,6 +168,8 @@ pub struct Chunk {
     pub holds: Vec<Hold>,
     /// The shafts of its elevators.
     pub shafts: Vec<super::lift::Shaft>,
+    /// The feet of the stairs of its towers.
+    pub feet: Vec<super::garrison::Foot>,
     pub stations: Vec<(Station, Vec3)>,
     pub people: Vec<Person>,
     pub lamps: Vec<Lamp>,
@@ -211,7 +213,7 @@ impl Chunk {
     pub fn new(at: IVec2, land: Land, level: u8) -> Self {
         Self {
             at, land, level, heights: vec![0.0; SIDE * SIDE], ground: vec![Paint::Mud; (SIDE - 1) * (SIDE - 1)], layers: vec![Layer::default()], ribbons: Vec::new(), scenery: Vec::new(), solids: Vec::new(), starts: Vec::new(), kept: Vec::new(), low: 0.0, storeys: 0,
-            gates: Vec::new(), holds: Vec::new(), shafts: Vec::new(), stations: Vec::new(), people: Vec::new(), lamps: Vec::new(), cars: Vec::new(), homes: Vec::new(), mess: Vec::new(), touches: Vec::new(), spaces: Vec::new(), pages: Vec::new(), lairs: Vec::new(), open: Vec::new(), throne: None, name: None, finds: Vec::new(), stood: Vec::new(), lies: super::contact::Lies::default(),
+            gates: Vec::new(), holds: Vec::new(), shafts: Vec::new(), feet: Vec::new(), stations: Vec::new(), people: Vec::new(), lamps: Vec::new(), cars: Vec::new(), homes: Vec::new(), mess: Vec::new(), touches: Vec::new(), spaces: Vec::new(), pages: Vec::new(), lairs: Vec::new(), open: Vec::new(), throne: None, name: None, finds: Vec::new(), stood: Vec::new(), lies: super::contact::Lies::default(),
         }
     }
 

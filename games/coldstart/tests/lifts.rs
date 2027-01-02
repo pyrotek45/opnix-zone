@@ -38,6 +38,8 @@ fn before(seed: u64, skip: usize) -> (Game, IVec2, u8, Shaft) {
     (g.clock, g.first_fell, g.met) = (200.0, true, u64::MAX);
     let all = town(&g.places);
     let (c, n, s) = all.into_iter().flat_map(|c| { let k = g.places.chunk(c); k.shafts.iter().enumerate().map(|(n, s)| (c, n as u8, *s)).collect::<Vec<_>>() }).nth(skip).expect("a tall house");
+    // Nobody holds it any more: what one has not cleared is no use to this.
+    g.places.climbs.insert(c, coldstart::sim::garrison::Climb { held: u8::MAX, left: 0 });
     g.move_to(s.place(Vec3::new(0.0, 0.1, DEEP + FRONT + 0.7)));
     (g, c, n, s)
 }
@@ -89,4 +91,21 @@ fn it_waits_for_whoever_is_between_its_doors() {
     walks(&mut g, s.place(Vec3::new(0.0, 0.0, DEEP + 0.05)), 90);
     g.ask(Ask::Lift { chunk: c, n, floor: s.floors - 1 });
     for _ in 0..60 * 20 { g.foes.clear(); g.step(&Input::default()); assert!(g.places.lift(c, n).unwrap().1.lets_in(0), "it shut on somebody") }
+}
+
+/// As long as somebody holds a tower its elevator takes nobody past the floors they have won.
+#[test]
+fn it_goes_no_higher_than_one_has_cleared() {
+    let (mut g, c, n, s) = before(1, 0);
+    let Some(throne) = g.places.chunk(c).throne else { return };
+    assert!(throne.y > s.mid.y);
+    for (held, most) in [(0, 0), (3, 2)] {
+        g.places.climbs.insert(c, coldstart::sim::garrison::Climb { held, left: 1 });
+        assert_eq!(g.places.lift_goes_to(c), most);
+        g.places.lifts.remove(&(c, n));
+        g.settle(g.me, Ask::Lift { chunk: c, n, floor: 0 });
+        let was = g.places.lift(c, n).expect("it").1;
+        g.settle(g.me, Ask::Lift { chunk: c, n, floor: s.floors - 1 });
+        assert_eq!(g.places.lift(c, n).expect("it").1.calls, was.calls, "held {held}");
+    }
 }

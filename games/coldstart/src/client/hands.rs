@@ -39,6 +39,8 @@ const ELBOW_L: [Vec3; 2] = [Vec3::new(-0.20, -0.50, 0.05), Vec3::new(-0.16, -0.4
 const COMES_ROUND: f32 = 13.0;
 const HAND_QUICK: f32 = 30.0;
 /// How much less a gun at the eye is thrown about than one at the hip.
+/// How much of the sway from turning and walking is gone while one looks along the sights.
+const AIMED_STILL: f32 = 0.97;
 const AIMED_STEADY: f32 = 0.35;
 /// A blade's poses are written for arms of their own length; here they are drawn this much smaller.
 const ARMS_SIZE: f32 = 0.66;
@@ -354,7 +356,8 @@ pub fn take_up(time: Res<Time>, play: Res<Play>, eye: Res<Eye>, mut feel: ResMut
     let aimed = handling::aimed(&sight, on.relief);
     let short = def.frame.is_some_and(|f| f.layout == GunLayout::Bullpup);
     let sprint = play.runs * idle;
-    let settled = sway * (1.0 - 0.8 * aim);
+    // Looking along the sights, what one aims at is under them whatever the hands do: only a shot moves them then.
+    let settled = sway * (1.0 - AIMED_STILL * aim);
     // Coming up: quick at first, a little past the mark, and settled.
     let drawn = { let u = (1.0 - h.arms.drawn / (SWAP * 1.4)).clamp(0.0, 1.0); u * u * (2.4 * u - 1.4) };
     let tuck = { let far = game.places.ray(eye.at, eye.dir(), 0.9).map_or(0.9, |s| s.far); ((0.8 - far) / 0.6).clamp(0.0, 1.0) * idle };
@@ -377,7 +380,7 @@ pub fn take_up(time: Res<Time>, play: Res<Play>, eye: Res<Eye>, mut feel: ResMut
     // It turns with each stride as well as moving: the muzzle draws a flat figure eight.
     let walks = f.stride * level;
     let gait = Vec3::new((f.bob * 2.0).sin() * 0.007, f.bob.sin() * (0.012 + 0.05 * sprint), f.bob.cos() * (0.012 + 0.03 * sprint)) * walks * idle;
-    let steps = walks * idle.max(0.12);
+    let steps = walks * idle.max(1.0 - AIMED_STILL);
     let steady = 1.0 - AIMED_STEADY * aim;
     // Back into the shoulder, but never into the eye.
     let back = (f.kick.recoil.min(3.0) * 0.07 * steady).min(0.21 + (on.relief - NEAR_CLEAR - 0.21).min(0.0) * aim).max(0.0);

@@ -422,12 +422,17 @@ impl Game {
                 CarPart::Door(n) => c.seats[usize::from(n)].is_none() && beside(s.at.x, own.x),
                 CarPart::Cap => beside(s.at.x, own.x),
                 CarPart::Back => own.z > half.z * 0.8,
-                CarPart::Bonnet => own.z < -half.z * 0.75 || c.kind == CarKind::Bike && c.wrong().is_some(),
+                CarPart::Bonnet => own.z < -half.z * 0.75 || c.kind == CarKind::Bike,
             };
             if !there { continue }
             let thing = match part { CarPart::Door(n) => Thing::Car(c.id, n), CarPart::Back => Thing::Boot(c.id), CarPart::Cap => Thing::Cap(c.id), CarPart::Bonnet => Thing::Hood(c.id) };
             // What is small and lies in the middle of something large is meant when it is looked at.
-            let (miss, matters) = if part == CarPart::Cap { (NEAR_MISS / 2.0, 0.1) } else { (NEAR_MISS, 0.05) };
+            let (miss, matters) = match part {
+                CarPart::Cap => (NEAR_MISS / 2.0, 0.1),
+                // The engine of a bike lies in the middle of what one sits on: the more so when that is what is wrong with it.
+                CarPart::Bonnet if c.kind == CarKind::Bike => (NEAR_MISS * if c.wrong().is_some() { 2.0 } else { 1.0 }, if c.wrong().is_some() { 0.3 } else { 0.12 }),
+                _ => (NEAR_MISS, 0.05),
+            };
             if let Some(s) = c.part(part) { l.offer(thing, s, CAR_REACH, miss, matters) }
         }
     }

@@ -216,7 +216,8 @@ impl Game {
             Whose::Foe(id) => self.foes.iter().any(|f| f.id == id && f.side == super::foe::Side::Friend),
         };
         if !ours && !self.everybody().any(|p| p.distance(at) < SEES_IT_FALL) { return }
-        self.leaves_ember(at + Vec3::Y * 0.8);
+        // Whoever had a tower of their own had more than one.
+        for _ in 0..=self.tower_falls(at) { self.leaves_ember(at + Vec3::Y * 0.8) }
         // And they are not back tomorrow, however often one comes in again.
         let day = self.day();
         self.change(super::world::chunk_of(at), |c| c.quiet = c.quiet.max(Some(day)));

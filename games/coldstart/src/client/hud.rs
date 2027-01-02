@@ -37,7 +37,7 @@ const PLATE: Ink = [128, 172, 206, 255];
 /// What is said this near to what was said before, in metres, is said by the same one, and takes its place.
 const SAME_MOUTH: f32 = 1.5;
 
-struct Number { at: Vec3, words: String, ink: Ink, age: f32, size: i32, drift: f32 }
+struct Number { at: Vec3, words: String, ink: Ink, age: f32, size: i32, drift: f32, foe: u32 }
 struct Line { words: String, ink: Ink, age: f32, many: u32, what: Option<Loot> }
 struct Said { at: Vec3, words: String, age: f32, long: f32 }
 
@@ -145,6 +145,60 @@ const LESSONS: [&str; 24] = [
     "HOLD {swap} TO CHOOSE A WEAPON, OUT OF YOUR PACK TOO. ON THE GROUND, {other} SWAPS IT FOR YOURS.",
 ];
 
+/// How far over the head of whoever is hit the number stands (m), how long the next hits are added to it (s), and how far
+/// it keeps from where one aims (dots).
+const NUMBER_OVER: f32 = 0.34;
+const NUMBER_ADDS: f32 = 0.3;
+const SIGHTS_CLEAR: (i32, i32) = (34, 34);
+/// From how near a friend counts as somebody one might be waiting for (m).
+const WAITS_FOR: f32 = 45.0;
+
+/// The dials of what one sits in, and above them the seats as seen from over it, each in the ink of whoever has it.
+fn car_plate(c: &mut canvas::Canvas, g: &Game, car: &crate::sim::car::Car, (x, y): (i32, i32), (mx, my): (i32, i32), now: f32) {
+    let f = car.kind.facts();
+    c.rect(x - 158, y - 6, 164, 58, fade(BLACK, 0.42));
+    let pace = format!("{:.0}", car.pace().abs() * 3.6);
+    c.bold(x - 60 - canvas::width(&pace) * 3, y - 1, 3, PALE, &pace);
+    c.text(x - 54, y + 12, 1, DIM, "KM/H");
+    c.text(x - 152, y + 26, 1, if car.fuel < f.tank * 0.15 { BAD } else { DIM }, "FUEL");
+    c.bar(x - 110, y + 28, 106, 3, car.fuel / f.tank, AMBER);
+    for (n, p) in ["ENGI", "TYRE", "BATT", "BODY"].iter().enumerate() {
+        let (xx, v) = (x - 152 + n as i32 * 38, car.parts[n]);
+        c.text(xx, y + 37, 1, if v < 0.3 { BAD } else { DIM }, p);
+        c.bar(xx, y + 47, 32, 2, v, if v < 0.3 { BAD } else if v < 0.6 { AMBER } else { GOOD });
+    }
+    if !car.runs() && let Some(wrong) = car.wrong() { c.centred(mx, my + 66, 1, BAD, wrong) } else if let Some(feels) = car.feels() { c.text(x - 152, y - 1, 1, if (now * 2.0).fract() < 0.5 { AMBER } else { BAD }, &super::ui::cut(feels, 14)); }
+
+    // ---- The seats ----
+    /// How large a seat is drawn, and how many dots a metre of the car is.
+    const SEAT: i32 = 11;
+    const DOTS: f32 = 13.0;
+    let (most, least) = f.seats.iter().fold((f32::MIN, f32::MAX), |(a, b), s| (a.max(s.z), b.min(s.z)));
+    let long = ((most - least) * DOTS) as i32 + SEAT + 8;
+    let wide = ((f.half.x * 1.1 * DOTS) as i32).max(SEAT / 2 + 3);
+    let top = y - 14 - long;
+    c.rect(x - 158, top - 4, 164, long + 8, fade(BLACK, 0.42));
+    let mid = x - 158 + wide + 8;
+    c.frame(mid - wide, top, wide * 2, long, LINE);
+    // Its front is up.
+    for k in 0..4 { c.rect(mid - 3 + k, top - 1 - k + 3, 7 - 2 * k, 1, DIM) }
+    for (n, s) in f.seats.iter().enumerate() {
+        let (sx, sy) = (mid + (s.x * DOTS) as i32 - SEAT / 2, top + 5 + ((s.z - least) * DOTS) as i32);
+        match car.seats[n] {
+            Some(who) => { let i = ink(chart::paint_of(g, who)); c.rect(sx, sy, SEAT, SEAT, i); c.rect(sx + 2, sy + 2, SEAT - 4, 3, mix(i, [255, 255, 255, 255], 0.45)) }
+            None => c.frame(sx, sy, SEAT, SEAT, [96, 90, 84, 255]),
+        }
+        if n == 0 { c.ring(sx as f32 + SEAT as f32 / 2.0, sy as f32 + SEAT as f32 / 2.0, 3.0, 1.2, if car.seats[0].is_some() { BLACK } else { DIM }) }
+    }
+    let out: Vec<&str> = g.mates.iter().filter(|m| !car.seats.contains(&Some(m.id)) && m.at.distance(car.at) < WAITS_FOR).map(|m| m.name.as_str()).collect();
+    let taken = car.seats.iter().flatten().count();
+    let tx = mid + wide + 8;
+    c.text(tx, top + 1, 1, PALE, &format!("{taken} OF {} SEATS", f.seats.len()));
+    let room = f.seats.len() - taken.min(f.seats.len());
+    let (words, i) = if g.mates.is_empty() { (String::new(), DIM) } else if out.is_empty() { ("ALL IN".into(), GOOD) } else if room == 0 { ("FULL".into(), AMBER) } else if out.len() == 1 { (format!("NOT {}", super::ui::cut(out[0], 9)), AMBER) } else { (format!("{} NOT IN YET", out.len()), AMBER) };
+    c.text(tx, top + 12, 1, i, &words);
+}
+
 /// Seconds somebody new is introduced.
 const MET_SECONDS: f32 = 6.5;
 /// For how long one sees what somebody holds up.
@@ -201,14 +255,16 @@ impl Hud {
                 News::Level(l) => self.banner = Some((format!("LEVEL {l}"), "ONE PERK TO CHOOSE".into(), 0.0, AMBER)),
                 News::Hurt { from, amount, .. } => { let k = (amount * 0.5).clamp(2.0, 9.0) * o.part(Set::Shake); self.knock = Vec2::new(if (amount * 7.0) as i32 % 2 == 0 { k } else { -k }, k * 0.6); self.hurts.push((*from, 0.0)); self.red = (self.red + amount * 0.02).min(1.0) }
                 News::Speech { at, words } => { self.said.retain(|s| s.at.distance(*at) > SAME_MOUTH); self.said.push(Said { at: *at, words: words.clone(), age: 0.0, long: 2.4 + words.len() as f32 * 0.055 }) }
-                News::Harm { at, amount, head, element, .. } => {
+                News::Harm { at, amount, head, element, foe } => {
                     self.hit = (0.0, *head, false);
                     let share = o.part(Set::Shake);
                     self.knock.y -= share;
                     if o.on(Set::Numbers) {
                         // Pellets and quick guns add up instead of piling up.
-                        if let Some(m) = self.numbers.iter_mut().find(|m| m.age < 0.12 && m.at.distance(*at) < 0.9 && m.words.parse::<f32>().is_ok()) { m.words = format!("{:.0}", m.words.parse::<f32>().unwrap_or(0.0) + amount); m.age = 0.0; if *head { m.size = 2 } }
-                        else { self.numbers.push(Number { at: *at, words: format!("{amount:.0}"), ink: if *head { [255, 214, 90, 255] } else { element_ink(*element) }, age: 0.0, size: if *head { 2 } else { 1 }, drift: ((self.numbers.len() * 7) % 5) as f32 - 2.0 }) }
+                        // It stands over the head of whoever was hit, never on them: that is where one aims.
+                        let at = &g.foes.iter().find(|f| f.id == *foe && *foe != 0).map_or(*at + Vec3::Y * NUMBER_OVER, |f| { let (h, r) = f.head(); h + Vec3::Y * (r + NUMBER_OVER) });
+                        if let Some(m) = self.numbers.iter_mut().find(|m| m.age < NUMBER_ADDS && (m.foe == *foe && *foe != 0 || m.at.distance(*at) < 0.9) && m.words.parse::<f32>().is_ok()) { m.words = format!("{:.0}", m.words.parse::<f32>().unwrap_or(0.0) + amount); m.age = 0.0; if *head { m.size = 2 } }
+                        else { self.numbers.push(Number { at: *at, words: format!("{amount:.0}"), ink: if *head { [255, 214, 90, 255] } else { element_ink(*element) }, age: 0.0, size: if *head { 2 } else { 1 }, drift: ((self.numbers.len() * 7) % 5) as f32 - 2.0, foe: *foe }) }
                         if self.numbers.len() > 40 { self.numbers.remove(0); }
                     }
                 }
@@ -220,7 +276,7 @@ impl Hud {
                 }
                 News::Arrived => self.banner = Some(("YOU ARE THERE".into(), "YOUR MARK IS TAKEN DOWN.".into(), 0.0, GOOD)),
                 News::Clean => self.toast("CLEAN AWAY".into(), COLD),
-                News::Parry { at } => { self.parry = 1.0; self.numbers.push(Number { at: *at + Vec3::Y * 0.4, words: "THROWN BACK".into(), ink: [255, 214, 90, 255], age: 0.0, size: 1, drift: 0.0 }) }
+                News::Parry { at } => { self.parry = 1.0; self.numbers.push(Number { at: *at + Vec3::Y * 0.4, words: "THROWN BACK".into(), ink: [255, 214, 90, 255], age: 0.0, size: 1, drift: 0.0, foe: 0 }) }
                 News::Got(Loot::Heap(h)) if h.what == Stuff::Ember => self.banner = Some(("AN EMBER".into(), "TAKE IT HOME TO THE GREAT FIRE. EVERYTHING SEES YOU NOW.".into(), 0.0, AMBER)),
                 News::Got(l) => {
                     let (words, ink, many) = match l { Loot::Heap(h) => (h.what.name().to_string(), PALE, u32::from(h.many)), Loot::Item(i) => (i.name(), rare_ink(i.rare()), 0) };
@@ -391,7 +447,7 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
     }
 
     // ---- Marks in the world: friends, pings, marks, errands ----
-    let signs = if play.film.spare { Vec::new() } else { signs::all(g) };
+    let signs = if play.film.spare { Vec::new() } else { signs::pressing(&signs::all(g), hero.at) };
     // While a tale is told, its title stands there and nowhere else.
     let told = hud.tales.first().filter(|t| t.3 > 0.0).map(|t| tale_box(t.1, (w, h), hud.banner.is_some()));
     let titled = |s: &signs::Sign| told.is_some() && matches!(s.look, Of::Errand { story: true });
@@ -512,7 +568,10 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
         let size = n.size + i32::from(n.age < 0.07);
         let ink = if n.age < 0.05 { [255, 255, 255, 255] } else { n.ink };
         let hop = (n.age * 34.0 - n.age * n.age * 60.0) as i32;
-        let (x, y) = (x + (n.drift * n.age * 14.0) as i32, y - hop - (size - n.size) * 4);
+        let (x, mut y) = (x + (n.drift * n.age * 14.0) as i32, y - hop - (size - n.size) * 4);
+        // Out of the sights, whatever is looked at: over them if it would be in them.
+        if (x - mx).abs() < SIGHTS_CLEAR.0 && (y - my).abs() < SIGHTS_CLEAR.1 { y = my - SIGHTS_CLEAR.1 }
+        let k = k * (1.0 - 0.45 * play.aims);
         for (dx, dy) in [(1, 1), (-1, 0), (1, 0), (0, -1), (0, 1)] { c.centred(x + dx, y + dy, size, fade(BLACK, k * 0.7), &n.words) }
         c.centred(x, y, size, fade(ink, k), &n.words);
     } }
@@ -674,7 +733,7 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
     c.rect(bar, y + 57, (long as f32 * full) as i32, 5, [255, 236, 180, 200]);
     c.rect(bar, y + 57, (long as f32 * hud.learned.0) as i32, 5, mix(AMBER, [255, 250, 220, 255], glow));
     for k in 1..5 { c.rect(bar + long * k / 5, y + 57, 1, 5, fade(BLACK, 0.55)) }
-    if l.points > 0 { let words = if l.points == 1 { "A PERK TO CHOOSE".to_string() } else { format!("{} PERKS TO CHOOSE", l.points) }; c.text(x + 158, y + 42, 1, fade(GOOD, 0.7 + 0.3 * (now * 3.0).sin()), &words); }
+    if l.points > 0 { let words = if l.points == 1 { "A PERK TO CHOOSE".to_string() } else { format!("{} PERKS TO CHOOSE", l.points) }; c.text(x + 208, h - 23, 1, fade(GOOD, 0.7 + 0.3 * (now * 3.0).sin()), &words); }
     // An eye that opens the better one is seen.
     let ex = x + 172;
     let ey = h - 20;
@@ -725,17 +784,9 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
         play.desk.icons.stuff(c, l.item, [x - 156, y + 31, 20, 13], if have > 0 { 1.0 } else { 0.35 });
         c.text(x - 132, y + 35, 1, if have > 0 { PALE } else { DIM }, &format!("{} {}", have, l.item.name()));
         c.right(x - 2, y + 35, 1, DIM, &name_buttons("{throw}", o, d));
-    } else if let Some(car) = g.my_car() {
-        let (x, y) = (w - 12, h - 56);
-        let f = car.kind.facts();
-        c.rect(x - 158, y - 6, 164, 58, fade(BLACK, 0.42));
-        c.bold(x - 60 - canvas::width(&format!("{:.0}", car.pace().abs() * 3.6)) * 3, y - 1, 3, PALE, &format!("{:.0}", car.pace().abs() * 3.6));
-        c.text(x - 54, y + 12, 1, DIM, "KM/H");
-        c.text(x - 152, y + 26, 1, if car.fuel < f.tank * 0.15 { BAD } else { DIM }, "FUEL");
-        c.bar(x - 110, y + 28, 106, 3, car.fuel / f.tank, AMBER);
-        for (n, p) in ["ENGINE", "TYRES", "BATT", "BODY"].iter().enumerate() { let xx = x - 152 + n as i32 * 38; let v = car.parts[n]; c.text(xx, y + 37, 1, if v < 0.3 { BAD } else { DIM }, &p[..4]); c.bar(xx, y + 47, 32, 2, v, if v < 0.3 { BAD } else if v < 0.6 { AMBER } else { GOOD }) }
-        if !car.runs() && let Some(wrong) = car.wrong() { c.centred(mx, my + 66, 1, BAD, wrong) }
     }
+    // Everybody in it sees how it is doing, and who sits where. Who has a gun in hand has it under that.
+    if let Some(car) = g.my_car() { car_plate(c, g, car, (w - 12, if seated { h - 56 } else { h - 122 }), (mx, my), now) }
 
     drop(part);
     let part = oz_core::cost::part("  p:little map");
@@ -753,7 +804,7 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
             let (lx, ly) = (x + (a.sin() * (r as f32 + 1.0)) as i32, y - (a.cos() * (r as f32 + 1.0)) as i32);
             if n == 0 { c.disc(lx, ly, 6, [150, 52, 40, 255]); c.centred(lx + 1, ly - 3, 1, PALE, name) } else { c.disc(lx, ly, 2, [150, 132, 110, 255]) }
         }
-        signs::on_map(c, g, &play.desk.atlas, &v, &signs, true, eye.yaw, now);
+        signs::on_map(c, g, &play.desk.atlas, &v, &signs, None, eye.yaw, now);
         let k = g.places.at(hero.at);
         let place = k.and_then(|k| k.home(hero.at).map(|h| h.1.name.clone()).or_else(|| k.name.clone())).unwrap_or_else(|| g.places.world.land(crate::sim::world::chunk_of(hero.at)).name().into());
         beside(c, w - 10, LITTLE + 18, &[(PALE, place.chars().take(28).collect()), (if g.level_here() > l.level + 2 { BAD } else { DIM }, format!("LEVEL {}", g.level_here()))]);
@@ -791,13 +842,21 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
             c.centred(x + 27, y + 8, 1, if still { PALE } else { DIM }, crate::sim::pit::REELS[k]);
         }
     }
+    if !carded && let Some((_, floors, climb)) = g.climbing() {
+        let roof = climb.held >= floors;
+        let left = match climb.left { 0 => "THEY ARE HERE SOMEWHERE".to_string(), n => format!("{n} OF THEM LEFT") };
+        beside(c, w - 10, under, &[(BAD, if roof { "THE ROOF IS OPEN".into() } else { format!("FLOOR {} OF {floors} IS HELD", climb.held + 1) }), (DIM, if roof { "WHAT THEY KEEP IS UP THERE".into() } else { left })]);
+        // How far up one is, as a stack of floors.
+        for f in 0..i32::from(floors) { let n = i32::from(climb.held); c.rect(w - 22 - f * 7, under + 21, 5, 3, if f < n { GOOD } else if f == n { if (now * 2.0).fract() < 0.6 { BAD } else { DIM } } else { LINE }) }
+        under += 32;
+    }
     if !carded && let Some(q) = g.quests.iter().find(|q| q.chapter.is_some() && told.is_none()).or_else(|| g.quests.iter().find(|q| q.chapter.is_none())) {
         beside(c, w - 10, under, &[(AMBER, q.name.clone()), (DIM, format!("{}  {}", q.line(), if q.at == Vec3::ZERO { String::new() } else { distance(q.at.distance(hero.at)) }))]);
         under += 26;
     }
     hud.today -= dt;
     // With large words the list of the day may not fit above the gun and the dials; the pause page has it too.
-    if !carded && under + DAY_LIST <= h - DIALS && (hud.today > 0.0 || Game::in_sanctuary(hero.at)) { under = super::pastimes::today(c, g, w - 10, under, hud.today > 0.0) }
+    if !carded && under + DAY_LIST <= h - if hero.seat.is_some() { DIALS + 130 } else { DIALS } && (hud.today > 0.0 || Game::in_sanctuary(hero.at)) { under = super::pastimes::today(c, g, w - 10, under, hud.today > 0.0) }
     for e in g.events.iter().filter(|e| hud.held_up.is_none() && matches!(e.stage, Stage::Race(_) | Stage::Runs(_)) && e.at.distance(hero.at) < 400.0) {
         let (Stage::Race(s) | Stage::Runs(s)) = e.stage else { continue };
         let there = if matches!(e.stage, Stage::Race(_)) { format!("GET THERE: {}", distance(e.goal.distance(hero.at))) } else { String::new() };

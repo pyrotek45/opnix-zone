@@ -23,6 +23,7 @@ pub mod finds;
 pub mod foe;
 pub mod furnish;
 pub mod game;
+pub mod garrison;
 pub mod help;
 pub mod lift;
 mod line;

@@ -535,7 +535,7 @@ impl Game {
     }
 
     /// What can be heard of from up there: the land round about, and what is on it.
-    pub(super) fn mast_shows(&self, c: IVec2) -> (Vec<IVec2>, Vec<Known>) {
+    pub fn mast_shows(&self, c: IVec2) -> (Vec<IVec2>, Vec<Known>) {
         let world = self.places.world;
         let mut chunks = Vec::new();
         let mut found = Vec::new();

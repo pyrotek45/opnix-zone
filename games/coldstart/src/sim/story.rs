@@ -148,7 +148,7 @@ impl Game {
         all.into_iter().filter(|q| self.did_today(q.at, q.what.mark()) == 0).collect()
     }
 
-    pub(super) fn offer_near(&mut self, at: Vec3) -> Option<Quest> {
+    pub fn offer_near(&mut self, at: Vec3) -> Option<Quest> {
         // Nobody is told of a thing they have no room for.
         if self.quests.len() >= MOST_QUESTS { return None }
         let mut rng = self.rng.fork();
