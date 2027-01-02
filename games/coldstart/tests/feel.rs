@@ -70,6 +70,8 @@ fn one_can_reload_while_running() {
     let run = Input { go: Vec2::Y, run: true, yaw: OPEN, ..Input::default() };
     g.step(&Input { fire: true, fire_held: true, ..run });
     go(&mut g, &run, 1.0);
+    // Some shots cost nothing, and a full one is not loaded.
+    if let Some(l) = g.hero.loaded_mut() { *l = 3 }
     g.step(&Input { reload: true, ..run });
     go(&mut g, &run, 0.2);
     assert!(g.hero.arms.reload.is_some());

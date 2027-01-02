@@ -111,7 +111,7 @@ pub const LOW: f32 = 40.0;
 pub const BAD: f32 = 15.0;
 /// From here on it does one good, and by how much: one moves, strikes and gets one's breath back better for each of the two.
 pub const FULL: f32 = 70.0;
-const FULL_GIVES: f32 = 0.05;
+const FULL_GIVES: f32 = 0.03;
 /// How much worse one is at everything for each that is low, and for each that is bad; how much wider one shoots with the cold in
 /// one's hands; and what being empty or frozen costs a second.
 const LOW_COSTS: f32 = 0.06;
@@ -515,6 +515,11 @@ impl Hero {
     pub fn spirits(&self) -> f32 {
         1.0 + 0.06 * f32::from(u8::from(self.life.cheer > 0.0)) + 0.06 * f32::from(u8::from(self.life.tune > 0.0)) + COMFORT_SPIRITS * f32::from(self.comfort) + has(self.life.charge) + has(self.life.warmth)
     }
+    /// How well one walks: as one's spirits are, but being warm and charged makes nobody faster. What counts on how fast
+    /// somebody is (stairs, things that shy from a run) would go wrong by it.
+    pub fn legs(&self) -> f32 {
+        self.spirits() - has(self.life.charge).max(0.0) - has(self.life.warmth).max(0.0)
+    }
 }
 
 /// How much better or worse somebody is at everything for what they have left of something.
@@ -677,7 +682,7 @@ impl Game {
             h.breath_waits = 0.3;
         }
         let striking = matches!(h.now, Do::Strike { .. });
-        let mut pace = if h.crouch { CREEP } else if h.run { RUN } else { WALK } * stride * slowed * h.spirits().max(0.75) * (1.0 + super::ember::WARM_PACE * h.heat / 100.0);
+        let mut pace = if h.crouch { CREEP } else if h.run { RUN } else { WALK } * stride * slowed * h.legs().max(0.75) * (1.0 + super::ember::WARM_PACE * h.heat / 100.0);
         pace *= 1.0 - AIMING_SLOWS * h.arms.aim;
         if h.block.is_some() { pace *= 0.6 }
         if let Do::Strike { landed, .. } = h.now { pace *= if landed { STRIKES_AT.1 } else { STRIKES_AT.0 } }
