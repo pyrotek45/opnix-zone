@@ -9,6 +9,7 @@ mod chart;
 pub mod cover;
 mod dev;
 mod easel;
+mod cuts;
 mod encounters;
 mod film;
 mod finds;
@@ -193,6 +194,8 @@ pub struct Play {
     pub still: bool,
     /// How it is shown while somebody films it.
     film: film::View,
+    /// The films of the story: the one that is on, and the one that waits.
+    pub reel: cuts::Reel,
     /// Somebody who plays the whole of it by themselves (`COLDSTART_BOT=story`).
     player: Option<Box<crate::player::Player>>,
     /// Who looks whether the laws of the world hold (`COLDSTART_LAWS=1`): what is broken stands in the log.
@@ -226,6 +229,7 @@ fn read_all() -> Vec<Option<Kept>> {
 impl Play {
     fn new() -> Self {
         Self {
+            reel: cuts::Reel::default(),
             game: None, on: false, slot: 0, door: None, visit: None, near: Near::default(), last_to: None, owed: 0.0, steps: 0, between: 0.0, limbs: crate::sim::shown::Shown::new(), rolling: glide::Rolling::default(), news: Vec::new(), heard: Vec::new(), look: Vec2::ZERO, ask: Input::default(), shines: Vec::new(), beams: Vec::new(), outside: false, grey: 1.0, night_eyes: 0.0, head_lamp: 0.0,
             desk: Desk::new(read_all()), open: None, build: None, stands: false, shout: None, quick: None, gestures: false, gets_out: None, gives_up: 0.0, prompt: None, aims: 0.0, runs: 0.0, opens: 0.0, taught: false, black: 1.0, land: false, waited: 0.0, quit: false, kept: 0.0, writer: saves::Writer::default(), still: false, film: film::View::default(), player: None, watch: None, slow: (0.0, 1.0), leant: 0.0, drawn: 0.0, turns_in: 0.0, omen: (crate::data::nights::Night::Usual, 0.0),
         }
@@ -453,7 +457,7 @@ fn app(unseen: bool) -> App {
     app.add_systems(PreUpdate, (dev::drive, film::drive).after(GatherInput)).add_plugins(film::FilmPlugin);
     app.add_systems(Update, (
         (scene::age, weigh, look, timed("step", step), timed("stand", stand), happened).chain(),
-        (timed("land", scene::build), timed("mark", outline::mark), tv::tune, timed("act", actors::act), timed("ghost", ghost), timed("hands", hands::take_up), turntable::turn, timed("fx", fx::draw), timed("fx", fx::scatter), film_lamps, timed("hang", easel::hang)).chain(),
+        (timed("land", scene::build), timed("mark", outline::mark), tv::tune, timed("act", actors::act), cuts::show, timed("ghost", ghost), timed("hands", hands::take_up), turntable::turn, timed("fx", fx::draw), timed("fx", fx::scatter), film_lamps, timed("hang", easel::hang)).chain(),
         (timed("sky", sky::see), sky::rest, wall::stands, timed("shine", scene::shine), scene::headlights, bright).chain(), timed("paper", paper), (timed("lod", oz_engine::lod::make), timed("lod", oz_engine::lod::choose), timed("give", oz_engine::lod::give)).chain(), (window, leave).chain(),
     ).chain());
     // What the engine does by itself, after all of that.
@@ -649,9 +653,14 @@ fn step(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, windows: Query
         }
         return;
     }
+    let watches = cuts::go_on(play, &o, &d, dt);
     let hit = |a| o.binds.hit(&d, a);
     let mut new = Input::default();
-    if play.pages_open() {
+    if watches {
+        flick.page = true;
+        (flick.ping, play.shout, play.quick, flick.pressed, play.build) = (0.0, None, None, None, None);
+        if went { play.open = Some(Open::Pause) }
+    } else if play.pages_open() {
         flick.page = true;
         (flick.ping, play.shout, play.quick, flick.pressed) = (0.0, None, None, None);
     } else if let Some(game) = &mut play.game {
@@ -761,12 +770,13 @@ fn step(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, windows: Query
         if went && play.open.is_none() && play.door.is_none() && play.visit.is_none() { play.open = Some(Open::Pause) }
         if play.open.is_some() { play.heard.push(Heard::Accept); new = Input::default() }
     }
-    let stops = play.alone() && (play.desk.covers() || match play.open { Some(Open::Pause) => true, Some(Open::Pack(_)) => o.on(Set::Stops), _ => false });
+    let stops = play.alone() && (watches || play.desk.covers() || match play.open { Some(Open::Pause) => true, Some(Open::Pack(_)) => o.on(Set::Stops), _ => false });
     play.ask = if play.pages_open() { Input::default() } else { then(play.ask, new) };
     // Alone, a great blow is seen more slowly; with others the world cannot wait for one of them.
     play.slow.0 -= dt;
     let pace = if play.is_slow() { play.slow.1 } else { 1.0 };
     if !stops { play.go_on(dt * pace) }
+    cuts::hears(&mut play.reel, &play.news, &o);
     let opens = play.news.iter().rev().find_map(|n| if let News::Opens(p) = n { Some(*p) } else { None });
     // Whoever plays by themselves has read it by now.
     if let Some(p) = opens && play.open.is_none() && play.player.is_none() { play.open = Some(Open::World(p)); play.build = None; play.heard.push(Heard::Accept) }
@@ -1237,11 +1247,19 @@ fn paper(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, windows: Quer
         if let Some(game) = &mut play.game { wants = pages::over(ui, &mut play.desk, &mut play.open, game, door, guest, &o, &d, now).wants }
         // What is said goes on being seen over a page.
         hud.toasts_only(ui, play.open == Some(Open::World(crate::sim::game::Page::Trade)), dt);
+    } else if play.reel.runs() {
+        cuts::writes(&mut ui.c, &play.reel, &o, &d);
     } else {
         if !play.film.bare { hud::draw(ui, &mut hud, play, &eye, o.bypass_change_detection(), &d, dt, now) }
         film::write(&mut ui.c, &play.film);
         if let (Some((n, _)), Some(game)) = (play.build, &play.game) { let stands = play.stands; pages::build_bar(ui, &mut play.desk, game, n, stands, &o, &d) }
         if std::mem::take(&mut play.taught) { o.save() }
+    }
+    if let (Some((n, beat)), Some(g)) = (play.desk.watch.take(), &play.game) {
+        let f = flat(g.hero.yaw);
+        let p = g.hero.at + Vec3::new(f.x, 0.0, f.y) * WATCHES_FROM;
+        play.reel.again(n, beat, Vec3::new(p.x, g.places.support(p + Vec3::Y, 0.3, 2.0), p.z));
+        play.open = None;
     }
     if paged { ui.comes_in() }
     // Kept for a frame: what was chosen lights up by it.
@@ -1258,6 +1276,9 @@ fn paper(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, windows: Quer
     picture.lay(ui.c.w as u32, &ui.c.data);
     if let Some(wants) = wants { play.does(wants) }
 }
+
+/// Metres before one's feet where what is in a film stands when it is seen again.
+const WATCHES_FROM: f32 = 2.4;
 
 /// The mouse belongs to the eyes in play, and to the page when there is one.
 fn window(play: Res<Play>, o: Res<Options>, d: Res<Devices>, mut windows: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>) {

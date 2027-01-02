@@ -75,6 +75,8 @@ pub struct Hud {
     lesson: Option<(usize, f32)>,
     /// Seconds since something large was written across the screen: one thing is told after another.
     calm: f32,
+    /// The next thing told is seen as a film.
+    filmed: bool,
     /// Those met for the first time, and for how long the first of them has been introduced.
     met: Vec<Kind>,
     met_for: f32,
@@ -286,6 +288,9 @@ impl Hud {
                 News::Handed { from, what } => self.toast(format!("{} GAVE YOU {}", g.name_of(*from), crate::sim::together::words_for(what)), ink(chart::paint_of(g, *from))),
                 News::Shown { by, what } => self.held_up = Some((*by, *what, 0.0)),
                 News::Page(n) => self.page = Some((*n, 0.0)),
+                // What is shown as a film is not told beside it as well: its words come right after it.
+                News::Scene { chapter, beat, .. } => self.filmed = o.on(Set::Films) && !crate::data::cuts::film(*chapter, *beat).is_empty(),
+                News::Tale { .. } if std::mem::take(&mut self.filmed) => {}
                 News::Tale { title, words, radio } => self.tales.push((title, words, *radio, 0.0)),
                 // Some give thanks and nothing else: then there is no sum to read, and no name of an errand.
                 News::Paid { tokens, words } => self.banner = Some((if words.is_empty() { "THANK YOU".into() } else { words.clone() }, if *tokens > 0 { format!("{tokens} TOKENS") } else { "YOU LEARNED SOMETHING.".into() }, 0.0, AMBER)),

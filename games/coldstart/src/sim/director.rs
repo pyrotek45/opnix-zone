@@ -921,7 +921,10 @@ impl Game {
             Errand::Slay(kind) => { let f = self.comes_in(kind, level + 1, q.at); f.quest = Some(q.id); f.yaw = toward(Vec2::NEG_Y) }
             Errand::Nest(many) => {
                 let c = self.places.chunk(chunk_of(q.at));
-                let spots: Vec<Vec3> = c.lairs.iter().copied().filter(|l| l.distance(q.at) < 30.0).collect();
+                // In that very house, and not in the one behind it: whoever is told to clear it has to find them there.
+                let house = c.homes.iter().find(|h| q.at.cmpge(h.min - Vec3::splat(0.3)).all() && q.at.cmple(h.max).all());
+                let mut spots: Vec<Vec3> = c.lairs.iter().copied().filter(|l| house.map_or(l.distance(q.at) < 30.0, |h| l.cmpge(h.min - Vec3::splat(0.3)).all() && l.cmple(h.max).all() && (l.y - q.at.y).abs() < 14.0)).collect();
+                if spots.is_empty() { spots.push(q.at) }
                 for i in 0..usize::from(many) {
                     let at = spots.get((i * 7) % spots.len().max(1)).copied().unwrap_or(q.at + Vec3::new((i as f32 * 2.0).cos() * 3.0, 0.1, (i as f32 * 2.0).sin() * 3.0));
                     let kind = [Kind::Husk, Kind::Runner, Kind::Crawler, Kind::Tick, Kind::Husk][i % 5];

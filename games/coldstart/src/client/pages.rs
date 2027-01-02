@@ -43,7 +43,8 @@ pub enum Open {
     Smith(Slot),
 }
 
-pub const TABS: [&str; 5] = ["PACK", "MAP", "SELF", "FRIENDS", "PAGES"];
+pub const TABS: [&str; 5] = ["PACK", "MAP", "SELF", "FRIENDS", "STORY"];
+pub const STORY: usize = 4;
 pub const MAP: usize = 1;
 const SELF: usize = 2;
 pub const FRIENDS: usize = 3;
@@ -112,7 +113,10 @@ pub struct Desk {
     theirs: bool,
     /// Where one goes back to once it is said how many.
     pub(super) picked_at: u32,
-    note: usize,
+    pub note: usize,
+    /// A film of the story somebody wants to see again, and that the map is wanted instead of this page.
+    pub watch: Option<(u8, crate::sim::story::Beat)>,
+    to_map: bool,
     pub lives: Vec<Option<saves::Kept>>,
     /// Which one was played last.
     pub last: usize,
@@ -124,7 +128,7 @@ pub struct Desk {
 impl Desk {
     pub fn new(lives: Vec<Option<saves::Kept>>) -> Self {
         let last = saves::latest(&super::options::home()).filter(|n| lives.get(*n).is_some_and(Option::is_some)).or_else(|| lives.iter().position(Option::is_some)).unwrap_or(0);
-        Self { front: Front::Title, many: (usize::MAX, 1), settings: false, guide: false, guide_at: (0, 0), page: 0, waiting: false, typed: String::new(), paint: 0, code: String::new(), word: String::new(), more: None, fits: None, pulls: None, held: None, sort: 0, offs: Vec::new(), order: Order::Best, map: None, fly: None, shelf: signs::Shelf::Todo, pointed: false, lets_go: None, empty: 0, atlas: Atlas::default(), tab: 0, tree: 0, shown: None, turned: Vec2::ZERO, window: Vec2::splat(0.5), close: 1.0, place: 0, to: None, lays: None, picks: None, theirs: false, picked_at: 400, note: 0, lives, last, icons: super::icons::Icons::default(), away: false }
+        Self { front: Front::Title, many: (usize::MAX, 1), settings: false, guide: false, guide_at: (0, 0), page: 0, waiting: false, typed: String::new(), paint: 0, code: String::new(), word: String::new(), more: None, fits: None, pulls: None, held: None, sort: 0, offs: Vec::new(), order: Order::Best, map: None, fly: None, shelf: signs::Shelf::Todo, pointed: false, lets_go: None, empty: 0, atlas: Atlas::default(), tab: 0, tree: 0, shown: None, turned: Vec2::ZERO, window: Vec2::splat(0.5), close: 1.0, place: 0, to: None, lays: None, picks: None, theirs: false, picked_at: 400, note: 0, watch: None, to_map: false, lives, last, icons: super::icons::Icons::default(), away: false }
     }
     /// Something lies over the page there was.
     pub fn covers(&self) -> bool { self.settings || self.guide }
@@ -501,7 +505,7 @@ pub fn over(ui: &mut Ui, desk: &mut Desk, open: &mut Option<Open>, game: &mut Ga
                 MAP => hint = map(ui, desk, game, now),
                 SELF => hint = own(ui, desk, game),
                 FRIENDS => { let (wants, trade) = friends(ui, game, door, guest); out.wants = wants; if trade { *open = Some(Open::World(Page::Trade)) } }
-                _ => notes(ui, desk, game),
+                _ => { hint = notes(ui, desk, game); if std::mem::take(&mut desk.to_map) { *open = Some(Open::Pack(MAP)) } }
             }
         }
         Open::Smith(s) => {
@@ -1339,39 +1343,102 @@ fn friends(ui: &mut Ui, g: &mut Game, door: Option<AtDoor>, guest: bool) -> (Opt
     (wants, trades)
 }
 
-/// What was found: how far the long story has come, a leaf for each chapter, and then every page that
-/// lay about.
-fn notes(ui: &mut Ui, desk: &mut Desk, g: &Game) {
+/// A line on the page of the story.
+enum Leaf {
+    /// A part of it, by its number.
+    Act(usize),
+    Chapter(usize),
+    Morning,
+    Secret(usize),
+    Page(u16),
+}
+
+/// The story: what has been, what is to be done now and where, what may come, and then every page that lay about.
+fn notes(ui: &mut Ui, desk: &mut Desk, g: &Game) -> String {
+    use crate::{data::{cuts::PARTS, lore::{ACTS, act_of}}, sim::{body::xz, story::{Beat, TOLD}}};
     let mut all = g.hero.life.pages.clone();
     all.sort_unstable();
     all.dedup();
     let walked = usize::from(g.chapter).min(CHAPTERS.len());
-    let leaves: Vec<(&str, String)> = CHAPTERS.iter().take(walked + 1).enumerate().map(|(n, c)| (c.title, if n < walked { format!("{}\n \n{}", c.text, c.found) } else { format!("{}\n \nNOBODY KNOWS YET HOW THIS ONE ENDS.", c.text) }))
-        .chain((g.chapter == crate::sim::story::TOLD).then(|| (ENDS.0, ENDS.1.to_string())))
-        // Secrets that are found; how many there are is one of them.
-        .chain(g.found().map(|(s, day)| { let t = s.tale(); (t.name, format!("{}\n \nFOUND ON DAY {day}. SOME CALL YOU {}.", t.story, t.title)) })).collect();
-    ui.c.text(14, 38, 1, AMBER, &format!("THE ROAD: {walked} OF {}   PAGES: {} OF {}", CHAPTERS.len(), all.len(), NOTES.len()));
-    let secrets = g.found().count();
-    if secrets > 0 { ui.c.text(320, 38, 1, [190, 160, 230, 255], &format!("SECRETS FOUND: {secrets}")); }
-    ui.list(100, [14, 50, 190, ui.c.h - 72], 16, leaves.len() + all.len(), |ui, n, at, did| {
+    let act = act_of(walked.min(CHAPTERS.len() - 1) as u8);
+    let secrets: Vec<(&str, String)> = g.found().map(|(s, day)| { let t = s.tale(); (t.name, format!("{}\n \nFOUND ON DAY {day}. SOME CALL YOU {}.", t.story, t.title)) }).collect();
+    // The newest first: what is to be done now stands at the top, and under it how one came there.
+    let mut leaves = Vec::new();
+    if g.chapter == TOLD { leaves.push(Leaf::Morning) }
+    if walked < CHAPTERS.len() { leaves.push(Leaf::Chapter(walked)) }
+    for n in (0..=act).rev() {
+        leaves.push(Leaf::Act(n));
+        let to = ACTS.get(n + 1).map_or(CHAPTERS.len(), |a| usize::from(a.from));
+        leaves.extend((usize::from(ACTS[n].from)..to.min(walked)).rev().map(Leaf::Chapter));
+    }
+    leaves.extend((0..secrets.len()).map(Leaf::Secret));
+    leaves.extend(all.iter().map(|p| Leaf::Page(*p)));
+    // How far it is: a stroke for each chapter, and a gap between the parts.
+    ui.c.text(14, 38, 1, AMBER, &format!("{}: {}", PARTS[act], ACTS[act].title));
+    let mut x = 222;
+    for n in 0..CHAPTERS.len() {
+        if n > 0 && act_of(n as u8) != act_of(n as u8 - 1) { x += 7 }
+        ui.c.rect(x, 39, 11, 5, if n < walked { AMBER } else if n == walked { PALE } else { LINE });
+        x += 14;
+    }
+    ui.c.text(x + 6, 38, 1, DIM, &format!("{walked} OF {}", CHAPTERS.len()));
+    ui.list(100, [14, 52, 196, ui.c.h - 74], 17, leaves.len(), |ui, n, at, did| {
         ui.plate(at, did.on);
-        let (title, ink) = if let Some(l) = leaves.get(n) { (l.0, if did.on { PALE } else { AMBER }) } else { (NOTES[usize::from(all[n - leaves.len()]) % NOTES.len()].title, if did.on { PALE } else { DIM }) };
-        if n < leaves.len() { ui.c.rect(at[0], at[1], 2, at[3], AMBER) }
-        ui.c.text(at[0] + 7, at[1] + 4, 1, ink, title);
         if did.on { desk.note = n }
+        let text = |ui: &mut Ui, by: i32, ink, words: &str| { ui.c.text(at[0] + by, at[1] + 5, 1, ink, words); };
+        match &leaves[n] {
+            Leaf::Act(a) => { ui.c.rect(at[0], at[1] + at[3] - 1, at[2], 1, AMBER); text(ui, 4, if did.on { PALE } else { DIM }, PARTS[*a]) }
+            Leaf::Morning => text(ui, 8, AMBER, ENDS.0),
+            Leaf::Chapter(c) => {
+                let now = *c == walked;
+                ui.c.rect(at[0], at[1], if now { 4 } else { 2 }, at[3], if now { AMBER } else { GOOD });
+                text(ui, 9, if did.on { PALE } else if now { AMBER } else { DIM }, CHAPTERS[*c].title);
+            }
+            Leaf::Secret(s) => text(ui, 9, [190, 160, 230, 255], secrets[*s].0),
+            Leaf::Page(p) => text(ui, 9, if did.on { PALE } else { DIM }, NOTES[usize::from(*p) % NOTES.len()].title),
+        }
     });
-    let note = desk.note.min((leaves.len() + all.len()).saturating_sub(1));
-    let (title, words) = if let Some(l) = leaves.get(note) { (l.0, l.1.as_str()) } else if let Some(p) = all.get(note - leaves.len()) { let n = &NOTES[usize::from(*p) % NOTES.len()]; (n.title, n.text) } else { return };
+    let Some(leaf) = leaves.get(desk.note.min(leaves.len().saturating_sub(1))) else { return "(B) BACK".into() };
+    let yes = ui.said.accept || ui.said.click && ui.said.at.is_some_and(|(x, y)| x > 222 && y > 52 && y < ui.c.h - 16);
+    let mut hint = "(B) BACK".to_string();
+    let (mut film, mut now) = (None, None);
+    let (title, words) = match leaf {
+        Leaf::Act(a) => {
+            let to = ACTS.get(a + 1).map_or(CHAPTERS.len(), |n| usize::from(n.from));
+            let from = usize::from(ACTS[*a].from);
+            if *a == 0 { film = Some((0, Beat::Begins)) }
+            (ACTS[*a].title, format!("{} OF {} CHAPTERS OF THIS PART ARE DONE.\n \n{}", walked.clamp(from, to) - from, to - from, if *a == 0 { "IT ALL BEGINS ON THE LAST EVENING THERE WAS." } else if *a == act && walked < CHAPTERS.len() { "WHAT COMES AFTER IT, NOBODY KNOWS YET." } else { "IT IS BEHIND YOU." }))
+        }
+        Leaf::Morning => { film = Some((0, Beat::Ends)); (ENDS.0, ENDS.1.to_string()) }
+        Leaf::Chapter(c) if *c < walked => { film = Some((*c as u8, Beat::Found([0; 3]))); (CHAPTERS[*c].title, format!("{}\n \n{}", CHAPTERS[*c].text, CHAPTERS[*c].found)) }
+        Leaf::Chapter(c) => { now = g.quests.iter().find(|q| q.chapter == Some(*c as u8)); (CHAPTERS[*c].title, format!("{}\n \n{}", CHAPTERS[*c].text, crate::data::guide::CHAPTER_HINTS[*c])) }
+        Leaf::Secret(s) => (secrets[*s].0, secrets[*s].1.clone()),
+        Leaf::Page(p) => { let n = &NOTES[usize::from(*p) % NOTES.len()]; (n.title, n.text.to_string()) }
+    };
     let (x, w) = (222, (ui.c.w - 222 - 20).min(390));
     let lines: Vec<String> = words.split('\n').flat_map(|p| wrap(p, w - 40)).collect();
-    let h = 50 + lines.len() as i32 * 13;
+    let h = 50 + lines.len() as i32 * 13 + if now.is_some() { 46 } else { 0 };
     // Paper, with a fold across it.
-    ui.c.rect(x + 3, 53, w, h, [0, 0, 0, 160]);
-    ui.c.rect(x, 50, w, h, [206, 194, 164, 255]);
-    ui.c.rect(x + w / 2, 50, 1, h, [190, 177, 147, 255]);
-    ui.c.text(x + 20, 64, 1, [120, 48, 34, 255], title);
-    ui.c.rect(x + 20, 75, canvas::width(title), 1, [120, 48, 34, 255]);
-    for (i, l) in lines.iter().enumerate() { ui.c.text(x + 20, 84 + i as i32 * 13, 1, [44, 40, 44, 255], l); }
+    ui.c.rect(x + 3, 55, w, h, [0, 0, 0, 160]);
+    ui.c.rect(x, 52, w, h, [206, 194, 164, 255]);
+    ui.c.rect(x + w / 2, 52, 1, h, [190, 177, 147, 255]);
+    ui.c.text(x + 20, 66, 1, [120, 48, 34, 255], title);
+    ui.c.rect(x + 20, 77, canvas::width(title), 1, [120, 48, 34, 255]);
+    for (i, l) in lines.iter().enumerate() { ui.c.text(x + 20, 86 + i as i32 * 13, 1, [44, 40, 44, 255], l); }
+    if let Some(q) = now {
+        let y = 86 + lines.len() as i32 * 13 + 8;
+        let d = q.at - g.hero.at;
+        let way = ["NORTH", "NORTH-EAST", "EAST", "SOUTH-EAST", "SOUTH", "SOUTH-WEST", "WEST", "NORTH-WEST"][((d.x.atan2(-d.z) / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8) as usize];
+        ui.c.rect(x + 20, y, w - 40, 1, [150, 136, 108, 255]);
+        ui.c.text(x + 20, y + 8, 1, [120, 48, 34, 255], &format!("NOW: {}", q.line()));
+        ui.c.text(x + 20, y + 21, 1, [44, 40, 44, 255], &format!("{}, {way} OF HERE. LEVEL {}", distance(xz(d).length()), crate::sim::world::level_at(xz(q.at))));
+        hint = "(A) SHOW IT ON THE MAP   (B) BACK".into();
+        if yes { desk.map = Some((xz(q.at), 0.4)); desk.to_map = true }
+    } else if let Some(f) = film {
+        hint = "(A) SEE IT AGAIN   (B) BACK".into();
+        if yes { desk.watch = Some(f) }
+    }
+    hint
 }
 
 /// All that is in a bag or a chest, as one list: things first.

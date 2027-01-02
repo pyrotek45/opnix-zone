@@ -1245,6 +1245,12 @@ pub fn act(time: Res<Time>, mut play: ResMut<Play>, eye: Res<Eye>, mut cast: Res
                     Scene::Lookout => shines.push(Shine { at: up(1.4, Vec3::Z * 0.6), rgb: [1.0, 0.8, 0.5], power: 0.7, reach: 16.0 }),
                     Scene::Counter => shines.push(Shine { at: up(1.4, Vec3::Z * -0.7), rgb: [1.0, 0.76, 0.4], power: 0.34 + 0.3 * f32::from(u8::from((now * 0.5).fract() < 0.08)), reach: 10.0 }),
                     Scene::Core => { fx.mote(up(0.4, Vec3::ZERO), [0.5, 1.0, 0.9], dt * 5.0); shines.push(Shine { at: up(0.7, Vec3::ZERO), rgb: [0.5, 1.0, 0.9], power: 0.8 + 0.3 * (now * 1.8).sin(), reach: 9.0 }) }
+                    Scene::Tape => shines.push(Shine { at: up(0.7, Vec3::Z * -0.4), rgb: [1.0, 0.74, 0.4], power: 0.45, reach: 8.0 }),
+                    Scene::Relay => { shines.push(Shine { at: up(0.8, Vec3::Z * -0.7), rgb: [1.0, 0.72, 0.36], power: 0.6, reach: 10.0 }); shines.push(Shine { at: up(5.7, Vec3::ZERO), rgb: [1.0, 0.16, 0.1], power: 1.3 * f32::from(u8::from((now * 0.8).fract() < 0.5)), reach: 22.0 }) }
+                    Scene::Photo => { shines.push(Shine { at: up(1.0, Vec3::Z * -0.3), rgb: [1.0, 0.62, 0.28], power: 0.5 + 0.07 * (now * 9.0).sin(), reach: 7.0 }) }
+                    Scene::Lantern => shines.push(Shine { at: up(0.9, Vec3::ZERO), rgb: [1.0, 0.70, 0.34], power: 1.1 + 0.06 * (now * 7.0).sin(), reach: 17.0 }),
+                    Scene::Siren => { fx.smoke(up(0.9, Vec3::Z * -0.9), 0.1, 0.3, dt * 4.0); shines.push(Shine { at: up(1.2, Vec3::Z * 1.0), rgb: [1.0, 0.18, 0.1], power: 0.8 * f32::from(u8::from((now * 0.4).fract() < 0.3)) + 0.2, reach: 12.0 }) }
+                    Scene::Switch => shines.push(Shine { at: up(1.6, Vec3::new(1.15, 0.0, -0.2)), rgb: [1.0, 0.82, 0.5], power: 0.8, reach: 9.0 }),
                     Scene::Cores | Scene::Marrow => { fx.mote(up(0.3, Vec3::new((now * 3.1).sin(), 0.0, (now * 2.3).cos()) * 2.2), [1.0, 0.8, 0.45], dt * 22.0); shines.push(Shine { at: up(1.4, Vec3::ZERO), rgb: [1.0, 0.8, 0.5], power: 1.5 + 0.5 * (now * 1.8).sin(), reach: 22.0 }) }
                 }
             }

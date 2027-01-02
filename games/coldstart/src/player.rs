@@ -94,11 +94,11 @@ pub enum Plan {
 /// The kinds of errand there are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[rustfmt::skip]
-pub enum Sort { Any, Fetch, Find, Climb, Slay, Nest, Deliver }
+pub enum Sort { Any, Fetch, Find, Climb, Slay, Nest, Deliver, Hold, Gather }
 
 impl Sort {
     pub fn of(e: &Errand) -> Self {
-        match e { Errand::Fetch(_) => Sort::Fetch, Errand::Find => Sort::Find, Errand::Climb => Sort::Climb, Errand::Slay(_) => Sort::Slay, Errand::Nest(_) => Sort::Nest, Errand::Deliver => Sort::Deliver }
+        match e { Errand::Fetch(_) => Sort::Fetch, Errand::Find => Sort::Find, Errand::Climb => Sort::Climb, Errand::Slay(_) => Sort::Slay, Errand::Nest(_) => Sort::Nest, Errand::Deliver => Sort::Deliver, Errand::Hold(_) => Sort::Hold, Errand::Gather(_) => Sort::Gather }
     }
     fn wants(self, e: &Errand) -> bool { self == Sort::Any || self == Sort::of(e) }
 }
@@ -713,7 +713,7 @@ impl Player {
     fn errand(&self, g: &Game, q: &Quest) -> Doing {
         // What it is about is marked on the map, and so are those who belong to it.
         let to = if matches!(q.what, Errand::Slay(_) | Errand::Nest(_)) && q.at.distance(g.hero.at) < 60.0 { g.foes.iter().filter(|f| f.alive() && f.quest == Some(q.id)).map(|f| f.at).min_by(|a, b| a.distance(g.hero.at).total_cmp(&b.distance(g.hero.at))).unwrap_or(q.at) } else { q.at };
-        Doing::Errand(q.id, to, match q.what { Errand::Deliver => 18.0, Errand::Slay(_) | Errand::Nest(_) => 1.2, _ => 1.6 })
+        Doing::Errand(q.id, to, match q.what { Errand::Deliver => 18.0, Errand::Slay(_) | Errand::Nest(_) | Errand::Hold(_) => 1.2, _ => 1.6 })
     }
 
     // ---- What is on the pages ----

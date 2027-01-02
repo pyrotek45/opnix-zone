@@ -63,7 +63,7 @@ fn table(seed: u64, p: &Player) {
 #[ignore = "plays for many minutes"]
 fn every_kind_of_errand() {
     let seed = number("SEED", 1.0) as u64;
-    for sort in [Sort::Fetch, Sort::Find, Sort::Climb, Sort::Slay, Sort::Nest, Sort::Deliver] {
+    for sort in [Sort::Fetch, Sort::Find, Sort::Climb, Sort::Slay, Sort::Nest, Sort::Deliver, Sort::Hold, Sort::Gather] {
         let (g, p) = one_errand(seed, sort, number("HOURS", 3.0) * 3600.0);
         table(seed, &p);
         assert!(p.ledger.iter().any(|e| Sort::of(&e.what) == sort && e.paid.is_some()), "{sort:?} on seed {seed}, day {}", g.day());

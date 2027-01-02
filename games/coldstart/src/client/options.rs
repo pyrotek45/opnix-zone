@@ -90,7 +90,7 @@ pub enum Set {
     // Hands.
     Mouse, StickX, StickY, AimSpeed, Dead, Invert, RunHolds, CrouchHolds, AimHolds, Help, Rumble,
     // The game.
-    Stops, Hard, Teach, Steady,
+    Stops, Hard, Teach, Steady, Films,
 }
 
 pub enum Kind {
@@ -119,7 +119,7 @@ const fn knob(set: Set, page: usize, id: &'static str, title: &'static str, kind
 
 /// In the order of [`Set`].
 #[rustfmt::skip]
-pub const KNOBS: [Knob; 35] = [
+pub const KNOBS: [Knob; 36] = [
     knob(Set::Detail, 0, "detail", "DETAIL", Kind::Pick(&["AUTO", "LOW", "MEDIUM", "HIGH"]), 0, "HOW MUCH IS DRAWN, HOW FAR OUT, AND HOW MANY LAMPS THROW LIGHT. AUTO WATCHES HOW WELL YOUR MACHINE KEEPS UP."),
     knob(Set::Edges, 0, "edges", "SMOOTH EDGES", Kind::Flag, 0, "WIRES, FENCES AND FAR ROOFS STAND STILL INSTEAD OF GLITTERING. IT ASKS SOMETHING OF THE GRAPHICS CARD."),
     knob(Set::Bright, 0, "bright", "BRIGHTNESS", Kind::Level(50, 200, 10), 100, "TURN IT UP UNTIL YOU CAN JUST SEE INTO A DARK HALLWAY."),
@@ -155,6 +155,7 @@ pub const KNOBS: [Knob; 35] = [
     knob(Set::Hard, 4, "hard", "HOW HARD THEY HIT", Kind::Pick(&["GENTLY", "FAIRLY", "AS THEY MEAN IT", "CRUELLY"]), 2, "ONLY YOU ARE HURT LESS OR MORE. CHANGE IT WHENEVER YOU LIKE."),
     knob(Set::Teach, 4, "teach", "LESSONS", Kind::Flag, 1, "A LINE ON WHAT TO PRESS THE FIRST TIME IT WOULD HELP. OFF AND ON AGAIN TELLS YOU EVERYTHING ONCE MORE."),
     knob(Set::Steady, 4, "steady", "STEADY HAND GAMES", Kind::Flag, 1, "STOPPING THE NEEDLE ON THE LIGHT, AT LOCKS AND FISHING. OFF, IT TAKES A MOMENT AND ALWAYS WORKS."),
+    knob(Set::Films, 4, "films", "FILMS OF THE STORY", Kind::Flag, 1, "OFF, WHAT HAPPENS IS WRITTEN BESIDE THE GAME INSTEAD. THE STORY PAGE SHOWS THEM AGAIN WHENEVER YOU LIKE."),
 ];
 
 #[derive(Resource, Clone, Debug)]

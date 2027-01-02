@@ -111,7 +111,8 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
             if let Some(f) = (0..30).find_map(|n| g.places.shut_stairs(*c).find(|f| f.floor == n).copied()) {
                 g.places.climbs.insert(*c, crate::sim::garrison::Climb { held: f.floor, left: 5 });
                 let mid = ((f.min + f.max) / 2.0).with_y(f.min.y + 0.05);
-                let side = (0..16).map(|n| { let a = n as f32 * 0.3927; mid + Vec3::new(a.sin(), 0.0, a.cos()) * 3.6 }).find(|p| g.places.blocked(*p + Vec3::Y * 0.1, 0.3, 1.7).is_none() && g.places.sees(*p + Vec3::Y * 1.5, mid + Vec3::Y * 1.5 + (*p - mid).with_y(0.0).normalize() * 1.9)).unwrap_or(mid);
+                let home = g.places.chunk(*c).homes.iter().filter(|h| h.tower && mid.cmpge(h.min).all() && mid.cmple(h.max).all()).map(|h| (h.min + Vec3::new(0.6, -0.5, 0.6), h.max - Vec3::new(0.6, 0.0, 0.6))).next().unwrap_or((Vec3::MIN, Vec3::MAX));
+                let side = (0..16).map(|n| { let a = n as f32 * 0.3927; mid + Vec3::new(a.sin(), 0.0, a.cos()) * 3.6 }).find(|p| p.cmpge(home.0).all() && p.cmple(home.1).all() && g.places.blocked(*p + Vec3::Y * 0.1, 0.3, 1.7).is_none() && g.places.sees(*p + Vec3::Y * 1.5, mid + Vec3::Y * 1.5 + (*p - mid).with_y(0.0).normalize() * 1.9)).unwrap_or(mid);
                 g.need_land(side);
                 g.move_to(side);
                 g.hero.yaw = crate::sim::body::toward(crate::sim::body::xz(mid - side));
@@ -202,6 +203,16 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
             g.hero.at = here;
             used += 1.0;
         }
+    }
+    // `cut:n,shot,share`: a film of the story, standing in one of its shots. 98 is the end of it all, and 99 how it begins.
+    if &*name == "cut" {
+        g.first_fell = true;
+        let n = at(0, 0.0) as u8;
+        let beat = match n { 98 => crate::sim::story::Beat::Ends, 99 => crate::sim::story::Beat::Begins, _ => crate::sim::story::Beat::Found([0; 3]) };
+        let p = g.hero.at + Vec3::new(1.6, 0.0, -2.6);
+        if let Some(c) = crate::data::lore::CHAPTERS.get(usize::from(n)) { g.chapter = n; g.quests.clear(); g.scene = Some((Vec3::new(p.x, g.places.support(p + Vec3::Y, 0.3, 2.0), p.z), c.scene)) }
+        g.news.clear();
+        play.reel.again(if n > 97 { 0 } else { n }, beat, p);
     }
     // `tale:x,z,yaw,pitch,n`: what stands where a chapter ends, and what is said of it.
     if &*name == "tale" {
@@ -380,6 +391,8 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
         play.desk.map = Some((mid, at(1, 0.1)));
         play.open = if at(2, 1.0) > 0.0 { Some(Open::Pack(1)) } else { None };
     }
+    // `story:chapter,line`: the page of the story, with so much of it behind one.
+    if name == "story" && let Some(g) = &mut play.game { g.chapter = at(0, 5.0) as u8; g.quests.clear(); g.begin_story(); g.news.clear(); play.open = Some(Open::Pack(super::pages::STORY)); play.desk.note = at(1, 1.0) as usize }
     if name == "map" && let Some(g) = &mut play.game { for x in -22_i32..=22 { for z in -20_i32..=20 { if x * x + z * z > 330 { continue } g.seen.insert(IVec2::new(x, z)); } } }
 }
 
@@ -544,6 +557,8 @@ fn hold(name: &str, play: &mut Play) {
     // Played from the title, it is seen as a player sees it.
     if name != "title" { play.black = 0.0 }
     if name == "aboard" { holds_aboard(play) }
+    if !matches!(name, "cut" | "title") { play.reel.clear() }
+    if name == "cut" { let more: Vec<f32> = std::env::var("COLDSTART_SHOW").unwrap_or_default().split(':').nth(1).unwrap_or_default().split(',').filter_map(|p| p.parse().ok()).collect(); play.reel.stays(more.get(1).map_or(0, |n| *n as usize), more.get(2).copied().unwrap_or(0.75)) }
     // `COLDSTART_BARE=1` leaves the words off.
     if let Ok(bare) = std::env::var("COLDSTART_BARE") {
         play.film.bare = bare != "0";
