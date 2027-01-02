@@ -39,8 +39,6 @@ const ELBOW_L: [Vec3; 2] = [Vec3::new(-0.20, -0.50, 0.05), Vec3::new(-0.16, -0.4
 const COMES_ROUND: f32 = 13.0;
 const HAND_QUICK: f32 = 30.0;
 /// How much less a gun at the eye is thrown about than one at the hip.
-/// How much of the sway from turning and walking is gone while one looks along the sights.
-const AIMED_STILL: f32 = 0.97;
 const AIMED_STEADY: f32 = 0.35;
 /// A blade's poses are written for arms of their own length; here they are drawn this much smaller.
 const ARMS_SIZE: f32 = 0.66;
@@ -54,7 +52,9 @@ const EDGE_STEPS: i32 = 8;
 
 /// How much of a turn of the head the hands lag behind by, and at most.
 const SWAYS: f32 = 0.6;
-const SWAY_MOST: f32 = 0.06;
+const SWAY_MOST: f32 = 0.05;
+/// How soon they are where they belong again (1/s).
+const SWAY_BACK: f32 = 12.0;
 
 /// What the hands do by themselves.
 #[derive(Resource, Default)]
@@ -207,6 +207,13 @@ fn placed(p: Pose) -> Transform {
     Transform { translation: p.at * ARMS_SIZE, rotation: p.quat() * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2), scale: Vec3::splat(BLADE_SIZE) }
 }
 
+/// How far the hands lag behind a head that turned so far in so many seconds. At one pace it is the same whether a picture took
+/// long or not: a stick turns at one pace, and then every step of it would be seen.
+fn lags(was: Vec2, moved: Vec2, dt: f32) -> Vec2 {
+    let wants = (moved / dt.max(1e-3) * SWAYS / SWAY_BACK).clamp_length_max(SWAY_MOST);
+    was + (wants - was) * (1.0 - (-SWAY_BACK * dt).exp())
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn take_up(time: Res<Time>, play: Res<Play>, eye: Res<Eye>, mut feel: ResMut<Feel>, mut fx: ResMut<super::fx::Fx>, mut easel: ResMut<Easel>, mut meshes: ResMut<Assets<Mesh>>) {
     let (Some(game), true) = (&play.game, play.on) else { return };
@@ -218,9 +225,9 @@ pub fn take_up(time: Res<Time>, play: Res<Play>, eye: Res<Eye>, mut feel: ResMut
     let (easel, meshes) = (&mut *easel, &mut *meshes);
     // Everything that is felt eases by itself.
     let look = Vec2::new(eye.yaw, eye.pitch);
-    let moved = if f.was == Vec2::ZERO { Vec2::ZERO } else { (look - f.was) / dt.max(1e-3) };
+    let moved = if f.was == Vec2::ZERO { Vec2::ZERO } else { look - f.was };
     f.was = look;
-    f.pull = (f.pull + (moved * dt) * SWAYS).clamp_length_max(SWAY_MOST) * (-12.0 * dt).exp();
+    f.pull = lags(f.pull, moved, dt);
     let sway = Vec2::new(f.sway[0].update(f.pull.x, 260.0, 0.5, dt), f.sway[1].update(f.pull.y, 260.0, 0.5, dt));
     let pace = Vec2::new(h.vel.x, h.vel.z).length();
     let walks = if h.on_ground && h.seat.is_none() { (pace / 5.0).min(1.6) } else { 0.0 };
@@ -356,8 +363,7 @@ pub fn take_up(time: Res<Time>, play: Res<Play>, eye: Res<Eye>, mut feel: ResMut
     let aimed = handling::aimed(&sight, on.relief);
     let short = def.frame.is_some_and(|f| f.layout == GunLayout::Bullpup);
     let sprint = play.runs * idle;
-    // Looking along the sights, what one aims at is under them whatever the hands do: only a shot moves them then.
-    let settled = sway * (1.0 - AIMED_STILL * aim);
+    let settled = sway * (1.0 - 0.8 * aim);
     // Coming up: quick at first, a little past the mark, and settled.
     let drawn = { let u = (1.0 - h.arms.drawn / (SWAP * 1.4)).clamp(0.0, 1.0); u * u * (2.4 * u - 1.4) };
     let tuck = { let far = game.places.ray(eye.at, eye.dir(), 0.9).map_or(0.9, |s| s.far); ((0.8 - far) / 0.6).clamp(0.0, 1.0) * idle };
@@ -380,7 +386,7 @@ pub fn take_up(time: Res<Time>, play: Res<Play>, eye: Res<Eye>, mut feel: ResMut
     // It turns with each stride as well as moving: the muzzle draws a flat figure eight.
     let walks = f.stride * level;
     let gait = Vec3::new((f.bob * 2.0).sin() * 0.007, f.bob.sin() * (0.012 + 0.05 * sprint), f.bob.cos() * (0.012 + 0.03 * sprint)) * walks * idle;
-    let steps = walks * idle.max(1.0 - AIMED_STILL);
+    let steps = walks * idle.max(0.12);
     let steady = 1.0 - AIMED_STEADY * aim;
     // Back into the shoulder, but never into the eye.
     let back = (f.kick.recoil.min(3.0) * 0.07 * steady).min(0.21 + (on.relief - NEAR_CLEAR - 0.21).min(0.0) * aim).max(0.0);
@@ -450,3 +456,23 @@ pub fn take_up(time: Res<Time>, play: Res<Play>, eye: Res<Eye>, mut feel: ResMut
 
 /// How far the action of a gun that is worked by hand has yet to go when the case flies out of it.
 const OPENS: f32 = 0.58;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stick_held_at_one_pace_holds_the_gun_still() {
+        for pace in [0.4_f32, 1.5, 3.5, 6.0] {
+            let mut pull = Vec2::ZERO;
+            for n in 0..400 {
+                // Now and then a picture takes twice as long.
+                let dt = if n % 7 == 3 { 1.0 / 30.0 } else { 1.0 / 60.0 };
+                let was = pull;
+                pull = lags(pull, Vec2::X * pace * dt, dt);
+                assert!(n < 120 || (pull - was).length() < 1e-4, "at {pace} it jumps by {}", (pull - was).length());
+            }
+            assert!(pull.x > 0.01);
+        }
+    }
+}

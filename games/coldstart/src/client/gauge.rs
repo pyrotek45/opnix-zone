@@ -282,6 +282,8 @@ fn measure(ask: &str, picture: &mut dyn FnMut(bool)) -> Option<Loads> {
                 let input = if visits { rides_along(g); Input { yaw: g.my_car().map_or(0.0, |c| c.yaw), ..Input::default() } } else { pilot.plays(g) };
                 play.look = Vec2::new(input.yaw, input.pitch);
                 play.film.hands = Some(input);
+                // No film stops it.
+                play.reel.clear();
                 if let Some(was) = last.replace(g.hero.at) && measured > 0 { far += was.distance(g.hero.at) }
                 if measured == 0 { from = g.hero.at }
             }
