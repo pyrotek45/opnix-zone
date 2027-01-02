@@ -286,6 +286,11 @@ type Rect = (Vec2, Vec2);
 /// How wide a room is at the least (m), and how large one has to be to be made two (m²): there is furniture in it, and people
 /// who fight.
 const ROOM_LEAST: f32 = 4.2;
+/// How thick the walls of a shaft are (m), and how much room there is between it and a flight: to step off one, and to
+/// get onto the next.
+const SHAFT_WALL: f32 = 0.1;
+const STEPS_OFF: f32 = 1.0;
+const STEPS_ON: f32 = 0.7;
 const ROOM_CUT: f32 = 46.0;
 
 /// Cuts a floor into rooms: the walls between them, each with one way through, and the rooms.
@@ -388,6 +393,55 @@ fn things(room: Room) -> &'static [Thing] {
     }
 }
 
+/// Where the shaft of an elevator is in the hall, if there is room for one: the corners of what is inside its walls.
+fn well(size: Vec2, flights: &[f32]) -> Option<Rect> {
+    use super::lift::{DEEP, WIDE};
+    let from = FIRST_FLIGHT + RUN + STEPS_OFF + SHAFT_WALL;
+    let to = from + 2.0 * WIDE;
+    let end = flights.get(1).map_or(size.y - WALL, |a| a - STEPS_ON);
+    let back = WALL + 0.07;
+    (to + SHAFT_WALL <= end).then_some((Vec2::new(back, from), Vec2::new(back + 2.0 * DEEP, to)))
+}
+
+/// A piece of a floor without the hole in it.
+fn without((a, b): Rect, hole: Option<Rect>) -> Vec<Rect> {
+    let Some((lo, hi)) = hole else { return vec![(a, b)] };
+    let (lo, hi) = (lo.max(a), hi.min(b));
+    if lo.x >= hi.x || lo.y >= hi.y { return vec![(a, b)] }
+    vec![(a, Vec2::new(b.x, lo.y)), (Vec2::new(a.x, hi.y), b), (Vec2::new(a.x, lo.y), Vec2::new(lo.x, hi.y)), (Vec2::new(hi.x, lo.y), Vec2::new(b.x, hi.y))]
+}
+
+/// What is round an elevator on one floor: its walls, a frame round the way in, a plate with the button, and the number of the floor.
+fn shaft_walls(c: &mut Chunk, f: &Frame, layer: usize, (lo, hi): Rect, (y0, y1): (f32, f32), floor: u8) {
+    use super::lift::{FRONT, WAY_HALF, WAY_TALL};
+    let corner = c.corner();
+    let w = SHAFT_WALL;
+    let mid = (lo.y + hi.y) / 2.0;
+    let wall = |c: &mut Chunk, paint: Paint, a: Vec2, b: Vec2, y: (f32, f32)| { let (p, q) = f.rect(a, b); c.seen(layer, paint, Vec3::new(p.x, y.0, p.y), Vec3::new(q.x, y.1, q.y)) };
+    let hard = |c: &mut Chunk, a: Vec2, b: Vec2, y: (f32, f32)| { let (p, q) = f.rect(a, b); c.solid(Vec3::new(p.x, y.0, p.y) + corner, Vec3::new(q.x, y.1, q.y) + corner, 0) };
+    let front = hi.x + FRONT;
+    let way = (mid - WAY_HALF, mid + WAY_HALF);
+    for (a, b) in [(Vec2::new(WALL, lo.y - w), Vec2::new(lo.x, hi.y + w)), (Vec2::new(lo.x, lo.y - w), Vec2::new(front - 0.05, lo.y)), (Vec2::new(lo.x, hi.y), Vec2::new(front - 0.05, hi.y + w))] {
+        wall(c, Paint::Concrete, a, b, (y0, y1));
+        hard(c, a, b, (y0, y1));
+    }
+    // The front stands before the leaves of the doors, which go in behind it.
+    for (a, b, y) in [(lo.y - w, way.0, (y0, y1)), (way.1, hi.y + w, (y0, y1)), (way.0, way.1, (y0 + WAY_TALL, y1))] {
+        wall(c, Paint::Slate, Vec2::new(front - 0.05, a), Vec2::new(front, b), y);
+        hard(c, Vec2::new(hi.x, a), Vec2::new(front, b), y);
+    }
+    for (a, b, y) in [(way.0 - 0.08, way.0, (y0, y0 + WAY_TALL + 0.08)), (way.1, way.1 + 0.08, (y0, y0 + WAY_TALL + 0.08)), (way.0, way.1, (y0 + WAY_TALL, y0 + WAY_TALL + 0.08))] {
+        wall(c, Paint::Gold, Vec2::new(front, a), Vec2::new(front + 0.02, b), y);
+    }
+    let out = f.dir(Vec2::X);
+    let yaw = out.x.atan2(out.y);
+    let q = f.at(Vec2::new(front, mid));
+    let sign = super::tableaux::letters(&(floor + 1).to_string(), Paint::Glow, 0.24, 0.035);
+    c.put(layer, &BlockModel::new().cube(Paint::Dark, [0.0, 0.0, 0.015], [0.5, 0.4, 0.03]), Vec3::new(q.x, y0 + WAY_TALL + 0.38, q.y), yaw);
+    let q = f.at(Vec2::new(front + 0.035, mid));
+    c.put(layer, &sign, Vec3::new(q.x, y0 + WAY_TALL + 0.38, q.y), yaw);
+}
+
 /// Puts up a house. Returns its number.
 pub fn raise(c: &mut Chunk, plan: Plan, rng: &mut Rng) -> usize {
     let f = Frame { min: plan.min, max: plan.max, front: plan.front };
@@ -428,6 +482,13 @@ pub fn raise(c: &mut Chunk, plan: Plan, rng: &mut Rng) -> usize {
         flights.push(size.y - 1.7 - RUN);
     }
 
+    // An elevator between the stairs and the way round them, where there are many floors.
+    let well = (floors > super::lift::WALKS_UP).then(|| well(size, &flights)).flatten();
+    if let Some((lo, hi)) = well {
+        let (mid, out) = (f.at((lo + hi) / 2.0), f.dir(Vec2::X));
+        c.shafts.push(super::lift::Shaft { mid: Vec3::new(mid.x, base, mid.y) + corner, out: Vec3::new(out.x, 0.0, out.y), tall, floors });
+    }
+
     let wall_paints: &[Paint] = if sort.tower() || sort == Sort::Clinic { &[Paint::Ivory, Paint::Haze, Paint::Sage] } else { &[Paint::Ivory, Paint::Sage, Paint::Blush, Paint::Haze, Paint::Cream] };
     for n in 0..floors {
         let (y, inside) = (base + f32::from(n) * tall, first_inside + usize::from(n));
@@ -440,13 +501,15 @@ pub fn raise(c: &mut Chunk, plan: Plan, rng: &mut Rng) -> usize {
                 block(c, layer, paint, Vec2::ZERO, size, if top <= base { plan.base - 1.2 } else { low }, top);
                 return;
             }
-            block(c, layer, paint, Vec2::new(FLIGHT, 0.0), size, low, top);
+            // And with one for the elevator.
+            let piece = |c: &mut Chunk, a: Vec2, b: Vec2| for (a, b) in without((a, b), well) { block(c, layer, paint, a, b, low, top) };
+            piece(c, Vec2::new(FLIGHT, 0.0), size);
             let mut v = 0.0;
             for a in &flights {
-                block(c, layer, paint, Vec2::new(0.0, v), Vec2::new(FLIGHT, a + HEADROOM), low, top);
+                piece(c, Vec2::new(0.0, v), Vec2::new(FLIGHT, a + HEADROOM));
                 v = a + RUN;
             }
-            block(c, layer, paint, Vec2::new(0.0, v), Vec2::new(FLIGHT, size.y), low, top);
+            piece(c, Vec2::new(0.0, v), Vec2::new(FLIGHT, size.y));
         };
         slab(c, if n == 0 { 0 } else { inside }, floor_paint, y, n > 0);
         if n > 0 {
@@ -550,6 +613,8 @@ pub fn raise(c: &mut Chunk, plan: Plan, rng: &mut Rng) -> usize {
                 }
             }
         }
+
+        if let Some((lo, hi)) = well { shaft_walls(c, &f, inside, (lo, hi), (y, y + tall - 0.2), n) }
 
         // Stairs up from here.
         if stairs && (n + 1 < floors || roof_way) {

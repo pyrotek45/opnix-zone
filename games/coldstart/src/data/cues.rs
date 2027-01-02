@@ -26,4 +26,8 @@ pub enum Cue {
     Whistle, Cheer, Ding, Kick, Clap, Rolls, Reel, Dig, Vault, Rocket,
     // What a hand is laid on.
     Telly, Laugh, Flush, Hollow, Buzz, Quack, Dial, Spray, Creak, Tick, Thunk, Note, Chime, Static, Secret, Squeak,
+    // An engine that misses, the front of the black as it goes over, the foot of somebody as tall as a house, and a small scare.
+    Cough, Arrives, Stomp, Sting,
+    // The doors of an elevator, and what it plays.
+    Slides, Muzak,
 }

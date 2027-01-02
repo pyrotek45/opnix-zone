@@ -85,7 +85,7 @@ fn begin(mut commands: Commands, mut live: ResMut<Assets<Live>>) {
     // The first time somebody asks for one that is not made yet it is not heard at all.
     first.extend([
         Bell, Phone, Scream, Knock, SirenFar, Horn, TrainHorn, CarHorn, Dig, Crash, Stall, Tyre, Splash, StepMetal, StepSnow, Whistle, Ding, Cheer, Kick, Rocket, Rolls, Vault, Zap, Burn, Hot, Sizzle, Skill, Perk, QuestDone, Storied, Bark, Caw, Beep, Hatch, Lob, Flash, Hush, Heavy, Long, Crier, CrierFar, CrierTalk,
-        Launcher, Jam, Locked, Ring, Clap,
+        Launcher, Jam, Locked, Ring, Clap, Cough, Arrives, Stomp, Sting, Slides, Muzak, Chime,
     ].map(Sound::Cue));
     first.extend((0..3).flat_map(|size| [Space::Street, Space::Open, Space::Room].map(|place| Sound::Tail(size, place))));
     first.push(Sound::Crack);
@@ -437,7 +437,10 @@ fn happened(e: &mut Ears, n: &News, g: &Game, eye: &Eye) {
         News::Page(_) => e.play(Sound::Cue(Cue::Page), NEAR, 0.7, 1.0, 0.0, Bus::Player),
         News::Paid { .. } => e.play(Sound::Cue(Cue::QuestDone), NEAR, 0.9, 1.0, 0.0, Bus::Menu),
         News::Dawn(_) | News::Arrived | News::Found(_) => e.play(Sound::Cue(Cue::Quest), NEAR, 0.7, 1.0, 0.0, Bus::Menu),
-        News::Siren | News::Curfew => { e.play(Sound::Cue(Cue::Siren), Heard { low: 5000.0, wet: 0.6, ..NEAR }, 0.7, if matches!(n, News::Curfew) { 0.8 } else { 1.0 }, 0.0, Bus::World); e.tell(Command::Duck(0.5)) }
+        // Everything else goes quiet under it.
+        News::Curfew => { e.play(Sound::Cue(Cue::Arrives), Heard { low: 9000.0, wet: 0.4, ..NEAR }, 1.0, 1.0, 0.0, Bus::World); e.tell(Command::Duck(0.25)) }
+        News::Comfort(_) => e.play(Sound::Cue(Cue::Good), NEAR, 0.8, 0.8, 0.0, Bus::Menu),
+        News::Siren => { e.play(Sound::Cue(Cue::Siren), Heard { low: 5000.0, wet: 0.6, ..NEAR }, 0.7, 1.0, 0.0, Bus::World); e.tell(Command::Duck(0.5)) }
         News::Ping { .. } => e.play(Sound::Cue(Cue::Ping), NEAR, 0.6, 1.0, 0.0, Bus::Menu),
         News::Trades | News::Handed { .. } | News::Shown { .. } => e.play(Sound::Cue(Cue::Coin), NEAR, 0.7, 1.0, 0.0, Bus::Player),
         News::Crash(k) => e.play(Sound::Cue(Cue::Crash), NEAR, 0.4 + 0.6 * k.min(1.0), 1.0, 0.0, Bus::Player),

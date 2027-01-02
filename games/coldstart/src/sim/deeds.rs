@@ -20,7 +20,7 @@ use crate::data::{
     guns::GunSeed,
     lore::{CHATTER, RADIO},
     recipes::{Made, Place, RECIPES, Works, BOARD_PRICE},
-    skills::{Perk, Skill},
+    skills::{Boost, Perk, Skill},
     stuff::{Heap, Rare, Stuff, heap},
     touch::Touchy,
 };
@@ -32,6 +32,8 @@ const REACH: f32 = 2.6;
 /// How much what is only there to be touched counts against what is of use, and things that lie about for it.
 const TOUCHES: f32 = -0.12;
 const LIES: f32 = 0.12;
+/// How far beside a button of an elevator one may look: they are close together.
+const KNOB_MISS: f32 = 0.03;
 /// Where something is buried: what lies on top of it can be picked up afterwards.
 const DUG: f32 = 0.4;
 /// Whoever is down comes before all else, and so does a hand held up.
@@ -66,6 +68,8 @@ pub enum Thing {
     Five(Who),
     /// One of the many things a hand can be laid on.
     Touch(IVec2, u16),
+    /// A button of an elevator: of which, and for what floor.
+    Lift(IVec2, u8, u8),
 }
 
 /// What can be done with it: the obvious thing, and with a second button another one, where there is one.
@@ -275,6 +279,33 @@ pub fn item_fetches(i: &Item) -> u16 {
 
 /// Metres from a bench or a fire within which things are made at it.
 const WORKS_WITHIN: f32 = 6.0;
+/// Seconds the simplest thing takes to make, for each thing that goes into it, and for a gun or armor besides; and to mend something.
+const MAKES_FROM: f32 = 1.2;
+const MAKES_EACH: f32 = 0.14;
+const MAKES_GEAR: f32 = 3.0;
+const MENDS_FOR: f32 = 3.5;
+/// How much quicker each level of the skill makes one.
+const QUICKER: f32 = 0.12;
+/// How many of one thing are made in one go at the most, and how many sorts of things wait for their turn.
+pub const MADE_AT_ONCE: u16 = 99;
+const MAKES_LINED_UP: usize = 6;
+/// How well it is done without any skill, with each level of it, and by luck.
+const WELL_FROM: f32 = 0.45;
+const WELL_EACH: f32 = 0.04;
+const WELL_LUCK: f32 = 0.25;
+
+/// So many of something that are being made, one after the other.
+#[derive(Clone, Debug)]
+pub struct Making {
+    pub job: Doing,
+    thing: Option<u64>,
+    /// How many there are still to come, the one in hand as well.
+    pub left: u16,
+    /// Seconds into that one, and how many it takes.
+    pub t: f32,
+    pub long: f32,
+    beat: f32,
+}
 
 impl Game {
     // ---- What is in front ----
@@ -356,6 +387,10 @@ impl Game {
                     // A light with nothing to be seen of it there (over a string of bulbs, or far up) has no switch.
                     if chunk.lies.lamps.get(n).is_none_or(|l| l.parts.is_empty()) { continue }
                     if chunk.home(lamp.at).is_some() || c == IVec2::ZERO { l.offer(Thing::Lamp(c, n as u16), boxed(&chunk.lies.lamps, n, lamp.at), 2.9, NEAR_MISS / 2.0, -0.2) }
+                }
+                for n in 0..chunk.shafts.len() as u8 {
+                    let Some((s, cab)) = self.places.lift(c, n) else { continue };
+                    if s.is_in(h.at, cab.up) { for f in 0..s.floors { l.offer(Thing::Lift(c, n, f), s.knob_box(f, cab.up), REACH, KNOB_MISS, LIES) } } else { let f = s.floor_at(h.at.y); l.offer(Thing::Lift(c, n, f), s.call_box(f), REACH, NEAR_MISS, LIES) }
                 }
                 // Last of all, and never when something is after one: it is in nobody's way.
                 for (n, t) in chunk.touches.iter().enumerate().filter(|(_, t)| leisure || t.find.is_some() || t.what == Touchy::Stall) {
@@ -453,6 +488,7 @@ impl Game {
             Thing::Person(c, n) => Some((format!("TALK TO {}", self.places.made.get(&c)?.people.get(usize::from(n))?.name), self.counter_of(c, n).map(|_| Touchy::Stall.row().tap.into()))),
             Thing::Page(c, n) => if self.places.changed.get(&c).is_some_and(|k| k.taken.contains(&n)) { None } else { one("READ IT") },
             Thing::Mess(c, n) => if self.places.changed.get(&c).is_some_and(|k| k.cleared.contains(&n)) { None } else { one("CLEAR IT AWAY") },
+            Thing::Lift(c, n, floor) => self.lift_words(c, n, floor).map(|w| (w, None)),
             Thing::Lamp(c, n) => one(if self.places.changed.get(&c).is_some_and(|k| k.dark.contains(&n)) { "LIGHT IT" } else { "PUT IT OUT" }),
             Thing::Touch(c, n) => self.touch((c, n)).and_then(|t| self.touch_words((c, n), &t)),
             Thing::Placed(c, id) => { let p = self.places.changed.get(&c)?.placed.iter().find(|p| p.id == id)?; Some((self.placed_words(p)?, Some(if burns(p) { "PUT IT OUT" } else { "TAKE IT DOWN" }.into()))) }
@@ -540,6 +576,7 @@ impl Game {
 
     pub(super) fn use_step(&mut self, input: &Input, dt: f32) {
         self.pump_step(dt);
+        self.making_step(dt);
         if self.task.is_some() { self.task_step(input, dt); return }
         if self.work.is_some() { self.work_step(input, dt); return }
         // One press gets out of a cabin or lets go of a rope, and does nothing else where one lands.
@@ -642,15 +679,26 @@ impl Game {
             Thing::Placed(chunk, id) => self.at_placed(chunk, id),
             Thing::Hoard(at) => { self.cue(Cue::Dig); self.begin(Doing::Dig(at)) }
             Thing::Five(_) => self.emote(super::game::FIVES),
+            Thing::Lift(chunk, n, floor) => self.presses_floor(chunk, n, floor),
             Thing::Lamp(chunk, lamp) => { self.ask(Ask::Lamp { chunk, lamp }); self.cue(Cue::Click) }
         }
     }
 
     fn search(&mut self, chunk: IVec2, hold: u16) {
-        let luck = 1.0 + 0.06 * self.hero.skill(Skill::Scavenging);
+        let luck = 1.0 + 0.06 * self.hero.skill(Skill::Scavenging) + self.hero.boost(Boost::Luck);
+        let first = self.can_open(chunk, hold);
         self.ask(Ask::Open { chunk, hold, luck });
+        if first && self.rng.chance(self.hero.boost(Boost::Deep)) { self.finds_more(); self.toast("THERE IS A FALSE BOTTOM IN IT") }
         self.learn(Skill::Scavenging, 5.0);
         self.make_noise(6.0);
+    }
+
+    /// Something small more, straight into the pockets: rounds for what they carry, or what things are made of.
+    pub(super) fn finds_more(&mut self) {
+        const MORE: [(Stuff, u16); 7] = [(Stuff::Light, 14), (Stuff::Shell, 6), (Stuff::Heavy, 9), (Stuff::Scrap, 4), (Stuff::Token, 9), (Stuff::Cloth, 2), (Stuff::Parts, 1)];
+        let (what, many) = MORE[self.rng.below(MORE.len())];
+        self.pockets(&[heap(what, many)]);
+        self.news.push(News::Got(Loot::Heap(heap(what, many))));
     }
 
     fn opens(&mut self, page: Page) {
@@ -866,7 +914,7 @@ impl Game {
                 if let Some(why) = self.is_whole_already(job) { self.toast(why); self.cue(Cue::Deny); return }
                 if !self.pay(&[cost]) { self.lack_beside(&[cost]); return }
                 self.learn(Skill::Engines, 18.0);
-                let by = (0.3 + 0.03 * self.hero.skill(Skill::Engines)) * (0.7 + 0.5 * well);
+                let by = (0.3 + 0.03 * self.hero.skill(Skill::Engines)) * (0.7 + 0.5 * well) * (1.0 + self.hero.boost(Boost::Fixes));
                 self.ask(Ask::Fix { car, part, by });
                 self.cue(Cue::Good);
             }
@@ -898,6 +946,61 @@ impl Game {
     }
 
     // ---- The bench and the fire ----
+
+    /// Seconds one of them takes in these hands: the more goes into it the longer, and the better one is the quicker.
+    pub fn making_seconds(&self, job: Doing) -> f32 {
+        let (skill, whole) = match job {
+            Doing::Make(n) => { let r = &RECIPES[n]; (r.skill, MAKES_FROM + MAKES_EACH * f32::from(r.takes.iter().map(|h| h.many).sum::<u16>()) + if matches!(r.gives, Made::Heap(_)) { 0.0 } else { MAKES_GEAR }) }
+            _ => (Skill::Craft, MENDS_FOR),
+        };
+        whole / self.making_haste(skill)
+    }
+    /// How many times as quick somebody is who is that good at it.
+    pub fn making_haste(&self, skill: Skill) -> f32 { 1.0 + QUICKER * self.hero.skill(skill) }
+    /// How many of something there is enough for, here and now.
+    pub fn can_make(&self, n: usize) -> u16 {
+        if self.cannot_make(n).is_some() { return 0 }
+        RECIPES[n].takes.iter().map(|h| self.to_hand(h.what) / h.many.max(1)).min().unwrap_or(1).clamp(1, MADE_AT_ONCE)
+    }
+    /// Puts so many of something behind what is being made already. It is made while one stands there, whatever one looks at.
+    pub fn makes(&mut self, job: Doing, many: u16) {
+        let thing = match job {
+            Doing::Mend(s) => {
+                if let Some(why) = self.is_whole_already(job) { self.toast(why); self.cue(Cue::Deny); return }
+                if !self.affords(&[MENDS_WITH]) { self.lack_beside(&[MENDS_WITH]); return }
+                self.worn(s).map(Item::tag)
+            }
+            Doing::Make(n) => { if let Some(why) = self.cannot_make(n) { self.toast(why); self.cue(Cue::Deny); return } None }
+            _ => return,
+        };
+        self.cue(Cue::Click);
+        let same = self.making.iter_mut().find(|m| m.job == job);
+        if let (Some(m), Doing::Make(_)) = (same, job) { m.left = (m.left + many).min(MADE_AT_ONCE); return }
+        if self.making.len() >= MAKES_LINED_UP || self.making.iter().any(|m| m.job == job) { self.toast("ONE THING AFTER THE OTHER"); return }
+        self.making.push(Making { job, thing, left: many.clamp(1, MADE_AT_ONCE), t: 0.0, long: self.making_seconds(job), beat: 0.0 });
+    }
+    /// Goes on with what is being made. Nothing of it is paid before it is done.
+    pub(super) fn making_step(&mut self, dt: f32) {
+        let Some(mut m) = self.making.first().cloned() else { return };
+        if self.hero.down.is_some() || self.hero.seat.is_some() { self.making.clear(); return }
+        let why = match m.job {
+            Doing::Make(n) => self.cannot_make(n),
+            _ => (!self.near_work().0).then(|| "AT A BENCH".into()),
+        };
+        if let Some(why) = why { self.making.remove(0); self.toast(why); self.cue(Cue::Deny); return }
+        m.t += dt;
+        m.beat += dt;
+        if m.beat > BEATS { m.beat = 0.0; self.cue(m.job.sound()) }
+        if m.t < m.long { self.making[0] = m; return }
+        (m.t, m.left) = (0.0, m.left - 1);
+        // So well as somebody does it who is that good at it, with luck.
+        let skill = self.hero.skill(match m.job { Doing::Make(n) => RECIPES[n].skill, _ => Skill::Craft });
+        let well = (WELL_FROM + WELL_EACH * skill + self.rng.range(0.0, WELL_LUCK)).min(1.0);
+        m.long = self.making_seconds(m.job);
+        let (job, thing) = (m.job, m.thing);
+        if m.left == 0 { self.making.remove(0); } else { self.making[0] = m }
+        self.done(job, thing, well);
+    }
 
     /// Why something cannot be made, if it cannot.
     pub fn cannot_make(&self, n: usize) -> Option<String> {
@@ -1032,7 +1135,7 @@ impl Game {
     /// Learns one of the perks, if there is a point to spend.
     pub fn choose_perk(&mut self, p: Perk) -> bool {
         let l = &mut self.hero.life;
-        if l.points == 0 || l.perks.contains(&p) { self.cue(Cue::Deny); return false }
+        if l.points == 0 || l.perks.contains(&p) || !p.is_open(&l.perks) { self.cue(Cue::Deny); return false }
         l.points -= 1;
         l.perks.push(p);
         self.cue(Cue::Perk);
@@ -1073,11 +1176,13 @@ impl Game {
         let level = level_at(xz(p.at)).max(self.hero.life.level.saturating_sub(1)).max(1);
         let heaps: &[(Stuff, u16)] = if p.job == Job::Cook { &[(Stuff::Stew, 1), (Stuff::Cocoa, 1), (Stuff::Bread, 1), (Stuff::Skewer, 1), (Stuff::Tin, 2), (Stuff::Grain, 3)] } else { &[(Stuff::Light, 30), (Stuff::Heavy, 20), (Stuff::Shell, 10), (Stuff::Cell, 24), (Stuff::Patch, 1), (Stuff::Wood, 10), (Stuff::Fuel, 5), (Stuff::Parts, 2), (Stuff::Flare, 2), (Stuff::Battery, 1)] };
         let mut out: Vec<(Loot, u32)> = heaps.iter().map(|(s, n)| (Loot::Heap(heap(*s, *n)), (s.facts().worth * u32::from(*n) * 3).div_ceil(2))).collect();
+        let asks = self.hero.spared(Boost::Buys);
+        for s in &mut out { s.1 = ((s.1 as f32 * asks).ceil() as u32).max(1) }
         if p.job != Job::Cook {
             for i in 0..THINGS {
                 let t = thing(&mut rng, level, 1.6 + 0.2 * f32::from(self.fire_step()), if i == 0 { Rare::Fine } else { Rare::Plain }, match i { 0..=3 => Some(0), 4 => Some(1), 5 => Some(2), _ => Some(4) });
                 let sold = self.bought.get(&(chunk.x, chunk.y, person * 16 + i)) == Some(&self.day());
-                if !sold { out.push((Loot::Item(t), (t.worth() * 3).min(ASKS_MOST))) }
+                if !sold { out.push((Loot::Item(t), ((t.worth() * 3).min(ASKS_MOST) as f32 * asks) as u32)) }
             }
         }
         out
@@ -1107,9 +1212,15 @@ impl Game {
         self.cue(Cue::Coin);
         self.got(l, Came::Made);
     }
+    /// What a shop gives this one for a thing, and for a heap: whoever talks well gets more.
+    pub fn item_pays(&self, i: &Item) -> u16 { self.talked_up(item_fetches(i)) }
+    /// The same for a heap.
+    pub fn heap_pays(&self, what: Stuff, many: u16) -> u16 { self.talked_up(heap_fetches(what, many)) }
+    fn talked_up(&self, pays: u16) -> u16 { (f32::from(pays) * (1.0 + self.hero.boost(Boost::Sells))).min(9999.0) as u16 }
+
     /// Sells a thing, and says whether it did.
     pub fn sell(&mut self, n: usize) -> bool {
-        let Some(pays) = self.hero.life.bag.items.get(n).map(item_fetches) else { return false };
+        let Some(pays) = self.hero.life.bag.items.get(n).map(|i| self.item_pays(i)) else { return false };
         if self.is_to_stay(n) || !self.can_take_pay(pays) { return false }
         self.hero.life.bag.items.remove(n);
         self.hero.life.bag.put(heap(Stuff::Token, pays));
@@ -1125,7 +1236,7 @@ impl Game {
     pub fn sell_heap(&mut self, what: Stuff, many: u16) {
         let many = many.min(self.hero.life.bag.has(what));
         if many == 0 || what == Stuff::Token { self.cue(Cue::Deny); return }
-        let pays = heap_fetches(what, many);
+        let pays = self.heap_pays(what, many);
         if pays == 0 { self.toast(if what.facts().worth == 0 { "NOBODY HERE WOULD TOUCH IT" } else { "NOT WORTH A TOKEN. BRING MORE OF IT." }); self.cue(Cue::Deny); return }
         if !self.can_take_pay(pays) { return }
         self.hero.life.bag.pay(&[heap(what, many)]);
@@ -1324,7 +1435,8 @@ impl Game {
         }
         let id = self.new_id();
         let on = matches!(what, Works::Fire | Works::Lamp);
-        self.change(c, |k| k.placed.push(Placed { id, what, at, turn: turn % 4, health: f.health, on, heaps: Vec::new(), items: Vec::new() }));
+        let builds = 1.0 + if who == self.me { self.hero.boost(Boost::Builds) } else { self.mates.iter().find(|m| m.id == who).map_or(0.0, |m| m.pose.builds.clamp(0.0, 2.0)) };
+        self.change(c, |k| k.placed.push(Placed { id, what, at, turn: turn % 4, health: f.health * builds, on, heaps: Vec::new(), items: Vec::new() }));
         self.tell(Tell::Cue { cue: Cue::Hammer, at });
     }
     pub(super) fn take_down(&mut self, who: Who, c: IVec2, id: u32) {
@@ -1367,7 +1479,7 @@ impl Game {
                         if self.rng.chance(0.25) { self.change(c, |k| if let Some(h) = k.placed.iter_mut().find(|k| k.id == chest).and_then(|k| k.heaps.iter_mut().find(|h| h.what == Stuff::Light)) { h.many = h.many.saturating_sub(4) }) }
                         self.tell(Tell::Fired { who: 200, from, to: at, gun: TURRET });
                         self.heard(from, 40.0);
-                        let harm = 15.0 * crate::data::guns::PER_LEVEL.powi(i32::from(self.party_level()) - 1);
+                        let harm = 15.0 * crate::data::guns::PER_LEVEL.powi(i32::from(self.party_level()) - 1) * (1.0 + self.turrets_near(p.at));
                         self.hits_foe(0, id, harm);
                     }
                     Works::Generator if p.on => {
@@ -1384,6 +1496,13 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// How much harder turrets there hit, for who is near them.
+    fn turrets_near(&self, at: Vec3) -> f32 {
+        const LIKED_WITHIN: f32 = 40.0;
+        let others = self.mates.iter().filter(|m| m.at.distance(at) < LIKED_WITHIN).map(|m| m.pose.turrets.clamp(0.0, 1.0));
+        others.chain((self.hero.at.distance(at) < LIKED_WITHIN).then(|| self.hero.boost(Boost::Turrets))).fold(0.0, f32::max)
     }
 
     /// The nearest chest with light rounds in it, on either side of where one piece of the land ends.
@@ -1413,7 +1532,7 @@ const BODY_WIDE: f32 = 0.3;
 const BODY_HIGH: f32 = 1.75;
 const STEPS_OVER: f32 = 0.35;
 /// What it takes to clean and mend one thing.
-const MENDS_WITH: Heap = Heap { what: Stuff::Scrap, many: 2 };
+pub const MENDS_WITH: Heap = Heap { what: Stuff::Scrap, many: 2 };
 /// Metres from a turret in which a chest feeds it.
 const FEEDS: f32 = 12.0;
 /// Metres one sees out of a window.

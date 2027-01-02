@@ -345,7 +345,7 @@ fn walks(m: &mut Mate, yaw: f32, pace: f32, dt: f32) {
 #[allow(clippy::too_many_lines)]
 fn plays(name: &str, play: &mut Play, dt: f32) {
     if t_is(&play.film, dt, -0.6) {
-        play.open = match name { "gear" => Some(Open::Pack(0)), "map" => Some(Open::Pack(2)), "trade" => Some(Open::World(Page::Trade)), _ => None };
+        play.open = match name { "gear" => Some(Open::Pack(0)), "map" => Some(Open::Pack(1)), "trade" => Some(Open::World(Page::Trade)), _ => None };
     }
     let view = &mut play.film;
     view.now += dt;

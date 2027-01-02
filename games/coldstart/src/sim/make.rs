@@ -7,7 +7,7 @@ use super::{
 };
 use crate::data::{bodies, names, stuff::Rare, touch::Touchy};
 use glam::{IVec2, Mat3, Vec2, Vec3};
-use oz_core::{model::{BlockModel, Paint, Shape}, noise::{fbm, smooth}, rng::Rng};
+use oz_core::{model::{BlockModel, Paint, Part, Shape}, noise::{fbm, smooth}, rng::Rng};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// How far the pavement reaches from the middle of the street.
@@ -73,6 +73,8 @@ const HARD_WIDE: f32 = 0.15;
 const WALKED_UNDER: f32 = 1.3;
 /// A foot goes over what is lower than this.
 const STEPPED_OVER: f32 = 0.45;
+/// How many flights of stairs there are round a radio mast.
+const MAST_FLIGHTS: usize = 10;
 /// Higher over the ground than this nobody's head is.
 const HEADS: f32 = 2.0;
 /// Metres: what is turned or leans is made hard in pieces of this size, so that they fit it.
@@ -1015,23 +1017,17 @@ fn alone(c: &mut Chunk, rng: &mut Rng, place: Alone) {
             c.lamps.push(Lamp { at: w + Vec3::new(44.0, base + 5.4, 20.2), rgb: [1.0, 0.3, 0.7], power: 0.9, reach: 18.0, flickers: true });
         }
         Alone::Mast => {
-            // Steps round the outside of it, all the way up.
+            // Stairs round the outside of it, all the way up.
             let tall = 22.0;
             for (x, z) in [(-1.6, -1.6), (1.6, -1.6), (1.6, 1.6), (-1.6, 1.6)] {
                 c.block(0, Paint::Iron, Vec3::new(mid + x - 0.12, base, mid + z - 0.12), Vec3::new(mid + x + 0.12, base + tall, mid + z + 0.12));
             }
-            let ring = [Vec2::new(-2.6, -2.6), Vec2::new(2.6, -2.6), Vec2::new(2.6, 2.6), Vec2::new(-2.6, 2.6)];
-            let steps = (tall / 0.34) as usize;
-            for s in 0..steps {
-                let t = s as f32 / 14.0;
-                let (n, f) = (t as usize % 4, t.fract());
-                let p = ring[n] + (ring[(n + 1) % 4] - ring[n]) * f;
-                let y = base + 0.34 * (s + 1) as f32;
-                c.block(0, Paint::Metal, Vec3::new(mid + p.x - 0.62, y - 0.1, mid + p.y - 0.62), Vec3::new(mid + p.x + 0.62, y, mid + p.y + 0.62));
-                // Each stands on the one below.
-                c.seen(0, Paint::Iron, Vec3::new(mid + p.x - 0.05, y - 0.36, mid + p.y - 0.05), Vec3::new(mid + p.x + 0.05, y - 0.1, mid + p.y + 0.05));
-            }
-            let y = base + 0.34 * steps as f32;
+            let y = base + tall - 0.24;
+            let foot = Vec3::new(mid, base, mid);
+            let up = super::winding::winding(y - base, MAST_FLIGHTS, Paint::Iron);
+            for (a, b) in up.treads { c.seen(0, Paint::Metal, foot + a, foot + b) }
+            for (a, b) in up.hard { c.solid(w + foot + a, w + foot + b, 0) }
+            c.layers[0].model.parts.extend(up.bars.parts.into_iter().map(|p| Part { pos: p.pos + foot, ..p }));
             c.block(0, Paint::Iron, Vec3::new(mid - 2.0, y - 0.12, mid - 2.0), Vec3::new(mid + 2.0, y, mid + 2.0));
             c.put(0, &BlockModel::new().cube(Paint::Iron, [0.0, 4.0, 0.0], [0.2, 8.0, 0.2]).cube(Paint::Red, [0.0, 8.1, 0.0], [0.4, 0.4, 0.4]).cube(Paint::Teal, [0.9, 0.35, 0.9], [1.0, 0.7, 0.7]).cube(Paint::Gold, [0.9, 0.72, 0.9], [1.04, 0.1, 0.74]), Vec3::new(mid, y, mid), 0.0);
             c.holds.push(Hold { at: w + Vec3::new(mid + 0.9, y + 0.7, mid + 0.9), kind: Holds::Prize, locked: false, least: Rare::Fine });

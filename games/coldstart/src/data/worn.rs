@@ -64,7 +64,7 @@ impl CoreSeed {
         let mut gives = Vec::new();
         let many = 1 + usize::from(self.rare >= Rare::Fine) + usize::from(self.rare >= Rare::Storied);
         while gives.len() < many {
-            let perk = Perk::ALL[rng.below(Perk::ALL.len())];
+            let perk = Perk::ALL[rng.below(Perk::IN_CORES)];
             if !gives.contains(&perk) {
                 gives.push(perk);
             }

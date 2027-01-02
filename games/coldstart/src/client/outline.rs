@@ -126,6 +126,7 @@ fn find(g: &Game, p: &Prompt, eye: Vec3) -> Of {
             Some(_) => of_land(g, c, g.lies_there(c, |l| l.touches.get(usize::from(n))), p.what, p, eye),
             None => Of::Nothing,
         },
+        Thing::Lift(..) => framed(&p.section, eye),
         Thing::Meet(..) | Thing::Hoard(_) => Of::Nothing,
     }
 }

@@ -9,7 +9,7 @@ use crate::data::{
     lore::CHAPTERS,
     nights::Night,
     recipes::{Place, RECIPES, Works},
-    skills::{Perk, Skill},
+    skills::{Tree, Skill},
     stuff::Heap,
 };
 use oz_engine::canvas::{self, AMBER, DIM, Ink, LINE, PALE, wrap};
@@ -79,11 +79,12 @@ fn chapter(n: usize, l: &mut Lines) {
         9 => {
             l.head("SKILLS: YOU GET BETTER AT WHAT YOU DO");
             for s in Skill::ALL { l.of(s.name(), s.about()) }
-            l.head("PERKS: ONE TO CHOOSE NOW AND THEN, IN THE PACK UNDER SELF");
+            l.head("PERKS: ONE WITH EVERY LEVEL, IN THE PACK UNDER SELF");
+            l.put(IN, DIM, "THEY GROW ON SIX TREES. ONE IS OPEN ONCE YOU HAVE ONE OF THOSE ABOVE IT THAT IT HANGS ON.");
             l.of("GOOD ONES ALONE", "SECOND WIND, STEADY HANDS, FRUGAL.");
             l.of("GOOD ONES WITH FRIENDS", "FIELD MEDIC, BACK TO BACK, RIDING SHOTGUN, ROADIE.");
             l.gap();
-            for p in Perk::ALL { l.of(p.name(), p.about()) }
+            for t in Tree::ALL { l.head(&format!("{}: {}", t.name(), t.about())); for p in t.perks() { l.of(p.name(), p.about()) } }
         }
         _ => {
             l.head("EVERYTHING IS ONE PRESS. NOTHING HAS TO BE HELD TO GET A JOB DONE.");

@@ -321,7 +321,7 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
     play.enter(g);
     play.look = Vec2::new(play.game.as_ref().map_or(0.0, |g| g.hero.yaw), at(3, 0.0));
     play.open = match &*name {
-        "gear" => Some(Open::Pack(0)), "smith" => Some(Open::Smith(crate::sim::deeds::Slot::Gun(0))), "stuff" => Some(Open::Pack(1)), "map" => Some(Open::Pack(2)), "self" => Some(Open::Pack(3)), "party" => Some(Open::Pack(4)), "notes" => Some(Open::Pack(5)), "trade" => Some(Open::World(Page::Trade)),
+        "gear" => Some(Open::Pack(0)), "smith" => Some(Open::Smith(crate::sim::deeds::Slot::Gun(0))), "map" => Some(Open::Pack(1)), "self" => Some(Open::Pack(2)), "party" => Some(Open::Pack(3)), "notes" => Some(Open::Pack(4)), "trade" => Some(Open::World(Page::Trade)),
         "pause" => Some(Open::Pause), "bench" => Some(Open::World(Page::Bench)), "cook" => Some(Open::World(Page::Cook)), "chest" => Some(Open::World(Page::Chest(crate::sim::game::Keep::Stash))), "teacher" => Some(Open::World(Page::Teacher)),
         "board" => { let at = play.game.as_ref().map_or(Vec3::ZERO, |g| g.hero.at); Some(Open::World(Page::Quests(at))) }
         _ => None,

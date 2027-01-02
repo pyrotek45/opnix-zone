@@ -10,7 +10,7 @@ use crate::data::{
     blades::{Blade, BladeKind, BladeSeed},
     cues::Cue,
     guns::{Gun, GunKind, GunSeed, Maker},
-    skills::{Perk, SKILL_MOST, Skill, level_next, skill_next},
+    skills::{Boost, Perk, SKILL_MOST, Skill, level_next, skill_next},
     stuff::{Heap, Rare, Stuff, heap},
     worn::{Core, Plate},
 };
@@ -92,9 +92,33 @@ const BLEED_ALONE: f32 = 6.0;
 /// What an engine that runs near by gives back.
 const POWER_A_SECOND: f32 = 0.2;
 /// What a whole day of being up and about takes from a charge of 100.
-const CHARGE_A_SECOND: f32 = 100.0 / 4200.0;
+const CHARGE_A_SECOND: f32 = 100.0 / 2700.0;
 /// And the cold, out in it at night with nothing on.
-const COLD_A_SECOND: f32 = 100.0 / 1200.0;
+const COLD_A_SECOND: f32 = 100.0 / 800.0;
+/// How much faster both go for whoever stands out in the black, away from every light and every fire.
+const BLACK_TAKES: (f32, f32) = (2.6, 3.0);
+/// Under this much of warmth or charge it is felt, and under that it is bad; under the last of a charge nobody runs.
+pub const LOW: f32 = 40.0;
+pub const BAD: f32 = 15.0;
+/// How much worse one is at everything for each that is low, and for each that is bad; how much wider one shoots with the cold in
+/// one's hands; and what being empty or frozen costs a second.
+const LOW_COSTS: f32 = 0.06;
+const BAD_COSTS: f32 = 0.16;
+pub(super) const SHIVERS: f32 = 0.5;
+const TAKES_A_SECOND: f32 = 1.5;
+/// How dark it has to be for the black to get at somebody.
+const BLACK_BELOW: f32 = 0.22;
+/// Of comfort, what each thing in a home that makes it one is worth: seconds of it that stay, health, the share learned faster, and
+/// how much better one is at everything; how much slower one gets cold and empty with it; and how many things count at most.
+const COMFORT_SECONDS: f32 = 100.0;
+pub const COMFORT_HEALTH: f32 = 5.0;
+pub const COMFORT_LEARNS: f32 = 0.03;
+const COMFORT_SPIRITS: f32 = 0.01;
+const COMFORT_SPARES: f32 = 0.6;
+pub const COMFORT_MOST: u8 = 10;
+/// From how many on a place is a home; and what it teaches for each of them to have sat out the black in it.
+pub const HOME_FROM: u8 = 3;
+const SAT_OUT: f32 = 16.0;
 /// What a car that runs gives back a second to those inside it: it has a heater, and a socket.
 const HEATER_A_SECOND: f32 = 1.2;
 const SOCKET_A_SECOND: f32 = 0.12;
@@ -189,6 +213,8 @@ pub struct Life {
     pub deaths: u32,
 }
 
+/// The least that perks leave of what they make less of.
+const LEAST_SPARED: f32 = 0.2;
 /// Share of their health somebody has who was helped up, or left the world while they were down.
 pub(super) const GETS_UP_WITH: f32 = 0.35;
 /// Seconds after waking in bed in which nobody comes for them, as long as they start nothing.
@@ -327,6 +353,11 @@ pub struct Hero {
     pub fire_near: bool,
     /// An engine runs near enough to be plugged into.
     pub power_near: bool,
+    /// How many things round about make this a home; what somebody took along of that when they were last at one, and for how
+    /// many seconds more.
+    pub cosy: u8,
+    pub comfort: u8,
+    pub comfort_left: f32,
     /// Climbs of the aim still to be handed to the eye: pitch and yaw, in radians.
     pub kick: Vec2,
     pub shake: f32,
@@ -363,7 +394,7 @@ impl Hero {
         let blade = BladeSeed { seed: 7, kind: BladeKind::Pipe, rare: Rare::Plain, level: 1 }.build();
         let mut h = Self {
             life, at, vel: Vec3::ZERO, yaw: 0.0, pitch: 0.0, on_ground: true, soft: 0.0, vaults: None, crouch: false, run: false, now: Do::Stand, t: 0.0, asked: [9.0; 5], next: 0, idle: 9.0, answer: 0.0, block: None, light_for: 0.0, arms: Arms::default(), built: [None, None], blade, plate: None, core: None,
-            guard: 0.0, guard_waits: 0.0, breath: 100.0, breath_waits: 0.0, down: None, getting_up: 0.0, wind_left: true, lamp: true, seat: None, board: None, starts: false, leaves: false, opens: None, perch: None, borne: Vec2::ZERO, rides: None, rope: [Vec3::ZERO; 2], emote: None, resting: false, noise: 0.0, seen: 0.3, shelter: 0.0, roofed: false, lit: 0.0, fire_near: false, power_near: false, kick: Vec2::ZERO, shake: 0.0, hitstop: 0.0, mercy: 1.0, stride: 0.0,
+            guard: 0.0, guard_waits: 0.0, breath: 100.0, breath_waits: 0.0, down: None, getting_up: 0.0, wind_left: true, lamp: true, seat: None, board: None, starts: false, leaves: false, opens: None, perch: None, borne: Vec2::ZERO, rides: None, rope: [Vec3::ZERO; 2], emote: None, resting: false, noise: 0.0, seen: 0.3, shelter: 0.0, roofed: false, lit: 0.0, fire_near: false, power_near: false, cosy: 0, comfort: 0, comfort_left: 0.0, kick: Vec2::ZERO, shake: 0.0, hitstop: 0.0, mercy: 1.0, stride: 0.0,
             mending: 0.0, ills: [0.0; 5], needles: true, since_hurt: 9.0, unseen: 0.0, thrown_wait: 0.0, used: None, blind: 0.0, floats: 0.0, heat: 0.0, hot: 0.0, since_warm: 9.0, hearth: 0.0, swing_heavy_after: false, quick: 1.0,
         };
         h.dress();
@@ -391,21 +422,29 @@ impl Hero {
     pub fn perk(&self, p: Perk) -> f32 {
         f32::from(u8::from(self.life.perks.contains(&p)) + u8::from(self.core.as_ref().is_some_and(|c| c.gives.contains(&p))))
     }
+    /// How much more of that somebody has by all of their perks, learned and worn.
+    pub fn boost(&self, what: Boost) -> f32 {
+        Perk::ALL.iter().filter_map(|p| p.boost().filter(|b| b.0 == what).map(|b| b.1 * self.perk(*p))).sum()
+    }
+    /// What is left of something that perks make less of: two of a kind never make it nothing.
+    pub fn spared(&self, what: Boost) -> f32 {
+        (1.0 - self.boost(what)).max(LEAST_SPARED)
+    }
     pub fn skill(&self, s: Skill) -> f32 {
         f32::from(self.life.skills[s as usize].0)
     }
     pub fn most(&self) -> f32 {
-        100.0 + 5.0 * self.skill(Skill::Body) + 7.0 * f32::from(self.life.level - 1) + self.hearth
+        100.0 + 5.0 * self.skill(Skill::Body) + 7.0 * f32::from(self.life.level - 1) + self.hearth + self.boost(Boost::Health) + COMFORT_HEALTH * f32::from(self.comfort)
     }
     pub fn guard_most(&self) -> f32 {
         let wear = self.life.plate.map_or(0.0, |p| p.wear());
-        self.plate.as_ref().map_or(0.0, |p| p.guard) * (1.0 - 0.5 * wear)
+        self.plate.as_ref().map_or(0.0, |p| p.guard) * (1.0 - 0.5 * wear) * (1.0 + self.boost(Boost::Plate))
     }
     pub fn breath_most(&self) -> f32 {
-        100.0 + 3.0 * self.skill(Skill::Body)
+        (100.0 + 3.0 * self.skill(Skill::Body)) * (1.0 + self.boost(Boost::Breath))
     }
     pub fn carries(&self) -> f32 {
-        CARRY * (1.0 + 0.5 * self.perk(Perk::Pockets)) + 1.5 * self.skill(Skill::Body)
+        CARRY * (1.0 + 0.5 * self.perk(Perk::Pockets)) + 3.0 * self.skill(Skill::Body) + self.boost(Boost::Carry)
     }
     pub fn laden(&self) -> bool {
         self.life.bag.kilograms() + self.life.guns.iter().flatten().chain([&self.life.blade]).chain(&self.life.plate).map(Item::kilograms).sum::<f32>() > self.carries()
@@ -458,9 +497,12 @@ impl Hero {
     }
     /// How good somebody is feeling: well fed, warm, sung to.
     pub fn spirits(&self) -> f32 {
-        1.0 + 0.06 * f32::from(u8::from(self.life.cheer > 0.0)) + 0.06 * f32::from(u8::from(self.life.tune > 0.0)) - 0.12 * f32::from(u8::from(self.life.charge < 15.0)) - 0.12 * f32::from(u8::from(self.life.warmth < 15.0))
+        1.0 + 0.06 * f32::from(u8::from(self.life.cheer > 0.0)) + 0.06 * f32::from(u8::from(self.life.tune > 0.0)) + COMFORT_SPIRITS * f32::from(self.comfort) - lacks(self.life.charge) - lacks(self.life.warmth)
     }
 }
+
+/// How much worse somebody is at everything for having so little left of something.
+fn lacks(left: f32) -> f32 { if left < BAD { BAD_COSTS } else if left < LOW { LOW_COSTS } else { 0.0 } }
 
 /// Which way somebody looks. Yaw 0 is toward -z, and it grows to the left.
 pub fn look(yaw: f32, pitch: f32) -> Vec3 {
@@ -478,6 +520,15 @@ pub fn xz(v: Vec3) -> Vec2 {
 }
 
 impl Game {
+    /// The black has gone by, and somebody sat it out in a home of their own.
+    pub(super) fn sat_it_out(&mut self) {
+        let cosy = self.hero.cosy;
+        if cosy < HOME_FROM || self.hero.down.is_some() { return }
+        self.grow(SAT_OUT * f32::from(cosy) * (1.0 + 0.15 * f32::from(self.hero.life.level)));
+        self.news.push(News::Toast("IT WENT BY OUTSIDE. YOUR HOME HELD.".into()));
+        self.cue(Cue::QuestDone);
+    }
+
     /// Somebody got better at something.
     pub fn learn(&mut self, s: Skill, by: f32) {
         let more = 1.0 + 0.25 * self.near_campfire_stories();
@@ -502,7 +553,7 @@ impl Game {
 
     /// And at being who they are.
     pub fn grow(&mut self, by: f32) {
-        let by = by * self.hearth_learns();
+        let by = by * self.hearth_learns() * (1.0 + self.hero.boost(Boost::Learns) + COMFORT_LEARNS * f32::from(self.hero.comfort));
         let life = &mut self.hero.life;
         life.learned += by;
         let mut up = false;
@@ -603,7 +654,7 @@ impl Game {
         let slowed = if h.ills[4] > 0.0 { 0.6 } else { 1.0 };
         // Aiming and firing end a run at once, and it goes on by itself after them.
         let shoots = matches!(h.life.hand, Hand::Gun(_)) && (input.fire_held && h.loaded() > 0 || h.arms.since < SHOT_WALKS);
-        let can_run = input.run && input.go.y > 0.3 && !h.crouch && !laden && h.breath > 0.0 && h.block.is_none() && !input.aim && !shoots && matches!(h.now, Do::Stand | Do::Dodge { .. });
+        let can_run = input.run && input.go.y > 0.3 && !h.crouch && !laden && h.breath > 0.0 && h.life.charge > 0.0 && h.block.is_none() && !input.aim && !shoots && matches!(h.now, Do::Stand | Do::Dodge { .. });
         h.run = can_run && go.length() > 0.4;
         if h.run && h.on_ground && h.hot <= 0.0 {
             h.breath -= RUN_BREATH * dt / stride;
@@ -618,7 +669,7 @@ impl Game {
         if matches!(h.now, Do::Stagger { .. }) { pace *= 0.25 }
 
         // A dodge can be made out of nearly anything.
-        if h.on_ground && !matches!(h.now, Do::Dodge { .. } | Do::Stagger { .. }) && h.asked[Asked::Dodge as usize] < REMEMBER && !(striking && h.t < 0.05) && h.spend(DODGE_BREATH) {
+        if h.on_ground && !matches!(h.now, Do::Dodge { .. } | Do::Stagger { .. }) && h.asked[Asked::Dodge as usize] < REMEMBER && !(striking && h.t < 0.05) && h.spend(DODGE_BREATH * h.spared(Boost::Effort)) {
             h.asked[Asked::Dodge as usize] = 9.0;
             let way = if go.length() > 0.2 { go.normalize() } else { -ahead };
             h.begin(Do::Dodge { way });
@@ -702,7 +753,7 @@ impl Game {
             h.shake = h.shake.max((landed * 0.03).min(0.5));
             self.cue(Cue::Land);
             if landed > 14.5 {
-                self.hurt((landed - 14.5) * 9.0, at);
+                self.hurt((landed - 14.5) * 9.0 * self.hero.spared(Boost::Falls), at);
             }
         }
         if went > 0.0 && self.hero.on_ground && !matches!(self.hero.now, Do::Dodge { .. }) {
@@ -826,8 +877,22 @@ impl Game {
         let sheltered = self.my_car().is_some_and(|c| c.kind != super::chunk::CarKind::Bike);
         let running = sheltered && self.my_car().is_some_and(super::car::Car::runs);
         let h = &mut self.hero;
+        let was = (h.life.charge, h.life.warmth);
+        // Out there in it, away from every light, it takes all there is in somebody.
+        let in_the_black = curfew && !sheltered && h.lit < BLACK_BELOW && !h.fire_near && (!h.roofed || h.shelter < 0.5);
+        let takes = if in_the_black { BLACK_TAKES } else { (1.0, 1.0) };
+        let away = if h.seat.is_some() { 1.0 - h.boost(Boost::Away).min(1.0) } else { 1.0 } * if h.comfort_left > 0.0 { COMFORT_SPARES } else { 1.0 };
+        // What makes a place a home goes along with whoever leaves it, for a while.
+        if h.cosy >= HOME_FROM && h.cosy >= h.comfort {
+            if h.comfort < h.cosy && h.comfort_left <= 0.0 { self.news.push(News::Comfort(h.cosy)) }
+            h.comfort = h.cosy;
+            h.comfort_left = h.comfort_left.max(COMFORT_SECONDS * f32::from(h.cosy) * (1.0 + h.boost(Boost::Comfort)));
+        } else {
+            h.comfort_left = (h.comfort_left - dt).max(0.0);
+            if h.comfort_left == 0.0 { h.comfort = 0 }
+        }
+        let slow = if resting { 0.5 } else { 1.0 } * h.spared(Boost::Charge) * takes.1 * away;
         let l = &mut h.life;
-        let slow = if resting { 0.5 } else { 1.0 };
         let plugged = if h.power_near { POWER_A_SECOND } else if running { SOCKET_A_SECOND } else { 0.0 };
         l.charge = (l.charge + (plugged - CHARGE_A_SECOND * slow) * dt).clamp(0.0, 100.0);
         let coat = h.plate.as_ref().map_or(0.0, |p| p.warm);
@@ -840,7 +905,7 @@ impl Game {
             let out = if h.roofed { 0.28 * (1.0 - 0.7 * h.shelter) / wall_warm } else { 1.0 };
             let night = if curfew { 1.0 } else { 0.5 } * if snow { 1.7 } else { 1.0 };
             let ride = if sheltered { 0.35 } else { 1.0 };
-            l.warmth = (l.warmth - COLD_A_SECOND * dt * out * night * ride * (1.0 - coat) * insulated).max(0.0);
+            l.warmth = (l.warmth - COLD_A_SECOND * dt * out * night * ride * (1.0 - coat) * insulated * takes.0 * away).max(0.0);
         }
         l.cheer = (l.cheer - dt).max(0.0);
         l.tune = (l.tune - dt).max(0.0);
@@ -854,12 +919,12 @@ impl Game {
         h.breath_waits = (h.breath_waits - dt).max(0.0);
         if h.breath_waits <= 0.0 {
             let back = BREATH_BACK * if h.block.is_some() { 0.5 } else { 1.0 } * h.spirits();
-            h.breath = (h.breath + back * dt).min(100.0 + 3.0 * f32::from(h.life.skills[Skill::Body as usize].0));
+            h.breath = (h.breath + back * dt).min(h.breath_most());
         }
         h.guard_waits = (h.guard_waits - dt).max(0.0);
         let most = h.guard_most();
         if h.guard_waits <= 0.0 && h.guard < most {
-            h.guard = (h.guard + most * 0.45 * dt).min(most);
+            h.guard = (h.guard + most * 0.45 * (1.0 + h.boost(Boost::PlateSoon)) * dt).min(most);
         }
         // A patched one mends over some seconds; everybody mends a little when they are fed and warm.
         let top = h.most();
@@ -867,14 +932,20 @@ impl Game {
             let by = (16.0 * dt).min(h.mending);
             h.mending -= by;
             h.life.health = (h.life.health + by).min(top);
-        } else if h.since_hurt > 8.0 && h.life.charge > 40.0 && h.life.warmth > 40.0 {
+        } else if h.since_hurt > 8.0 && h.life.charge > LOW && h.life.warmth > LOW {
             let share = if h.resting { 3.0 } else if warm { 1.6 } else { 0.7 };
-            h.life.health = (h.life.health + share * dt).min(top);
+            h.life.health = (h.life.health + share * (1.0 + h.boost(Boost::Mends)) * dt).min(top);
         }
         // Empty or frozen: it goes, slowly, but never the last of it.
         if (h.life.charge <= 0.0 || h.life.warmth <= 0.0) && h.life.health > 12.0 {
-            h.life.health -= 0.9 * dt;
+            h.life.health -= TAKES_A_SECOND * dt;
         }
+        // It is said once, each time it gets worse.
+        let fell = |was: f32, now: f32, to: f32| was >= to && now < to;
+        let (charge, warmth) = (h.life.charge, h.life.warmth);
+        let words = if fell(was.1, warmth, BAD) { Some("YOU ARE FREEZING. YOUR HANDS SHAKE. GET TO A FIRE.") } else if fell(was.1, warmth, LOW) { Some("YOU ARE COLD. NOTHING HEALS UNTIL YOU ARE WARM.") } else if fell(was.0, charge, BAD) { Some("NEARLY EMPTY. EAT, OR STAND BY AN ENGINE THAT RUNS.") } else if fell(was.0, charge, LOW) { Some("YOU RUN LOW. EAT SOMETHING.") } else { None };
+        if let Some(w) = words { self.news.push(News::Toast(w.into())); self.news.push(News::Cue(Cue::Sleep)) }
+        let h = &mut self.hero;
         if h.ills[1] > 0.0 && h.down.is_none() {
             h.life.health -= 5.0 * dt;
             if h.life.health <= 0.0 {
@@ -891,10 +962,10 @@ impl Game {
         let h = &mut self.hero;
         h.since_hurt = 0.0;
         h.resting = false;
-        let harm = harm * h.mercy * (1.0 + 0.2 * h.perk(Perk::GlassJaw));
+        let harm = harm * h.mercy * (1.0 + 0.2 * h.perk(Perk::GlassJaw)) * h.spared(Boost::Hide);
         let held = harm.min(h.guard);
         h.guard -= held;
-        h.guard_waits = h.plate.as_ref().map_or(5.0, |p| p.waits);
+        h.guard_waits = h.plate.as_ref().map_or(5.0, |p| p.waits) * h.spared(Boost::PlateSoon);
         if let Some(w) = h.life.plate.as_mut().and_then(Item::wear_mut) {
             *w = (*w + held * 0.0006).min(1.0);
         }
@@ -921,7 +992,7 @@ impl Game {
         }
         let alone = self.mates.iter().all(|m| m.down) && self.friends_near(40.0) == 0;
         let h = &mut self.hero;
-        h.down = Some(if alone { BLEED_ALONE } else { BLEED });
+        h.down = Some(if alone { BLEED_ALONE } else { BLEED } * (1.0 + h.boost(Boost::Lasts)));
         h.getting_up = 0.0;
         h.begin(Do::Stand);
         (h.block, h.arms.reload, h.arms.aim) = (None, None, 0.0);
@@ -957,7 +1028,7 @@ impl Game {
         let h = &mut self.hero;
         h.down = None;
         h.getting_up = 0.0;
-        h.life.health = h.most() * share;
+        h.life.health = h.most() * (share * (1.0 + 0.5 * h.boost(Boost::Lasts))).min(1.0);
         h.guard = h.guard_most() * 0.5;
         h.since_hurt = 0.0;
         self.cue(Cue::Up);

@@ -141,6 +141,8 @@ pub struct Places {
     pub changed: HashMap<IVec2, Changed>,
     /// What went to pieces or fell over, by chunk and number, and where it lies if it is still in the way.
     pub fallen: HashMap<(IVec2, u16), Option<(Vec3, Vec3)>>,
+    /// How each elevator is that somebody has called so far, by chunk and number.
+    pub lifts: HashMap<(IVec2, u8), super::lift::Lift>,
 }
 
 /// How much of a body's width its feet have: what is under them holds it.
@@ -155,7 +157,7 @@ thread_local! {
 
 impl Places {
     pub fn new(seed: u64) -> Self {
-        Self { world: World::new(seed), made: HashMap::new(), changed: HashMap::new(), fallen: HashMap::new() }
+        Self { world: World::new(seed), made: HashMap::new(), changed: HashMap::new(), fallen: HashMap::new(), lifts: HashMap::new() }
     }
 
     /// The chunk, made now if nobody has yet.
@@ -206,6 +208,7 @@ impl Places {
                         }
                     }
                 }
+                self.lifts_near(c, (min, max), (low, high), |a, b| each(a, b, What::Wall));
                 for (a, b) in self.fallen.iter().filter(|(k, _)| k.0 == c).filter_map(|(_, lies)| *lies) { each(a, b, What::Wall) }
                 if let Some(changed) = self.changed.get(&c) {
                     for p in &changed.placed {
@@ -293,7 +296,7 @@ impl Places {
         const OUT: f32 = 18.0;
         const SPOTS: usize = 20_000;
         let c = chunk_of(from);
-        let mut open = Self { world: self.world, made: self.made.clone(), fallen: self.fallen.clone(), changed: self.changed.get(&c).map(|k| (c, k.clone())).into_iter().collect() };
+        let mut open = Self { world: self.world, made: self.made.clone(), fallen: self.fallen.clone(), lifts: self.lifts.clone(), changed: self.changed.get(&c).map(|k| (c, k.clone())).into_iter().collect() };
         let many = self.made.get(&c).map_or(0, |k| k.gates.len()) as u16;
         let changed = open.changed.entry(c).or_default();
         for n in 0..many { changed.gates.insert(n, Shut { open: true, broken: true, boards: 0, health: 0.0 }); }

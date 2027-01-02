@@ -64,25 +64,25 @@ const fn of(name: &'static str, about: &'static str, sort: Sort, kilograms: f32,
 }
 
 const fn food(name: &'static str, about: &'static str, sort: Sort, worth: u32, paint: Paint, eaten: Eaten) -> Facts {
-    Facts { name, about, sort, kilograms: 0.3, worth, paint, eaten }
+    Facts { name, about, sort, kilograms: 0.15, worth, paint, eaten }
 }
 
 use Sort::*;
 
 static FACTS: [Facts; KINDS] = [
-    of("SCRAP", "PLATE AND BOLTS. HALF OF EVERYTHING IS MADE OF IT.", Material, 0.2, 1, Paint::Rust),
-    of("BOARDS", "FOR WINDOWS, WALLS AND FIRES. ANY TREE HAS MORE: HIT IT.", Material, 0.4, 1, Paint::Wood),
-    of("CLOTH", "CURTAINS, COATS, SEAT COVERS.", Material, 0.1, 1, Paint::Linen),
-    of("WIRE", "PULLED OUT OF WALLS.", Material, 0.1, 2, Paint::Copper),
-    of("CHEMICALS", "WHATEVER WAS UNDER THE SINK.", Material, 0.2, 2, Paint::Teal),
-    of("CAR PARTS", "BELTS, PLUGS, HOSES. A CAR EATS THEM.", Material, 0.8, 5, Paint::Metal),
-    of("BATTERY", "STILL HOLDS SOMETHING. FEEDS YOU, A LAMP OR AN ENGINE.", Material, 0.5, 6, Paint::Mustard),
-    of("FUEL", "A LITRE OF IT. SMELLS OF SUMMER.", Material, 0.7, 4, Paint::Red),
-    of("LIGHT ROUNDS", "PISTOLS AND SMALL GUNS.", Ammo, 0.01, 1, Paint::Gold),
-    of("HEAVY ROUNDS", "RIFLES AND WHAT IS LARGER.", Ammo, 0.02, 2, Paint::Copper),
-    of("SHELLS", "SHOTGUNS.", Ammo, 0.03, 3, Paint::Red),
-    of("ENERGY CELLS", "WHAT MERIDIAN GUNS DRINK.", Ammo, 0.02, 2, Paint::Aether),
-    of("ROCKETS", "ONE EACH. THINK FIRST.", Ammo, 0.6, 14, Paint::Olive),
+    of("SCRAP", "PLATE AND BOLTS. HALF OF EVERYTHING IS MADE OF IT.", Material, 0.1, 1, Paint::Rust),
+    of("BOARDS", "FOR WINDOWS, WALLS AND FIRES. ANY TREE HAS MORE: HIT IT.", Material, 0.2, 1, Paint::Wood),
+    of("CLOTH", "CURTAINS, COATS, SEAT COVERS.", Material, 0.05, 1, Paint::Linen),
+    of("WIRE", "PULLED OUT OF WALLS.", Material, 0.05, 2, Paint::Copper),
+    of("CHEMICALS", "WHATEVER WAS UNDER THE SINK.", Material, 0.1, 2, Paint::Teal),
+    of("CAR PARTS", "BELTS, PLUGS, HOSES. A CAR EATS THEM.", Material, 0.4, 5, Paint::Metal),
+    of("BATTERY", "STILL HOLDS SOMETHING. FEEDS YOU, A LAMP OR AN ENGINE.", Material, 0.25, 6, Paint::Mustard),
+    of("FUEL", "A LITRE OF IT. SMELLS OF SUMMER.", Material, 0.35, 4, Paint::Red),
+    of("LIGHT ROUNDS", "PISTOLS AND SMALL GUNS.", Ammo, 0.005, 1, Paint::Gold),
+    of("HEAVY ROUNDS", "RIFLES AND WHAT IS LARGER.", Ammo, 0.01, 2, Paint::Copper),
+    of("SHELLS", "SHOTGUNS.", Ammo, 0.015, 3, Paint::Red),
+    of("ENERGY CELLS", "WHAT MERIDIAN GUNS DRINK.", Ammo, 0.01, 2, Paint::Aether),
+    of("ROCKETS", "ONE EACH. THINK FIRST.", Ammo, 0.3, 14, Paint::Olive),
     food("CANNED FOOD", "NO LABEL. THAT IS HALF THE FUN. GOOD COLD, BETTER IN A STEW.", Raw, 3, Paint::Metal, Eaten { charge: 24.0, health: 4.0, ..NOTHING }),
     food("MUSHROOMS", "THEY LIKE IT WITHOUT A SUN.", Raw, 2, Paint::Bone, Eaten { charge: 6.0, ..NOTHING }),
     food("FLOUR", "FROM THE LAST HARVEST ANYBODY HAD.", Raw, 2, Paint::Sand, Eaten { charge: 4.0, ..NOTHING }),
@@ -91,14 +91,14 @@ static FACTS: [Facts; KINDS] = [
     food("BREAD", "THE SMELL ALONE.", Meal, 9, Paint::Ochre, Eaten { charge: 40.0, warmth: 15.0, health: 8.0, cheer_seconds: 180.0 }),
     food("HOT CHOCOLATE", "HOLD IT IN BOTH HANDS FIRST.", Meal, 7, Paint::Oak, Eaten { charge: 12.0, warmth: 65.0, health: 5.0, cheer_seconds: 200.0 }),
     food("MUSHROOM SKEWER", "BURNED ON ONE SIDE, AS IT SHOULD BE.", Meal, 6, Paint::Coral, Eaten { charge: 28.0, warmth: 22.0, health: 8.0, cheer_seconds: 90.0 }),
-    of("PATCH KIT", "TAPE, SOLDER, A STEADY HAND. MENDS YOU SLOWLY.", Aid, 0.3, 8, Paint::White),
-    of("SURGE", "STRAIGHT INTO THE COLLAR. MENDS YOU AT ONCE.", Aid, 0.2, 18, Paint::Coral),
-    of("FLARE", "LIGHT, AND EVERYTHING LOOKS AT IT INSTEAD OF YOU.", Thrown, 0.2, 5, Paint::Red),
-    of("FIREBOMB", "A BOTTLE, A RAG. THE FLOOR BURNS.", Thrown, 0.4, 9, Paint::Spark),
-    of("PIPE BOMB", "SHORT FUSE.", Thrown, 0.5, 11, Paint::Iron),
-    of("MUSIC BOX", "WIND IT AND THROW IT. THEY ALL REMEMBER THE TUNE.", Thrown, 0.4, 12, Paint::Gold),
+    of("PATCH KIT", "TAPE, SOLDER, A STEADY HAND. MENDS YOU SLOWLY.", Aid, 0.15, 8, Paint::White),
+    of("SURGE", "STRAIGHT INTO THE COLLAR. MENDS YOU AT ONCE.", Aid, 0.1, 18, Paint::Coral),
+    of("FLARE", "LIGHT, AND EVERYTHING LOOKS AT IT INSTEAD OF YOU.", Thrown, 0.1, 5, Paint::Red),
+    of("FIREBOMB", "A BOTTLE, A RAG. THE FLOOR BURNS.", Thrown, 0.2, 9, Paint::Spark),
+    of("PIPE BOMB", "SHORT FUSE.", Thrown, 0.25, 11, Paint::Iron),
+    of("MUSIC BOX", "WIND IT AND THROW IT. THEY ALL REMEMBER THE TUNE.", Thrown, 0.2, 12, Paint::Gold),
     of("TOKENS", "TRAM TOKENS. EVERYBODY STILL TAKES THEM.", Money, 0.0, 1, Paint::Gold),
-    of("EMBER", "A PIECE OF THE SUN FOR THE GREAT FIRE. EVERYTHING SEES YOU.", Sun, 3.0, 0, Paint::Spark),
+    of("EMBER", "A PIECE OF THE SUN FOR THE GREAT FIRE. EVERYTHING SEES YOU.", Sun, 1.5, 0, Paint::Spark),
 ];
 
 impl Stuff {

@@ -311,6 +311,13 @@ fn cue(c: Cue, take: u32, seed: u32, d: &mut Dice) -> Vec<i16> {
         Cue::Sleep => { let mut t = tape(2.4); for (i, n) in [69.0, 65.0, 62.0, 57.0].into_iter().enumerate() { bell(&mut t, 0.28 * i as f32, n, 0.6, 0.5) } t.low(2400.0).room(1.6, 0.35); t.done(0.5) }
         Cue::Start => { let mut t = tape(1.6); for i in 0..5 { t.thump(i as f32 * 0.13, (90.0, 60.0), 0.03, 0.05, 0.8).air(i as f32 * 0.13, 0.08, (900.0, 500.0), 0.9, 0.01, 0.03, 0.5); } t.growl(0.62, 0.9, (46.0, 70.0), (1400.0, 600.0), 0.05, (0.03, 0.4), 1.2).drive(1.8); t.done(0.8) }
         Cue::Stall => { let mut t = tape(1.2); for i in 0..6 { t.thump(i as f32 * (0.10 + i as f32 * 0.02), (90.0, 50.0), 0.03, 0.05, 0.9 - i as f32 * 0.12).air(i as f32 * (0.10 + i as f32 * 0.02), 0.06, (800.0, 400.0), 0.9, 0.01, 0.03, 0.4); } t.done(0.65) }
+        // Two beats left out, and a pop behind.
+        Cue::Cough => { let mut t = tape(0.7); for (at, hard) in [(0.0, 0.9), (0.11, 0.5), (0.3, 1.1)] { t.thump(at, (95.0, 46.0), 0.02, 0.05, hard).air(at, 0.07, (1100.0, 420.0), 0.9, 0.005, 0.03, 0.5 * hard); } t.drive(1.6).done(0.7) }
+        // All the air goes out of the land, and then it is over one: as low as anything goes, with a choir that is none in it.
+        Cue::Arrives => { let mut t = tape(6.5); t.air(0.0, 1.6, (200.0, 2600.0), 0.8, 1.4, 0.15, 0.7); t.thump(1.55, (70.0, 22.0), 0.18, 0.9, 1.7).thump(1.62, (44.0, 18.0), 0.3, 1.6, 1.2); t.growl(1.55, 4.2, (34.0, 27.0), (700.0, 180.0), 0.08, (0.05, 2.6), 1.1); for (i, hz) in [87.3, 92.5, 130.8, 138.6].into_iter().enumerate() { t.put(1.6, 4.4, move |s, dice| { let hz = hz * (1.0 - 0.02 * s) * (1.0 + 0.004 * dice.both()); (s * hz * std::f32::consts::TAU).sin().tanh() * swell(s, 4.4, 0.5 + 0.2 * i as f32, 2.6) * 0.16 }); } t.grains(1.6, 2.2, 90, (200.0, 1800.0), (0.004, 0.03), 0.5).drive(1.5).room(2.2, 0.35); t.done(0.97) }
+        Cue::Stomp => { let mut t = tape(1.9); t.thump(0.0, (62.0, 24.0), 0.05, 0.42, 1.6).air(0.0, 0.5, (900.0, 160.0), 0.9, 0.005, 0.2, 0.7); t.grains(0.05, 0.9, 50, (300.0, 2600.0), (0.003, 0.02), 0.5).drive(1.9).room(1.4, 0.3); t.done(0.95) }
+        // Something is behind you.
+        Cue::Sting => { let mut t = tape(1.6); for hz in [311.0, 329.6, 466.2, 493.9] { t.put(0.0, 1.3, move |s, _| saw((s * hz).fract(), hz / RATE as f32) * swell(s, 1.3, 0.01, 1.0) * 0.22); } t.low(2600.0).room(1.2, 0.3); t.done(0.5) }
         Cue::Crash => { let mut t = tape(1.5); t.thump(0.0, (140.0, 34.0), 0.04, 0.16, 1.4); clang(&mut t, 0.0, 230.0, 0.12, 1.0); clang(&mut t, 0.05, 390.0, 0.10, 0.7); t.grains(0.0, 0.8, 80, (600.0, 6000.0), (0.002, 0.012), 0.8).drive(2.4).room(0.6, 0.15); t.done(0.96) }
         Cue::CarHorn => { let mut t = tape(0.9); for hz in [370.0, 466.0] { t.put(0.0, 0.7, move |s, _| saw((s * hz).fract(), hz / RATE as f32) * swell(s, 0.7, 0.02, 0.08) * 0.5); } t.low(3000.0).drive(1.6).room(0.6, 0.2); t.done(0.75) }
         Cue::Tyre => { let mut t = tape(1.0); let f = d.range(760.0, 860.0); t.put(0.0, 0.8, move |s, dice| { let hz = f * (1.0 - 0.15 * s) * (1.0 + 0.015 * dice.both()); (s * hz * std::f32::consts::TAU).sin().tanh() * swell(s, 0.8, 0.06, 0.4) * 0.5 }); t.air(0.0, 0.8, (1800.0, 1100.0), 1.0, 0.05, 0.3, 0.5); t.done(0.45) }
@@ -373,6 +380,18 @@ fn cue(c: Cue, take: u32, seed: u32, d: &mut Dice) -> Vec<i16> {
         Cue::Thunk => { let mut t = tape(0.5); t.thump(0.0, (170.0, 68.0), 0.01, 0.05, 1.2); click(&mut t, 0.0, 900.0, 0.6); click(&mut t, 0.07, 640.0, 0.4); t.done(0.65) }
         // One pure note: it is played at four speeds.
         Cue::Note => { let mut t = tape(2.2); t.ring(0.0, 392.0, &[(1.0, 1.0, 0.55), (2.0, 0.4, 0.32), (3.0, 0.22, 0.2), (4.2, 0.1, 0.08)], 0.9).air(0.0, 0.03, (3000.0, 1500.0), 0.8, 0.0006, 0.008, 0.2).room(1.2, 0.3); t.done(0.6) }
+        Cue::Slides => { let mut t = tape(1.2); t.air(0.0, 0.85, (900.0, 500.0), 0.9, 0.12, 0.35, 0.35).thump(0.86, (120.0, 60.0), 0.01, 0.05, 0.7); clang(&mut t, 0.88, 240.0, 0.04, 0.3); t.low(2600.0).room(0.5, 0.2); t.done(0.45) }
+        Cue::Muzak => {
+            // Eight slow bars of something nobody ever asked for, out of a very small loudspeaker.
+            let mut t = tape(7.2);
+            for (n, (note, long)) in [(72.0, 0.4), (76.0, 0.2), (79.0, 0.6), (77.0, 0.2), (76.0, 0.4), (74.0, 0.6), (70.0, 0.2), (74.0, 0.4), (77.0, 0.6), (76.0, 0.2), (72.0, 0.8)].into_iter().enumerate() {
+                let at: f32 = [0.0, 0.6, 1.0, 1.8, 2.2, 2.6, 3.4, 3.8, 4.2, 5.0, 5.4][n];
+                tone(&mut t, at, long, hertz(note), 0.34);
+            }
+            for n in 0..8 { let root = [48.0, 48.0, 53.0, 53.0, 46.0, 46.0, 48.0, 43.0][n]; for (k, up) in [(0.0, 0.0), (0.4, 7.0)] { tone(&mut t, n as f32 * 0.8 + k, 0.24, hertz(root + up), 0.3); t.air(n as f32 * 0.8 + k + 0.2, 0.03, (6000.0, 5000.0), 0.8, 0.001, 0.01, 0.12); } }
+            t.high(380.0).low(3000.0).room(0.4, 0.2);
+            t.done(0.3)
+        }
         Cue::Chime => { let mut t = tape(2.4); bell(&mut t, 0.0, 76.0, 0.5, 0.9); bell(&mut t, 0.42, 72.0, 0.7, 0.9); t.room(1.0, 0.25); t.done(0.6) }
         Cue::Static => { let mut t = tape(1.4); t.put(0.0, 1.2, |s, dice| { let k = 0.35 + 0.65 * ((s * 7.0).sin() * (s * 17.3).sin()).abs(); (dice.both() * k + 0.18 * (s * (500.0 + 900.0 * (s * 1.7).sin()) * std::f32::consts::TAU).sin()) * swell(s, 1.2, 0.02, 0.3) }); t.high(420.0).low(5200.0); click(&mut t, 0.0, 1500.0, 0.6); t.done(0.4) }
         // A door somewhere in the head that opens.
@@ -447,7 +466,7 @@ mod tests {
         let mut all: Vec<Sound> = [
             Pistol, Revolver, Smg, Rifle, Long, Shotgun, Heavy, Launcher, Zap, Hush, Dry, MagOut, MagIn, Rack, Shell, Swap, Aim, Jam, Whoosh, WhooshBig, Clang, Thud, Crunch, Ring, Block, Parry, Dodge, StepHard, StepSoft, StepWood, StepMetal, StepSnow, Land, Jump,
             Groan, Growl, Shriek, Scream, FoeStep, Servo, WindUp, Break, Fall, Beep, Horn, Bark, Caw, Hot, Hatch, Lob, Flash, Crier, CrierFar, CrierTalk, Blast, Burn, Glass, WoodHit, WoodBreak, Hammer, DoorOpen, DoorShut, Chest, Locked, Click, Siren, SirenFar, Phone, Bell, Knock, TrainHorn, Splash, Shock, Acid, Frost,
-            Hurt, Down, Up, Heal, Eat, Pick, Coin, Rare, Storied, LevelUp, Perk, Skill, Quest, QuestDone, Page, Lamp, Ping, Craft, Good, Miss, Sleep, Sizzle, Start, Stall, Crash, CarHorn, Tyre, CarDoor, Move, Accept, Back, Deny, Pluck,
+            Hurt, Down, Up, Heal, Eat, Pick, Coin, Rare, Storied, LevelUp, Perk, Skill, Quest, QuestDone, Page, Lamp, Ping, Craft, Good, Miss, Sleep, Sizzle, Start, Stall, Cough, Arrives, Stomp, Sting, Crash, CarHorn, Tyre, CarDoor, Move, Accept, Back, Deny, Pluck,
         ].map(Sound::Cue).into();
         all.extend([Bed::Wind, Bed::Trees, Bed::Snow, Bed::Room, Bed::Fire, Bed::Rain, Bed::Engine, Bed::Heart, Bed::Train].map(Sound::Bed));
         all.extend([Far::Creak, Far::Metal, Far::Howl, Far::Owl, Far::Static, Far::Shots, Far::Rumble, Far::Drip, Far::Settle].map(Sound::Far));

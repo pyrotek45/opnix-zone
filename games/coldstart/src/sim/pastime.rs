@@ -185,8 +185,10 @@ fn on_road(world: &World, a: IVec2, b: IVec2, t: f32) -> Vec3 {
     if along_z { Vec3::new(p.x + off, 0.0, p.y) } else { Vec3::new(p.x, 0.0, p.y + off) }
 }
 
-/// The rings of a race that begins at a crossing: round some blocks and back again, or along the road
-/// and back where there is only one.
+/// How many streets a race goes where there is only the one road.
+const STRAIGHT_ON: usize = 7;
+/// The rings of a race that begins at a crossing: round some blocks and back again, or along the road where there is
+/// only one. They stand on one smooth way.
 pub fn course(world: &World, from: IVec2) -> Vec<Vec3> {
     let mut best: Vec<IVec2> = Vec::new();
     for (w, h) in [(2, 2), (3, 1), (1, 3), (2, 1), (1, 2)] {
@@ -202,14 +204,40 @@ pub fn course(world: &World, from: IVec2) -> Vec<Vec3> {
         if best.len() >= 7 { break }
     }
     if best.is_empty() {
-        // Out and back.
+        // Straight on, as far as it goes: nobody turns round at a ring.
         for d in [IVec2::Y, IVec2::X, IVec2::NEG_Y, IVec2::NEG_X] {
             let mut out = vec![from];
-            while out.len() < 5 && joined(world, out[out.len() - 1], out[out.len() - 1] + d) { out.push(out[out.len() - 1] + d) }
-            if out.len() > 1 { best = out.iter().copied().chain(out.iter().rev().skip(1).copied()).collect(); break }
+            while out.len() <= STRAIGHT_ON && joined(world, out[out.len() - 1], out[out.len() - 1] + d) { out.push(out[out.len() - 1] + d) }
+            if out.len() > best.len() { best = out }
         }
     }
-    best.windows(2).flat_map(|p| [on_road(world, p[0], p[1], 0.5), on_road(world, p[0], p[1], 1.0)]).collect()
+    evened(&best.windows(2).flat_map(|p| (0..PARTS).map(|n| on_road(world, p[0], p[1], n as f32 / PARTS as f32)).collect::<Vec<_>>()).chain(best.windows(2).last().map(|p| on_road(world, p[0], p[1], 1.0))).collect::<Vec<_>>())
+}
+
+/// Into how many parts a street is taken from one crossing to the next, how many of these to either side a corner is
+/// rounded over, and how far apart the rings stand on the way that comes of it (m).
+const PARTS: usize = 32;
+const ROUNDED: usize = 7;
+const RINGS_APART: f32 = 21.0;
+
+/// Rings along a way as somebody drives it: its corners cut in one sweep, and all of them equally far apart.
+fn evened(way: &[Vec3]) -> Vec<Vec3> {
+    // Twice the middle of what is round each place: a right angle becomes a bend that is nowhere sharp.
+    let round = |way: &[Vec3]| (0..way.len()).map(|n| { let r = ROUNDED.min(n).min(way.len() - 1 - n); way[n - r..=n + r].iter().sum::<Vec3>() / (2 * r + 1) as f32 }).collect::<Vec<_>>();
+    let way = round(&round(way));
+    let long: f32 = way.windows(2).map(|p| p[0].distance(p[1])).sum();
+    let many = (long / RINGS_APART).round().max(1.0);
+    let apart = long / many;
+    let (mut rings, mut gone) = (Vec::new(), 0.0);
+    for p in way.windows(2) {
+        let d = p[0].distance(p[1]);
+        let next = (rings.len() + 1) as f32 * apart;
+        if gone + d >= next { rings.push(p[0].lerp(p[1], (next - gone) / d.max(0.001))) }
+        gone += d;
+    }
+    // The last one stands at the very end.
+    if let Some(end) = way.last() { if rings.len() < many as usize { rings.push(*end) } else if let Some(l) = rings.last_mut() { *l = *end } }
+    rings
 }
 /// How long that is, in metres.
 pub fn length(from: IVec2, rings: &[Vec3]) -> f32 {
@@ -325,7 +353,7 @@ impl Game {
         if near.is_empty() { return }
         self.pastime = Some(Pastime { what, at, t: -READY, entrants: near.into_iter().map(|who| Entrant { who, score: 0, time: None, wheels: false }).collect(), flat: 0 });
         self.mast_wave = MAST_WAVES * 0.4;
-        self.tell(Tell::Toast(match what { Sport::Race => "THROUGH THE RINGS AND BACK. BY FOOT, CAR OR BIKE.", Sport::Range => "THE HOUSE PAYS FOR THE ROUNDS. DO NOT SHOOT GRANDMOTHER.", Sport::Mast => "IT WAKES. THEY WILL ALL HEAR IT. STAY CLOSE." }.into()));
+        self.tell(Tell::Toast(match what { Sport::Race => "FOLLOW THE ARROWS THROUGH THE RINGS. BY FOOT, CAR OR BIKE.", Sport::Range => "THE HOUSE PAYS FOR THE ROUNDS. DO NOT SHOOT GRANDMOTHER.", Sport::Mast => "IT WAKES. THEY WILL ALL HEAR IT. STAY CLOSE." }.into()));
         self.tell(Tell::Cue { cue: if what == Sport::Mast { Cue::Start } else { Cue::Whistle }, at });
         self.show_pastime();
     }
@@ -345,7 +373,16 @@ impl Game {
     pub fn next_ring(&self) -> Option<Vec3> {
         let p = self.pastime.as_ref().filter(|p| p.what == Sport::Race)?;
         let e = p.entrants.iter().find(|e| e.who == self.me && e.time.is_none())?;
-        self.rings.get(e.score.max(0) as usize).copied()
+        self.ring(e.score.max(0) as usize).map(|r| r.0)
+    }
+    /// One of the rings, on the ground there, and which way one goes through it.
+    pub fn ring(&self, n: usize) -> Option<(Vec3, Vec2)> {
+        let at = *self.rings.get(n)?;
+        let from = if n == 0 { self.pastime.as_ref().map_or(at, |p| p.at) } else { self.rings[n - 1] };
+        let to = self.rings.get(n + 1).copied().unwrap_or(at);
+        // As the way runs there: from the one before it toward the one after. The first only looks ahead.
+        let way = if n == 0 && to != at { xz(to - at) } else { xz(to - from) };
+        Some((at.with_y(self.places.ground(at.x, at.z)), way.normalize_or(Vec2::Y)))
     }
     /// Rounds are free, for they are the house's.
     pub(super) fn on_the_house(&self) -> bool {
@@ -650,7 +687,7 @@ impl Game {
                 if let Some(p) = &p {
                     if p.what == Sport::Race && new { self.rings = course(&self.places.world, crossing(p.at)); }
                     let score = |q: &Pastime| q.entrants.iter().find(|e| e.who == self.me).map_or(0, |e| e.score);
-                    if p.what == Sport::Race && score(p) > 0 && self.pastime.as_ref().is_some_and(|w| score(w) < score(p)) && let Some(at) = self.rings.get(score(p) as usize - 1) { self.news.push(News::Through(*at + Vec3::Y * 2.0)) }
+                    if p.what == Sport::Race && score(p) > 0 && self.pastime.as_ref().is_some_and(|w| score(w) < score(p)) && let Some((at, _)) = self.ring(score(p) as usize - 1) { self.news.push(News::Through(at + Vec3::Y * 2.0)) }
                     // On the machine that keeps it, it is there already.
                 } else { self.rings.clear() }
                 if let (Some(p), true) = (&p, new) && !self.keeps { self.mast_held = p.what == Sport::Mast }
@@ -759,17 +796,23 @@ mod tests {
     }
 
     #[test]
-    fn a_race_goes_round_and_comes_back() {
+    fn a_race_goes_along_one_smooth_way() {
         for seed in [1, 5, 9] {
             let w = World::new(seed);
             for from in [super::super::fairground::AT, IVec2::new(16, 3), IVec2::new(16, 8), IVec2::new(-24, 5)] {
                 let r = course(&w, from);
-                assert!((4..=16).contains(&r.len()), "{from}: {}", r.len());
-                let last = r[r.len() - 1];
-                assert!(xz(last).distance(from.as_vec2() * CHUNK) < 25.0, "{from}: ends at {last}");
+                assert!((4..=40).contains(&r.len()), "{from}: {}", r.len());
+                // From one to the next nobody has to turn farther than a car does in that time, and none is off the road.
+                let ways: Vec<Vec2> = r.windows(2).map(|p| xz(p[1] - p[0]).normalize()).collect();
+                let sharpest = ways.windows(2).map(|w| w[0].angle_to(w[1]).abs()).fold(0.0, f32::max);
+                assert!(sharpest < 1.1, "{from}: a turn of {sharpest}");
+                for p in &r { // Streets of a town run between its squares, highways wind.
+                    let street = |v: f32| (v / CHUNK - (v / CHUNK).round()).abs() * CHUNK;
+                    let off = w.roads_near(xz(*p)).into_iter().chain([street(p.x), street(p.z)]).fold(f32::MAX, f32::min); assert!(off < super::super::world::ROAD_HALF + 1.0, "{from}: a ring {off} m from the middle of a road") }
+                let apart: Vec<f32> = r.windows(2).map(|p| p[0].distance(p[1])).collect();
+                assert!(apart.iter().all(|d| (13.0..25.0).contains(d)), "{from}: {apart:?}");
                 let long = length(from, &r);
                 assert!((120.0..900.0).contains(&long), "{from}: {long}");
-                assert!(r.windows(2).all(|p| p[0].distance(p[1]) < 60.0));
             }
         }
     }

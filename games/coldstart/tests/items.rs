@@ -222,7 +222,7 @@ fn a_heap_that_does_not_fit_says_so_and_not_all_the_time() {
     // With room for some of it, the rest stays.
     g.hero.life.bag.pay(&[heap(Stuff::Wood, 2)]);
     steps(&mut g, 4.0);
-    assert_eq!((g.hero.life.bag.room(Stuff::Wood), all_of(&g, Stuff::Wood)), (0, 403));
+    assert_eq!((g.hero.life.bag.room(Stuff::Wood), all_of(&g, Stuff::Wood)), (0, 1002));
 }
 
 #[test]
@@ -681,6 +681,53 @@ fn what_is_made_costs_what_it_says_once_and_only_when_it_is_done() {
             assert!(all_of(&g, m.what) + r.takes.iter().filter(|h| h.what == m.what).map(|h| u32::from(h.many)).sum::<u32>() >= had + u32::from(m.many), "{}", r.name);
         }
     }
+}
+
+#[test]
+fn many_are_made_one_after_the_other_and_quicker_by_whoever_is_good_at_it() {
+    let n = RECIPES.iter().position(|r| r.name == "LIGHT ROUNDS").unwrap();
+    let r = &RECIPES[n];
+    let mut long = Vec::new();
+    for skill in [0, SKILL_MOST] {
+        let mut g = at_work(r);
+        g.hero.life.skills[r.skill as usize].0 = skill;
+        g.hero.life.bag.put(heap(Stuff::Scrap, 23));
+        let scrap = g.hero.life.bag.has(Stuff::Scrap);
+        assert_eq!(g.can_make(n), scrap / 5);
+        g.makes(Doing::Make(n), 3);
+        let (had, mut steps) = (all_of(&g, Stuff::Light), 0);
+        assert_eq!(g.hero.life.bag.has(Stuff::Scrap), scrap, "nothing is paid before it is done");
+        while !g.making.is_empty() { g.foes.clear(); g.step(&Input::default()); steps += 1; assert!(steps < 60 * 60) }
+        assert_eq!(g.hero.life.bag.has(Stuff::Scrap), scrap - 15);
+        assert!(all_of(&g, Stuff::Light) >= had + 72);
+        long.push(steps);
+        // With nothing left for it, it ends by itself and says so.
+        g.makes(Doing::Make(n), 99);
+        for _ in 0..60 * 20 { g.foes.clear(); g.step(&Input::default()) }
+        assert!(g.making.is_empty() && g.hero.life.bag.has(Stuff::Scrap) < 5);
+    }
+    assert!(long[1] * 3 < long[0] * 2, "a master takes {} steps and a beginner {}", long[1], long[0]);
+}
+
+#[test]
+fn every_car_carries_as_much_as_it_can_and_no_more() {
+    use coldstart::sim::{car::Car, chunk::CarKind, game::Keep};
+    let mut all = Vec::new();
+    for kind in CarKind::ALL {
+        let mut g = game_at(OUT);
+        g.cars.clear();
+        g.cars.push(Car::new(900, kind, g.hero.at + Vec3::X * 2.0, 0.0, 1.0));
+        let boot = kind.facts().boot;
+        for _ in 0..40 { g.hero.life.bag.put(heap(Stuff::Scrap, 900)); g.store_heap(Keep::Boot(900), Stuff::Scrap, 900) }
+        let has = g.cars[0].carries();
+        assert!(has <= boot + 0.01 && has > boot - 1.0, "{kind:?}: {has} of {boot} kg");
+        let left = g.hero.life.bag.has(Stuff::Scrap);
+        g.store_heap(Keep::Boot(900), Stuff::Scrap, 5);
+        assert_eq!(g.hero.life.bag.has(Stuff::Scrap), left, "what does not go in stays in the bag");
+        all.push(boot);
+    }
+    all.sort_by(f32::total_cmp);
+    assert!(all.windows(2).all(|w| w[1] > w[0] * 1.3), "one can tell them apart: {all:?}");
 }
 
 #[test]

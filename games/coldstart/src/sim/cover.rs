@@ -8,7 +8,7 @@ use super::{
     places::{Struck, What},
     world::{chunk_of, train},
 };
-use crate::data::cues::Cue;
+use crate::data::{cues::Cue, recipes::Works};
 use glam::{IVec2, Vec3};
 use oz_core::model::Paint;
 
@@ -30,6 +30,13 @@ const WHEEL_HIGH: f32 = 0.75;
 const LAMPS_LAST: f32 = 900.0;
 /// Steps between two looks at that.
 pub(super) const LAMPS_EVERY: u64 = 60;
+
+/// Of its harm, what is left of a round on the other side of a plank; how many it goes through; how far past the face of
+/// one it is looked for again (m), and how often that is done.
+pub(super) const PLANK_LEAVES: f32 = 0.8;
+const PLANKS_MOST: usize = 3;
+const PAST_A_PLANK: f32 = 0.09;
+const PLANK_LOOKS: usize = 24;
 
 type Solid = (Vec3, Vec3);
 const fn s(a: [f32; 3], b: [f32; 3]) -> Solid { (Vec3::from_array(a), Vec3::from_array(b)) }
@@ -96,6 +103,34 @@ impl Game {
         let wall = self.places.ray(from, dir, far);
         self.metal(from, dir, wall.map_or(far, |w| w.far), but, false).or(wall)
     }
+    /// The first thing on a line that stops a round, and the planks it goes through before that, the nearest first: boards
+    /// over a door or a window, a wooden door, and whatever somebody built of wood.
+    pub fn line_through(&self, from: Vec3, dir: Vec3, far: f32) -> (Option<Struck>, Vec<Struck>) {
+        let mut planks: Vec<Struck> = Vec::new();
+        let mut gone = 0.0;
+        for _ in 0..PLANK_LOOKS {
+            let Some(w) = self.line(from + dir * gone, dir, far - gone) else { return (None, planks) };
+            let w = Struck { far: w.far + gone, ..w };
+            if !self.is_plank(&w.what) { return (Some(w), planks) }
+            // The same board is met again until the round is out of it.
+            if planks.last().is_none_or(|p| p.what != w.what) {
+                if planks.len() == PLANKS_MOST { return (Some(w), planks) }
+                planks.push(w);
+            }
+            gone = w.far + PAST_A_PLANK;
+            if gone >= far { return (None, planks) }
+        }
+        (None, planks)
+    }
+    /// Wood no thicker than a hand: a round goes through it.
+    fn is_plank(&self, what: &What) -> bool {
+        match *what {
+            What::Gate(c, n) => self.places.shut(c, n).boards > 0 || self.places.made.get(&c).is_some_and(|k| k.gates[usize::from(n)].door),
+            What::Placed(c, id) => self.places.changed.get(&c).and_then(|k| k.placed.iter().find(|p| p.id == id)).is_some_and(|p| matches!(p.what, Works::Wall | Works::Doorway | Works::Window | Works::Fence)),
+            _ => false,
+        }
+    }
+
     /// Nothing hard lies between two places. Glass counts as nothing.
     pub fn sees(&self, a: Vec3, b: Vec3) -> bool {
         let far = a.distance(b);

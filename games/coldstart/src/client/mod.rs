@@ -15,10 +15,12 @@ mod finds;
 mod fx;
 mod fists;
 pub mod gauge;
+mod grid;
 mod guide;
 mod hands;
 mod hud;
 mod icons;
+mod lifts;
 pub mod options;
 mod opened;
 mod outline;
@@ -84,6 +86,25 @@ const COMES_BACK: f32 = 0.25;
 const PRESSED_TWICE: f32 = 0.35;
 /// Seconds in which the second press has to come from somebody who gives up.
 const GIVES_UP: f32 = 2.5;
+/// Seconds the button is held to get out of what drives, and metres a second from which it drives: the same button loads.
+pub(super) const GETS_OUT: f32 = 0.55;
+const DRIVES_FROM: f32 = 2.0;
+
+/// Whether somebody sits in something that is on its way: a press alone does not throw them out of it.
+pub(super) fn is_under_way(game: &Game) -> bool {
+    game.hero.seat.is_some_and(|(id, _)| game.cars.iter().any(|c| c.id == id && c.vel.length() > DRIVES_FROM))
+}
+/// What the button that gets out does in this picture: how long it has been held, and whether they get out. What is held when it
+/// begins to drive, or was held to get in, does not count.
+pub(super) fn gets_out(held_for: Option<f32>, under_way: bool, hit: bool, down: bool, dt: f32) -> (Option<f32>, bool) {
+    if !under_way { return (None, hit) }
+    match held_for {
+        _ if !down => (None, false),
+        None => (hit.then_some(0.0), false),
+        Some(t) if t < GETS_OUT && t + dt >= GETS_OUT => (Some(t + dt), true),
+        Some(t) => (Some(t + dt), false),
+    }
+}
 /// Nobody gets out of a car that goes faster (m/s).
 pub(crate) const GETS_OUT_BELOW: f32 = 2.0;
 /// How far a wheel is turned by a pixel of the mouse.
@@ -147,6 +168,8 @@ pub struct Play {
     pub quick: Option<quick::Quick>,
     /// The wheel is turned over: gestures instead of words.
     pub gestures: bool,
+    /// Seconds for which the button to get out of something that drives has been held.
+    pub gets_out: Option<f32>,
     /// Seconds in which another press gives up.
     pub gives_up: f32,
     /// What is looked at in this picture, and what the buttons would do to it.
@@ -203,7 +226,7 @@ impl Play {
     fn new() -> Self {
         Self {
             game: None, on: false, slot: 0, door: None, visit: None, near: Near::default(), last_to: None, owed: 0.0, steps: 0, between: 0.0, limbs: crate::sim::shown::Shown::new(), rolling: glide::Rolling::default(), news: Vec::new(), heard: Vec::new(), look: Vec2::ZERO, ask: Input::default(), shines: Vec::new(), beams: Vec::new(), outside: false, grey: 1.0, night_eyes: 0.0, head_lamp: 0.0,
-            desk: Desk::new(read_all()), open: None, build: None, stands: false, shout: None, quick: None, gestures: false, gives_up: 0.0, prompt: None, aims: 0.0, runs: 0.0, opens: 0.0, taught: false, black: 1.0, land: false, waited: 0.0, quit: false, kept: 0.0, writer: saves::Writer::default(), still: false, film: film::View::default(), player: None, watch: None, slow: (0.0, 1.0), leant: 0.0, drawn: 0.0, turns_in: 0.0, omen: (crate::data::nights::Night::Usual, 0.0),
+            desk: Desk::new(read_all()), open: None, build: None, stands: false, shout: None, quick: None, gestures: false, gets_out: None, gives_up: 0.0, prompt: None, aims: 0.0, runs: 0.0, opens: 0.0, taught: false, black: 1.0, land: false, waited: 0.0, quit: false, kept: 0.0, writer: saves::Writer::default(), still: false, film: film::View::default(), player: None, watch: None, slow: (0.0, 1.0), leant: 0.0, drawn: 0.0, turns_in: 0.0, omen: (crate::data::nights::Night::Usual, 0.0),
         }
     }
     /// Whether anything is open that the hands are needed for.
@@ -704,6 +727,14 @@ fn step(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, windows: Query
                 }
             }
         }
+        // Out of what drives it takes longer than a press, for the same button loads.
+        if game.hero.seat.is_some() {
+            let under_way = is_under_way(game);
+            let (held, out) = gets_out(play.gets_out, under_way, hit(Do::Use), o.binds.down(&d, Do::Use), dt);
+            play.gets_out = held;
+            if under_way && d.is_pad() && hit(Do::Use) { new.reload = true }
+            new.tap = out;
+        } else { play.gets_out = None }
         // Down, it takes two presses to give up: one alone could be an accident.
         play.gives_up = if game.hero.down.is_some() { (play.gives_up - dt).max(0.0) } else { 0.0 };
         if game.hero.down.is_some() && new.tap {
@@ -1137,7 +1168,7 @@ fn to_page(d: &Devices, o: &Options, paper: &mut Paper, play: &Play, cursor: Opt
         if map { click = d.up(left) && paper.drag < 5.0 }
     }
     // In the pack things can be pulled about, so that a click counts when the button comes up again.
-    let gear = play.on && !play.desk.covers() && play.open == Some(Open::Pack(0));
+    let gear = play.on && !play.desk.covers() && (play.desk.picks.is_some() || matches!(play.open, Some(Open::Pack(0) | Open::Smith(_) | Open::World(crate::sim::game::Page::Shop { .. } | crate::sim::game::Page::Chest(_) | crate::sim::game::Page::Trade))));
     let pulled = gear && (d.down(left) || d.up(left)) && at.is_some_and(|p| (p.0 - paper.pressed.0).abs().max((p.1 - paper.pressed.1).abs()) >= PULLED);
     if gear { click = d.up(left) && !pulled }
     // The map is moved by the pixel, a thing is turned by the radian.
@@ -1148,7 +1179,7 @@ fn to_page(d: &Devices, o: &Options, paper: &mut Paper, play: &Play, cursor: Opt
     let again = matches!(play.open, Some(Open::Pack(_))) && !play.desk.covers() && (shuts(Do::Pack) || map && shuts(Do::Map)) || play.open.is_some() && (pad(GamepadButton::Start) || pad(GamepadButton::Select));
     Said {
         step, scroll: if map { 0 } else { d.scroll.clamp(-1.0, 1.0) as i32 }, accept: enter || key(KeyCode::Space) && !typing || key(KeyCode::KeyE) && !tabs && !typing || pad(GamepadButton::South),
-        back: key(KeyCode::Escape) || key(KeyCode::Backspace) && !typing || pad(GamepadButton::East) || d.hit(mouse(MouseButton::Right)) || again,
+        back: key(KeyCode::Escape) || key(KeyCode::Backspace) && !typing || pad(GamepadButton::East) || d.hit(mouse(MouseButton::Right)) || again, right: d.hit(mouse(MouseButton::Right)),
         alt: key(KeyCode::KeyX) && !typing || pad(GamepadButton::West), more: (key(KeyCode::KeyZ) || key(KeyCode::Delete)) && !typing || pad(GamepadButton::North),
         drop: key(KeyCode::KeyG) && !typing || pad(GamepadButton::RightTrigger2), pulls: pulled.then_some(paper.pressed), lets_go: pulled && d.up(left),
         tab: i32::from(key(KeyCode::KeyE) && !typing || pad(GamepadButton::RightTrigger)) - i32::from(key(KeyCode::KeyQ) && !typing || pad(GamepadButton::LeftTrigger)),
@@ -1167,7 +1198,7 @@ fn page_of(play: &Play) -> u64 {
         Some(Open::Pack(n)) => easel::key(("pack", n, d.is_choosing())),
         Some(Open::Pause) => 2,
         Some(Open::Smith(_)) => 3,
-        Some(Open::World(p)) => easel::key(("world", std::mem::discriminant(&p))),
+        Some(Open::World(p)) => easel::key(("world", std::mem::discriminant(&p), d.is_choosing())),
     }
 }
 
@@ -1283,6 +1314,20 @@ mod tests {
     }
 
     /// Whoever presses while the drawn needle is on the drawn mark hits: always, on any machine, and with any device.
+    #[test]
+    fn out_of_what_drives_one_gets_only_by_holding_it() {
+        const DT: f32 = 1.0 / 60.0;
+        assert_eq!(gets_out(None, false, true, true, DT), (None, true), "standing, a press is enough");
+        let (mut held, mut out) = (None, 0);
+        for n in 0..120 { let r = gets_out(held, true, n == 0, n < 10, DT); held = r.0; out += usize::from(r.1) }
+        assert_eq!(out, 0, "a press loads, and nobody falls out");
+        for n in 0..120 { let r = gets_out(held, true, n == 0, true, DT); held = r.0; out += usize::from(r.1) }
+        assert_eq!(out, 1, "held, once");
+        // Held from before it drove: not at all.
+        (held, out) = (None, 0);
+        for _ in 0..120 { let r = gets_out(held, true, false, true, DT); held = r.0; out += usize::from(r.1) }
+        assert_eq!(out, 0);
+    }
     #[test]
     fn a_press_on_the_mark_is_a_hit_at_any_rate_of_pictures() {
         for pictures in [20.0, 30.0, 47.0, 60.0, 144.0, 240.0] {

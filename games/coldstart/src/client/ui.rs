@@ -11,6 +11,8 @@ pub struct Said {
     pub scroll: i32,
     pub accept: bool,
     pub back: bool,
+    /// It was the right button of the mouse that said so: on a thing it means something else.
+    pub right: bool,
     /// The second and the third thing one can do with something.
     pub alt: bool,
     pub more: bool,
@@ -159,6 +161,12 @@ impl Ui {
         ahead.or_else(|| if y == 0 { None } else { self.was.iter().filter(|s| s.id != now.id).map(|s| (s, along(s))).filter(|(_, a)| a.0 < -2 && a.2).min_by_key(|(_, a)| a.0).map(|(s, _)| s.id) })
     }
 
+    /// Where an entry of this frame is, for hands at play in a test.
+    #[cfg(test)]
+    pub fn middle_of(&self, id: u32) -> Option<(i32, i32)> {
+        self.spots.iter().find(|s| s.id == id && s.seen).map(|s| (s.at[0] + s.at[2] / 2, s.at[1] + s.at[3] / 2))
+    }
+
     /// Something that can be chosen. Drawing it is up to whoever asks.
     pub fn spot(&mut self, id: u32, at: [i32; 4], side: bool, seen: bool) -> Did {
         if self.still { return Did::default() }
@@ -219,7 +227,14 @@ impl Ui {
 
     /// Entries that may be more than fit. Calls back for each that is on the screen, after asking what
     /// was done to it; `ids` begin at `first`.
-    pub fn list(&mut self, first: u32, area: [i32; 4], row: i32, many: usize, mut each: impl FnMut(&mut Self, usize, [i32; 4], Did)) {
+    pub fn list(&mut self, first: u32, area: [i32; 4], row: i32, many: usize, each: impl FnMut(&mut Self, usize, [i32; 4], Did)) {
+        self.lists(first, area, row, many, false, each);
+    }
+    /// The same for entries each of which has something left and right change.
+    pub fn list_of_many(&mut self, first: u32, area: [i32; 4], row: i32, many: usize, each: impl FnMut(&mut Self, usize, [i32; 4], Did)) {
+        self.lists(first, area, row, many, true, each);
+    }
+    fn lists(&mut self, first: u32, area: [i32; 4], row: i32, many: usize, side: bool, mut each: impl FnMut(&mut Self, usize, [i32; 4], Did)) {
         let [x, y, w, h] = area;
         let on = self.at.checked_sub(first).map(|n| n as i32).filter(|n| (*n as usize) < many);
         let n = self.offs.iter().position(|o| o.0 == first).unwrap_or_else(|| { self.offs.push((first, 0)); self.offs.len() - 1 });
@@ -230,7 +245,7 @@ impl Ui {
         for i in 0..many {
             let at = [x, y + i as i32 * row - off, w - if most > 0 { 5 } else { 0 }, row - 1];
             let seen = at[1] >= y && at[1] + row - 1 <= y + h;
-            let d = self.spot(first + i as u32, at, false, seen);
+            let d = self.spot(first + i as u32, at, side, seen);
             if seen { each(self, i, at, d) }
         }
         if most > 0 {
@@ -252,11 +267,11 @@ impl Ui {
             let over = self.said.at.is_some_and(|p| inside(&at, p));
             if i == now { self.c.rect(x, y, w, 15, [74, 52, 30, 235]); self.c.rect(x, y + 13, w, 2, AMBER) }
             self.c.text(x + 9, y + 4, 1, if i == now { PALE } else if over { AMBER } else { DIM }, n);
-            if over && self.said.click { to = i }
+            if over && self.said.click && !self.still { to = i }
             x += w;
         }
         self.c.text(x + 6, y + 4, 1, DIM, hint.1);
-        if self.said.tab != 0 { to = (now as i32 + self.said.tab).rem_euclid(names.len() as i32) as usize }
+        if self.said.tab != 0 && !self.still { to = (now as i32 + self.said.tab).rem_euclid(names.len() as i32) as usize }
         if to != now { self.heard.push(Heard::Move) }
         to
     }

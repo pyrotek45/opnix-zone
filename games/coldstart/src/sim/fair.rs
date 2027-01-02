@@ -110,6 +110,7 @@ impl Game {
             Ask::Patch(p) if near(p.at, SHOT) && p.left.is_finite() && p.left < 60.0 => Ask::Patch(p),
             Ask::Noise { at, metres } if near(at, SHOT) => Ask::Noise { at, metres: within(metres, 0.0, 140.0)? },
             Ask::Gate { chunk, gate: n } if gate(chunk, n) => Ask::Gate { chunk, gate: n },
+            Ask::Lift { chunk, n, floor } if by(chunk) => Ask::Lift { chunk, n, floor },
             Ask::Board { chunk, gate: n, health } if gate(chunk, n) => Ask::Board { chunk, gate: n, health: within(health, 1.0, 4000.0)? },
             Ask::Unboard { chunk, gate: n } if gate(chunk, n) => Ask::Unboard { chunk, gate: n },
             Ask::Open { chunk, hold, luck } if by(chunk) => Ask::Open { chunk, hold, luck: within(luck, 0.0, 4.0)? },

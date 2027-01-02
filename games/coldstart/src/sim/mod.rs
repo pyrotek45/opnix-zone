@@ -24,6 +24,7 @@ pub mod foe;
 pub mod furnish;
 pub mod game;
 pub mod help;
+pub mod lift;
 mod line;
 pub mod loot;
 pub mod make;
@@ -45,6 +46,7 @@ pub mod tableaux;
 pub mod together;
 pub mod touch;
 pub mod trade;
+pub mod winding;
 pub mod world;
 
 pub use body::Input;

@@ -304,7 +304,8 @@ fn a_gun_is_held_with_both_hands_and_into_nobody() {
             if raise == 1.0 && kind.place(seat).space != Space::Saddle {
                 // The sights are before the eye, and look where it looks.
                 let sight = at + q * held.rear * GUN_SIZE;
-                assert!((sight - r.eyes).normalize().dot(q * Vec3::NEG_Z) > 0.99, "{kind:?} seat {seat}, looking {look:.2}: the eye is not behind the sights");
+                let behind = (sight - r.eyes).normalize().dot(q * Vec3::NEG_Z);
+                if behind < 0.99 { bad.push(format!("{kind:?} seat {seat}, looking {look:.2}: the eye is not behind the sights, {behind:.3}")) }
             }
             // The barrel, thinner than it is.
             let barrel = [(HANDS_ARE, Part { shape: oz_core::model::Shape::Cube, pos: at + q * Vec3::Z * -0.34, rot: q, size: Vec3::new(0.03, 0.05, 0.62), ..seats(kind).parts[0] })];

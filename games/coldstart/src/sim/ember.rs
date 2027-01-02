@@ -9,6 +9,7 @@ use super::{
     loot::Loot,
     world::level_at,
 };
+use crate::data::skills::Boost;
 use crate::data::{cues::Cue, stuff::{Rare, Stuff, heap}};
 use glam::{Vec2, Vec3};
 use std::f32::consts::TAU;
@@ -93,13 +94,14 @@ impl Game {
         let h = &mut self.hero;
         if h.down.is_some() { return }
         h.since_warm = 0.0;
+        let more = 1.0 + h.boost(Boost::Heat);
         h.life.warmth = (h.life.warmth + what.by() * 0.12).min(100.0);
         if h.hot > 0.0 {
             h.hot = (h.hot + what.by() * HOT_MORE).min(HOT_SECONDS);
             if matches!(what, Warms::Felled { .. }) { let by = h.most() * HOT_MENDS; self.mend(by) }
             return;
         }
-        h.heat += what.by();
+        h.heat += what.by() * more;
         if h.heat >= 100.0 {
             (h.heat, h.hot) = (100.0, HOT_SECONDS);
             h.breath = h.breath_most();

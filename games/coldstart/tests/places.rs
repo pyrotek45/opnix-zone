@@ -134,6 +134,51 @@ fn everything_to_come_across_is_got_to_and_left_again() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// Goes up by pushing ahead and nothing else. Says what became of it, if it did not work.
+fn walks_up(g: &mut Game, foot: Vec3, yaw: f32, tall: f32, flights: usize) -> Result<(), String> {
+    let way: Vec<Vec3> = coldstart::sim::winding::way_up(tall, flights).into_iter().map(|p| foot + Quat::from_rotation_y(yaw) * p).collect();
+    g.move_to(way[0] + Vec3::Y * 0.1);
+    let mut steps = 0;
+    for (n, to) in way.iter().enumerate().skip(1) {
+        let from = steps;
+        loop {
+            let off = Vec2::new(to.x - g.hero.at.x, to.z - g.hero.at.z);
+            if off.length() < 0.3 { break }
+            g.foes.clear();
+            let was = g.hero.at;
+            g.step(&Input { go: Vec2::Y, yaw: (-off.x).atan2(-off.y), ..Input::default() });
+            steps += 1;
+            if (g.hero.at.y - was.y).abs() > 0.25 { return Err(format!("a jolt of {} m at {}", g.hero.at.y - was.y, was - foot)) }
+            if steps - from > 300 { return Err(format!("stuck on the way to {n}, {}: at {}", *to - foot, g.hero.at - foot)) }
+        }
+        if (g.hero.at.y - to.y).abs() > 0.35 { return Err(format!("at landing {n} they are {} m up and it is {}", g.hero.at.y - foot.y, to.y - foot.y)) }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tower_is_climbed_by_walking() {
+    let mut bad = Vec::new();
+    for (seed, c, _, f) in some_of_each(1) {
+        let (tall, flights) = match f.what { Find::Lighthouse => (58.0 * 0.34, 10), Find::Lookout => (35.0 * 0.34, 6), _ => continue };
+        let mut g = new_game(seed);
+        g.places.chunk(c);
+        if let Err(e) = walks_up(&mut g, f.at, f.yaw, tall, flights) { bad.push(format!("{:?}: {e}", f.what)) }
+    }
+    // And a radio mast in the hills.
+    use coldstart::sim::chunk::Station;
+    let mut masts = 0;
+    for seed in 0..3 {
+        let mut g = new_game(seed);
+        let found = (-20..20).flat_map(|x| (-20..20).map(move |z| IVec2::new(x, z))).filter_map(|c| g.places.chunk(c).stations.iter().find(|s| s.0 == Station::Mast).map(|s| (c, s.1))).next();
+        let Some((_, at)) = found else { continue };
+        masts += 1;
+        let foot = at - Vec3::new(5.4 - 0.55, 0.9, 1.0 - 0.4);
+        if let Err(e) = walks_up(&mut g, foot, 0.0, 22.0 - 0.24, 10) { bad.push(format!("the mast at {at}: {e}")) }
+    }
+    assert!(bad.is_empty() && masts > 0, "{masts} masts, {bad:#?}");
+}
+
 #[test]
 fn one_goes_down_the_rope_and_stands_on_the_ground() {
     let (seed, c, n, f) = some_of_each(1).into_iter().find(|f| f.3.what == Find::Lookout).expect("a lookout");

@@ -66,6 +66,8 @@ const FILLS_AGAIN: u32 = 4;
 const LASTS: f32 = 600.0;
 /// Seconds something lies there before it comes to whoever is near: long enough to be seen falling and lying.
 const LIES_FIRST: f32 = 1.3;
+/// How often it is drawn again when it is not as good as it has to be.
+const THINGS_TRIED: usize = 12;
 /// What the tallest of them leaves: things, the first of them with a name, embers besides the one every great one has, and tokens.
 const CRIER_LEAVES: usize = 6;
 const CRIER_EMBERS: usize = 2;
@@ -73,9 +75,20 @@ const CRIER_TOKENS: u16 = 400;
 /// Half the width of what lies about (m).
 const DROP_WIDE: f32 = 0.12;
 /// How wide what comes out of something is spread (radians), at the most and for each of them, and how fast it flies (m/s).
-const FAN: f32 = 2.7;
-const FAN_EACH: f32 = 0.6;
-const FLIES: (f32, f32) = (1.25, 2.1);
+const FAN: f32 = 3.4;
+const FAN_EACH: f32 = 0.75;
+const FLIES: (f32, f32) = (1.5, 2.9);
+/// Radians from where one thing falls to where the next does: no two of a handful ever go the same way.
+const NEXT_WAY: f32 = 2.399_963;
+/// Metres a second something flies aside at the least, and for each that it is to go wide.
+const THROWN_OUT: (f32, f32) = (0.7, 0.75);
+/// Metres two things on the ground keep between them, and heaps, which are taken by walking over them; how fast they slide
+/// apart (m/s), for how long they may (s), and how far down that may lead (m).
+const APART: f32 = 0.62;
+const APART_HEAPS: f32 = 0.34;
+const SLIDES_APART: f32 = 1.7;
+const SETTLES_WITHIN: f32 = 5.0;
+const SLIDES_DOWN: f32 = 0.3;
 /// How many more rounds there are than the tables say, how much more often, how many of those who fall have some on them, and
 /// how often they are for a gun that somebody here carries.
 const ROUNDS_MORE: f32 = 1.6;
@@ -169,6 +182,13 @@ const RICH: u16 = 60;
 /// How many of them carry a map to something that is buried.
 const MAPS: f32 = 0.012;
 
+/// How many of something go into so much room.
+pub fn fits_in(room: f32, what: Stuff) -> u16 {
+    let each = what.facts().kilograms;
+    // A hair more, for a boot that is exactly full.
+    if each <= 0.0 { u16::MAX } else { ((room + 0.001) / each).clamp(0.0, f32::from(u16::MAX)) as u16 }
+}
+
 impl Game {
     /// Lets something fall, a little way off.
     pub fn throw(&mut self, what: Loot, at: Vec3, wide: f32) {
@@ -179,9 +199,10 @@ impl Game {
         self.falls(what, at, wide, true);
     }
     fn falls(&mut self, what: Loot, at: Vec3, wide: f32, had: bool) {
-        let a = self.rng.range(0.0, std::f32::consts::TAU);
-        let vel = Vec3::new(a.cos() * wide * 0.6, self.rng.range(2.6, 4.4), a.sin() * wide * 0.6);
         let id = self.new_id();
+        let a = (id % 1000) as f32 * NEXT_WAY + self.rng.range(-0.2, 0.2);
+        let out = (THROWN_OUT.0 + THROWN_OUT.1 * wide) * self.rng.range(0.8, 1.2);
+        let vel = Vec3::new(a.cos() * out, self.rng.range(2.6, 4.4), a.sin() * out);
         self.tell(Tell::Drop(Drop { id, at, vel, what, had, age: 0.0, rests: false }));
     }
 
@@ -268,7 +289,8 @@ impl Game {
         }
         for i in 0..things {
             let least = if f.kind == Kind::Crier { if i == 0 { Rare::Storied } else { Rare::Great } } else if facts.great && i == 0 { Rare::Great } else if facts.great || f.kind == Kind::Magpie { Rare::Fine } else { Rare::Plain };
-            let item = thing(&mut rng, f.level, luck, least, None);
+            // A part is as rare as it is: then it is something else that lies there.
+            let item = (0..THINGS_TRIED).map(|_| thing(&mut rng, f.level, luck, least, None)).find(|i| i.rare() >= least).unwrap_or_else(|| thing(&mut rng, f.level, luck, least, None));
             self.throw(Loot::Item(item), at, 1.6);
         }
     }
@@ -337,6 +359,7 @@ impl Game {
                 if d.vel.length() < 0.8 { d.rests = true; d.vel = Vec3::ZERO }
             }
         }
+        self.slide_apart(&mut drops, dt);
         drops.append(&mut self.drops);
         self.drops = drops;
         for id in grabs { self.ask(Ask::Grab { id }) }
@@ -348,6 +371,27 @@ impl Game {
             for id in old { self.tell(Tell::Gone(id)) }
         }
         let _ = STEP;
+    }
+
+    /// Nothing lies on top of something else for long: what has come down too near to another slides away from it, so that
+    /// each can be seen and taken by itself.
+    fn slide_apart(&self, drops: &mut [Drop], dt: f32) {
+        for n in 0..drops.len() {
+            let d = drops[n];
+            if !d.rests || !(0.0..SETTLES_WITHIN).contains(&d.age) { continue }
+            let mut away = Vec2::ZERO;
+            for (k, o) in drops.iter().enumerate() {
+                if k == n || !o.is_there() || (o.at.y - d.at.y).abs() > 0.5 { continue }
+                let gap = if matches!((d.what, o.what), (Loot::Item(_), Loot::Item(_))) { APART } else { APART_HEAPS };
+                let v = super::body::xz(d.at - o.at);
+                if v.length() < gap { away += v.normalize_or(Vec2::from_angle(d.id as f32 * NEXT_WAY)) * (1.0 - v.length() / gap) }
+            }
+            if away.length() < 0.02 { continue }
+            let (at, _) = self.places.walk(d.at, away.normalize() * SLIDES_APART * dt, DROP_WIDE, 0.2, 0.05);
+            let floor = self.places.support(Vec3::new(at.x, d.at.y, at.z), 0.1, 0.3) + 0.12;
+            // Not down a stair, nor off the edge of a roof.
+            if (floor - d.at.y).abs() < SLIDES_DOWN { drops[n].at = Vec3::new(at.x, floor, at.z) }
+        }
     }
 
     /// Takes something into the bag. Only what was found is more for a magpie: else whatever is put away
@@ -425,17 +469,27 @@ impl Game {
     pub(super) fn store(&mut self, who: Who, k: Keep, h: Option<Heap>, item: Option<Item>) {
         // What finds no place, for the chest is full or gone, goes back to whoever brought it.
         let (mut over, mut out) = (h, item);
+        // A car carries what it can carry. What weighs nothing always finds a place.
+        let room = self.boot_room(k);
+        let (h, item) = (h.map(|h| heap(h.what, h.many.min(fits_in(room, h.what)))), item.filter(|i| i.kilograms() <= room));
+        let brought = over.map_or(0, |h| h.many);
         self.with_keep(k, |heaps, items| {
             if let Some(h) = h {
                 let slot = &mut heaps[h.what as usize];
                 let goes_in = h.many.min(u16::MAX - *slot);
                 *slot += goes_in;
-                over = (goes_in < h.many).then(|| heap(h.what, h.many - goes_in));
+                over = (goes_in < brought).then(|| heap(h.what, brought - goes_in));
             }
             if let Some(i) = item && items.len() < CHEST_HOLDS { items.push(i); out = None }
         });
         let back: Vec<Loot> = over.map(Loot::Heap).into_iter().chain(out.map(Loot::Item)).collect();
         self.gives_back(who, back);
+    }
+
+    /// Kilograms that still go into the boot of a car. Chests have no end to them.
+    pub fn boot_room(&self, k: Keep) -> f32 {
+        let Keep::Boot(id) = k else { return f32::MAX };
+        self.cars.iter().find(|c| c.id == id).map_or(0.0, |c| (c.kind.facts().boot - c.carries()).max(0.0))
     }
 
     /// What somebody held out and nobody could take is theirs again.

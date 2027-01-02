@@ -110,6 +110,9 @@ pub fn words_for(l: &Loot) -> String {
     match l { Loot::Heap(h) => format!("{} {}", h.many, h.what.name()), Loot::Item(i) => i.name() }
 }
 
+/// Said when nothing more goes into a car.
+const BOOT_FULL: &str = "THE BOOT IS FULL. A LARGER CAR HAS MORE ROOM.";
+
 impl Game {
     pub fn name_of(&self, who: Who) -> String {
         if who == self.me { self.hero.life.name.clone() } else { self.mates.iter().find(|m| m.id == who).map_or_else(|| "SOMEBODY".into(), |m| m.name.clone()) }
@@ -332,12 +335,15 @@ impl Game {
     }
     /// Puts one thing into a chest.
     pub fn store_item(&mut self, k: Keep, n: usize) {
+        if self.hero.life.bag.items.get(n).is_some_and(|i| i.kilograms() > self.boot_room(k)) { self.toast(BOOT_FULL); self.cue(Cue::Deny); return }
         let Some(i) = self.take_out(n) else { return };
         self.ask(Ask::Store { chest: k, heap: None, item: Some(i) });
         self.cue(Cue::Swap);
     }
     pub fn store_heap(&mut self, k: Keep, what: Stuff, many: u16) {
-        let many = many.min(self.hero.life.bag.has(what));
+        let have = many.min(self.hero.life.bag.has(what));
+        let many = have.min(super::loot::fits_in(self.boot_room(k), what));
+        if have > 0 && many == 0 { self.toast(BOOT_FULL); self.cue(Cue::Deny); return }
         if many == 0 { self.cue(Cue::Deny); return }
         if what.facts().sort == Sort::Sun { self.toast("NO CHEST HOLDS THAT. IT BELONGS IN THE GREAT FIRE."); self.cue(Cue::Deny); return }
         self.hero.life.bag.pay(&[heap(what, many)]);
@@ -357,7 +363,7 @@ impl Game {
         if all.is_empty() { self.toast("NOTHING IS MARKED AS JUNK"); self.cue(Cue::Deny); return }
         let (mut many, mut worth) = (0, 0);
         for n in all {
-            let pays = u32::from(super::deeds::item_fetches(&self.hero.life.bag.items[n]));
+            let pays = u32::from(self.item_pays(&self.hero.life.bag.items[n]));
             // It has said why, and the next one would not go either.
             if !self.sell(n) { break }
             (many, worth) = (many + 1, worth + pays);

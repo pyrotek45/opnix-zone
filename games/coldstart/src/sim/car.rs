@@ -9,7 +9,7 @@ use super::{
     game::{Ask, Blow, Game, News, Tell, Who},
     places::{Places, STEP as UP, What},
 };
-use crate::data::{cues::Cue, skills::{Perk, Skill}, stuff::{Element, Heap}};
+use crate::data::{cues::Cue, skills::{Boost, Perk, Skill}, stuff::{Element, Heap}};
 use glam::{IVec2, Vec2, Vec3};
 use oz_core::model::Paint;
 pub use crate::data::cabins::{Board, Door, Hinge, Panel, Part, Space, Way};
@@ -70,6 +70,17 @@ pub(super) const BODY: usize = 3;
 pub(super) const DEAD: f32 = 0.08;
 const DRINKS: f32 = 0.018;
 const GRAVITY: f32 = 15.0;
+/// The most that a full back takes of its pull, and a body that is in pieces of its top.
+const LOAD_SLOWS: f32 = 0.30;
+const DRAGS: f32 = 0.18;
+/// How good a part is at which it is felt to be bad; how long an engine misses, and how long it runs between (s), at its worst and
+/// just before it is well again; and how much of a turn of the wheel bad tyres pull aside.
+pub const COUGHS_BELOW: f32 = 0.35;
+const COUGH_SECONDS: f32 = 0.28;
+const RUNS_BETWEEN: (f32, f32) = (0.7, 4.0);
+const PULLS_ASIDE: f32 = 0.16;
+/// What a body in pieces lets through to those inside, over what a whole one does.
+const BODY_LETS_THROUGH: f32 = 0.9;
 /// How stiff the springs are, how soon they come to rest, and how far they give.
 const SPRING: f32 = 130.0;
 const DAMPS: f32 = 19.0;
@@ -145,6 +156,17 @@ impl Lies {
     }
 }
 
+/// What whoever drives and what lies in the back make of how it goes: shares more, and the share of its load. Every machine
+/// works it out for the car it drives.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Feel {
+    pub power: f32,
+    pub grip: f32,
+    /// How much less a crash costs it.
+    pub spared: f32,
+    pub load: f32,
+}
+
 /// One car.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Car {
@@ -172,6 +194,11 @@ pub struct Car {
     pub used: bool,
     /// Where it was found.
     pub spot: Option<(IVec2, u16)>,
+    #[serde(skip)]
+    pub feel: Feel,
+    /// Seconds an engine that is nearly gone has coughed for, or runs until it does again.
+    #[serde(skip)]
+    pub coughs: f32,
 }
 
 /// The color of a car, as a number into [`Paint2::all`].
@@ -202,7 +229,7 @@ impl Car {
         let part = |k: i32| (state * (0.45 + 0.75 * r(k))).clamp(0.0, 1.0);
         Self {
             id, kind, at, yaw, pitch: 0.0, roll: 0.0, vel: Vec2::ZERO, rise: 0.0, fuel: kind.facts().tank * (0.35 + 0.5 * r(1)), parts: [part(2), part(3), part(4), part(5).max(0.3)], seats: [None; 4], steer: 0.0, lamps: false, honks: false, skids: 0.0, paint: Paint2((r(6) * 7.0) as u8), heaps: Vec::new(), items: Vec::new(),
-            used: false, spot: None,
+            used: false, spot: None, feel: Feel::default(), coughs: 0.0,
         }
     }
     pub fn half(&self) -> Vec3 {
@@ -215,6 +242,29 @@ impl Car {
     pub fn wrong(&self) -> Option<&'static str> {
         if self.fuel <= 0.0 { Some("NO FUEL") } else { (0..3).find(|i| self.parts[*i] <= DEAD).map(|i| ["THE ENGINE IS GONE", "THE TYRES ARE GONE", "THE BATTERY IS FLAT"][i]) }
     }
+    /// Kilograms in the back of it.
+    pub fn carries(&self) -> f32 {
+        crate::data::stuff::Stuff::ALL.iter().zip(&self.heaps).map(|(s, n)| s.facts().kilograms * f32::from(*n)).sum::<f32>() + self.items.iter().map(Item::kilograms).sum::<f32>()
+    }
+    /// How its parts and its load have it go now, each a share of what it does as new: its pull, its top, its hold on the road.
+    pub fn drives(&self) -> [f32; 3] {
+        let (engine, tyres, body) = (self.parts[ENGINE], self.parts[TYRES], self.parts[BODY]);
+        let load = self.feel.load.clamp(0.0, 1.0);
+        [
+            (0.38 + 0.62 * engine) * (1.0 - LOAD_SLOWS * load) * (1.0 + self.feel.power),
+            (0.55 + 0.45 * engine) * (1.0 - DRAGS * (1.0 - body)) * (1.0 + 0.4 * self.feel.power),
+            (0.35 + 0.65 * tyres) * (1.0 - 0.4 * LOAD_SLOWS * load) * (1.0 + self.feel.grip),
+        ]
+    }
+    /// What is felt of what is wrong with it, the worst first: for whoever sits in it.
+    pub fn feels(&self) -> Option<&'static str> {
+        self.wrong().or_else(|| {
+            let bad = |n: usize| self.parts[n] < COUGHS_BELOW;
+            if bad(ENGINE) { Some("THE ENGINE COUGHS") } else if bad(TYRES) { Some("IT PULLS TO ONE SIDE") } else if bad(BODY) { Some("IT IS FALLING APART") } else if self.parts[BATTERY] < COUGHS_BELOW { Some("THE LAMPS ARE WEAK") } else if self.feel.load > 0.8 { Some("IT IS HEAVY WITH WHAT IS IN THE BACK") } else { None }
+        })
+    }
+    /// Whether the engine has a gap just now.
+    pub fn is_coughing(&self) -> bool { self.coughs < 0.0 }
     /// Metres a second, ahead.
     pub fn pace(&self) -> f32 {
         self.vel.dot(flat(self.yaw))
@@ -280,13 +330,22 @@ impl Car {
         let floor = self.floor(places);
         let on = self.at.y <= floor.0 + TOUCHES;
         let rough = match ground { Paint::Slate | Paint::Metal | Paint::Planks => 1.0, Paint::Haze | Paint::White => f.rough * 0.62, _ => f.rough };
-        let tyres = 0.45 + 0.55 * self.parts[TYRES];
+        let [pulls, reaches, holds] = self.drives();
+        // An engine that is nearly gone misses now and then, the more the worse it is.
+        if self.parts[ENGINE] < COUGHS_BELOW && gas > 0.0 {
+            self.coughs -= dt;
+            if self.coughs < -COUGH_SECONDS { self.coughs = RUNS_BETWEEN.0 + (RUNS_BETWEEN.1 - RUNS_BETWEEN.0) * self.parts[ENGINE] / COUGHS_BELOW }
+        } else { self.coughs = self.coughs.max(0.0) }
+        let gas = if self.is_coughing() { gas * 0.15 } else { gas };
+        // On bad tyres it does not go quite where it is pointed. Which side is its own.
+        let worn = ((COUGHS_BELOW - self.parts[TYRES]) / COUGHS_BELOW).max(0.0);
+        let steer = (steer + PULLS_ASIDE * worn * if self.id.is_multiple_of(2) { 1.0 } else { -1.0 } * (self.vel.length() / 12.0).min(1.0)).clamp(-1.0, 1.0);
         let runs = self.runs() && self.seats[0].is_some();
         let mut pace = self.vel.dot(ahead);
         let mut side = self.vel - ahead * pace;
         if on {
-            let power = if runs { f.power * (0.5 + 0.5 * self.parts[ENGINE]) * (0.55 + 0.45 * rough) } else { 0.0 };
-            let top = f.top * (0.65 + 0.35 * self.parts[ENGINE]) * (0.62 + 0.38 * rough);
+            let power = if runs { f.power * pulls * (0.55 + 0.45 * rough) } else { 0.0 };
+            let top = f.top * reaches * (0.62 + 0.38 * rough);
             pace += gas * power * (1.0 - (pace / top).clamp(0.0, 1.0).powi(2)) * dt;
             let stops = brake * 15.0 * (0.5 + 0.5 * rough) * dt;
             if !runs {
@@ -306,7 +365,7 @@ impl Car {
         self.steer += (steer - self.steer) * (1.0 - (-hands * dt).exp());
         // Slow, it turns as tight as its wheels do; fast, as tight as its tyres bear.
         let tight = f.turn * (pace / 5.0).clamp(-1.0, 1.0);
-        let bears = f.grip * BEARS / pace.abs().max(1.0);
+        let bears = f.grip * BEARS * (0.55 + 0.45 * holds) / pace.abs().max(1.0);
         let bites = tight.clamp(-bears, bears);
         let by = -self.steer * bites * if on { 1.0 } else { 0.25 } * if slide { 1.35 } else { 1.0 };
         let was_yaw = self.yaw;
@@ -333,7 +392,7 @@ impl Car {
         let ahead = flat(self.yaw);
         pace = self.vel.dot(ahead);
         side = self.vel - ahead * pace;
-        let grip = f.grip * tyres * rough * if slide { 0.16 } else { 1.0 } * if on { 1.0 } else { 0.05 };
+        let grip = f.grip * holds * rough * if slide { 0.16 } else { 1.0 } * if on { 1.0 } else { 0.05 };
         let was = side.length();
         side *= (-grip * dt).exp();
         self.skids = if on { was } else { 0.0 };
@@ -356,7 +415,7 @@ impl Car {
             hard = (before - self.vel).length() * 0.8;
             if go != Vec2::ZERO && pace > 2.0 { self.yaw += turn(self.yaw, super::body::toward(go)) * (1.0 - (-SCRAPES * dt).exp()) }
         }
-        if hard > 4.5 { self.parts[BODY] = (self.parts[BODY] - (hard - 4.0) * 0.012 / f.weight.sqrt()).max(0.0); self.parts[ENGINE] = (self.parts[ENGINE] - (hard - 4.0) * 0.004).max(0.0) }
+        if hard > 4.5 { self.parts[BODY] = (self.parts[BODY] - (hard - 4.0) * 0.012 * (1.0 - self.feel.spared).max(0.2) / f.weight.sqrt()).max(0.0); self.parts[ENGINE] = (self.parts[ENGINE] - (hard - 4.0) * 0.004 * (1.0 - self.feel.spared).max(0.2)).max(0.0) }
         self.at.x += go.x;
         self.at.z += go.y;
         // Up and down, on springs: a kerb is felt and not flown over, a ramp is.
@@ -472,6 +531,8 @@ impl Game {
         let driving = self.hero.seat.filter(|s| s.1 == 0).map(|s| s.0);
         let hands = self.sits_still();
         let (engines, roadie) = (self.hero.skill(Skill::Engines), self.hero.perk(Perk::Roadie) + self.mates.iter().filter(|m| m.pose.roadie && driving.is_some() && m.pose.seat.map(|s| s.0) == driving).count() as f32);
+        let (power, grip, spared) = (self.hero.boost(Boost::Power), self.hero.boost(Boost::Grip), self.hero.boost(Boost::Doors));
+        let (drinks, crash) = (self.hero.spared(Boost::Fuel), self.hero.spared(Boost::Crash));
         let mut cars = std::mem::take(&mut self.cars);
         let me = self.me;
         let (mut gone, mut pushed, mut shoves) = (Vec::new(), Vec::new(), Vec::new());
@@ -501,7 +562,10 @@ impl Game {
             let (gas, brake, steer, slide) = if mine && hands { (input.gas, input.brake, input.go.x, input.jump || input.dodge) } else { (0.0, 0.35, 0.0, false) };
             // Until somebody has sat down the engine does nothing: with it, what only holds the car would drive it back.
             let still_getting_in = if mine && !hands { c.seats[0].take() } else { None };
+            if mine { c.feel = Feel { power: power + 0.006 * engines, grip, spared, load: c.carries() / c.kind.facts().boot } }
+            let coughed = c.is_coughing();
             let (mut hard, what) = c.drive(&self.places, gas, brake, steer, slide, ground, dt);
+            if mine && c.is_coughing() && !coughed { self.news.push(News::Cue(Cue::Cough)) }
             if still_getting_in.is_some() { c.seats[0] = still_getting_in }
             if mine || c.vel.length() > 0.5 {
                 for o in before.iter_mut().chain(after) {
@@ -528,7 +592,7 @@ impl Game {
                 c.lamps &= c.parts[BATTERY] > DEAD;
                 if c.runs() {
                     let less = (1.0 - 0.022 * engines) * (1.0 - 0.35 * roadie.min(1.0));
-                    c.fuel = (c.fuel - (0.12 + gas) * DRINKS * c.kind.facts().tank / 40.0 * less * dt).max(0.0);
+                    c.fuel = (c.fuel - (0.12 + gas) * DRINKS * c.kind.facts().tank / 40.0 * less * drinks * (1.0 + 0.4 * c.feel.load.min(1.0)) * dt).max(0.0);
                     c.parts[ENGINE] = (c.parts[ENGINE] - 0.00012 * gas * less * dt).max(0.0);
                     if c.fuel <= 0.0 { self.news.push(News::Toast("OUT OF FUEL".into())); self.news.push(News::Cue(Cue::Stall)) }
                 }
@@ -538,7 +602,7 @@ impl Game {
                 if hard > 4.5 {
                     self.news.push(News::Crash(hard));
                     self.hero.shake = self.hero.shake.max((hard * 0.05).min(0.9));
-                    if hard > 11.0 { knock = Some(((hard - 11.0) * 2.4, c.at)) }
+                    if hard > 11.0 { knock = Some(((hard - 11.0) * 2.4 * crash * (1.0 + BODY_LETS_THROUGH * (1.0 - c.parts[BODY])), c.at)) }
                     match what { Some(What::Placed(k, id)) => self.ask(Ask::Damage { chunk: k, id, harm: hard * 22.0 }), Some(What::Gate(k, n)) => self.ask(Ask::Batter { chunk: k, gate: n, harm: hard * 20.0 }), _ => {} }
                 }
                 self.runs_over(c, dt);
@@ -651,7 +715,7 @@ impl Game {
             let wide = e.kind.facts().wide;
             let (a, b) = (d.dot(ahead), d.dot(right));
             if a.abs() > f.half.z + wide || b.abs() > f.half.x + wide || (e.at.y - c.at.y).abs() > 1.6 || d.dot(c.vel) < 0.0 { return None }
-            let harm = speed * speed * 0.9 * f.weight * super::foe::Foe::strength(e.level).powi(2);
+            let harm = (1.0 + self.hero.boost(Boost::Ram)) * speed * speed * 0.9 * f.weight * super::foe::Foe::strength(e.level).powi(2);
             Some(Blow { foe: e.id, harm, shake: speed * f.weight, element: Element::None, takes: false, push: c.vel * 1.15 + right * b.signum() * speed * 0.4, head: false, at: e.middle(), blade: false })
         }).collect();
         for b in hit {

@@ -51,10 +51,10 @@ impl Item {
     }
     pub fn kilograms(&self) -> f32 {
         match self {
-            Item::Gun { seed, .. } => [1.2, 1.4, 2.8, 3.8, 3.6, 3.6, 3.8, 3.4, 5.5, 8.0, 6.5][seed.kind as usize],
-            Item::Blade { seed, .. } => [2.0, 1.4, 1.4, 3.2, 5.5, 2.0, 2.2, 0.4, 1.8, 1.0][seed.kind as usize],
-            Item::Plate { .. } => 4.0,
-            Item::Core { .. } | Item::Fit { .. } => 0.3,
+            Item::Gun { seed, .. } => [0.6, 0.7, 1.3, 1.8, 1.7, 1.7, 1.8, 1.6, 2.6, 3.8, 3.0][seed.kind as usize],
+            Item::Blade { seed, .. } => [0.9, 0.7, 0.7, 1.5, 2.6, 0.9, 1.0, 0.2, 0.8, 0.5][seed.kind as usize],
+            Item::Plate { .. } => 1.8,
+            Item::Core { .. } | Item::Fit { .. } => 0.1,
         }
     }
     pub fn worth(&self) -> u32 {
@@ -99,7 +99,7 @@ pub struct Bag {
 
 /// The most of one kind of round that can be carried, and of anything else.
 fn most(what: Stuff) -> u16 {
-    match what.facts().sort { Sort::Ammo => match what { Stuff::Rocket => 12, Stuff::Shell => 80, _ => 360 }, Sort::Money => 9999, Sort::Sun => super::ember::CARRIES, Sort::Material => 400, _ => 30 }
+    match what.facts().sort { Sort::Ammo => match what { Stuff::Rocket => 30, Stuff::Shell => 250, _ => 999 }, Sort::Money => 9999, Sort::Sun => super::ember::CARRIES, Sort::Material => 999, _ => 99 }
 }
 
 /// From how many things on nothing more is picked up; and how many a life may have that was written
@@ -108,7 +108,7 @@ const THINGS: usize = 300;
 pub(super) const THINGS_EVER: usize = 4000;
 
 /// Kilograms anybody can carry.
-pub const CARRY: f32 = 70.0;
+pub const CARRY: f32 = 120.0;
 
 /// How the things in a bag are laid out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,6 +196,6 @@ mod tests {
         assert_eq!(b.has(Stuff::Wood), 5);
         assert!(b.pay(&[heap(Stuff::Wood, 3)]));
         assert_eq!(b.has(Stuff::Wood), 2);
-        assert_eq!(b.put(heap(Stuff::Rocket, 20)), 8);
+        assert_eq!(b.put(heap(Stuff::Rocket, 35)), 5);
     }
 }

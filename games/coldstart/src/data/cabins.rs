@@ -5,6 +5,7 @@
 
 use crate::sim::chunk::CarKind;
 use glam::{Quat, Vec3};
+use std::f32::consts::PI;
 
 /// Seats one can change between from inside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,9 +188,12 @@ static BIKE: Cabin = Cabin {
     roof: f32::MAX,
 };
 
-/// Radians aside from straight ahead at which the pillar of a windscreen is for whoever sits behind it, and half as
-/// broad as it is to a barrel.
-const PILLAR: (f32, f32) = (0.69, 0.19);
+/// Radians round at which somebody at a window has come as far as straight behind the car, and a little past it.
+const STRAIGHT_BACK: f32 = PI + 0.12;
+/// Radians aside from straight ahead at which somebody in front begins to lean out, before the pillar of the windscreen is in
+/// the way, and how many more it takes until they are all the way out.
+const LEANS_FROM: f32 = 0.20;
+const LEANS_WITHIN: f32 = 0.22;
 
 impl CarKind {
     pub const ALL: [CarKind; 5] = [CarKind::Hatch, CarKind::Pickup, CarKind::Van, CarKind::Truck, CarKind::Bike];
@@ -300,14 +304,23 @@ impl CarKind {
     /// holding it into somebody else or the wall behind.
     pub fn field(self, seat: u8) -> (f32, f32) {
         let p = self.place(seat);
-        let right = match p.space { Space::Front => (-1.8, 0.12), Space::Rear => (-1.85, -0.85), Space::Bed => (-0.42, 2.5), Space::Saddle => (-1.55, 1.6) };
+        let right = match p.space { Space::Front => (-STRAIGHT_BACK, 0.12), Space::Rear => (-STRAIGHT_BACK, -0.25), Space::Bed | Space::Saddle => (-PI, PI) };
         if p.hips.x < 0.0 { (-right.1, -right.0) } else { right }
     }
-    /// Whether somebody there can hold a gun that way: within their field, and not into the pillar of the windscreen.
+    /// How far somebody there leans out of their window to hold a gun that way, from 0 to 1: past the pillar of the windscreen,
+    /// and as far round as straight behind the car. Nobody does where there is no window.
+    pub fn leans_out(self, seat: u8, way: f32) -> f32 {
+        let p = self.place(seat);
+        if !p.space.is_closed() { return 0.0 }
+        // To the side their window is on.
+        let out = way * -p.hips.x.signum();
+        let from = if p.space == Space::Front { LEANS_FROM } else { 0.0 };
+        eased((out - from) / LEANS_WITHIN)
+    }
+    /// Whether somebody there can hold a gun that way: within their field.
     pub fn may_hold(self, seat: u8, way: f32) -> bool {
         let (least, most) = self.field(seat);
-        let before_pillar = self.place(seat).space == Space::Front && (way.abs() - PILLAR.0).abs() < PILLAR.1 && way * self.place(seat).hips.x < 0.0;
-        (least..=most).contains(&way) && !before_pillar
+        (least..=most).contains(&way)
     }
     /// Those who sit beside, in the same space.
     pub fn beside(self, seat: u8) -> impl Iterator<Item = u8> {

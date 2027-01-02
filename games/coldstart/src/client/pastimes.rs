@@ -65,9 +65,20 @@ fn football() -> BlockModel {
     m
 }
 
-/// A ring that stands up, one metre wide from its middle.
-fn hoop(paint: Paint) -> BlockModel {
+/// How many rings ahead are shown, how many arrows lie between two of them, and how far those are over the road (m).
+const RINGS_SEEN: usize = 4;
+const ARROWS: usize = 4;
+const ARROW_OVER: f32 = 0.06;
+
+/// An arrowhead flat on the ground that points to +z.
+fn arrow(paint: Paint) -> BlockModel {
+    [-1.0_f32, 1.0].into_iter().fold(b(), |m, s| m.cube(paint, [s * 0.36, 0.012 + 0.008 * s, 0.0], [0.24, 0.02, 1.15]).rotated([0.0, -s * 42.0, 0.0]))
+}
+
+/// A ring that stands up, one metre wide from its middle; the one that is next is twice as broad.
+fn hoop(paint: Paint, next: bool) -> BlockModel {
     let mut m = b();
+    if next { for i in 0..28 { let a = i as f32 * TAU / 28.0; m = m.cube(Paint::Glow, [a.sin() * 0.91, a.cos() * 0.91, 0.0], [0.17, 0.035, 0.06]).rotated([0.0, 0.0, -a.to_degrees()]) } }
     for i in 0..28 { let a = i as f32 * TAU / 28.0; m = m.cube(paint, [a.sin(), a.cos(), 0.0], [0.16, 0.05, 0.05]).rotated([0.0, 0.0, -a.to_degrees()]) }
     m
 }
@@ -135,16 +146,34 @@ pub fn draw(game: &Game, easel: &mut Easel, meshes: &mut Assets<Mesh>, shines: &
     if let Some(p) = &game.pastime {
         match p.what {
             Sport::Race => if let Some(e) = p.entrants.iter().find(|e| e.who == game.me && e.time.is_none()) {
-                for k in 0..2_usize {
-                    let n = e.score.max(0) as usize + k;
-                    let Some(at) = game.rings.get(n).copied() else { continue };
-                    let from = if n == 0 { p.at } else { game.rings[n - 1] };
-                    let way = Vec2::new(at.x - from.x, at.z - from.z).normalize_or(Vec2::Y);
-                    let wide = (RING_WIDE - 1.6) * if k == 0 { 1.0 + 0.05 * (now * 5.0).sin() } else { 0.7 };
-                    let paint = if n + 1 == game.rings.len() { Paint::Green } else if k == 0 { Paint::Spark } else { Paint::Violet };
+                let next = e.score.max(0) as usize;
+                // The next one is large and bright, and those after it show where the way bends.
+                for k in 0..RINGS_SEEN {
+                    let Some((at, way)) = game.ring(next + k) else { continue };
+                    let last = next + k + 1 == game.rings.len();
+                    let wide = (RING_WIDE - 1.6) * if k == 0 { 1.0 + 0.05 * (now * 5.0).sin() } else { 0.62 };
+                    let paint = if last { Paint::Green } else if k == 0 { Paint::Spark } else { Paint::Violet };
                     let up = at + Vec3::Y * (wide * 0.72);
-                    easel.light(meshes, key(("ring of a race", k)), key(("hoop", paint)), Transform { translation: up, rotation: Quat::from_rotation_y(way.x.atan2(way.y)), scale: Vec3::new(wide, wide, 2.0) }, move || hoop(paint));
-                    if k == 0 { shines.push(Shine { at: at + Vec3::Y * 2.4, rgb: if paint == Paint::Green { [0.4, 1.0, 0.45] } else { [1.0, 0.7, 0.25] }, power: 1.3, reach: 16.0 }); fx.mote(up, [1.0, 0.8, 0.4], dt * 10.0) }
+                    easel.light(meshes, key(("ring of a race", next + k)), key(("hoop", paint, k == 0)), Transform { translation: up, rotation: Quat::from_rotation_y(way.x.atan2(way.y)), scale: Vec3::new(wide, wide, 2.0) }, move || hoop(paint, k == 0));
+                    if k == 0 { shines.push(Shine { at: at + Vec3::Y * 2.4, rgb: if last { [0.4, 1.0, 0.45] } else { [1.0, 0.7, 0.25] }, power: 1.5, reach: 18.0 }); fx.mote(up, [1.0, 0.8, 0.4], dt * 10.0) }
+                }
+                // Arrows on the ground from there to there, one after the other lit.
+                for k in 0..RINGS_SEEN - 1 {
+                    let (Some((b, w)), a) = (game.ring(next + k), if next + k == 0 { Some((p.at, Vec2::ZERO)) } else { game.ring(next + k - 1) }) else { continue };
+                    let Some((a, v)) = a else { continue };
+                    let far = a.distance(b);
+                    for i in 1..=ARROWS {
+                        let t = i as f32 / (ARROWS + 1) as f32;
+                        // A bend that leaves the one ring as that is turned, and comes into the other as it is.
+                        let (t2, t3) = (t * t, t * t * t);
+                        let (va, vb) = (Vec3::new(v.x, 0.0, v.y) * far, Vec3::new(w.x, 0.0, w.y) * far);
+                        let p = a * (2.0 * t3 - 3.0 * t2 + 1.0) + va * (t3 - 2.0 * t2 + t) + b * (3.0 * t2 - 2.0 * t3) + vb * (t3 - t2);
+                        let d = (a - b) * (6.0 * t2 - 6.0 * t) + va * (3.0 * t2 - 4.0 * t + 1.0) + vb * (3.0 * t2 - 2.0 * t);
+                        let y = game.places.support(p.with_y(game.places.ground(p.x, p.z) + 0.3), 0.1, 0.3);
+                        let beat = ((now * 1.6 - (k as f32 + t)).rem_euclid(1.0) * 2.0 - 1.0).abs();
+                        let lit = if k == 0 { Paint::Spark } else { Paint::Violet };
+                        easel.light(meshes, key(("arrow of a race", next + k, i)), key(("arrow", lit)), Transform { translation: p.with_y(y + ARROW_OVER), rotation: Quat::from_rotation_y(d.x.atan2(d.z)), scale: Vec3::new(1.0, 1.0, 1.0) * (0.65 + 0.5 * beat * beat) * if k == 0 { 1.0 } else { 0.75 } }, move || arrow(lit));
+                    }
                 }
             },
             Sport::Range => for n in (0..TARGETS).filter(|n| p.flat & 1 << n == 0) {

@@ -16,9 +16,6 @@ const REACH: f32 = 95.0;
 /// A step of a stair: so high, and so far on.
 const RISE: f32 = 0.34;
 const TREAD: f32 = 0.36;
-/// Half as wide as the ring of steps round a tower, and how many there are on a side of it.
-const RING: f32 = 2.6;
-const PER_SIDE: usize = 14;
 /// Half as wide as what those steps lead up to: they pass by on all sides of it.
 const TOP: f32 = 2.0;
 /// How many steps go up to a lamp, and to a lookout.
@@ -80,21 +77,16 @@ impl Set<'_> {
         }
         from[1] + steps as f32 * RISE
     }
-    /// Steps round the outside of something square, and what they lead up to. Says how high that is.
-    fn winds_up(&mut self, tread: P, floor: P, steps: usize) -> f32 {
-        let ring = [[-RING, -RING], [RING, -RING], [RING, RING], [-RING, RING]];
-        for s in 0..steps {
-            let t = s as f32 / PER_SIDE as f32;
-            let (n, f) = (t as usize % 4, t.fract());
-            let (a, b) = (ring[n], ring[(n + 1) % 4]);
-            let (x, z) = (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f);
-            let y = RISE * (s + 1) as f32;
-            // Alternately a hair apart, for they overlap at the corners.
-            self.block(tread, [x - 0.62, y - 0.1, z - 0.62], [x + 0.62, y, z + 0.62]);
-            // Each stands on the one below.
-            self.seen(P::Iron, [x - 0.05, y - RISE - 0.02, z - 0.05], [x + 0.05, y - 0.1, z + 0.05]);
-        }
+    /// Stairs round the outside of something square, and the floor they lead up to. Says how high that is.
+    fn winds_up(&mut self, tread: P, floor: P, steps: usize, flights: usize) -> f32 {
         let y = RISE * steps as f32;
+        let w = super::winding::winding(y, flights, P::Iron);
+        for (a, b) in w.treads { self.seen(tread, a.to_array(), b.to_array()) }
+        let corner = self.c.corner();
+        for (a, b) in w.hard { let (a, b) = (self.to(a), self.to(b)); self.c.solid(a.min(b) + corner, a.max(b) + corner, 0) }
+        // What is hard of it is said already: this is only seen.
+        let (at, turn) = (self.to(Vec3::ZERO), Quat::from_rotation_y(self.yaw));
+        self.c.layers[self.layer].model.parts.extend(turned(w.bars, turn, at).parts);
         self.block(floor, [-TOP, y - 0.12, -TOP], [TOP, y, TOP]);
         y
     }
@@ -141,7 +133,7 @@ pub(super) fn build(c: &mut Chunk, rng: &mut Rng, what: Find, at: Vec3, yaw: f32
 fn towers(s: &mut Set, what: Find) {
     match what {
         Find::Lighthouse => {
-            let y = s.winds_up(P::Iron, P::Iron, TO_LAMP);
+            let y = s.winds_up(P::Metal, P::Iron, TO_LAMP, 10);
             let mut m = b();
             for i in 0..6 { let (y0, d) = (i as f32 * 3.27, 3.6 - i as f32 * 0.08); m = m.cylinder(if i % 2 == 0 { P::Cream } else { P::Coral }, [0.0, y0 + 1.63, 0.0], [d, 3.26, d]) }
             for i in 0..5 { let a = i as f32 * 1.4; m = m.cube(P::Dark, [a.sin() * 1.74, 2.4 + i as f32 * 3.4, a.cos() * 1.74], [0.5, 0.8, 0.2]).rotated([0.0, a.to_degrees(), 0.0]) }
@@ -164,7 +156,7 @@ fn towers(s: &mut Set, what: Find) {
             s.seen(P::Glow, [-0.12, 2.35, 1.84], [0.12, 2.55, 2.0]);
         }
         Find::Lookout => {
-            let y = s.winds_up(P::Planks, P::Planks, TO_LOOKOUT);
+            let y = s.winds_up(P::Planks, P::Planks, TO_LOOKOUT, 6);
             for (x, z) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                 s.block(P::Wood, [x * 1.8 - 0.12, -0.1, z * 1.8 - 0.12], [x * 1.8 + 0.12, y - 0.12, z * 1.8 + 0.12]);
                 s.block(P::Wood, [x * 1.88 - 0.07, y, z * 1.88 - 0.07], [x * 1.88 + 0.07, y + 2.6, z * 1.88 + 0.07]);

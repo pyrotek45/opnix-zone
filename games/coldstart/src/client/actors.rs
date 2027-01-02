@@ -1285,6 +1285,9 @@ pub fn act(time: Res<Time>, mut play: ResMut<Play>, eye: Res<Eye>, mut cast: Res
                     if s.boards > 0 { easel.put(meshes, key((who, "boards")), key(("boards", size, s.boards)), Transform::from_translation(g.mid), || props::boards(g.half, s.boards)) }
                 }
             }
+            if off < super::lifts::SEEN_FROM {
+                for n in 0..k.shafts.len() as u8 { if let Some((s, l)) = game.places.lift(c, n) { super::lifts::show(easel, meshes, shines, (c, n), &s, &l, eye.at) } }
+            }
             if off < SMALL {
                 // What was looted stands open until there is something in it again.
                 if let Some(changed) = changed {

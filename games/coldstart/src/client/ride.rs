@@ -243,6 +243,19 @@ const OVER_A_ROOF: f32 = 0.10;
 const RISES: f32 = 0.42;
 const SHOULDER_AHEAD: f32 = 0.25;
 const HIPS_TURN: f32 = 0.70;
+/// Radians from where a seat looks at which somebody in the open begins to turn about on it, and has turned; and how high their
+/// feet go on the way (m).
+const TURNS_ABOUT: (f32, f32) = (1.15, 2.1);
+const STEPS_OVER: f32 = 0.22;
+/// How far out, up and back the hips of somebody go who leans out of a window (m), and how far over they lean (radians).
+const LEANS: Vec3 = Vec3::new(0.34, 0.30, 0.0);
+const LEANS_OVER: f32 = 0.42;
+/// From how far round on, and within how much more, they climb out as far as the sill and sit on it: to shoot at what is behind
+/// the car there has to be nothing but air behind the gun. And how much farther out and up that is (m).
+const SITS_ON_SILL: (f32, f32) = (1.55, 0.95);
+const ON_THE_SILL: Vec3 = Vec3::new(0.30, 0.10, 0.0);
+/// How much farther round they turn for that (radians).
+const LEANS_ROUND: f32 = 1.35;
 
 /// Somebody who holds a gun: upright between the knees, or up at the eye and out over the sill.
 fn holds(kind: CarKind, seat: u8, mut f: Frame, how: &How, held: &Held, body: &Body) -> Rides {
@@ -256,12 +269,27 @@ fn holds(kind: CarKind, seat: u8, mut f: Frame, how: &How, held: &Held, body: &B
     let aim = Vec2::new(look.x.clamp(least, most), look.y);
     let own = aim.x - p.faces;
     // Off the back of the seat, and round toward where they aim: first the shoulders, then all of them.
-    let round = if saddle { 0.0 } else { (own.abs() - CHEST_TURNS).clamp(0.0, HIPS_TURN).copysign(own) };
+    let open = !p.space.is_closed();
+    // With nothing round them they turn all the way about on the seat, legs and all, to shoot at what is behind.
+    let about = if open { PI * smooth((own.abs() - TURNS_ABOUT.0) / (TURNS_ABOUT.1 - TURNS_ABOUT.0)) } else { (own.abs() - CHEST_TURNS).clamp(0.0, HIPS_TURN) };
+    let out = kind.leans_out(seat, aim.x) * raise;
+    let about = if open { about } else { about + ((own.abs() - CHEST_TURNS - HIPS_TURN).clamp(0.0, LEANS_ROUND)) * out };
+    let round = about.copysign(own);
     f.0[TURN].y += round * raise;
+    if open && about > 0.0 {
+        // The feet go round with them, and over what is in their way.
+        let q = Quat::from_rotation_y(round * raise);
+        let over = v(0.0, STEPS_OVER * (about * raise).sin(), 0.0);
+        for i in 0..2 { f.0[FEET + i] = p.hips + q * (f.0[FEET + i] - p.hips) + over }
+    }
+    // Out of a window as far as the waist.
+    let sill = ON_THE_SILL * smooth((own.abs() - SITS_ON_SILL.0) / SITS_ON_SILL.1);
+    f.0[HIP] += v((LEANS.x + sill.x) * p.hips.x.signum(), LEANS.y + sill.y, LEANS.z) * out;
     f.0[TURN].x *= 1.0 - 0.7 * raise;
     // The left shoulder goes ahead, as it does with everybody who shoots.
     f.0[BACK].y += ((own - round).clamp(-CHEST_TURNS, CHEST_TURNS) - SHOULDER_AHEAD) * raise;
     f.0[BACK].x += look.y * 0.25 * raise;
+    f.0[TURN].z -= LEANS_OVER * p.hips.x.signum() * out;
     // Over the one before them it points up, and from a bed over the cab.
     let before = if saddle { smooth((1.0 - own.abs() / 0.9) * 1.6) } else if p.space == Space::Bed { smooth((1.0 - aim.x.abs() / 1.35) * 3.0) } else { 0.0 };
     // They half rise for that.

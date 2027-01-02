@@ -4,6 +4,7 @@
 use super::{Play, chart::{self, View, ink}, signs::{self, Look as Of}, options::{Do, Options, Set, name_buttons}, pages::{distance, rare_ink}, sky::Eye, ui::Ui};
 use crate::{
     sim::ember::SUNRISE,
+    data::skills::level_next,
     data::{cues::Cue, foes::Kind, lore::NOTES, nights::Night, stuff::{Element, Stuff}},
     sim::{Game, body::{Hand, flat}, director::Stage, foe::Mood, game::{EMOTES, News, Phase, SHOUTS}, loot::Loot, together::Known},
 };
@@ -19,6 +20,12 @@ const UNDER_CLOCK: i32 = 46;
 /// far from the middle, of the whole picture, an arrow stands for one that is not in it.
 const MARKS_TO: f32 = 26.0;
 const MARKS_NEAR: f32 = 7.0;
+/// Of the mark for the next ring of a race: how high over the road it is (m), how near the edge of the picture it becomes an
+/// arrow, how long that is, and its color.
+const RING_TOP: f32 = 8.6;
+const RING_EDGE: i32 = 24;
+const RING_ARROW: i32 = 13;
+const RING_INK: Ink = [255, 206, 84, 255];
 const MARKS_OUT: (f32, f32) = (0.24, 0.32);
 const BAD: Ink = [226, 72, 56, 255];
 /// The share of health below which a friend's bar turns red.
@@ -63,6 +70,8 @@ pub struct Hud {
     held_up: Option<(crate::sim::game::Who, crate::sim::bag::Item, f32)>,
     red: f32,
     shown: (f32, f32),
+    /// How full the bar of the level is drawn, and how much it still glows from what was learned just now.
+    learned: (f32, f32),
     lesson: Option<(usize, f32)>,
     /// Seconds since something large was written across the screen: one thing is told after another.
     calm: f32,
@@ -159,7 +168,7 @@ fn lesson(g: &Game, o: &Options) -> Option<usize> {
 fn caption(c: Cue) -> Option<&'static str> {
     Some(match c {
         Cue::Groan => "GROANING", Cue::Growl => "GROWLING", Cue::Shriek | Cue::Scream => "A SCREAM", Cue::FoeStep => "HEAVY STEPS", Cue::Servo => "SERVOS TURNING", Cue::WindUp => "SOMETHING DRAWS BACK", Cue::Beep => "BEEPING", Cue::Horn => "A DEEP HORN", Cue::Bark => "BARKING", Cue::Caw => "A BIRD LAUGHS", Cue::Hatch => "SOMETHING HATCHES", Cue::Lob => "A PARCEL IS SENT", Cue::Flash => "A SHUTTER CLICKS", Cue::Heal => "SOMETHING IS MENDED", Cue::Blast => "A BLAST", Cue::Glass => "GLASS BREAKS",
-        Cue::WoodHit => "SOMETHING BEATS ON WOOD", Cue::WoodBreak => "BOARDS GIVE WAY", Cue::DoorOpen => "A DOOR OPENS", Cue::SirenFar => "A SIREN, FAR OFF", Cue::Crier => "THE CRIER SOUNDS ITS SIRENS", Cue::CrierFar => "SOMETHING TALL WAILS, FAR OFF", Cue::CrierTalk => "A VOICE FROM HIGH UP, WITHOUT WORDS", Cue::Phone => "A PHONE RINGS", Cue::Bell => "A BELL", Cue::Whistle => "A WHISTLE", Cue::Cheer => "PEOPLE CHEER", Cue::Rocket => "FIREWORKS", Cue::Vault => "SOMETHING HEAVY ROLLS ASIDE", Cue::Knock => "KNOCKING", Cue::TrainHorn => "THE TRAIN", Cue::CarHorn => "A CAR HORN", Cue::Crash => "A CRASH", Cue::Pluck => "A GUITAR",
+        Cue::WoodHit => "SOMETHING BEATS ON WOOD", Cue::WoodBreak => "BOARDS GIVE WAY", Cue::DoorOpen => "A DOOR OPENS", Cue::SirenFar => "A SIREN, FAR OFF", Cue::Crier => "THE CRIER SOUNDS ITS SIRENS", Cue::CrierFar => "SOMETHING TALL WAILS, FAR OFF", Cue::CrierTalk => "A VOICE FROM HIGH UP, WITHOUT WORDS", Cue::Phone => "A PHONE RINGS", Cue::Bell => "A BELL", Cue::Whistle => "A WHISTLE", Cue::Cheer => "PEOPLE CHEER", Cue::Rocket => "FIREWORKS", Cue::Slides => "DOORS SLIDE", Cue::Chime => "A CHIME", Cue::Muzak => "ELEVATOR MUSIC", Cue::Vault => "SOMETHING HEAVY ROLLS ASIDE", Cue::Knock => "KNOCKING", Cue::TrainHorn => "THE TRAIN", Cue::CarHorn => "A CAR HORN", Cue::Crash => "A CRASH", Cue::Pluck => "A GUITAR",
         Cue::Pistol | Cue::Revolver | Cue::Smg | Cue::Rifle | Cue::Long | Cue::Shotgun | Cue::Heavy => "SHOTS", _ => return None,
     })
 }
@@ -225,6 +234,7 @@ impl Hud {
                 // Some give thanks and nothing else: then there is no sum to read, and no name of an errand.
                 News::Paid { tokens, words } => self.banner = Some((if words.is_empty() { "THANK YOU".into() } else { words.clone() }, if *tokens > 0 { format!("{tokens} TOKENS") } else { "YOU LEARNED SOMETHING.".into() }, 0.0, AMBER)),
                 News::Dawn(_) => { self.banner = Some(("IT HAS GONE BY".to_owned(), if g.fire_step() == SUNRISE { "THE MORNING. IT CAME." } else { "YOU ARE STILL HERE." }.into(), 0.0, PALE)); self.dawned = 0.0 }
+                News::Comfort(n) => self.banner = Some(("THIS IS A HOME".into(), format!("{n} THINGS MAKE IT ONE: MORE HEALTH, YOU LEARN FASTER, THE COLD WAITS"), 0.0, AMBER)),
                 News::Siren => { let n = g.tonight(); self.banner = Some((if n == Night::Usual { "THE BLACK COMES" } else { n.facts().name }.into(), n.facts().warning.into(), 0.0, night_ink(n))) }
                 News::Curfew => { let n = g.tonight(); self.banner = Some((n.facts().name.into(), n.facts().begins.into(), 0.0, night_ink(n))) }
                 News::Today => self.today = TODAY_SHOWS,
@@ -468,6 +478,34 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
             }
         }
     }
+    // The ring one has to go through next: how far it is, over it, or an arrow that says which way to turn.
+    if let Some(ring) = g.next_ring() {
+        let top = g.places.ground(ring.x, ring.z) + RING_TOP;
+        let far = format!("{:.0} M", ring.distance(hero.at));
+        match look.at(Vec3::new(ring.x, top, ring.z)).filter(|(x, _)| *x > RING_EDGE && *x < w - RING_EDGE) {
+            Some((x, y)) => {
+                let y = y.clamp(UNDER_CLOCK + 22, h - 90);
+                for i in 0..6 { c.rect(x - 6 + i, y - 6 + i, 13 - i * 2, 1, RING_INK) }
+                c.centred(x + 1, y - 17, 1, BLACK, &far);
+                c.centred(x, y - 18, 1, RING_INK, &far);
+            }
+            None => {
+                let (to, ahead) = (ring - eye.at, flat(eye.yaw));
+                let across = eye.turn.mul_vec3(Vec3::X);
+                let a = (to.x * across.x + to.z * across.z).atan2(to.x * ahead.x + to.z * ahead.y);
+                let way = (a.sin(), -a.cos());
+                let (x, y) = (mx as f32 + way.0 * MARKS_OUT.0 * w as f32, my as f32 + way.1 * MARKS_OUT.1 * h as f32);
+                for i in 0..RING_ARROW {
+                    let k = i as f32;
+                    let p = |s: f32| ((x - way.0 * k - way.1 * k * s) as i32, (y - way.1 * k + way.0 * k * s) as i32);
+                    c.line(p(0.8), p(-0.8), RING_INK);
+                }
+                let (tx, ty) = ((x - way.0 * 26.0) as i32, (y - way.1 * 22.0) as i32 - 3);
+                c.centred(tx + 1, ty + 1, 1, BLACK, &far);
+                c.centred(tx, ty, 1, RING_INK, &far);
+            }
+        }
+    }
     for n in &hud.numbers { if let Some((x, y)) = look.at(n.at) {
         // Large and white for a moment, then as large as it is; it jumps, and falls as it goes.
         let k = 1.0 - (n.age - 0.6).max(0.0) / 0.4;
@@ -589,9 +627,9 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
     // ---- One's own state, bottom left ----
     let (kx, ky) = (hud.knock.x as i32, hud.knock.y as i32);
     let x = 12 + kx;
-    let y = h - 58 + ky;
+    let y = h - 72 + ky;
     hud.shown.0 += (l.health - hud.shown.0) * (1.0 - (-7.0 * dt).exp());
-    c.rect(x - 4, y - 4, 156, 56, fade(BLACK, 0.42));
+    c.rect(x - 4, y - 4, 156, 70, fade(BLACK, 0.42));
     if hero.guard_most() > 0.0 { c.bar(x, y, 146, 4, hero.guard / hero.guard_most(), PLATE); for k in 1..4 { c.rect(x + 146 * k / 4, y, 1, 4, fade(BLACK, 0.8)) } }
     c.rect(x - 1, y + 7, 148, 11, SHADE);
     c.rect(x, y + 8, (146.0 * (hud.shown.0 / hero.most()).clamp(0.0, 1.0)) as i32, 9, [255, 214, 170, 120]);
@@ -619,6 +657,24 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
     if l.tune > 0.0 { sign(c, "MUSIC", GOOD) }
     if hero.laden() { sign(c, "LADEN", BAD) }
     if Game::in_sanctuary(hero.at) { sign(c, "SAFE", AMBER) }
+    // ---- The level, and how far it is to the next ----
+    let full = (l.learned / level_next(l.level)).clamp(0.0, 1.0);
+    if full > hud.learned.0 + 0.002 && hud.learned.1 < 0.5 { hud.learned.1 = 1.0 }
+    // A new level begins at the left again.
+    if full < hud.learned.0 - 0.02 { hud.learned.0 = 0.0 }
+    hud.learned.0 += (full - hud.learned.0) * (1.0 - (-5.0 * dt).exp());
+    hud.learned.1 = (hud.learned.1 - dt * 1.4).max(0.0);
+    let glow = hud.learned.1;
+    let badge = l.level.to_string();
+    let wide = canvas::width(&badge) + 8;
+    c.rect(x, y + 54, wide, 11, mix([96, 62, 26, 255], [255, 214, 120, 255], glow));
+    c.text(x + 4, y + 56, 1, PALE, &badge);
+    let (bar, long) = (x + wide + 3, 143 - wide);
+    c.rect(bar, y + 57, long, 5, SHADE);
+    c.rect(bar, y + 57, (long as f32 * full) as i32, 5, [255, 236, 180, 200]);
+    c.rect(bar, y + 57, (long as f32 * hud.learned.0) as i32, 5, mix(AMBER, [255, 250, 220, 255], glow));
+    for k in 1..5 { c.rect(bar + long * k / 5, y + 57, 1, 5, fade(BLACK, 0.55)) }
+    if l.points > 0 { let words = if l.points == 1 { "A PERK TO CHOOSE".to_string() } else { format!("{} PERKS TO CHOOSE", l.points) }; c.text(x + 158, y + 42, 1, fade(GOOD, 0.7 + 0.3 * (now * 3.0).sin()), &words); }
     // An eye that opens the better one is seen.
     let ex = x + 172;
     let ey = h - 20;
@@ -632,7 +688,7 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
 
     // ---- Those who are along, above it ----
     for (n, m) in g.mates.iter().enumerate() {
-        let y = h - 86 - n as i32 * 24;
+        let y = h - 114 - n as i32 * 24;
         let i = ink(m.paint);
         c.rect(x - 4, y - 3, 130, 21, fade(BLACK, 0.42));
         c.rect(x - 4, y - 3, 2, 21, if m.down { BAD } else { i });
@@ -904,7 +960,10 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
             c.rect(px - wide / 2 - 5, y - 20, wide + 10, 14, fade(BLACK, 0.62));
             c.centred(px, y - 17, 1, if s.shut() { GOOD } else { BAD }, &words);
         }
-        let said = [(Do::Use, Some(&p.tap)), (Do::Other, p.other.as_ref())];
+        // Out of what drives one gets by holding it.
+        let holds = super::is_under_way(g).then(|| format!("HOLD TO {}", p.tap));
+        if holds.is_some() && let Some(t) = play.gets_out { c.bar(px - 40, y + 32, 80, 3, (t / super::GETS_OUT).min(1.0), AMBER) }
+        let said = [(Do::Use, holds.as_ref().or(Some(&p.tap))), (Do::Other, p.other.as_ref())];
         for (row, (name, words)) in said.iter().filter_map(|(a, w)| w.filter(|w| !w.is_empty()).map(|w| (o.binds.prompt(d, *a), w))).enumerate() {
             let (key, ink) = (canvas::width(&name), if row == 0 { PALE } else { DIM });
             let wide = canvas::width(words) + key + 18;

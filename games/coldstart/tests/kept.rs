@@ -217,7 +217,7 @@ fn a_bag_has_an_end_and_junk_brings_what_is_said() {
     let item = Item::Core { seed: CoreSeed { seed: 3, rare: Rare::Plain } };
     g.hero.life.bag.items = vec![item; 500];
     assert!(g.hero.life.bag.is_full() && g.hero.life.is_whole(), "it is too much, but nobody loses their life over it");
-    assert_eq!(g.hero.life.bag.room(Stuff::Scrap), 400 - g.hero.life.bag.has(Stuff::Scrap));
+    assert_eq!(g.hero.life.bag.room(Stuff::Scrap), 999 - g.hero.life.bag.has(Stuff::Scrap));
     g.hero.life.bag.items.truncate(1);
     for _ in 0..2 { g.hero.life.bag.mark_next(0) }
     g.news.clear();

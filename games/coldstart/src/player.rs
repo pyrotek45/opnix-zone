@@ -347,7 +347,7 @@ impl Player {
     fn pack(&mut self, g: &mut Game) {
         if g.hero.life.points > 0 {
             const LIKES: [Perk; 14] = [Perk::SteadyHands, Perk::SecondWind, Perk::Reaper, Perk::Executioner, Perk::LongStride, Perk::GlassJaw, Perk::HotBarrel, Perk::Pockets, Perk::Magpie, Perk::Insulated, Perk::Counterweight, Perk::Slowburn, Perk::LightFeet, Perk::Tinkerer];
-            if let Some(p) = LIKES.into_iter().chain(Perk::ALL).find(|p| !g.hero.life.perks.contains(p)) { g.choose_perk(p); }
+            if let Some(p) = LIKES.into_iter().chain(Perk::ALL).find(|p| !g.hero.life.perks.contains(p) && p.is_open(&g.hero.life.perks)) { g.choose_perk(p); }
         }
         // As a player compares them, by the numbers on the page.
         let rounds = |g: &Game, i: &Item| if let Item::Gun { seed, .. } = i { let k = seed.build(); (f32::from(g.hero.life.bag.has(k.ammo)) / f32::from(k.stats.mag.max(1))).min(4.0) } else { 4.0 };

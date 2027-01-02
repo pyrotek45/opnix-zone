@@ -5,6 +5,7 @@ use super::{
     body::{Asked, Do, Hand, Input, REMEMBER, look, toward, xz},
     foe::Foe,
     game::{Ask, Blow as Hit, Game, News, Shot, ShotKind, Whose},
+    cover::PLANK_LEAVES,
     places::{Struck, What},
 };
 use crate::data::{
@@ -12,7 +13,7 @@ use crate::data::{
     cues::Cue,
     foes::Kind,
     guns::{GunKind, Quirk},
-    skills::{Perk, Skill},
+    skills::{Boost, CLOSE, FAR_OFF, Perk, SPITEFUL, Skill},
     stuff::{Element, Sort, Stuff},
 };
 use glam::{Quat, Vec2, Vec3};
@@ -177,7 +178,8 @@ impl Game {
         if h.seat.is_some() && h.perk(Perk::Shotgun) > 0.0 {
             wide *= 0.5;
         }
-        wide
+        if h.life.warmth < super::body::BAD { wide *= 1.0 + super::body::SHIVERS }
+        wide * h.spared(Boost::Spread)
     }
 
     /// Whether whoever rides along can hold a gun that way: not into somebody beside them, nor the wall behind.
@@ -321,7 +323,7 @@ impl Game {
 
     pub fn reload_haste(&self) -> f32 {
         let h = &self.hero;
-        (1.0 + 0.33 * h.perk(Perk::SteadyHands) + 0.015 * h.skill(Skill::Guns) + super::ember::WARM_RELOAD * h.heat / 100.0) * h.spirits()
+        (1.0 + 0.33 * h.perk(Perk::SteadyHands) + 0.015 * h.skill(Skill::Guns) + super::ember::WARM_RELOAD * h.heat / 100.0 + if h.seat.is_some() { h.boost(Boost::SeatReload) } else { 0.0 }) * h.spirits()
     }
 
     fn begin_reload(&mut self, gun: &crate::data::guns::Gun) {
@@ -347,6 +349,8 @@ impl Game {
         let backs = h.perk(Perk::BackToBack) + beside.filter(|o| o.back_to_back).count() as f32;
         if self.mates.iter().any(|o| o.at.distance(h.at) < 7.0) { m *= 1.0 + 0.16 * backs.min(2.0) }
         if h.hot > 0.0 { m *= super::ember::HOT_HARM }
+        if h.life.health < h.most() * SPITEFUL { m *= 1.0 + h.boost(Boost::Spite) }
+        if self.phase().curfew() { m *= 1.0 + h.boost(Boost::Black) }
         if self.mates.iter().any(|o| o.down) { m *= 1.0 + 0.5 * h.perk(Perk::LastOneUp) }
         m
     }
@@ -365,10 +369,10 @@ impl Game {
         let mut harm = s.damage * might * (1.0 + 0.02 * h.skill(Skill::Guns)) * (1.0 - WORN * wear);
         if last && let Quirk::LastWord(x) = gun.quirk { harm *= x }
         if h.arms.fresh { harm *= 1.0 + h.perk(Perk::HotBarrel); h.arms.fresh = false }
-        if h.seat.is_some() { harm *= 1.0 + 0.3 * h.perk(Perk::Shotgun) }
+        if h.seat.is_some() { harm *= 1.0 + 0.3 * h.perk(Perk::Shotgun) + h.boost(Boost::Seat) }
         h.arms.since = 0.0;
         h.arms.shots += 1;
-        let kick = shot_kick(gun.def.class, s.recoil, if h.crouch && s.bracing != Bracing::None { BRACED } else if h.crouch { 0.75 } else { 1.0 }, h.arms.aim > 0.6);
+        let kick = h.spared(Boost::Kick) * shot_kick(gun.def.class, s.recoil, if h.crouch && s.bracing != Bracing::None { BRACED } else if h.crouch { 0.75 } else { 1.0 }, h.arms.aim > 0.6);
         let settles = if gun.quirk == Quirk::Settles { 1.0 - 0.6 * (h.arms.held / 1.3).min(1.0) } else { 1.0 };
         h.arms.climb.shot(kick * settles, gun.seed.seed as f32 % 7.0);
         h.arms.bloom = (h.arms.bloom + 0.16 * kick.max(0.5)).min(1.6);
@@ -402,9 +406,13 @@ impl Game {
             let (x, y) = if s.pellets > 1 { pellet_offset(i, s.pellets, spin, (rng.range(-1.0, 1.0), rng.range(-1.0, 1.0))) } else { let a = rng.range(0.0, std::f32::consts::TAU); let r = rng.unit().sqrt(); (a.cos() * r, a.sin() * r) };
             let mut dir = turn * Vec3::new(x * spread, y * spread, -1.0).normalize();
             if let Quirk::Bends(by) = gun.quirk { dir = self.bend(eye, dir, by) }
-            let wall = self.line(eye, dir, FAR);
+            let (wall, planks) = self.line_through(eye, dir, FAR);
             let far = wall.map_or(FAR, |w| w.far);
             let mark = self.mark(eye, dir, far);
+            // Splinters on the way, and a little less of it behind each.
+            let gone = mark.map_or(far, |m| m.far);
+            let harm = harm * PLANK_LEAVES.powi(planks.iter().filter(|p| p.far < gone).count() as i32);
+            for p in planks.iter().filter(|p| p.far < gone) { self.news.push(News::Struck { at: eye + dir * p.far, normal: p.normal, paint: self.made_of(p, eye + dir * p.far) }) }
             let end = eye + dir * mark.map_or(far, |m| m.far);
             ends.push(end);
             if let Some(m) = mark {
@@ -507,6 +515,7 @@ impl Game {
 
     /// Something goes off, and everybody wild near it feels it.
     pub fn burst(&mut self, at: Vec3, reach: f32, harm: f32, element: Element, shake: f32) {
+        let harm = harm * (1.0 + self.hero.boost(Boost::Blast));
         self.news.push(News::Blast { at, reach, element });
         self.ask(Ask::Blasted { at, reach, element });
         let near: Vec<(u32, f32, Vec2, Vec3)> = self.foes.iter().filter(|f| f.alive() && f.wild()).filter_map(|f| {
@@ -526,7 +535,12 @@ impl Game {
         let Some(f) = self.foes.iter().find(|f| f.id == hit.foe) else { return false };
         if f.staggered() { hit.harm *= 1.0 + 0.5 * self.hero.perk(Perk::Executioner) }
         // Horns are thin, and there is a lot behind them.
-        if hit.head { hit.harm *= f.kind.head_hurts() }
+        if hit.head { hit.harm *= f.kind.head_hurts() * (1.0 + self.hero.boost(Boost::Head)) }
+        if f.kind.facts().great { hit.harm *= 1.0 + self.hero.boost(Boost::Great) }
+        if !hit.blade {
+            let far = hit.at.distance(self.hero.at);
+            if far < CLOSE { hit.harm *= 1.0 + self.hero.boost(Boost::Close) } else if far > FAR_OFF { hit.harm *= 1.0 + self.hero.boost(Boost::Far) }
+        }
         // Plate, from the front.
         let facts = f.kind.facts();
         if facts.plate > 0.0 && f.plate > 0.0 && !hit.head {
@@ -584,7 +598,7 @@ impl Game {
         let light = if with_blade { h.asks(Asked::Light) } else { h.asks(Asked::Heavy) };
         if !heavy && !light { return }
         let breath = h.blade.facts().breath * if heavy { 1.7 } else { 1.0 };
-        if !h.spend(breath) { return }
+        if !h.spend(breath * h.spared(Boost::Effort)) { return }
         let n = h.next;
         h.quick = if matches!(h.now, Do::Dodge { .. }) { OUT_OF_DODGE } else { 1.0 };
         h.begin(Do::Strike { n, heavy, landed: false });
@@ -620,10 +634,10 @@ impl Game {
         let f = h.blade.facts();
         let wear = h.life.blade.wear();
         let answered = h.answer > 0.0;
-        let harm = h.blade.harm * blow.harm * might * (1.0 + 0.03 * h.skill(Skill::Blades)) * (1.0 - WORN * wear) * if answered { ANSWERED } else { 1.0 };
+        let harm = h.blade.harm * blow.harm * might * (1.0 + h.boost(Boost::Blade)) * (1.0 + 0.03 * h.skill(Skill::Blades)) * (1.0 - WORN * wear) * if answered { ANSWERED } else { 1.0 };
         let shake = h.blade.shake * blow.harm * if heavy { 1.0 + h.perk(Perk::Counterweight) } else { 1.0 };
         let (at, eye, ahead, dir) = (h.at, h.eye(), super::body::flat(h.yaw), h.dir());
-        let (element, takes) = (h.blade.element, h.blade.takes * (1.0 + 0.5 * h.perk(Perk::Slowburn)));
+        let (element, takes) = (h.blade.element, h.blade.takes * (1.0 + 0.5 * h.perk(Perk::Slowburn) + h.boost(Boost::BladeTakes)));
         let round = blow.special == Special::Round;
         let reach = f.reach + if matches!(blow.special, Special::Pierce | Special::Ground) { 0.7 } else { 0.0 };
         let mut struck: Vec<(u32, bool, Vec3, f32)> = Vec::new();
@@ -895,17 +909,18 @@ impl Game {
         let h = &mut self.hero;
         if !does || !h.life.bag.pay(&[crate::data::stuff::heap(what, 1)]) { return false }
         let more = 1.0 + 0.05 * h.skill(Skill::Cooking);
+        let (eats, cheers) = (1.0 + h.boost(Boost::Eats), 1.0 + h.boost(Boost::Cheer));
         match what {
-            Stuff::Patch => h.mending += 55.0 + h.most() * 0.15,
+            Stuff::Patch => h.mending += (55.0 + h.most() * 0.15) * eats,
             Stuff::Surge => { let by = h.most() * 0.7; self.mend(by) }
             Stuff::Battery => h.life.charge = (h.life.charge + 35.0).min(100.0),
             _ => {}
         }
         let h = &mut self.hero;
-        h.life.charge = (h.life.charge + e.charge * more).min(100.0);
-        h.life.warmth = (h.life.warmth + e.warmth * more).min(100.0);
-        h.life.cheer = h.life.cheer.max(e.cheer_seconds * more);
-        h.mending += e.health * more;
+        h.life.charge = (h.life.charge + e.charge * more * eats).min(100.0);
+        h.life.warmth = (h.life.warmth + e.warmth * more * eats).min(100.0);
+        h.life.cheer = h.life.cheer.max(e.cheer_seconds * more * cheers);
+        h.mending += e.health * more * eats;
         self.cue(if matches!(what, Stuff::Patch | Stuff::Surge) { Cue::Heal } else { Cue::Eat });
         true
     }

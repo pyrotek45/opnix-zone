@@ -123,6 +123,10 @@ impl Works {
         Self::Wall, Self::Doorway, Self::Window, Self::Floor, Self::Steps, Self::Roof, Self::Fence,
         Self::Fire, Self::Bench, Self::Cot, Self::Chest, Self::Lamp, Self::Generator, Self::Dummy, Self::Guitar, Self::Spikes, Self::Turret, Self::Radio, Self::Rug, Self::Planter,
     ];
+    /// It makes a place a home: one of each counts.
+    pub fn cosy(self) -> bool {
+        matches!(self, Self::Fire | Self::Bench | Self::Cot | Self::Chest | Self::Lamp | Self::Generator | Self::Dummy | Self::Guitar | Self::Radio | Self::Rug | Self::Planter)
+    }
     pub fn facts(self) -> &'static WorksFacts {
         &WORKS[self as usize]
     }
