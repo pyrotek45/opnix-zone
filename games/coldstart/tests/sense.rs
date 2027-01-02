@@ -25,7 +25,7 @@ fn open() -> (Game, Vec3) {
     let mut g = Game::new(5, Life::new("TEST"));
     g.clock = 200.0;
     g.first_fell = true;
-    g.met = u64::MAX;
+    g.met = u128::MAX;
     let spot = field(&mut g);
     g.move_to(spot);
     for _ in 0..3 { g.step(&Input::default()) }

@@ -283,6 +283,24 @@ fn cue(c: Cue, take: u32, seed: u32, d: &mut Dice) -> Vec<i16> {
             t.air(0.0, 3.3, (2600.0, 2200.0), 0.8, 0.05, 1.8, 0.10).high(320.0).low(2300.0).drive(2.8).room(2.6, 0.4);
             t.done(0.6)
         }
+        // Every wire of it at once: the hum of the mains with all that rides on it, and sparks that jump across.
+        Cue::MastHum => {
+            let mut t = tape(4.4);
+            for (times, loud) in [(1.0_f32, 1.0_f32), (2.0, 0.8), (3.0, 0.5), (6.0, 0.35), (12.05, 0.16)] {
+                t.put(0.0, 4.0, move |s, _| (s * 50.0 * times * std::f32::consts::TAU).sin() * loud * (0.75 + 0.25 * (s * 7.3 * times.sqrt()).sin()) * swell(s, 4.0, 1.0, 1.2));
+            }
+            for _ in 0..9 { let at = d.range(0.5, 3.4); t.put(at, 0.16, |s, dice| dice.both() * f32::from(u8::from((s * 100.0).fract() < 0.35)) * (-s * 16.0).exp()); }
+            t.drive(2.2).low(4200.0).room(2.4, 0.4);
+            t.done(0.85)
+        }
+        // A fan as large as a door blows into cloth, and the cloth has found out how to laugh with it.
+        Cue::TubeRoar => {
+            let mut t = tape(3.8);
+            t.air(0.0, 3.4, (300.0, 900.0), 1.1, 0.3, 1.2, 1.0);
+            for n in 0..7 { let at = 0.3 + n as f32 * 0.34; let hz = d.range(150.0, 190.0) - n as f32 * 9.0; t.put(at, 0.26, move |s, _| { let f = hz * (1.0 - 0.9 * s); saw((s * f).fract(), f / RATE as f32) * (0.6 + 0.4 * (s * 190.0).sin()) * swell(s, 0.26, 0.02, 0.12) }); }
+            t.grains(0.0, 3.2, 60, (200.0, 900.0), (0.01, 0.04), 0.5).low(2100.0).drive(2.0).room(2.2, 0.4);
+            t.done(0.9)
+        }
         Cue::Phone => { let mut t = tape(2.2); for at in [0.0, 1.0] { t.put(at, 0.75, |s, _| if (s * 22.0).fract() < 0.55 { (s * 1180.0 * std::f32::consts::TAU).sin() * 0.6 + (s * 1430.0 * std::f32::consts::TAU).sin() * 0.5 } else { 0.0 } * swell(s, 0.75, 0.01, 0.1)); } t.high(500.0).room(0.4, 0.15); t.done(0.55) }
         Cue::Bell => { let mut t = tape(4.0); t.ring(0.0, 196.0, &[(1.0, 1.0, 1.2), (2.0, 0.7, 0.8), (2.4, 0.5, 0.6), (3.0, 0.4, 0.4), (5.3, 0.2, 0.15)], 1.0).air(0.0, 0.05, (3000.0, 1500.0), 0.8, 0.0005, 0.01, 0.4).room(2.2, 0.3); t.done(0.75) }
         Cue::TrainHorn => { let mut t = tape(3.2); for hz in [233.0, 277.0, 349.0, 415.0] { for (at, long) in [(0.0, 0.8), (1.0, 1.7)] { t.put(at, long, move |s, _| saw((s * hz).fract(), hz / RATE as f32) * swell(s, long, 0.06, 0.35) * 0.4); } } t.low(2300.0).drive(1.6).room(2.6, 0.4); t.done(0.85) }
@@ -465,7 +483,7 @@ mod tests {
         use Cue::*;
         let mut all: Vec<Sound> = [
             Pistol, Revolver, Smg, Rifle, Long, Shotgun, Heavy, Launcher, Zap, Hush, Dry, MagOut, MagIn, Rack, Shell, Swap, Aim, Jam, Whoosh, WhooshBig, Clang, Thud, Crunch, Ring, Block, Parry, Dodge, StepHard, StepSoft, StepWood, StepMetal, StepSnow, Land, Jump,
-            Groan, Growl, Shriek, Scream, FoeStep, Servo, WindUp, Break, Fall, Beep, Horn, Bark, Caw, Hot, Hatch, Lob, Flash, Crier, CrierFar, CrierTalk, Blast, Burn, Glass, WoodHit, WoodBreak, Hammer, DoorOpen, DoorShut, Chest, Locked, Click, Siren, SirenFar, Phone, Bell, Knock, TrainHorn, Splash, Shock, Acid, Frost,
+            Groan, Growl, Shriek, Scream, FoeStep, Servo, WindUp, Break, Fall, Beep, Horn, Bark, Caw, Hot, Hatch, Lob, Flash, Crier, CrierFar, CrierTalk, MastHum, TubeRoar, Blast, Burn, Glass, WoodHit, WoodBreak, Hammer, DoorOpen, DoorShut, Chest, Locked, Click, Siren, SirenFar, Phone, Bell, Knock, TrainHorn, Splash, Shock, Acid, Frost,
             Hurt, Down, Up, Heal, Eat, Pick, Coin, Rare, Storied, LevelUp, Perk, Skill, Quest, QuestDone, Page, Lamp, Ping, Craft, Good, Miss, Sleep, Sizzle, Start, Stall, Cough, Arrives, Stomp, Sting, Crash, CarHorn, Tyre, CarDoor, Move, Accept, Back, Deny, Pluck,
         ].map(Sound::Cue).into();
         all.extend([Bed::Wind, Bed::Trees, Bed::Snow, Bed::Room, Bed::Fire, Bed::Rain, Bed::Engine, Bed::Heart, Bed::Train].map(Sound::Bed));

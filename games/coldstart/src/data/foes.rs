@@ -14,7 +14,7 @@ pub enum Kind {
     Magpie, Nurse, Postmaster, Doorman, Vendor, Photographer, Plough, Matron, Champion,
     Bellhop, Doll, LittleDoll, PiggyBank, Tuner, Moth, Gasman, Lamplighter, DrumMajor, Angel, Undertaker, Ballerina, Angler, Magician, LostProperty, Janitor,
     Gardener, Fireman, Barber, Cook, Wallflower, Commuter, StiltWalker, Scarecrow, Carousel, Teddy, Owl, Wasp, Conductor, Locomotive, Chandelier,
-    Crier,
+    Crier, Watchman, Outage, WavingMan,
 }
 
 /// How one is put together: which joints it has, and how it goes.
@@ -264,17 +264,22 @@ static FACTS: [Facts; Kind::MANY] = [
     Facts { name: "THE LAST TRAIN", about: "IT LEFT THE RAILS TO LOOK FOR PASSENGERS. STAND BEFORE A WALL.", build: Build::Beast, tall: 2.9, wide: 1.15, health: 1700.0, poise: 38.0, plate: 0.55, walk: 1.8, run: 6.0, sees: 56.0, threat: 14.0, from_level: 10, great: true, habits: &[Habit::LeavesFire], attacks: &[a(How::Lunge(26.0), 60.0, 1.3, 1.6, 28.0), Attack { element: Element::Fire, ..a(How::Volley(5, 15.0), 22.0, 0.9, 1.1, 26.0) }, a(How::Slam(5.4), 44.0, 1.0, 1.0, 4.4)] },
     Facts { name: "THE CHANDELIER", about: "THE BALL IS OVER. IT HAS COME DOWN TO SAY SO.", build: Build::Flyer, tall: 2.6, wide: 1.0, health: 980.0, poise: 18.0, walk: 1.4, run: 3.8, sees: 50.0, threat: 11.0, from_level: 9, great: true, habits: &[Habit::Shelters(14.0)], attacks: &[Attack { element: Element::Fire, ..a(How::Volley(9, 12.0), 20.0, 0.9, 1.2, 26.0) }, a(How::Slam(5.0), 44.0, 1.1, 1.3, 4.5), Attack { element: Element::Frost, ..a(How::Lob(3.6), 34.0, 0.9, 1.0, 34.0) }], ..HUSK },
     Facts { name: "THE CRIER", about: "IT STOOD OVER THE TOWN HALL AND TOLD EVERYBODY WHEN TO HIDE. NOW IT WALKS, AND IT IS WHY. SHOOT THE SIRENS.", tall: 14.0, wide: 1.3, health: 2600.0, poise: 60.0, plate: 0.45, walk: 2.6, run: 5.4, sees: 95.0, threat: 34.0, from_level: 3, great: true, attacks: &[a(How::Slam(6.5), 58.0, 1.35, 1.2, 5.5), Attack { element: Element::Shock, ..a(How::Volley(5, 24.0), 24.0, 1.3, 1.6, 60.0) }, a(How::Lob(4.2), 46.0, 1.4, 1.6, 48.0), a(How::Scream, 0.0, 2.6, 1.5, 70.0)], ..HUSK },
+    Facts { name: "THE NIGHT WATCHMAN", about: "HE WAS TO PUT OUT EVERY LIGHT IN TOWN. HE IS VERY GOOD AT HIS JOB. HIS OWN LAMP IS THE ONLY ONE LEFT: SHOOT IT, OR STAY OUT OF IT.", tall: 11.5, wide: 1.2, health: 2300.0, poise: 52.0, plate: 0.3, walk: 2.3, run: 5.0, sees: 90.0, threat: 30.0, from_level: 4, great: true, habits: &[Habit::LovesLight], attacks: &[a(How::Slam(6.0), 54.0, 1.3, 1.2, 5.2), Attack { element: Element::Fire, ..a(How::Beam, 30.0, 1.1, 1.3, 55.0) }, a(How::Flash(34.0), 0.0, 1.6, 1.4, 34.0), a(How::Lob(4.0), 44.0, 1.4, 1.5, 46.0)], ..HUSK },
+    Facts { name: "THE OUTAGE", about: "THE POWER WENT OUT. THIS IS WHERE IT WENT. IT DRAGS ITS WIRES BEHIND IT, AND YOU TO IT. BREAK THE GLASS IT WEARS.", tall: 16.0, wide: 1.5, health: 3200.0, poise: 70.0, plate: 0.5, walk: 2.4, run: 4.8, sees: 85.0, threat: 38.0, from_level: 7, great: true, attacks: &[Attack { element: Element::Shock, ..a(How::Slam(8.0), 60.0, 1.5, 1.3, 6.5) }, Attack { element: Element::Shock, ..a(How::Volley(9, 20.0), 24.0, 1.4, 1.6, 60.0) }, Attack { element: Element::Shock, ..a(How::Pull(26.0), 22.0, 1.3, 1.2, 26.0) }, Attack { element: Element::Shock, ..a(How::Lob(5.0), 46.0, 1.4, 1.6, 50.0) }], ..HUSK },
+    Facts { name: "THE WAVING MAN", about: "EVERYTHING MUST GO. HE DANCED OVER A CAR LOT FOR NINE YEARS WITH NOBODY LOOKING. SOMEBODY IS LOOKING NOW.", tall: 12.5, wide: 1.1, health: 1900.0, poise: 44.0, walk: 3.0, run: 6.4, sees: 80.0, threat: 28.0, from_level: 2, great: true, habits: &[Habit::Rages, Habit::GoesUp], attacks: &[a(How::Slam(7.5), 46.0, 1.1, 0.8, 8.0), a(How::Lob(4.5), 38.0, 1.2, 1.2, 44.0), a(How::Volley(7, 17.0), 20.0, 1.0, 1.2, 45.0), a(How::Rally(40.0), 0.0, 1.4, 1.0, 50.0)], ..HUSK },
 ];
 
 impl Kind {
-    pub const MANY: usize = 62;
+    pub const MANY: usize = 65;
     #[rustfmt::skip]
     pub const ALL: [Kind; Kind::MANY] = [
         Self::Husk, Self::Runner, Self::Crawler, Self::Boiler, Self::Screamer, Self::Warden, Self::Lineman, Self::Hound, Self::Tick, Self::Hauler, Self::Mannequin, Self::Lamphead,
         Self::Strider, Self::Usher, Self::Kite, Self::Rustler, Self::Collector, Self::Choir, Self::Concierge, Self::Foreman, Self::Dummy,
         Self::Magpie, Self::Nurse, Self::Postmaster, Self::Doorman, Self::Vendor, Self::Photographer, Self::Plough, Self::Matron, Self::Champion,
-        Self::Bellhop, Self::Doll, Self::LittleDoll, Self::PiggyBank, Self::Tuner, Self::Moth, Self::Gasman, Self::Lamplighter, Self::DrumMajor, Self::Angel, Self::Undertaker, Self::Ballerina, Self::Angler, Self::Magician, Self::LostProperty, Self::Janitor, Self::Gardener, Self::Fireman, Self::Barber, Self::Cook, Self::Wallflower, Self::Commuter, Self::StiltWalker, Self::Scarecrow, Self::Carousel, Self::Teddy, Self::Owl, Self::Wasp, Self::Conductor, Self::Locomotive, Self::Chandelier, Self::Crier,
+        Self::Bellhop, Self::Doll, Self::LittleDoll, Self::PiggyBank, Self::Tuner, Self::Moth, Self::Gasman, Self::Lamplighter, Self::DrumMajor, Self::Angel, Self::Undertaker, Self::Ballerina, Self::Angler, Self::Magician, Self::LostProperty, Self::Janitor, Self::Gardener, Self::Fireman, Self::Barber, Self::Cook, Self::Wallflower, Self::Commuter, Self::StiltWalker, Self::Scarecrow, Self::Carousel, Self::Teddy, Self::Owl, Self::Wasp, Self::Conductor, Self::Locomotive, Self::Chandelier, Self::Crier, Self::Watchman, Self::Outage, Self::WavingMan,
     ];
+    /// Those who come by, from the one met first to the one met last.
+    pub const GIANTS: [Kind; 4] = [Self::WavingMan, Self::Crier, Self::Watchman, Self::Outage];
     pub fn facts(self) -> &'static Facts {
         &FACTS[self as usize]
     }
@@ -301,6 +306,10 @@ impl Kind {
             // It sees from up there over everything, and not what is at its feet.
             Strider | StiltWalker => s(110.0, 0.0, 0.7),
             Crier => s(100.0, 0.0, 1.5),
+            // He follows his lamp. The mast hums too loudly to hear much, and cloth has no ears at all.
+            Watchman => s(48.0, 0.0, 1.0),
+            Outage => s(110.0, 0.0, 0.5),
+            WavingMan => s(130.0, 0.0, 0.4),
             // The great ones are not come up behind that easily.
             Concierge | Foreman | Matron | Champion | Chandelier => s(120.0, 5.0, 1.3),
             Dummy => s(0.0, 0.0, 0.0),
@@ -316,11 +325,24 @@ impl Kind {
     }
     /// It is so tall that it steps over cars and fences, and the others go about between its legs.
     pub fn strides(self) -> bool {
-        self == Kind::Crier || self.facts().build == Build::Tripod
+        self.giant() || self.facts().build == Build::Tripod
     }
-    /// How many sirens it has to be rid of.
+    /// It is as tall as a house, and comes by: the whole land is a street to it.
+    pub fn giant(self) -> bool {
+        Self::GIANTS.contains(&self)
+    }
+    /// How many things it wears on its head that can be broken off it: sirens, a lamp, the glass of a mast.
     pub fn sirens(self) -> u8 {
-        if self == Kind::Crier { 3 } else { 0 }
+        match self { Kind::Crier => 3, Kind::Watchman => 1, Kind::Outage => 2, _ => 0 }
+    }
+    /// It cannot do this any more once all of those are broken.
+    pub fn needs_sirens(self, how: How) -> bool {
+        match self {
+            Kind::Crier => matches!(how, How::Scream | How::Volley(..)),
+            Kind::Watchman => matches!(how, How::Beam | How::Flash(_)),
+            Kind::Outage => matches!(how, How::Volley(..) | How::Pull(_)),
+            _ => false,
+        }
     }
     /// How much more a hit in its head does than one in anybody else's.
     pub fn head_hurts(self) -> f32 {
@@ -328,7 +350,7 @@ impl Kind {
     }
     /// It is after somebody for as long as those are no further off than this, in metres. One can get away from all of them.
     pub fn follows_to(self) -> f32 {
-        if self == Kind::Crier { 120.0 } else { (self.facts().sees * 1.15).clamp(26.0, 55.0) }
+        if self.giant() { 120.0 } else { (self.facts().sees * 1.15).clamp(26.0, 55.0) }
     }
     /// Where the head is, from the feet, and how large.
     pub fn head(self) -> (f32, f32) {
@@ -430,6 +452,6 @@ mod tests {
         assert!((0..100).all(|i| who_walks(1, false, i as f32 / 100.0).facts().from_level <= 1));
         assert!((0..400).any(|i| who_walks(12, true, i as f32 / 400.0) == Kind::Choir));
         // Everything with a share is met somewhere.
-        for k in Kind::ALL.into_iter().filter(|k| !matches!(k, Kind::Dummy | Kind::Strider | Kind::Usher | Kind::Rustler | Kind::Concierge | Kind::Foreman | Kind::Champion | Kind::LittleDoll | Kind::Crier)) { assert!((0..4000).any(|i| who_walks(12, false, i as f32 / 4000.0) == k), "{k:?}") }
+        for k in Kind::ALL.into_iter().filter(|k| !matches!(k, Kind::Dummy | Kind::Strider | Kind::Usher | Kind::Rustler | Kind::Concierge | Kind::Foreman | Kind::Champion | Kind::LittleDoll) && !k.giant()) { assert!((0..4000).any(|i| who_walks(12, false, i as f32 / 4000.0) == k), "{k:?}") }
     }
 }

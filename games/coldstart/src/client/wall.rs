@@ -105,7 +105,7 @@ pub fn stands(time: Res<Time>, play: Res<Play>, mut parts: Query<(&Part, &mut Tr
         let Some(mut m) = materials.get_mut(&m.0) else { continue };
         m.base_color = match part {
             Part::Dark => Color::linear_rgba(1.0, 1.0, 1.0, thick),
-            Part::Glow => { let k = glows(time.elapsed_secs()) * thick * if g.phase() == Phase::Siren { 1.8 } else { 1.0 }; Color::linear_rgb(k, k, k) }
+            Part::Glow => { let k = glows(time.elapsed_secs()) * thick * if g.phase() == Phase::Siren { 1.8 + 1.6 * super::dread::near(g) } else { 1.0 }; Color::linear_rgb(k, k, k) }
         };
     }
 }

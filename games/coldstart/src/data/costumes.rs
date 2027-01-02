@@ -237,6 +237,105 @@ pub fn of(kind: Kind, look: u32) -> Option<Body> {
             for l in [FOOT_L, FOOT_R] { let mut foot = b().cube(P::Dark, [0.0, -0.030, 0.0], [0.045, 0.040, 0.060]); for x in [-1.0_f32, 0.0, 1.0] { foot = foot.segment(P::Gunmetal, [0.010 * x, -0.035, -0.02], [0.034 * x, -0.058, -0.105], 0.012) } n.limbs[l].model = foot.segment(P::Gunmetal, [0.0, -0.035, 0.02], [0.0, -0.058, 0.07], 0.012) }
             n
         }
+        Kind::Watchman => {
+            // A coat with nobody in it, buttoned up to a street lantern: the light is all the face he has. `look` is whether
+            // it is broken.
+            let mut n = frame(&suit(P::Dark, P::Gunmetal, P::Dark, P::Glow, 0.8, 0.62), size);
+            let lit = look == 0;
+            let pane = if lit { P::Glow } else { P::Dark };
+            n.limbs[HEAD].model = b().cylinder(P::Gunmetal, [0.0, 0.0, 0.0], [0.05, 0.12, 0.05]).cylinder(P::Iron, [0.0, 0.055, 0.0], [0.16, 0.02, 0.16]).cylinder(pane, [0.0, 0.14, 0.0], [0.135, 0.145, 0.135]).cone(P::Dark, [0.0, 0.275, 0.0], [0.27, 0.12, 0.27]).cylinder(P::Gunmetal, [0.0, 0.222, 0.0], [0.29, 0.016, 0.29]).cylinder(P::Dark, [0.0, 0.35, 0.0], [0.03, 0.05, 0.03]);
+            for i in 0..6 { let a = i as f32 * TAU / 6.0; let (x, z) = (a.sin() * 0.086, a.cos() * 0.086); add(&mut n, HEAD, b().segment(P::Iron, [x * 0.9, 0.06, z * 0.9], [x, 0.22, z], 0.009)) }
+            // The coat: shoulders like a wardrobe, a collar that stands up round the lantern, and tails that hang to the shins.
+            n.limbs[CHEST].model = b().cube(P::Dark, [0.0, 0.34, 0.0], [0.46, 0.14, 0.20]).cube(P::Dark, [0.0, 0.16, 0.0], [0.34, 0.26, 0.18]).cube(P::Gunmetal, [-0.10, 0.45, -0.07], [0.11, 0.12, 0.03]).rotated([14.0, 24.0, 10.0]).cube(P::Gunmetal, [0.10, 0.45, -0.07], [0.11, 0.12, 0.03]).rotated([14.0, -24.0, -10.0]).cube(P::Gunmetal, [0.0, 0.44, 0.085], [0.24, 0.12, 0.03]).cube(P::Gunmetal, [0.0, 0.18, -0.095], [0.022, 0.34, 0.014]);
+            for y in 0..5 { add(&mut n, CHEST, b().cylinder(P::Gold, [0.045, 0.05 + 0.07 * y as f32, -0.094], [0.02, 0.012, 0.02]).rotated([90.0, 0.0, 0.0])) }
+            n.limbs[HIPS].model = b().cube(P::Dark, [0.0, 0.06, 0.0], [0.34, 0.18, 0.19]);
+            for i in 0..9 { let a = i as f32 * TAU / 9.0 + 0.3; let (x, z) = (a.sin(), a.cos()); let long = 0.56 + 0.10 * (i as f32 * 2.3).sin(); add(&mut n, HIPS, b().segment(if i % 3 == 0 { P::Gunmetal } else { P::Dark }, [x * 0.13, 0.02, z * 0.075], [x * 0.21, -long, z * 0.16], 0.085)) }
+            for l in [LEG_L, LEG_R] { n.limbs[l].model = b().segment(P::Dark, [0.0; 3], [0.0, -0.44, 0.0], 0.05) }
+            for l in [SHIN_L, SHIN_R] { n.limbs[l].model = b().segment(P::Dark, [0.0; 3], [0.0, -0.40, 0.0], 0.038).cube(P::Gunmetal, [0.0, -0.34, 0.0], [0.07, 0.11, 0.08]) }
+            for a in [ARM_L, ARM_R] { n.limbs[a].model = b().segment(P::Dark, [0.0, 0.02, 0.0], [0.0, -0.33, 0.0], 0.085) }
+            for a in [FORE_L, FORE_R] {
+                let mut hand = b().segment(P::Dark, [0.0, 0.02, 0.0], [0.0, -0.27, 0.0], 0.07).cylinder(P::Gunmetal, [0.0, -0.27, 0.0], [0.10, 0.03, 0.10]);
+                for f in [-1.5_f32, -0.5, 0.5, 1.5] { hand = hand.segment(P::Bone, [0.014 * f, -0.28, 0.0], [0.024 * f, -0.44 + 0.012 * f.abs(), -0.02], 0.010) }
+                n.limbs[a].model = hand;
+            }
+            // What he puts them out with, and the keys of every house.
+            add(&mut n, FORE_R, b().segment(P::Oak, [0.0, 0.42, -0.03], [0.0, -0.92, -0.03], 0.018).cone(P::Steel, [0.0, 0.47, -0.03], [0.09, 0.13, 0.09]));
+            for i in 0..5 { add(&mut n, HIPS, b().segment(P::Gold, [-0.17, 0.05, -0.06], [-0.19 - 0.012 * i as f32, -0.06 - 0.02 * (i % 3) as f32, -0.09 + 0.02 * i as f32], 0.008)) }
+            n
+        }
+        Kind::Outage => {
+            // One of those that stood in a row over the fields. `look` is how much of its glass is broken.
+            let mut n = frame(&suit(P::Iron, P::Steel, P::Gunmetal, P::Aether, 0.8, 0.5), size);
+            // Four posts that lean together, and a cross in every field of them.
+            let lattice = |lo: f32, hi: f32, w0: f32, w1: f32, fields: usize, thick: f32| {
+                let corner = |i: usize, k: f32| { let w = w0 + (w1 - w0) * k; [[-w, w, w, -w][i % 4], lo + (hi - lo) * k, [-w, -w, w, w][i % 4] * 0.8] };
+                let mut m = b();
+                for i in 0..4 {
+                    m = m.segment(P::Steel, corner(i, 0.0), corner(i, 1.0), thick);
+                    for f in 0..fields { let (a, z) = (f as f32 / fields as f32, (f + 1) as f32 / fields as f32); m = m.segment(P::Iron, corner(i, a), corner(i + 1, z), thick * 0.5) }
+                }
+                m
+            };
+            n.limbs[HIPS].model = lattice(-0.06, 0.16, 0.13, 0.095, 1, 0.016);
+            let mut chest = lattice(0.0, 0.50, 0.095, 0.05, 4, 0.016);
+            // Three arms across it to each side, the middle one widest; under each end a string of glass and a wire that is torn.
+            for (row, (up, wide)) in [(0.14_f32, 0.30_f32), (0.29, 0.42), (0.43, 0.27)].into_iter().enumerate() {
+                for x in [-1.0_f32, 1.0] {
+                    chest = chest.segment(P::Steel, [0.06 * x, up + 0.035, 0.0], [wide * x, up, 0.0], 0.013).segment(P::Steel, [0.07 * x, up - 0.025, 0.0], [wide * x, up, 0.0], 0.013).segment(P::Iron, [0.17 * x, up + 0.022, 0.0], [0.13 * x, up - 0.016, 0.0], 0.007);
+                    for g in 0..3 { chest = chest.cylinder(P::Aether, [wide * x, up - 0.022 - 0.022 * g as f32, 0.0], [0.030 - 0.003 * g as f32, 0.013, 0.030 - 0.003 * g as f32]) }
+                    let hangs = 0.34 + 0.16 * ((row as f32 * 2.1 + x) * 1.7).sin();
+                    chest = chest.segment(P::Dark, [wide * x, up - 0.08, 0.0], [wide * x * 1.04, up - 0.08 - hangs, 0.07], 0.006).segment(P::Dark, [wide * x * 1.04, up - 0.08 - hangs, 0.07], [wide * x * 0.98, up - 0.14 - hangs * 1.5, 0.20], 0.005);
+                }
+            }
+            n.limbs[CHEST].model = chest;
+            // The point of it, a red lamp so that no aeroplane runs into it, and the two great stacks of glass.
+            let mut head = b().segment(P::Steel, [-0.045, 0.0, -0.03], [0.0, 0.17, 0.0], 0.013).segment(P::Steel, [0.045, 0.0, -0.03], [0.0, 0.17, 0.0], 0.013).segment(P::Steel, [0.0, 0.0, 0.05], [0.0, 0.17, 0.0], 0.013).cube(P::Mustard, [0.0, 0.085, -0.055], [0.11, 0.08, 0.008]).cube(P::Dark, [-0.024, 0.095, -0.061], [0.020, 0.020, 0.006]).cube(P::Dark, [0.024, 0.095, -0.061], [0.020, 0.020, 0.006]).cube(P::Dark, [0.0, 0.065, -0.061], [0.05, 0.010, 0.006]).cylinder(P::Red, [0.0, 0.19, 0.0], [0.030, 0.035, 0.030]);
+            for (i, x) in [-1.0_f32, 1.0].into_iter().enumerate() {
+                head = head.segment(P::Steel, [0.03 * x, 0.06, 0.0], [0.125 * x, 0.06, 0.0], 0.014);
+                if i >= 2 - (look as usize).min(2) { head = head.segment(P::Copper, [0.125 * x, 0.06, 0.0], [0.15 * x, 0.11, 0.02], 0.006); continue }
+                for g in 0..5 { let w = 0.070 - 0.006 * g as f32; head = head.cylinder(P::Aether, [0.125 * x, 0.083 + 0.030 * g as f32, 0.0], [w, 0.016, w]) }
+                head = head.cylinder(P::Iron, [0.125 * x, 0.145, 0.0], [0.018, 0.17, 0.018]);
+            }
+            n.limbs[HEAD].model = head;
+            for (a, x) in [(ARM_L, -1.0_f32), (ARM_R, 1.0)] { n.limbs[a].at = Vec3::new(0.11 * x, 0.36, -0.03); n.limbs[a].model = lattice(-0.31, 0.0, 0.018, 0.030, 3, 0.009) }
+            for a in [FORE_L, FORE_R] {
+                let mut fore = lattice(-0.34, 0.0, 0.013, 0.019, 3, 0.008);
+                // Wires for fingers. They drag.
+                for f in 0..5 { let k = f as f32 * 1.26; fore = fore.segment(P::Copper, [0.0, -0.33, 0.0], [k.sin() * 0.05, -0.52, k.cos() * 0.05], 0.007).segment(P::Dark, [k.sin() * 0.05, -0.52, k.cos() * 0.05], [k.sin() * 0.06, -0.66 - 0.05 * (k * 2.0).sin(), k.cos() * 0.06 + 0.06], 0.006) }
+                n.limbs[a].model = fore;
+            }
+            for l in [LEG_L, LEG_R] { n.limbs[l].model = lattice(-0.44, 0.0, 0.030, 0.045, 3, 0.012) }
+            for l in [SHIN_L, SHIN_R] { n.limbs[l].model = lattice(-0.40, 0.0, 0.040, 0.026, 3, 0.012) }
+            // It took its feet out of the ground with it.
+            for l in [FOOT_L, FOOT_R] { n.limbs[l].model = b().cube(P::Concrete, [0.0, -0.035, 0.0], [0.15, 0.07, 0.15]).cube(P::Concrete, [0.01, 0.01, 0.0], [0.10, 0.05, 0.10]) }
+            n
+        }
+        Kind::WavingMan => {
+            // Cloth and wind. There is a fan at the bottom, a smile at the top, and nothing whatever in between.
+            let cloth = pick([P::Red, P::Mustard, P::Coral, P::Teal]);
+            let mut n = frame(&suit(cloth, cloth, cloth, P::Dark, 0.8, 0.8), size);
+            for l in [LEG_L, LEG_R, SHIN_L, SHIN_R, FOOT_L, FOOT_R] { n.limbs[l].model = b() }
+            // Each fold is a little wider or narrower than the last, so that none lies in another.
+            let mut trunk = b().cube(P::Mustard, [0.0, -0.84, 0.0], [0.38, 0.17, 0.36]).cylinder(P::Dark, [0.0, -0.84, -0.182], [0.27, 0.02, 0.27]).rotated([90.0, 0.0, 0.0]).cylinder(P::Steel, [0.0, -0.84, -0.195], [0.07, 0.02, 0.07]).rotated([90.0, 0.0, 0.0]).cylinder(P::Dark, [0.0, -0.74, 0.0], [0.30, 0.05, 0.30]);
+            for i in 0..3 { let a = i as f32 * TAU / 3.0; trunk = trunk.segment(P::Steel, [0.0, -0.84, -0.196], [a.sin() * 0.12, -0.84 + a.cos() * 0.12, -0.196], 0.022) }
+            for i in 0..7 { let w = 0.25 + 0.022 * f32::from(u8::from(i % 2 == 0)); trunk = trunk.cylinder(cloth, [0.0, -0.66 + 0.125 * i as f32, 0.0], [w, 0.135, w]) }
+            n.limbs[HIPS].model = trunk;
+            let mut chest = b();
+            for i in 0..4 { let w = 0.262 + 0.02 * f32::from(u8::from(i % 2 == 0)); chest = chest.cylinder(cloth, [0.0, 0.06 + 0.125 * i as f32, 0.0], [w, 0.135, w]) }
+            n.limbs[CHEST].model = chest;
+            // The smile was painted on by somebody who had been told about smiles.
+            let mut head = b().cylinder(cloth, [0.0, 0.10, 0.0], [0.27, 0.27, 0.27]).cylinder(P::Ivory, [-0.062, 0.165, -0.125], [0.085, 0.03, 0.095]).rotated([90.0, 0.0, 0.0]).cylinder(P::Ivory, [0.062, 0.165, -0.125], [0.085, 0.03, 0.095]).rotated([90.0, 0.0, 0.0]).cylinder(P::Dark, [-0.050, 0.155, -0.142], [0.036, 0.012, 0.036]).rotated([90.0, 0.0, 0.0]).cylinder(P::Dark, [0.072, 0.175, -0.142], [0.036, 0.012, 0.036]).rotated([90.0, 0.0, 0.0]).cube(P::Dark, [0.0, 0.055, -0.125], [0.19, 0.075, 0.035]);
+            for i in 0..6 { head = head.cube(P::Ivory, [-0.075 + 0.03 * i as f32, 0.074, -0.145], [0.022, 0.028, 0.012]).cube(P::Ivory, [-0.075 + 0.03 * i as f32, 0.036, -0.145], [0.022, 0.024, 0.012]) }
+            for i in 0..9 { let a = i as f32 * TAU / 9.0; head = head.segment(if i % 2 == 0 { cloth } else { P::Glow }, [a.sin() * 0.10, 0.225, a.cos() * 0.10], [a.sin() * 0.19, 0.36 + 0.04 * (a * 3.0).sin(), a.cos() * 0.19], 0.022) }
+            n.limbs[HEAD].model = head;
+            for (a, x) in [(ARM_L, -1.0_f32), (ARM_R, 1.0)] { n.limbs[a].at = Vec3::new(0.12 * x, 0.34, 0.0); n.limbs[a].model = b().segment(cloth, [0.0, 0.02, 0.0], [0.0, -0.33, 0.0], 0.115) }
+            for a in [FORE_L, FORE_R] {
+                let mut fore = b().shard(cloth, [0.0; 3], [0.13, 0.13, 0.13]).segment(cloth, [0.0, 0.01, 0.0], [0.0, -0.34, 0.0], 0.095);
+                for f in 0..6 { let k = f as f32 * TAU / 6.0; fore = fore.segment(if f % 2 == 0 { cloth } else { P::Glow }, [k.sin() * 0.03, -0.33, k.cos() * 0.03], [k.sin() * 0.09, -0.50, k.cos() * 0.09], 0.020) }
+                n.limbs[a].model = fore;
+            }
+            n
+        }
         Kind::StiltWalker => {
             // The man is of ordinary size. The legs are not.
             let mut n = frame(&suit(P::Mustard, P::Carpet, P::Oak, P::Glow, 0.92, 0.8), 1.1);

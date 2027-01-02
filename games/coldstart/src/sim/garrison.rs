@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn it_opens_floor_by_floor() {
         let mut g = Game::new(1, Life::new("TEST"));
-        (g.clock, g.first_fell, g.met) = (200.0, true, u64::MAX);
+        (g.clock, g.first_fell, g.met) = (200.0, true, u128::MAX);
         let d = g.places.world.downtown;
         let c = (-3..=3).flat_map(|x| (-3..=3).map(move |z| d + IVec2::new(x, z))).find(|c| tower(&g.places.chunk(*c)).is_some()).expect("a tower");
         let k = g.places.chunk(c);

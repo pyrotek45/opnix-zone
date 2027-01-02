@@ -11,7 +11,7 @@ fn field() -> Game {
     let mut g = Game::new(5, Life::new("TEST"));
     g.clock = 200.0;
     g.first_fell = true;
-    g.met = u64::MAX;
+    g.met = u128::MAX;
     g.move_to(Vec3::new(700.0, 1.0, 480.0));
     g.step(&Input::default());
     g.foes.clear();
@@ -159,7 +159,7 @@ fn the_one_at_the_top_is_there_once_and_comes_back() {
     let great = |g: &Game| g.foes.iter().filter(|f| f.alive() && matches!(f.kind, Kind::Foreman | Kind::Concierge)).map(|f| f.at).collect::<Vec<_>>();
     let mut g = Game::new(5, Life::new("TEST"));
     g.clock = 200.0;
-    g.met = u64::MAX;
+    g.met = u128::MAX;
     let d = g.places.world.downtown;
     let throne = (-3..=3).flat_map(|x| (-3..=3).map(move |z| d + IVec2::new(x, z))).find_map(|c| g.places.chunk(c).throne).expect("a tower");
     let near = Vec3::new(throne.x + 45.0, 1.0, throne.z);

@@ -109,6 +109,8 @@ pub struct Mind {
     pub tired: f32,
     /// What its sirens have taken.
     horns: f32,
+    /// How often it has lost its temper.
+    fury: u8,
 }
 
 /// The last thing that hit somebody, as everybody is to see it: how they flinch, and how they go down.
@@ -241,9 +243,27 @@ const HUNTS_TO: f32 = 75.0;
 const BACK_AT: f32 = 0.4;
 const STROLLS_FOR: f32 = 60.0;
 const ROAMS: f32 = 0.4;
-/// Seconds it only sounds its sirens at whom it has found, before it does anything else.
+/// Seconds one as tall as a house only calls at whom it has found, before it does anything else.
 const CRIER_STANDS: f32 = 2.5;
-/// Metres the Crier goes at a time.
+/// How much more of them there is to a great one than stands in its facts, and how much harder each of the others makes it
+/// that are here: they are to be worth calling somebody for.
+const GREAT_HEALTH: f32 = 1.5;
+const GREAT_PARTY: f32 = 0.6;
+/// Shares of its health at which a great one loses its temper; how much faster it goes and does everything each time; how
+/// far it throws those who stand near it then, how hard, and how many it calls.
+pub const FURIES: [f32; 2] = [0.66, 0.33];
+const FURY_FASTER: f32 = 0.16;
+const FURY_THROWS: (f32, f32) = (9.0, 9.0);
+const FURY_CALLS: usize = 3;
+/// Seconds it stands and roars before it goes on.
+const FURY_ROARS: f32 = 1.3;
+/// Metres from which a great one that is after somebody is met, and one as tall as a house; how much everything shakes for
+/// it; and how many of them are remembered.
+const MEETS_GREAT: f32 = 45.0;
+const MEETS_GIANT: f32 = 110.0;
+const MEETS_SHAKES: f32 = 0.8;
+const MEETS_KEPT: usize = 32;
+/// Metres one as tall as a house goes at a time.
 const CRIER_STROLLS: (f32, f32) = (45.0, 100.0);
 /// What one siren takes until it breaks, of all the health it has.
 const SIREN_TAKES: f32 = 0.16;
@@ -284,7 +304,7 @@ const NEAR: f32 = 60.0;
 
 impl Foe {
     pub fn new(id: u32, kind: Kind, level: u8, at: Vec3) -> Self {
-        let most = kind.facts().health * 1.15_f32.powi(i32::from(level.max(1)) - 1);
+        let most = kind.facts().health * if kind.facts().great { GREAT_HEALTH } else { 1.0 } * 1.15_f32.powi(i32::from(level.max(1)) - 1);
         Self { id, kind, twist: None, level: level.max(1), side: if kind == Kind::Rustler { Side::Rustler } else { Side::Wild }, at, yaw: 0.0, health: most, most, plate: 1.0, mood: Mood::Idle, t: 0.0, comes: Comes::Before, age: 0.0, felt: Felt::default(), attack: 0, aim: at, ills: [0.0; 5], name: None, quest: None, broken: 0, mind: Mind::default(), spurred: 0.0, heel: Heel::default(), rides: None }
     }
     pub fn twisted(mut self, twist: Option<Twist>) -> Self {
@@ -299,6 +319,15 @@ impl Foe {
     }
     pub fn alive(&self) -> bool {
         self.mood != Mood::Dead
+    }
+    /// How often it has lost its temper by now: never, for most of them.
+    pub fn fury(&self) -> u8 {
+        if !self.kind.facts().great { return 0 }
+        FURIES.iter().filter(|share| self.health < self.most * **share).count() as u8
+    }
+    /// How much quicker it is in everything for that.
+    fn furious(&self) -> f32 {
+        1.0 + FURY_FASTER * f32::from(self.fury())
     }
     /// It is not a friend.
     pub fn wild(&self) -> bool {
@@ -428,7 +457,7 @@ impl Game {
     pub fn spawn(&mut self, kind: Kind, level: u8, at: Vec3) -> &mut Foe {
         let id = self.new_id();
         let mut foe = Foe::new(id, kind, level, at);
-        let party = 1.0 + 0.35 * (self.players() - 1) as f32;
+        let party = 1.0 + if kind.facts().great { GREAT_PARTY } else { 0.35 } * (self.players() - 1) as f32;
         foe.most *= party;
         foe.health = foe.most;
         foe.yaw = self.rng.range(0.0, TAU);
@@ -585,6 +614,7 @@ impl Game {
         let Some(f) = self.foes.iter_mut().find(|f| f.id == b.foe && f.alive()) else { return };
         let sheltered = f.wild() && f.kind.habit(|h| matches!(h, Habit::Shelters(_)).then_some(())).is_none() && shelters.iter().any(|(id, at, r)| *id != f.id && at.distance(f.at) < *r);
         let facts = f.kind.facts();
+        let kind = f.kind;
         let mut harm = b.harm * if f.ills[Element::Acid as usize] > 0.0 { 1.25 } else { 1.0 };
         if f.twist == Some(Twist::Plated) && b.element != Element::Acid { harm *= 0.75 }
         if sheltered { harm *= SHELTERED }
@@ -623,6 +653,12 @@ impl Game {
             f.mind.shake = 0.0;
             (f.mood, f.t) = (Mood::Stagger, 0.0);
         }
+        // A great one that is losing does not fall over for it. It gets angry.
+        let rages = (f.fury() > f.mind.fury && f.health > 0.0 && f.wild()).then(|| {
+            f.mind.fury = f.fury();
+            (f.mood, f.t, f.mind.shake, f.mind.wait) = (Mood::Rest, 0.0, 0.0, FURY_ROARS);
+            (f.at, f.kind, f.mind.fury)
+        });
         if let Some((who, at)) = from {
             if f.mind.target.is_none() || matches!(who, Target::Hero(_)) && f.mind.lost > 1.0 { f.mind.target = Some(who); f.mind.goal = Some(at); f.mind.lost = 0.0 }
             // Being shot at from afar is another matter than hearing somebody drive off.
@@ -636,7 +672,21 @@ impl Game {
         if f.mind.calm { let at = f.at; self.wake_all(at) }
         if let Some((at, left)) = broke {
             self.tell(Tell::Blast { at, reach: 2.4, element: Element::Shock });
-            self.tell(Tell::Toast(match left { 0 => "ITS LAST SIREN IS BROKEN. IT HAS NO VOICE LEFT.".into(), 1 => "A SIREN BREAKS. ONE IS LEFT.".to_string(), n => format!("A SIREN BREAKS. {n} ARE LEFT.") }));
+            self.tell(Tell::Toast(match (kind, left) {
+                (Kind::Watchman, _) => "ITS LAMP IS OUT. IT CAN ONLY FEEL FOR YOU NOW.".into(),
+                (Kind::Outage, 0) => "THE LAST OF ITS GLASS IS BROKEN. NOTHING RUNS THROUGH IT ANY MORE.".into(),
+                (Kind::Outage, _) => "ITS GLASS BREAKS. ONE MORE.".into(),
+                (_, 0) => "ITS LAST SIREN IS BROKEN. IT HAS NO VOICE LEFT.".into(),
+                (_, 1) => "A SIREN BREAKS. ONE IS LEFT.".to_string(),
+                (_, n) => format!("A SIREN BREAKS. {n} ARE LEFT."),
+            }));
+        }
+        if let Some((at, kind, fury)) = rages {
+            self.tell(Tell::Cue { cue: call(kind), at });
+            self.tell(Tell::Blast { at: at + Vec3::Y * 0.5, reach: FURY_THROWS.0 * 0.7, element: Element::None });
+            self.tell(Tell::Shoved { at, reach: FURY_THROWS.0, harm: 0.0, push: Vec3::Y * FURY_THROWS.1 * 0.3, away: FURY_THROWS.1 });
+            self.tell(Tell::Toast(if fury == 1 { format!("{} LOSES ITS TEMPER.", kind.facts().name) } else { format!("{} HAS NOTHING LEFT TO LOSE.", kind.facts().name) }));
+            if self.foes.len() < super::director::MOST_FOES { self.director.owed.push((at, FURY_CALLS)) }
         }
         let Some(f) = self.foes.iter_mut().find(|f| f.id == b.foe) else { return };
         if f.health > 0.0 { return }
@@ -685,6 +735,19 @@ impl Game {
                 (two.mood, two.mind.goal) = (Mood::Hunt, Some(at));
             }
         }
+    }
+
+    /// The first time a great one comes for anybody here is a moment of its own.
+    pub(super) fn meets_great(&mut self) {
+        if !self.steps.is_multiple_of(10) { return }
+        let me = self.hero.at;
+        for f in self.foes.iter().filter(|f| f.alive() && f.wild() && f.hunts() && f.kind.facts().great) {
+            if self.met_great.contains(&f.id) || f.at.distance(me) > if f.kind.giant() { MEETS_GIANT } else { MEETS_GREAT } { continue }
+            self.met_great.push(f.id);
+            self.hero.shake = self.hero.shake.max(MEETS_SHAKES);
+            self.news.push(super::game::News::Meets { kind: f.kind, at: f.head().0 });
+        }
+        if self.met_great.len() > MEETS_KEPT { self.met_great.remove(0); }
     }
 
     /// One's blow was turned aside: it is wide open.
@@ -747,7 +810,7 @@ impl Game {
             out.tells.push(Tell::Patch(super::game::Patch { at: f.at, what: crate::data::stuff::Stuff::Firebomb, left: FIRE_SECONDS, harm: 8.0 * Foe::strength(f.level), by: None }));
         }
         let slow = if f.ills[Element::Frost as usize] > 0.0 { 0.5 } else { 1.0 };
-        let fevered = if f.twist == Some(Twist::Fevered) { 1.2 } else { 1.0 } * if f.spurred > 0.0 { SPURRED } else { 1.0 } * if f.kind.has(Habit::Rages) { 1.0 + 0.8 * (1.0 - f.health / f.most) } else { 1.0 };
+        let fevered = if f.twist == Some(Twist::Fevered) { 1.2 } else { 1.0 } * if f.spurred > 0.0 { SPURRED } else { 1.0 } * if f.kind.has(Habit::Rages) { 1.0 + 0.8 * (1.0 - f.health / f.most) } else { 1.0 } * f.furious();
         f.spurred = (f.spurred - dt).max(0.0);
         let m = &mut f.mind;
         m.shake = (m.shake - facts.poise * 0.22 * dt).max(0.0);
@@ -808,7 +871,7 @@ impl Game {
                     go *= if f.mind.returns { facts.walk.max(facts.run * BACK_AT) } else { facts.walk };
                     // There is no getting there: it is as well off here.
                     if f.t > STROLLS_FOR { f.mind.goal = None; f.mind.returns = false; f.mood = Mood::Idle }
-                } else if f.kind == Kind::Crier && f.mind.wait <= 0.0 {
+                } else if f.kind.giant() && f.mind.wait <= 0.0 {
                     // It has the whole land to go about in.
                     let a = f.yaw + self.rng.range(-1.2, 1.2) + if f.mind.stuck > 0.3 { PI } else { 0.0 };
                     let way = flat(a) * self.rng.range(CRIER_STROLLS.0, CRIER_STROLLS.1);
@@ -830,7 +893,7 @@ impl Game {
             }
             Mood::Look => {
                 // Something was heard over there.
-                if f.mind.target.is_some() && seen { (f.mood, f.t) = (Mood::Hunt, 0.0); out.tells.push(Tell::Cue { cue: call(f.kind), at: f.at }); if f.kind == Kind::Crier { f.mind.wait = CRIER_STANDS; out.tells.push(Tell::Toast("THE CRIER HAS SEEN YOU. SHOOT ITS SIRENS, OR GET INSIDE.".into())) } }
+                if f.mind.target.is_some() && seen { (f.mood, f.t) = (Mood::Hunt, 0.0); out.tells.push(Tell::Cue { cue: call(f.kind), at: f.at }); if let Some(words) = found_out(f.kind) { f.mind.wait = CRIER_STANDS; out.tells.push(Tell::Toast(words.into())) } }
                 else if let Some(goal) = f.mind.goal {
                     if f.t > 0.5 && self.goes(f, goal, &mut go, looks, dt) { f.mind.goal = None }
                     go *= facts.walk.max(0.6) + (facts.run - facts.walk) * if f.mind.hunter { 0.55 } else { 0.3 };
@@ -851,7 +914,7 @@ impl Game {
             }
             Mood::Act => self.acts(f, prey, out, dt),
             Mood::Rest => {
-                let rest = f.attack().map_or(0.6, |a| a.rest);
+                let rest = f.attack().map_or(0.6, |a| a.rest) / f.furious();
                 if f.t >= rest { (f.mood, f.t) = (Mood::Hunt, 0.0) }
             }
         } }
@@ -1129,7 +1192,7 @@ impl Game {
             let walled = far < HANDS_REACH && walled();
             let can: Vec<u8> = facts.attacks.iter().enumerate().filter(|(_, a)| !(walled && a.how.by_hand())).filter(|(_, a)| !matches!(a.how, How::Swipe | How::Lunge(_)) || off < a.wind * AIMS_FOR * TURNS).filter(|(_, a)| match a.how {
                 // Without a siren it has nothing to call with.
-                How::Scream | How::Volley(..) if f.kind.sirens() > 0 && f.broken >= f.kind.sirens() => false,
+                how if f.broken >= f.kind.sirens() && f.kind.needs_sirens(how) => false,
                 How::Swipe => far < a.from && level,
                 How::Lunge(_) => far < a.from && far > 1.5 && level && d.y.abs() < 1.2,
                 How::Snatch(_) => far < a.from && matches!(p.who, Target::Hero(_)),
@@ -1357,11 +1420,21 @@ fn goes_home(f: &mut Foe) {
     (f.mood, f.t) = (if m.home.is_some() { Mood::Walk } else { Mood::Idle }, 0.0);
 }
 
+/// What one is told when one as tall as a house has seen one.
+fn found_out(kind: Kind) -> Option<&'static str> {
+    Some(match kind {
+        Kind::Crier => "THE CRIER HAS SEEN YOU. SHOOT ITS SIRENS, OR GET INSIDE.",
+        Kind::Watchman => "ITS LAMP IS ON YOU. SHOOT IT OUT, OR GET OUT OF THE LIGHT.",
+        Kind::Outage => "THE OUTAGE HAS SEEN YOU. BREAK ITS GLASS. KEEP AWAY FROM ITS FEET.",
+        Kind::WavingMan => "HE WAVES AT YOU. HE WAVES HARDER THE LESS IS LEFT OF HIM.",
+        _ => return None,
+    })
+}
 fn facts_great(k: Kind) -> bool {
     k.facts().great
 }
 
 /// What it says when it sees you.
 fn call(kind: Kind) -> Cue {
-    match kind { Kind::Crier => Cue::Crier, Kind::Hound => Cue::Bark, Kind::Screamer | Kind::Runner => Cue::Shriek, Kind::Hauler | Kind::Foreman | Kind::Collector | Kind::Boiler => Cue::Growl, Kind::Strider => Cue::Horn, Kind::Tick | Kind::Kite | Kind::Photographer => Cue::Beep, Kind::Magpie => Cue::Caw, Kind::Matron => Cue::Hatch, Kind::Vendor | Kind::Champion => Cue::Bell, Kind::Plough | Kind::Teddy | Kind::Undertaker => Cue::Growl, Kind::Commuter | Kind::Scarecrow | Kind::Barber => Cue::Shriek, Kind::Moth | Kind::Wasp | Kind::Angel | Kind::Owl => Cue::Beep, Kind::DrumMajor | Kind::Locomotive | Kind::Conductor => Cue::Horn, Kind::Chandelier | Kind::Ballerina | Kind::Carousel | Kind::LostProperty => Cue::Bell, Kind::PiggyBank => Cue::Bark, _ => Cue::Groan }
+    match kind { Kind::Crier => Cue::Crier, Kind::Watchman => Cue::Horn, Kind::Outage => Cue::MastHum, Kind::WavingMan => Cue::TubeRoar, Kind::Hound => Cue::Bark, Kind::Screamer | Kind::Runner => Cue::Shriek, Kind::Hauler | Kind::Foreman | Kind::Collector | Kind::Boiler => Cue::Growl, Kind::Strider => Cue::Horn, Kind::Tick | Kind::Kite | Kind::Photographer => Cue::Beep, Kind::Magpie => Cue::Caw, Kind::Matron => Cue::Hatch, Kind::Vendor | Kind::Champion => Cue::Bell, Kind::Plough | Kind::Teddy | Kind::Undertaker => Cue::Growl, Kind::Commuter | Kind::Scarecrow | Kind::Barber => Cue::Shriek, Kind::Moth | Kind::Wasp | Kind::Angel | Kind::Owl => Cue::Beep, Kind::DrumMajor | Kind::Locomotive | Kind::Conductor => Cue::Horn, Kind::Chandelier | Kind::Ballerina | Kind::Carousel | Kind::LostProperty => Cue::Bell, Kind::PiggyBank => Cue::Bark, _ => Cue::Groan }
 }

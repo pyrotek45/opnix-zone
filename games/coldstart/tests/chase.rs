@@ -88,7 +88,7 @@ fn the_crier_is_as_tall_as_a_house_walks_about_and_sounds_when_it_sees_somebody(
     let mut g = out(5);
     let me = g.hero.at;
     let from = on(&g, 70.0, me);
-    g.crier(from, me);
+    g.giant_walks(Kind::Crier, from, me);
     let id = g.foes.iter().find(|f| f.kind == Kind::Crier).unwrap().id;
     assert!(!g.foes.iter().find(|f| f.id == id).unwrap().awake(), "it is after nobody yet");
     let (mut hunts, mut heard, mut went) = (false, false, 0.0_f32);

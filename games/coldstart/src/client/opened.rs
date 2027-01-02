@@ -73,6 +73,11 @@ pub fn leaf(kind: Holds, h: Vec3, paint: P, n: usize) -> BlockModel {
         (Some(Way::Lid), 0) => {
             // The hole, with a rim round it.
             let m = m.cube(P::Dark, [0.0, 0.0, 0.0], [h.x * 1.8, 0.012, h.z * 1.8]);
+            // In the boot of a car there is what nobody takes: a spare wheel, a can, and the rope it was all tied down with.
+            let m = if kind == Holds::Trunk {
+                m.cylinder(P::Rubber, [h.x * 0.42, 0.035, 0.0], [h.z * 1.5, 0.09, h.z * 1.5]).rotated([0.0, 20.0, 7.0]).cylinder(P::Iron, [h.x * 0.42, 0.055, 0.0], [h.z * 0.7, 0.07, h.z * 0.7]).rotated([0.0, 20.0, 7.0])
+                    .cube(P::Carpet, [-h.x * 0.5, 0.05, h.z * 0.2], [0.17, 0.12, 0.26]).rotated([0.0, -24.0, 0.0]).segment(P::Linen, [-h.x * 0.72, 0.03, -h.z * 0.6], [-h.x * 0.1, 0.03, -h.z * 0.35], 0.025)
+            } else { m };
             [-1.0_f32, 1.0].into_iter().fold(m, |m, s| m.cube(paint, [s * h.x * 0.95, 0.008, 0.0], [h.x * 0.1, 0.03, h.z * 1.99]).cube(paint, [0.0, 0.006, s * h.z * 0.95], [h.x * 1.8, 0.026, h.z * 0.1]))
         }
         (Some(Way::Lid), _) => m.cube(paint, [0.0, 0.0, h.z], [h.x * 1.98, THICK, h.z * 1.98]).cube(handle, [0.0, 0.0, h.z * 1.98], [0.14, 0.02, 0.05]),

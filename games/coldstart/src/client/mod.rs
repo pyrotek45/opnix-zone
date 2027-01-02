@@ -10,6 +10,7 @@ pub mod cover;
 mod dev;
 mod easel;
 mod cuts;
+mod dread;
 mod encounters;
 mod film;
 mod finds;
@@ -188,6 +189,8 @@ pub struct Play {
     pub land: bool,
     pub waited: f32,
     quit: bool,
+    /// Seconds since the black came over whoever plays.
+    swallowed: f32,
     kept: f32,
     /// What writes it down.
     writer: saves::Writer,
@@ -231,7 +234,7 @@ impl Play {
         Self {
             reel: cuts::Reel::default(),
             game: None, on: false, slot: 0, door: None, visit: None, near: Near::default(), last_to: None, owed: 0.0, steps: 0, between: 0.0, limbs: crate::sim::shown::Shown::new(), rolling: glide::Rolling::default(), news: Vec::new(), heard: Vec::new(), look: Vec2::ZERO, ask: Input::default(), shines: Vec::new(), beams: Vec::new(), outside: false, grey: 1.0, night_eyes: 0.0, head_lamp: 0.0,
-            desk: Desk::new(read_all()), open: None, build: None, stands: false, shout: None, quick: None, gestures: false, gets_out: None, gives_up: 0.0, prompt: None, aims: 0.0, runs: 0.0, opens: 0.0, taught: false, black: 1.0, land: false, waited: 0.0, quit: false, kept: 0.0, writer: saves::Writer::default(), still: false, film: film::View::default(), player: None, watch: None, slow: (0.0, 1.0), leant: 0.0, drawn: 0.0, turns_in: 0.0, omen: (crate::data::nights::Night::Usual, 0.0),
+            desk: Desk::new(read_all()), open: None, build: None, stands: false, shout: None, quick: None, gestures: false, gets_out: None, gives_up: 0.0, prompt: None, aims: 0.0, swallowed: f32::MAX / 2.0, runs: 0.0, opens: 0.0, taught: false, black: 1.0, land: false, waited: 0.0, quit: false, kept: 0.0, writer: saves::Writer::default(), still: false, film: film::View::default(), player: None, watch: None, slow: (0.0, 1.0), leant: 0.0, drawn: 0.0, turns_in: 0.0, omen: (crate::data::nights::Night::Usual, 0.0),
         }
     }
     /// Whether anything is open that the hands are needed for.
@@ -250,7 +253,7 @@ impl Play {
     }
 
     fn enter(&mut self, mut game: Game) {
-        if let Some(k) = self.desk.lives.get(self.slot).and_then(Option::as_ref) { game.remember(k.world.trades.clone()); game.met |= k.world.met }
+        if let Some(k) = self.desk.lives.get(self.slot).and_then(Option::as_ref) { game.remember(k.world.trades.clone()); game.met |= k.world.all_met() }
         self.look = Vec2::new(game.hero.yaw, 0.0);
         self.game = Some(game);
         self.watch = std::env::var_os("COLDSTART_LAWS").map(|_| Box::default());
@@ -310,7 +313,7 @@ impl Play {
         let (Some(game), true) = (&self.game, self.on) else { return None };
         let life = game.life_to_keep();
         let world = if game.keeps { game.save() } else { self.desk.lives.get(self.slot).and_then(Option::as_ref).map_or_else(|| new_kept(&life).world, |k| k.world.clone()) };
-        let world = WorldSave { trades: game.dealt(), met: game.met, ..world };
+        let world = WorldSave { trades: game.dealt(), met: WorldSave::halves(game.met).0, met_more: WorldSave::halves(game.met).1, ..world };
         Some(Kept { life, world })
     }
 
@@ -971,13 +974,17 @@ fn stand(time: Res<Time>, o: Res<Options>, mut play: ResMut<Play>, mut eye: ResM
 
 /// What happened, as light, sparks and a knock in the hand.
 #[allow(clippy::too_many_arguments)]
-fn happened(mut play: ResMut<Play>, o: Res<Options>, eye: Res<Eye>, feel: Res<hands::Feel>, cast: Res<actors::Cast>, mut fx: ResMut<fx::Fx>, mut rumble: ResMut<Rumble>) {
+fn happened(time: Res<Time>, mut play: ResMut<Play>, o: Res<Options>, eye: Res<Eye>, feel: Res<hands::Feel>, cast: Res<actors::Cast>, mut fx: ResMut<fx::Fx>, mut rumble: ResMut<Rumble>) {
     rumble.level = o.part(Set::Rumble);
     let play = &mut *play;
     let eye_at = play.eye_at();
     let Some(game) = &play.game else { return };
     if !play.on { return }
     let bright = if o.on(Set::Flash) { 1.0 } else { 0.25 };
+    let mut swallows = false;
+    let trembles = dread::shows(game, &mut fx, &eye, time.elapsed_secs(), time.delta_secs().min(0.05));
+    // A beat under the hands, quicker the nearer it is.
+    if let Some(left) = dread::counts(game) { if (left * if left < 4.0 { 2.0 } else { 1.0 }).fract() > 0.9 { rumble.kick(0.5, 0.15, 0.12) } }
     for n in &play.news {
         match n {
             News::Fired { who, from, to, gun, silent } => {
@@ -1014,6 +1021,7 @@ fn happened(mut play: ResMut<Play>, o: Res<Options>, eye: Res<Eye>, feel: Res<ha
                     rumble.kick(0.6, 0.5, 0.14);
                 } else if at.distance(eye_at) < FELT_FROM { rumble.kick(0.2, 0.2, 0.1) }
             }
+            News::Meets { at, .. } => { fx.flash(*at, [1.0, 0.16, 0.08], 2.4 * bright, 0.6); rumble.kick(0.9, 0.6, 0.8) }
             News::Parry { at } => { fx.sparks(*at, Vec3::Y, 34, [1.0, 0.9, 0.5], 6.5); fx.hoop(*at, *at - eye_at, 1.5, 0.28, [4.0, 3.2, 1.6]); play.drawn = 1.0; if o.on(Set::Slow) { play.slow = GOOD_MOMENT } fx.flash(*at, [1.0, 0.85, 0.5], 1.4 * bright, 0.12); rumble.kick(0.7, 1.0, 0.16) }
             News::Hurt { amount, from, .. } => {
                 let k = (amount / 30.0).clamp(0.25, 1.0);
@@ -1030,7 +1038,8 @@ fn happened(mut play: ResMut<Play>, o: Res<Options>, eye: Res<Eye>, feel: Res<ha
             News::Sinks { at } => { fx.smoke(*at + Vec3::Y * 0.2, 0.5, 0.1, 3.0); fx.pieces(*at, Vec3::Y * 2.4, 3, 0.08, &[oz_core::model::Paint::Haze, oz_core::model::Paint::Slate], false) }
             News::Touched { what, at, how, on, broken } => { let (low, high) = touch::happens(&mut fx, *what, *at, *how, *on, *broken); if at.distance(game.hero.at) < 4.0 && low + high > 0.0 { rumble.kick(low, high, 0.09) } }
             News::Secret { at, near, .. } => { touch::secret(&mut fx, *at, *near); if *near { play.drawn = 0.7; rumble.kick(0.5, 0.9, 0.5) } }
-            News::Down | News::Curfew => rumble.kick(1.0, 0.4, 0.6),
+            News::Curfew => { rumble.kick(1.0, 0.8, 1.2); swallows = true }
+            News::Down => rumble.kick(1.0, 0.4, 0.6),
             News::Level(_) => { fx.rises(game.hero.at, [1.0, 0.72, 0.28]); rumble.kick(0.5, 0.8, 0.5) }
             News::Clean => { fx.sparks(eye_at + eye.dir() * 0.6 - Vec3::Y * 0.2, Vec3::Y, 10, [0.6, 0.85, 1.0], 1.6); rumble.kick(0.0, 0.5, 0.06) }
             News::Step { surface, loud } => if *loud > 0.3 { fx.thrown_up(*surface, game.hero.at + Vec3::Y * 0.04 - Vec3::new(game.hero.vel.x, 0.0, game.hero.vel.z) * 0.05, 0.05, loud * 2.5, false) }
@@ -1057,6 +1066,8 @@ fn happened(mut play: ResMut<Play>, o: Res<Options>, eye: Res<Eye>, feel: Res<ha
         }
     }
     if play.news.iter().any(|n| matches!(n, News::Harm { .. })) { rumble.kick(0.35, 0.3, 0.07) }
+    if swallows { play.swallowed = 0.0 }
+    if let Some(g) = &mut play.game { g.hero.shake = g.hero.shake.max(if swallows { 1.0 } else { trembles }) }
 }
 /// What another did or felt, as it looks from outside: the same sparks and pieces, at the same place, without
 /// what only the one it happened to feels of it.
@@ -1273,6 +1284,10 @@ fn paper(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, windows: Quer
         let (w, h) = (ui.c.w, ui.c.h);
         ui.c.rect(0, 0, w, h, if o.on(Set::Flash) { [236, 240, 250, (k * 246.0) as u8] } else { [10, 11, 16, (k * 238.0) as u8] });
     }
+    // It has one: for the length of a breath there is nothing at all.
+    play.swallowed += dt;
+    let gone = dread::swallowed(play.swallowed);
+    if play.on && gone > 0.0 { let (w, h) = (ui.c.w, ui.c.h); ui.c.rect(0, 0, w, h, [4, 1, 2, (gone * 255.0) as u8]) }
     if play.black > 0.0 { let (w, h) = (ui.c.w, ui.c.h); ui.c.rect(0, 0, w, h, [2, 2, 4, (play.black.min(1.0) * 255.0) as u8]); if play.waited > SAYS_SO && !play.land { ui.c.centred(w / 2, h / 2, 1, oz_engine::canvas::DIM, "IT IS STILL DARK. A MOMENT.") } }
     picture.sheet_each = each;
     let _part = oz_core::cost::part("  p:lay");

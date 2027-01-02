@@ -17,7 +17,7 @@ use oz_core::rng::Rng;
 
 fn game() -> Game {
     let mut g = Game::new(5, Life::new("TEST"));
-    g.met = u64::MAX;
+    g.met = u128::MAX;
     g.first_fell = true;
     g
 }

@@ -200,6 +200,24 @@ impl Fx {
             _ => self.dust(at, size, many),
         }
     }
+    /// The wind that runs before the black, from the north: dust low over the ground, scraps of paper, and sparks out of every
+    /// fire it has put out. `hard` goes from 0 to 1.
+    pub fn gale(&mut self, eye: Vec3, hard: f32, dt: f32) {
+        /// So many bits a second at its hardest, metres round the eye they come from, and metres a second they go.
+        const MANY: f32 = 260.0;
+        const ROUND: f32 = 13.0;
+        const FAST: (f32, f32) = (7.0, 27.0);
+        for _ in 0..self.due(dt * MANY * hard * hard) {
+            let at = eye + Vec3::new(self.rng.range(-ROUND, ROUND), self.rng.range(-1.6, 3.2), self.rng.range(-ROUND * 1.6, 2.0));
+            let vel = Vec3::new(self.rng.range(-1.6, 1.6), self.rng.range(-0.5, 1.3), (FAST.0 + (FAST.1 - FAST.0) * hard) * self.rng.range(0.7, 1.1));
+            let long = self.rng.range(0.5, 1.1);
+            self.bits.push(match self.rng.below(12) {
+                0 | 1 => Bit { at, vel, age: 0.0, long, size: self.rng.range(0.03, 0.07), grows: 0.0, falls: 0.6, rgb: [0.30, 0.27, 0.22], streak: 0.0, glows: false },
+                2 => Bit { at, vel, age: 0.0, long, size: 0.013, grows: -0.2, falls: 0.2, rgb: [5.0, 1.3, 0.35], streak: 0.03, glows: true },
+                _ => Bit { at, vel, age: 0.0, long, size: self.rng.range(0.02, 0.10), grows: 1.2, falls: 0.3, rgb: [0.085, 0.068, 0.062], streak: 0.02, glows: false },
+            });
+        }
+    }
     pub fn flame(&mut self, at: Vec3, wide: f32, dt: f32) {
         for _ in 0..self.due(dt * 46.0) {
             let off = self.round() * wide * Vec3::new(1.0, 0.1, 1.0) * 0.6;

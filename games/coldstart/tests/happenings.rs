@@ -80,7 +80,7 @@ fn plays(what: usize, turn: Turn, land: Land, hour: usize, luck: u64, manner: Ma
     if let (Some(h), Some(had)) = (f.asks, had) && p.g.hero.life.bag.has(h.what) > had - h.many + 60 { trouble.push("it took nothing".into()) }
     if p.g.events.iter().any(|o| o.id == e.id && o.waits()) { trouble.push("pressed, and nothing comes of it".into()) }
     let new: Vec<u32> = p.g.foes.iter().filter(|o| !before.contains(&o.id)).map(|o| o.id).collect();
-    let answered = p.log.said.iter().any(|s| turned(turn, f.prop).iter().any(|t| s.starts_with(t))) || matches!(turn, Turn::Gamble | Turn::Follows | Turn::Bounty);
+    let answered = p.log.said.iter().any(|s| turned(turn, f.prop).iter().any(|t| s.starts_with(t))) || matches!(turn, Turn::Gamble | Turn::Follows | Turn::Bounty | Turn::Vermin | Turn::Strewn | Turn::Guard | Turn::Carries);
     if !answered || p.log.said.is_empty() { trouble.push(format!("nothing is said: {:?}", p.log.said)) }
     if manner == Manner::Leaves {
         // Off, and as far as it takes for all of it to be over.
@@ -211,6 +211,11 @@ fn plays(what: usize, turn: Turn, land: Land, hour: usize, luck: u64, manner: Ma
             if !there && p.log.died == 0 { trouble.push(format!("nobody at the place: {:.0}, came to {:.0}", q.at, p.hero())) }
             else if !won && p.log.died == 0 { trouble.push(format!("{:?} not down in four minutes, {:?}", q.what, p.g.foes.iter().find(|o| o.quest == Some(q.id)).map(|o| (o.health / o.most, o.at)))) }
             if won { looks_at = last; pays = true; p.waits(1.0) }
+        }
+        Turn::Vermin | Turn::Strewn | Turn::Guard | Turn::Carries => {
+            pays = p.g.quests.len() == quests;
+            let as_said = |w: &Errand| match turn { Turn::Vermin => matches!(w, Errand::Nest(_)), Turn::Strewn => matches!(w, Errand::Gather(_)), Turn::Guard => matches!(w, Errand::Hold(_)), _ => *w == Errand::Deliver };
+            if !pays && !p.g.quests.last().is_some_and(|q| as_said(&q.what) && q.pays > 0) { trouble.push("another errand than was asked for".into()) }
         }
         Turn::Wheels => {
             pays = false;

@@ -181,7 +181,7 @@ pub fn thing(rng: &mut Rng, level: u8, luck: f32, least: Rare, sort: Option<u8>)
 
 /// How hard it was to bring one of the great ones down, for what it leaves: the farther out, the harder.
 fn how_hard(f: &Foe) -> f32 {
-    HARDEST.min(1.0 + 0.05 * f32::from(f.level) + match f.kind { Kind::Crier => 1.4, Kind::Foreman | Kind::Concierge | Kind::Collector | Kind::Locomotive => 0.6, _ => 0.0 })
+    HARDEST.min(1.0 + 0.05 * f32::from(f.level) + match f.kind { k if k.giant() => 1.4, Kind::Foreman | Kind::Concierge | Kind::Collector | Kind::Locomotive => 0.6, _ => 0.0 })
 }
 /// Harder than this nothing counts as: what is best has to stay rare.
 const HARDEST: f32 = 3.0;
@@ -291,15 +291,15 @@ impl Game {
             self.throw(Loot::Heap(heap(what, (n * rng.range(0.7, 1.4)).ceil() as u16)), at, 1.2);
         }
         if roll(&mut rng, 0.10) { self.throw(Loot::Heap(heap(if rng.chance(0.5) { Stuff::Patch } else { Stuff::Battery }, 1)), at, 1.0) }
-        let things = if f.kind == Kind::Crier { CRIER_LEAVES + self.players() - 1 } else if facts.great { 2 + self.players() } else if matches!(f.kind, Kind::Magpie | Kind::PiggyBank | Kind::LostProperty) && f.mind.holds > RICH { 1 } else { usize::from(roll(&mut rng, 0.03 + 0.028 * facts.threat + if f.twist.is_some() { 0.35 } else { 0.0 } + if f.side == Side::Rustler { 0.10 } else { 0.0 })) };
-        if f.kind == Kind::Crier {
+        let things = if f.kind.giant() { CRIER_LEAVES + self.players() - 1 } else if facts.great { 2 + self.players() } else if matches!(f.kind, Kind::Magpie | Kind::PiggyBank | Kind::LostProperty) && f.mind.holds > RICH { 1 } else { usize::from(roll(&mut rng, 0.03 + 0.028 * facts.threat + if f.twist.is_some() { 0.35 } else { 0.0 } + if f.side == Side::Rustler { 0.10 } else { 0.0 })) };
+        if f.kind.giant() {
             for _ in 0..CRIER_EMBERS { self.leaves_ember(at) }
             for _ in 0..8 { self.throw(Loot::Heap(heap(Stuff::Token, CRIER_TOKENS / 8)), at, 3.4) }
         }
         for i in 0..things {
             // One for each of them that is worth the fight.
             let spoils = facts.great && i < self.players();
-            let least = if spoils { Rare::spoils(rng.unit(), how_hard(f)).max(if f.kind == Kind::Crier { Rare::Storied } else { Rare::Great }) } else if f.kind == Kind::Crier { Rare::Great } else if facts.great || f.kind == Kind::Magpie { Rare::Fine } else { Rare::Plain };
+            let least = if spoils { Rare::spoils(rng.unit(), how_hard(f)).max(if f.kind.giant() { Rare::Storied } else { Rare::Great }) } else if f.kind.giant() { Rare::Great } else if facts.great || f.kind == Kind::Magpie { Rare::Fine } else { Rare::Plain };
             // A part is as rare as it is: then it is something else that lies there.
             let item = (0..THINGS_TRIED).map(|_| thing(&mut rng, f.level, luck, least, None)).find(|i| i.rare() >= least).unwrap_or_else(|| thing(&mut rng, f.level, luck, least, None));
             self.throw(Loot::Item(item), at, 1.6);

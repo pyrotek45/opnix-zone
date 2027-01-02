@@ -38,7 +38,7 @@ fn whole(g: &Game) {
 fn whoever_wakes_again_has_a_moment_to_get_away() {
     for fights in [false, true] {
         let mut g = game(5);
-        (g.clock, g.met, g.first_fell) = (900.0, u64::MAX, true);
+        (g.clock, g.met, g.first_fell) = (900.0, u128::MAX, true);
         g.move_to(Vec3::new(700.0, 1.0, 480.0));
         g.hero.life.bag.put(heap(Stuff::Wood, 9));
         g.hero.life.bag.put(heap(Stuff::Cloth, 9));

@@ -11,7 +11,7 @@ const ROW: i32 = -2;
 /// Somebody at a halt with the southbound train just in.
 fn waits() -> (Game, IVec2) {
     let mut g = Game::new(5, Life::new("TEST"));
-    g.met = u64::MAX;
+    g.met = u128::MAX;
     let c = IVec2::new(RAIL_AT, ROW * HALTS);
     g.clock += f64::from(train::due(c, true, g.clock).unwrap_or(0.0)) + 1.0;
     g.move_to(train::platform(c, true) - Vec3::Z * 3.0 + Vec3::Z * DOORS[1]);

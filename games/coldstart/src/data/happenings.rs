@@ -87,6 +87,14 @@ pub enum Turn {
     Bounty,
     /// Something to drive, with the keys in it.
     Wheels,
+    /// Their house is full, and not of guests: an errand, close by.
+    Vermin,
+    /// What they had is strewn along the way: an errand.
+    Strewn,
+    /// Something has to be stood by until it is done, a little way off: an errand.
+    Guard,
+    /// Something is to be taken to people who wait for it: an errand.
+    Carries,
 }
 
 /// One setting.
@@ -150,7 +158,7 @@ const fn h(name: &'static str, prop: Prop, verb: &'static str, asks: Option<Heap
 }
 
 /// All of them.
-pub static HAPPENINGS: [Happening; 74] = [
+pub static HAPPENINGS: [Happening; 82] = [
     h("SOMEBODY IS SCREAMING", Prop::Pinned, "LIFT IT OFF", None, 3.0, false, &[Honest, Ambush, Mimic, Tip, Follows, Bang], &["HELP! PLEASE! I CAN'T FEEL MY LEGS!", "IS SOMEBODY THERE? I CAN HEAR YOU! PLEASE!", "OVER HERE! IT'S COMING BACK! HURRY!", "DON'T GO! DON'T GO! DON'T GO!"]),
     h("A HAND FROM THE RUBBLE", Prop::Pinned, "PULL", None, 1.5, false, &[Honest, Memory, Mimic, Empty, Tip], &["...KNOCK. KNOCK. KNOCK...", "I'VE BEEN COUNTING. NINE YEARS. IS THAT RIGHT?", "TAKE MY HAND. JUST TAKE MY HAND."]).heard(Cue::Knock),
     h("STRANGER AT A FIRE", Prop::Camper, "SIT DOWN", None, 2.5, false, &[Honest, Memory, Ambush, Tip, Gamble, Follows], &["ROOM FOR ONE MORE. MIND THE POT.", "YOU LOOK COLD. EVERYBODY LOOKS COLD.", "EVENING. IS IT EVENING?"]),
@@ -225,6 +233,14 @@ pub static HAPPENINGS: [Happening; 74] = [
     h("THE TOWN CRIER", Prop::Stranger, "ASK WHAT IS NEW", None, 1.3, false, &[Bounty, Tip, Parade, Race], &["HEAR YE! NOTHING! AND ALL IS NOT WELL!"]),
     h("A MIRROR IN THE STREET", Prop::Mirror, "LOOK INTO IT", None, 0.9, false, &[Mimic, Duel, Feast, Memory], &["YOU WAVE. IT TAKES ITS TIME."]),
     h("FIREWORKS", Prop::Rockets, "LIGHT THE FUSE", None, 1.3, false, &[Rain, Rain, Bang, Alarm], &["THIS WAY UP. LIGHT HERE. STAND BACK. FURTHER."]),
+    h("LOCKED OUT OF HIS OWN HOUSE", Prop::Stranger, "TAKE THE KEY", None, 2.2, false, &[Vermin, Vermin, Ambush, Mimic], &["THEY CHANGED THE LOCKS! THEY DO NOT EVEN HAVE HANDS!", "I ONLY WENT OUT FOR MILK. NINE YEARS AGO. NOW LISTEN TO THEM IN THERE."]),
+    h("PEST CONTROL", Prop::Stranger, "TAKE THE JOB", None, 2.0, true, &[Vermin, Vermin, Bounty, Ambush], &["NO PEST TOO LARGE! SOME PESTS TOO LARGE! ASK FOR DETAILS!", "MY PARTNER WENT IN FIRST. WE SHARE EVERYTHING. I WOULD LIKE TO STOP."]),
+    h("THE UNDERTAKER LOST SOME", Prop::Stranger, "OFFER TO HELP", None, 2.2, true, &[Strewn, Strewn, Mimic, Honest], &["FOUR BOXES FELL OFF MY CART. IF ONE OF THEM IS OPEN, DO NOT WAVE BACK.", "THEY WERE ALL LABELLED. THEY WERE ALL VERY QUIET."]),
+    h("A HEAD, STILL TALKING", Prop::Radio, "PROMISE TO LOOK", None, 1.8, false, &[Strewn, Strewn, Memory, Mimic], &["DOWN HERE. NO. LOWER. HELLO. I HAD ARMS THIS MORNING.", "IF YOU FIND A LEFT LEG, THE LEFT ONE IS MINE."]),
+    h("SHE HAS A BIG RED BUTTON", Prop::Stranger, "VOLUNTEER", None, 2.0, false, &[Guard, Guard, Bang, Siege], &["I NEED SOMEBODY TO STAND NEXT TO IT! NOT ME! SOMEBODY!", "IT IS PERFECTLY SAFE. THE LAST ONE SAID SO TOO, FOR A WHILE."]),
+    h("THE CHURCH OF THE FUSE", Prop::Choir, "ASK WHAT IT DOES", None, 1.6, false, &[Guard, Guard, Parade, Alarm], &["IT WILL HUM THE WORLD AWAKE. IT NEEDS SOME TIME, AND A BELIEVER WITH A GUN."]),
+    h("THE DEAD LETTER", Prop::Body, "TAKE THE LETTER", None, 1.8, true, &[Carries, Carries, Empty, Ambush], &["IT HOLDS AN ENVELOPE. IT HOLDS ON QUITE HARD.", "URGENT, IT SAYS. THE INK HAS GONE BROWN. YOU HOPE IT IS INK."]),
+    h("A DEAD MAN CALLS", Prop::Phone, "ANSWER IT", None, 1.8, false, &[Carries, Vermin, Strewn, Memory], &["RRRING. THIS IS A RECORDING. I AM DEAD. I NEED A SMALL FAVOUR.", "RRRING. PRESS ONE IF YOU ARE STILL ALIVE."]),
 ];
 
 /// What is said when it turns out that way: one of them.
@@ -253,6 +269,14 @@ pub fn turned(turn: Turn, prop: Prop) -> &'static [&'static str] {
         Float => &["OH. OH, THAT IS NEW. JUMP!", "THE GROUND LETS GO OF YOU."],
         Bounty => &["YOU WILL KNOW IT WHEN YOU SEE IT.", "BRING FRIENDS. BRING EVERYTHING."],
         Wheels => &["SHE'S YOURS. BE GOOD TO HER.", "FULL TANK. HALF A MIRROR. GO ON!"],
+        Vermin if !prop.speaks() => &["THERE IS A KEY, AN ADDRESS, AND A DRAWING OF TEETH."],
+        Strewn if !prop.speaks() => &["THERE IS A LIST. NONE OF IT IS HERE."],
+        Guard if !prop.speaks() => &["IT SAYS: DO NOT LEAVE UNATTENDED."],
+        Carries if !prop.speaks() => &["THERE IS AN ADDRESS ON IT. SOMEBODY IS STILL WAITING THERE."],
+        Vermin => &["GO IN, MAKE A NOISE, COME OUT. IN THAT ORDER.", "MIND THE CARPET. IT WAS MY MOTHER'S. I THINK SHE IS STILL IN THERE."],
+        Strewn => &["EACH ONE LIES WHERE THE LAST ONE POINTS.", "IF IT MOVES, IT IS MINE. IF IT BITES, IT IS NOT."],
+        Guard => &["STAND CLOSE. CLOSER. NOW DO NOT LET THEM TOUCH IT.", "IT IS LOUD. THEY WILL COME. BE RUDE TO THEM."],
+        Carries => &["DO NOT OPEN IT. DO NOT SHAKE IT. DO NOT LISTEN TO IT.", "TELL THEM IT WAS QUICK. IT WAS NOT, BUT TELL THEM."],
         Empty => &["NOBODY. NOT FOR A LONG TIME.", "THEY WON'T BE NEEDING IT."],
     }
 }

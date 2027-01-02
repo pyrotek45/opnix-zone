@@ -20,7 +20,7 @@ use oz_core::rng::Rng;
 /// Somebody who looks down at a thing at their feet, with two guns already.
 fn before(new: Item, bag: usize) -> Game {
     let mut g = Game::new(5, Life::new("TEST"));
-    (g.clock, g.first_fell, g.met) = (200.0, true, u64::MAX);
+    (g.clock, g.first_fell, g.met) = (200.0, true, u128::MAX);
     g.move_to(Vec3::new(700.0, 1.0, 480.0));
     let mut rng = Rng::new(9);
     for n in 0..2 { g.hero.life.guns[n] = Some(thing(&mut rng, 3, 1.0, Rare::Plain, Some(0))) }
@@ -62,7 +62,7 @@ const PLACES: [Slot; 11] = [Slot::Gun(0), Slot::Gun(1), Slot::Gun(9), Slot::Blad
 /// Somebody with one of everything on them and in the bag, who is in the middle of something.
 fn amid(m: Midst) -> Game {
     let mut g = Game::new(5, Life::new("TEST"));
-    (g.clock, g.first_fell, g.met) = (200.0, true, u64::MAX);
+    (g.clock, g.first_fell, g.met) = (200.0, true, u128::MAX);
     g.move_to(Vec3::new(700.0, 1.0, 480.0));
     let mut rng = Rng::new(9);
     let mut some = |sort: u8| thing(&mut rng, 3, 1.0, Rare::Plain, Some(sort));

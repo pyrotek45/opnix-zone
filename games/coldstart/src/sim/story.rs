@@ -262,6 +262,10 @@ const NEXT_ONE: f32 = 190.0;
 /// How often in a second errands are looked after, and the seconds without one of them falling after which the rest come looking.
 const LOOKED_AFTER: u64 = 15;
 const COMES_LOOKING: f32 = 35.0;
+/// Metres to which somebody by the road sends one, how much more they pay than a board, and how many places they think of.
+const ROADSIDE: (f32, f32) = (80.0, 220.0);
+const ROADSIDE_PAYS: f32 = 1.5;
+const ASKS_AGAIN: usize = 12;
 /// Metres from the place at which somebody is there, and from which whoever belongs to it has strayed.
 const IS_THERE: f32 = 45.0;
 const STRAYED: f32 = 60.0;
@@ -288,11 +292,32 @@ impl Game {
     }
 
     fn errand(&mut self, rng: &mut Rng, from: Vec3) -> Option<Quest> {
-        let w = self.places.world;
         let away = rng.range(180.0, 520.0);
         let who = names::someone(rng);
         let sort = rng.below(11);
         if sort > 7 { return Some(self.a_job(rng)) }
+        self.errand_of(rng, from, away, &who, sort)
+    }
+
+    /// What somebody by the road asks for to one's face: close by, and better paid than what hangs on a board.
+    pub(super) fn asked_by_the_road(&mut self, turn: crate::data::happenings::Turn, from: Vec3) -> Option<Quest> {
+        if self.quests.len() >= MOST_QUESTS { return None }
+        use crate::data::happenings::Turn;
+        let sort = match turn { Turn::Vermin => 3, Turn::Strewn => 7, Turn::Guard => 6, Turn::Carries => 5, _ => return None };
+        let mut rng = self.rng.fork();
+        for _ in 0..ASKS_AGAIN {
+            let away = rng.range(ROADSIDE.0, ROADSIDE.1);
+            let who = names::someone(&mut rng);
+            let Some(mut q) = self.errand_of(&mut rng, from, away, &who, sort) else { continue };
+            if self.quests.iter().any(|o| o.at == q.at) { continue }
+            q.pays = (f32::from(q.pays) * ROADSIDE_PAYS) as u16;
+            return Some(q);
+        }
+        None
+    }
+
+    fn errand_of(&mut self, rng: &mut Rng, from: Vec3, away: f32, who: &str, sort: usize) -> Option<Quest> {
+        let w = self.places.world;
         let urban = |l: Land| matches!(l, Land::City | Land::Homes);
         let c = match sort {
             0 | 6 | 7 => seek(&w, rng, from, away, |l| matches!(l, Land::Woods | Land::Farms | Land::Hills | Land::Marsh)),

@@ -13,6 +13,8 @@ use bevy::prelude::*;
 use oz_core::{model::{BlockModel, Paint}, noise::{hash3, smooth}};
 use std::{collections::HashMap, f32::consts::{PI, TAU}};
 
+/// Metres before his feet at which the watchman's lamp meets the ground.
+const WATCHES_AT: f32 = 9.0;
 /// Metres to which each sort of thing is drawn: doors and boards, small things, and what somebody built.
 const DOORS: f32 = 62.0;
 const SMALL: f32 = 38.0;
@@ -349,6 +351,23 @@ fn foe_stance(f: &Foe, now: f32) -> Stance {
         // Bent a little under what it carries, the arms hanging; it listens with its head to one side.
         let lists = if f.awake() { 0.05 } else { 0.22 * (now * 0.35 + id).sin() };
         s = s.set(CHEST, -0.26, 0.0, 0.0).set(HEAD, if f.awake() { -0.05 } else { 0.12 }, 0.5 * (now * 0.3 + id).sin() * f32::from(u8::from(!f.awake())), lists).set(ARM_L, 0.16 + 0.05 * (now * 0.6).sin(), 0.0, -0.10).set(ARM_R, 0.10 - 0.05 * (now * 0.6).sin(), 0.0, 0.10).set(FORE_L, 0.22, 0.0, 0.0).set(FORE_R, 0.30, 0.0, 0.0);
+    }
+    if kind == Kind::Watchman {
+        // He bends down to look into every window, and turns his lamp from side to side.
+        let looks = if f.awake() { 0.0 } else { 0.55 * (now * 0.45 + id).sin() };
+        s = s.set(CHEST, -0.22, 0.0, 0.0).set(HEAD, -0.20, looks, 0.0).set(ARM_L, 0.12, 0.0, -0.10).set(FORE_L, 0.35, 0.0, 0.0).set(ARM_R, 0.45, 0.0, 0.14).set(FORE_R, 0.55, 0.0, 0.0);
+    }
+    if kind == Kind::Outage {
+        // Steel does not bend much. It leans into every step, and what hangs from it swings.
+        s = s.set(CHEST, -0.12, 0.05 * (now * 0.7).sin(), 0.05 * (now * 0.9 + id).sin()).set(HEAD, -0.1, 0.35 * (now * 0.4 + id).sin(), 0.0).set(ARM_L, 0.30 + 0.06 * (now * 0.8).sin(), 0.0, -0.34).set(ARM_R, 0.26 - 0.06 * (now * 0.8).sin(), 0.0, 0.34).set(FORE_L, 0.5, 0.0, 0.1).set(FORE_R, 0.45, 0.0, -0.1);
+    }
+    if kind == Kind::WavingMan {
+        // The wind does it. Nothing in him has a say, and there is more of it the less is left of him.
+        let pace = 1.0 + 1.2 * (1.0 - f.health / f.most.max(1.0));
+        let t = now * pace + id * 1.7;
+        let (a, c) = ((t * 2.3).sin() + 0.5 * (t * 5.1).sin(), (t * 2.9 + 1.0).sin() + 0.5 * (t * 4.3).sin());
+        s = s.set(HIPS, 0.10 * (t * 1.9).sin(), 0.0, 0.12 * (t * 2.3).sin()).set(CHEST, 0.24 * (t * 2.3 - 0.8).sin(), 0.3 * (t * 1.3).sin(), 0.26 * (t * 2.7 - 0.8).sin()).set(HEAD, 0.30 * (t * 2.3 - 1.6).sin(), 0.0, 0.34 * (t * 2.7 - 1.6).sin())
+            .set(ARM_L, 0.3 * c, 0.0, -2.35 + 0.55 * a).set(ARM_R, 0.3 * a, 0.0, 2.35 + 0.55 * c).set(FORE_L, 0.0, 0.0, 0.9 * (t * 3.7 - 1.2).sin()).set(FORE_R, 0.0, 0.0, 0.9 * (t * 3.3 - 1.2).sin());
     }
     if kind == Kind::Postmaster { s = s.set(ARM_L, 0.55, 0.2, 0.0).set(FORE_L, 1.0, 0.0, 0.0) }
     if kind == Kind::Warden { s = s.set(ARM_L, 0.95, 0.35, 0.0).set(FORE_L, 0.35, 0.0, 0.0).set(ARM_R, 0.5, 0.0, 0.1).set(FORE_R, 0.7, 0.0, 0.0) }
@@ -930,6 +949,33 @@ pub fn act(time: Res<Time>, mut play: ResMut<Play>, eye: Res<Eye>, mut cast: Res
                 // Rings of air in front of the horns while they sound.
                 if f.broken < f.kind.sirens() && matches!(f.mood, Mood::Wind | Mood::Act) && matches!(f.attack().map(|a| a.how), Some(How::Scream | How::Volley(..))) { fx.dust(head + ahead * 2.2, 0.22, dt * 9.0) }
             }
+            Kind::Watchman => {
+                // His light goes over the ground before him, and stays where it has found somebody.
+                let awake = f.awake();
+                let side = if awake { 0.0 } else { 0.55 * (now * 0.45 + f.id as f32).sin() };
+                let way = Vec2::from_angle(-side).rotate(f.facing());
+                if f.broken == 0 {
+                    let rgb = if awake { [1.0, 0.30, 0.10] } else { [1.0, 0.80, 0.42] };
+                    let to = f.at + Vec3::new(way.x, 0.0, way.y) * WATCHES_AT;
+                    shines.push(Shine { at: to.with_y(game.places.ground(to.x, to.z) + 2.6), rgb, power: 1.7, reach: 15.0 });
+                    shines.push(Shine { at: head + Vec3::new(way.x, -0.3, way.y) * 1.6, rgb, power: 1.2, reach: 20.0 });
+                    let wide = 0.5 * (1.0 + head.distance(eye.at) * 0.012);
+                    let paint = if awake { Paint::Spark } else { Paint::Glow };
+                    easel.light(meshes, key((who, "lamp", awake)), key(("shard", paint)), Transform { translation: head, rotation: Quat::from_rotation_y(now * 0.6), scale: Vec3::splat(wide) }, shard(paint));
+                } else { let n = fx.due(dt * 12.0); fx.sparks(head, Vec3::NEG_Y, n, [1.0, 0.7, 0.3], 2.6); fx.smoke(head, 0.4, 1.0, dt * 4.0) }
+            }
+            Kind::Outage => {
+                // What runs through it jumps from wire to wire, and now and then to the ground.
+                let left = f.kind.sirens().saturating_sub(f.broken);
+                let jumps = ((now * 7.0 + f.id as f32).sin() * (now * 2.3).sin()).max(0.0);
+                shines.push(Shine { at: f.middle() + Vec3::new(f.facing().x, 0.0, f.facing().y) * 3.0, rgb: [0.35, 0.75, 1.0], power: (0.5 + 1.3 * jumps) * (0.3 + 0.35 * f32::from(left)), reach: 24.0 });
+                let n = fx.due(dt * (6.0 + 30.0 * jumps));
+                let a = now * 3.1 + f.id as f32;
+                fx.sparks(f.at + Vec3::new(a.sin() * facts.wide * 1.6, facts.tall * (0.35 + 0.35 * (a * 1.7).sin().abs()), a.cos() * facts.wide * 1.6), Vec3::NEG_Y, n, [0.5, 0.85, 1.0], 3.0);
+                shines.push(Shine { at: head + Vec3::Y * 0.8, rgb: [1.0, 0.1, 0.05], power: if (now * 0.8).fract() < 0.5 { 0.9 } else { 0.0 }, reach: 12.0 });
+            }
+            // The lamps of the car lot, which he took with him.
+            Kind::WavingMan => shines.push(Shine { at: f.at + Vec3::new(f.facing().x * 3.0, facts.tall * 0.3, f.facing().y * 3.0), rgb: if f.awake() { [1.0, 0.22, 0.12] } else { [1.0, 0.72, 0.40] }, power: 1.1, reach: 20.0 }),
             Kind::Lamphead => shines.push(Shine { at: head + Vec3::new(f.facing().x, -0.4, f.facing().y) * 1.5, rgb: if f.awake() { [1.0, 0.25, 0.12] } else { [1.0, 0.75, 0.42] }, power: 0.42, reach: 13.0 }),
             Kind::Strider | Kind::Collector | Kind::Choir => shines.push(Shine { at: head + Vec3::new(f.facing().x, -0.8, f.facing().y) * 1.3, rgb: if f.kind == Kind::Strider { [1.0, 0.18, 0.1] } else { [0.3, 0.9, 1.0] }, power: 0.8, reach: 17.0 }),
             Kind::Magpie if f.alive() => { if f.mind_holds() { let n = fx.due(dt * 18.0); fx.sparks(f.middle() - Vec3::Y * 0.2, Vec3::NEG_Y, n, [1.0, 0.8, 0.3], 1.4) } shines.push(Shine { at: f.middle(), rgb: [1.0, 0.75, 0.3], power: 0.22, reach: 5.0 }) }

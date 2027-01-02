@@ -145,6 +145,21 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
         if let Some(spot) = spot { let from = spot + Vec3::new(at(1, 9.0), 0.0, at(2, -9.0)); place(&mut g, from.x, from.z, crate::sim::body::toward(crate::sim::body::xz(spot - from))); g.hero.at.y += at(3, 0.0); g.hero.pitch = at(4, 0.3) }
     }
     let face = |g: &Game| crate::sim::body::flat(g.hero.yaw);
+    // `wreck:n,metres,aside,opened`: behind the boot of the n-th old car of the town, shut or looted.
+    if &*name == "wreck" {
+        let boots: Vec<(IVec2, u16, crate::sim::contact::Section)> = (-4..8).flat_map(|x| (-8..4).map(move |z| IVec2::new(x, z))).flat_map(|c| {
+            let k = g.places.chunk(c);
+            k.holds.iter().enumerate().filter(|(_, h)| h.kind == crate::sim::chunk::Holds::Trunk).map(|(n, _)| (c, n as u16, k.lies.holds[n].section)).collect::<Vec<_>>()
+        }).filter(|(_, _, s)| s.half.y < 0.1 && (s.half.x - 0.75).abs() < 0.01).collect();
+        if let Some((c, n, s)) = boots.get(at(0, 0.0) as usize % boots.len().max(1)).copied() {
+            let (out, side) = (s.turn * Vec3::Z, s.turn * Vec3::X);
+            let p = s.at + out * at(1, 1.8) + side * at(2, 0.5);
+            g.move_to(Vec3::new(p.x, g.places.ground(p.x, p.z) + 0.05, p.z));
+            let to = s.at - g.hero.eye();
+            (g.hero.yaw, g.hero.pitch) = ((-to.x).atan2(-to.z), (to.y / to.xz().length().max(0.1)).atan());
+            if at(3, 0.0) > 0.0 { let day = g.day(); g.places.changed.entry(c).or_default().opened.insert(n, day); }
+        }
+    }
     // `aimed:x,z,yaw,pitch,sight,charm,coat,aim`: a rifle in hand, with this on it.
     if &*name == "aimed" {
         use crate::{data::guns::{GunKind, GunSeed, Maker}, sim::body::Hand};
@@ -334,11 +349,11 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
         }
     }
     if name == "crier" {
-        // `crier:x,z,yaw,pitch,metres,broken,awake`: the tallest of them, so far ahead.
+        // `crier:x,z,yaw,pitch,metres,broken,awake,which`: one as tall as a house, so far ahead.
         let f = face(&g);
         let (p, to) = (g.hero.at + Vec3::new(f.x, 0.0, f.y) * at(4, 30.0), g.hero.at);
         g.hero.pitch = at(3, 0.0);
-        let e = g.spawn(Kind::Crier, 3, Vec3::new(p.x, g.places.ground(p.x, p.z), p.z));
+        let e = g.spawn(Kind::GIANTS[at(7, 1.0) as usize % Kind::GIANTS.len()], 3, Vec3::new(p.x, g.places.ground(p.x, p.z), p.z));
         e.yaw = toward(Vec2::new(to.x - p.x, to.z - p.z));
         e.broken = at(5, 0.0) as u8;
         if at(6, 0.0) > 0.0 { e.mood = Mood::Hunt } else { e.mind.calm = true; e.mind.goal = Some(p + Vec3::new(f.x, 0.0, f.y) * -60.0); e.mood = Mood::Walk }

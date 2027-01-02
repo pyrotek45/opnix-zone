@@ -424,7 +424,7 @@ impl Game {
                         news = true;
                         self.tell_one(u.0, Tell::Toast("IT SAW YOU. BACK TO THE LINE.".into()));
                         self.tell(Tell::Cue { cue: Cue::Laugh, at });
-                        self.tell_one(u.0, Tell::Shoved { at: u.1 + Vec3::Y * 0.5, reach: 2.0, harm: 0.0, push: (u.1 - at).with_y(0.0).normalize_or_zero() * 7.0 + Vec3::Y * 3.0 });
+                        self.tell_one(u.0, Tell::Shoved { at: u.1 + Vec3::Y * 0.5, reach: 2.0, harm: 0.0, push: (u.1 - at).with_y(0.0).normalize_or_zero() * 7.0 + Vec3::Y * 3.0, away: 0.0 });
                     } else if xz(u.1).distance(xz(at)) < AT_THE_LINE { e.score = 2; e.time = Some(p.t); news = true; self.tell(Tell::Cue { cue: Cue::Ding, at }) }
                 }
                 if p.t > f.seconds || p.entrants.iter().all(|e| e.time.is_some()) { over = Some((0, String::new())) }

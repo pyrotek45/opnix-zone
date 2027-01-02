@@ -273,7 +273,7 @@ pub enum Tell {
     Events(Vec<Event>),
     Encounters(Vec<super::encounters::Encounter>),
     /// Everybody so near is thrown aside, and hurt.
-    Shoved { at: Vec3, reach: f32, harm: f32, push: Vec3 },
+    Shoved { at: Vec3, reach: f32, harm: f32, push: Vec3, away: f32 },
     Shot(Shot),
     Patch(Patch),
     Blast { at: Vec3, reach: f32, element: Element },
@@ -479,6 +479,8 @@ pub enum News {
     Dawn(u32),
     /// They are at a home of their own now, with so many things that make it one.
     Comfort(u8),
+    /// A great one has found somebody for the first time, and where its head is.
+    Meets { kind: crate::data::foes::Kind, at: Vec3 },
     Siren,
     Curfew,
     Ping { who: Who, at: Vec3, what: Pointed },
@@ -564,9 +566,22 @@ pub struct WorldSave {
     pub wakes: Option<Vec3>,
     /// Which telling of the long story the number of the chapter goes by (see [`super::story::TELLING`]).
     pub telling: u8,
+    /// The marks of `met` for the kinds after the first sixty-four.
+    pub met_more: u64,
 }
 
 impl WorldSave {
+    /// All the marks of who was met, as one.
+    pub fn all_met(&self) -> u128 {
+        Self::whole(self.met, self.met_more)
+    }
+    fn whole(first: u64, more: u64) -> u128 {
+        u128::from(first) | u128::from(more) << u64::BITS
+    }
+    /// The same marks, as the two halves they are kept in.
+    pub fn halves(met: u128) -> (u64, u64) {
+        (met as u64, (met >> u64::BITS) as u64)
+    }
     /// For one from before the land was made differently: the same numbers in a chunk are other cupboards,
     /// lamps, heaps and pages now, so what is known of those is forgotten. What people built, boarded up and
     /// stashed stays, and so do vaults and masts, which have numbers of their own.
@@ -603,6 +618,8 @@ pub struct Game {
     /// Who gets whom up. Whoever keeps the world counts; everybody has the same.
     pub helps: Vec<super::help::Help>,
     pub(super) helping: Option<super::help::Helping>,
+    /// The great ones that have been met face to face since one came in.
+    pub(super) met_great: Vec<u32>,
     /// What came from the others and is shown when it was.
     pub lines: super::far::Lines,
     /// How much of the news the others know of.
@@ -675,7 +692,8 @@ pub struct Game {
     pub(super) no_room: Vec<(Stuff, u64)>,
     /// What was asked for lately and has been brought: whoever brings it a moment later has theirs back.
     pub(super) brought: Vec<(u32, crate::data::stuff::Heap)>,
-    pub met: u64,
+    /// A mark for each [`Kind`](crate::data::foes::Kind) one has met.
+    pub met: u128,
     pub embers: u16,
     pub first_fell: bool,
     /// A star on its way down has one in it.
@@ -762,8 +780,8 @@ impl Game {
         let mut places = Places::new(save.seed);
         places.changed = save.changed.into_iter().collect();
         let mut g = Self {
-            follows: super::story::Follows::AsItComes, me: 0, keeps: true, places, hero: Hero::new({ let mut life = life; life.put_right(); life }, Vec3::new(32.0, 0.5, 48.0)), mates: Vec::new(), helps: Vec::new(), helping: None, lines: super::far::Lines::default(), shared_to: 0, foes: Vec::new(), shown: super::shown::Shown::new(), cars: save.cars, drops: save.lying, shots: Vec::new(), patches: Vec::new(), events: Vec::new(), encounters: Vec::new(), meets_changed: false, pace: super::pace::Pace::default(), owed: save.owed, quests: save.quests, chapter: save.chapter, scene: None, calls: None, stash: save.stash, clock: save.clock,
-            news: Vec::new(), rng: Rng::new(save.seed ^ save.clock.to_bits()), task: None, work: None, making: Vec::new(), looked: None, fuels: None, chopped: HashMap::new(), nailed: HashMap::new(), at_pump: 0.0, asked: Vec::new(), told: Vec::new(), director: Director::default(), seeking: None, ids: save.ids.max(1), shot_ids: 0, steps: 0, sleeping: false, bought: BTreeMap::new(), taught: 0, drank: 0, stove: None, trades: Vec::new(), touches: HashMap::new(), kept: save.kept, clues: super::secrets::Clues::default(), fiddle: None, fiddled: 0.0, train_struck: 0, lived: super::black::which(save.clock, Vec3::new(32.0, 0.0, 32.0)).max(0) as u32, strolls: std::collections::HashMap::new(), no_room: Vec::new(), brought: Vec::new(), met: save.met, embers: save.embers, first_fell: save.first_fell, owes_ember: false, bout: None, gave: false, wish: None, next_hand: None, best_round: save.best_round, pit_ember: save.pit_ember, pit_hurries: 0.0, honked: HashMap::new(), train_blew: 0, pastime: None, runs: Default::default(), rings: Vec::new(), mast_held: true, mast_wave: 0.0, hoards: save.hoards, hoard_glint: 0.0, wheels: Vec::new(), pot: None, rolled: None, today: save.today, did: save.did, boarded: save.boarded, ball: super::ball::Ball::default(), touched: 0.0, reels: None, pings: Vec::new(), marks: Vec::new(), notes: save.notes, tables: Vec::new(), table: None, sat: false, seen: save.seen.into_iter().collect(), known: save.known, wakes: save.wakes, stands: Vec::new(), sought: HashMap::new(),
+            follows: super::story::Follows::AsItComes, me: 0, keeps: true, places, hero: Hero::new({ let mut life = life; life.put_right(); life }, Vec3::new(32.0, 0.5, 48.0)), mates: Vec::new(), helps: Vec::new(), met_great: Vec::new(), helping: None, lines: super::far::Lines::default(), shared_to: 0, foes: Vec::new(), shown: super::shown::Shown::new(), cars: save.cars, drops: save.lying, shots: Vec::new(), patches: Vec::new(), events: Vec::new(), encounters: Vec::new(), meets_changed: false, pace: super::pace::Pace::default(), owed: save.owed, quests: save.quests, chapter: save.chapter, scene: None, calls: None, stash: save.stash, clock: save.clock,
+            news: Vec::new(), rng: Rng::new(save.seed ^ save.clock.to_bits()), task: None, work: None, making: Vec::new(), looked: None, fuels: None, chopped: HashMap::new(), nailed: HashMap::new(), at_pump: 0.0, asked: Vec::new(), told: Vec::new(), director: Director::default(), seeking: None, ids: save.ids.max(1), shot_ids: 0, steps: 0, sleeping: false, bought: BTreeMap::new(), taught: 0, drank: 0, stove: None, trades: Vec::new(), touches: HashMap::new(), kept: save.kept, clues: super::secrets::Clues::default(), fiddle: None, fiddled: 0.0, train_struck: 0, lived: super::black::which(save.clock, Vec3::new(32.0, 0.0, 32.0)).max(0) as u32, strolls: std::collections::HashMap::new(), no_room: Vec::new(), brought: Vec::new(), met: WorldSave::whole(save.met, save.met_more), embers: save.embers, first_fell: save.first_fell, owes_ember: false, bout: None, gave: false, wish: None, next_hand: None, best_round: save.best_round, pit_ember: save.pit_ember, pit_hurries: 0.0, honked: HashMap::new(), train_blew: 0, pastime: None, runs: Default::default(), rings: Vec::new(), mast_held: true, mast_wave: 0.0, hoards: save.hoards, hoard_glint: 0.0, wheels: Vec::new(), pot: None, rolled: None, today: save.today, did: save.did, boarded: save.boarded, ball: super::ball::Ball::default(), touched: 0.0, reels: None, pings: Vec::new(), marks: Vec::new(), notes: save.notes, tables: Vec::new(), table: None, sat: false, seen: save.seen.into_iter().collect(), known: save.known, wakes: save.wakes, stands: Vec::new(), sought: HashMap::new(),
         };
         if save.telling < super::story::TELLING { g.told_anew() }
         // Before anything is held against the most there can be.
@@ -815,9 +833,9 @@ impl Game {
     fn meets(&mut self) {
         if !self.steps.is_multiple_of(30) || self.hero.down.is_some() { return }
         let eye = self.hero.eye();
-        let new = self.foes.iter().filter(|f| f.alive() && f.wild() && f.awake() && self.met & (1 << f.kind as u64) == 0 && f.at.distance(eye) < MEETS_FROM).find(|f| self.places.sees(eye, f.middle())).map(|f| f.kind);
+        let new = self.foes.iter().filter(|f| f.alive() && f.wild() && f.awake() && self.met & (1 << f.kind as u32) == 0 && f.at.distance(eye) < MEETS_FROM).find(|f| self.places.sees(eye, f.middle())).map(|f| f.kind);
         if let Some(k) = new {
-            self.met |= 1 << k as u64;
+            self.met |= 1 << k as u32;
             self.news.push(News::Met(k));
             self.grow(MEETING + 10.0 * f32::from(k.facts().from_level));
         }
@@ -831,7 +849,7 @@ impl Game {
         WorldSave {
             hoards: self.hoards.clone(), today: self.today, did: self.did.clone(), lying: self.drops.iter().filter(|d| d.is_there()).copied().collect(), boarded: self.boarded.clone(), owed: self.all_owed(), kept: self.kept.clone(), wakes: self.wakes, telling: super::story::TELLING,
             embers: self.embers, // One still on its way down has to come again.
-            first_fell: self.first_fell && !self.owes_ember, best_round: self.best_round, pit_ember: self.pit_ember, trades: self.dealt(), met: self.met,
+            first_fell: self.first_fell && !self.owes_ember, best_round: self.best_round, pit_ember: self.pit_ember, trades: self.dealt(), met: WorldSave::halves(self.met).0, met_more: WorldSave::halves(self.met).1,
             seed: self.places.world.seed, clock: self.clock, changed: self.places.changed.iter().filter(|(_, c)| **c != Changed::default()).map(|(c, k)| (*c, k.clone())).collect(), cars: self.cars.iter().filter(|c| c.used).cloned().map(|mut c| { c.seats = [None; 4]; c }).collect(),
             quests: self.quests.clone(), chapter: self.chapter, stash: self.stash.clone(), friends: self.foes.iter().filter(|f| f.side == Side::Friend).map(|f| (f.name.clone().unwrap_or_default(), f.kind, f.level)).collect(), ids: self.ids, seen: self.seen.iter().copied().collect(), known: self.known.clone(), notes: self.notes.clone(),
         }
@@ -1031,6 +1049,7 @@ impl Game {
         self.shows_bag();
         self.cools(STEP);
         self.meets();
+        self.meets_great();
         self.ember_step();
         self.reels_step(STEP);
         self.pastimes_step(STEP);
@@ -1505,7 +1524,7 @@ impl Game {
             Tell::Cab { chunk, n, lift } => { self.places.lifts.insert((chunk, n), lift); }
             Tell::Events(e) => self.events = e,
             Tell::Encounters(e) => self.encounters = e,
-            Tell::Shoved { at, reach, harm, push } => self.feels_shove(at, reach, harm, push),
+            Tell::Shoved { at, reach, harm, push, away } => self.feels_shove(at, reach, harm, push, away),
             Tell::Shot(s) => self.shots.push(s),
             Tell::Patch(p) => { self.patches.push(p); if p.what == Stuff::Firebomb { self.news.push(News::CueAt(Cue::Burn, p.at)) } }
             Tell::Blast { at, reach, element } => self.news.push(News::Blast { at, reach, element }),

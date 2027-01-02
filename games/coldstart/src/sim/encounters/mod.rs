@@ -659,16 +659,17 @@ impl Game {
 
     /// Everybody within so many metres is pushed and hurt: each machine answers for its own hero.
     fn shoves(&mut self, at: Vec3, reach: f32, harm: f32, push: Vec3) {
-        self.tell(Tell::Shoved { at, reach, harm: harm * Foe::strength(level_at(xz(at))), push });
+        self.tell(Tell::Shoved { at, reach, harm: harm * Foe::strength(level_at(xz(at))), push, away: 0.0 });
         let near: Vec<u32> = self.foes.iter().filter(|f| f.alive() && f.wild() && f.at.distance(at) < reach + 0.5).map(|f| f.id).collect();
         for id in near { self.struck_by(super::game::Whose::Foe(0), &super::game::Blow { foe: id, harm: harm * 5.0, shake: 9.0, element: crate::data::stuff::Element::None, takes: false, push: xz(push), head: false, at, blade: false }) }
     }
     /// What this machine's hero feels of it.
-    pub(super) fn feels_shove(&mut self, at: Vec3, reach: f32, harm: f32, push: Vec3) {
+    pub(super) fn feels_shove(&mut self, at: Vec3, reach: f32, harm: f32, push: Vec3, away: f32) {
         const HIGH: f32 = 2.4;
         let h = &mut self.hero;
         if h.down.is_some() || h.seat.is_some() || xz(h.at - at).length() > reach || (h.at.y - at.y).abs() > HIGH { return }
-        h.vel += push;
+        let out = xz(h.at - at).normalize_or(Vec2::X) * away;
+        h.vel += push + Vec3::new(out.x, 0.0, out.y);
         h.shake = h.shake.max(0.5);
         if harm > 0.0 { self.taken(None, harm, crate::data::stuff::Element::None, false, at) }
     }

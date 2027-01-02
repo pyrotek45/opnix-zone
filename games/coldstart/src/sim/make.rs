@@ -353,6 +353,9 @@ fn parks(c: &Chunk, at: Vec3, yaw: f32, half: Vec2) -> bool {
     !cars && !c.solids.iter().any(|s| stands(s.min, s.max))
 }
 
+/// Where the middle of the lid of its boot is, from the middle of a wreck on the ground (m).
+const WRECK_BOOT: Vec3 = Vec3::new(0.0, 0.94, -1.70);
+
 /// A car nobody will ever drive again.
 fn wreck(c: &mut Chunk, rng: &mut Rng, at: Vec3, yaw: f32) {
     let paint = *rng.pick(&[Paint::Rust, Paint::Burnt, Paint::Teal, Paint::Mustard, Paint::Slate, Paint::Bone]).unwrap_or(&Paint::Rust);
@@ -360,13 +363,15 @@ fn wreck(c: &mut Chunk, rng: &mut Rng, at: Vec3, yaw: f32) {
     let m = BlockModel::new().cube(paint, [0.0, 0.62, 0.0], [1.8, 0.55, 4.2]).cube(paint, [0.0, 1.12, -0.2], [1.6, 0.55, 2.1]).cube(Paint::Dark, [0.0, 1.12, -0.2], [1.63, 0.38, 1.8]).cube(Paint::Dark, [0.0, 1.12, -0.2], [1.3, 0.38, 2.14]).cube(Paint::Rust, [0.0, 0.42, 2.12], [1.8, 0.2, 0.1]).cube(Paint::Rust, [0.3, 0.92, 1.4], [1.0, 0.06, 1.2])
         .cylinder(Paint::Rubber, [-0.85, 0.28, 1.35], [0.2, 0.2, 0.2]).cube(Paint::Iron, [-0.8, 0.2, 1.3], [0.2, 0.4, 0.4]).cube(Paint::Rubber, [0.82, 0.3, 1.3], [0.22, 0.6, 0.6]).cube(Paint::Rubber, [-0.82, 0.3, -1.3], [0.22, 0.6, 0.6]).cube(Paint::Iron, [0.8, 0.2, -1.3], [0.2, 0.4, 0.4]);
     c.put(0, &m, at, yaw);
-    let (s, k) = yaw.sin_cos();
+    // The lid of its boot is a thing of its own, looking backward: it is what opens, and not the whole car.
+    let boot = at + glam::Quat::from_rotation_y(yaw) * WRECK_BOOT;
+    c.put(0, &BlockModel::new().cube(paint, [0.0; 3], [1.5, 0.12, 0.74]).cube(Paint::Iron, [0.0, 0.0, 0.385], [0.22, 0.05, 0.03]), boot, yaw + std::f32::consts::PI);
     let w = c.corner() + at;
     c.turned(w, Vec2::new(0.88, 2.1), 1.3, yaw);
     c.offers(Touchy::Wreck, w, yaw);
     // Its bonnet is as good as a bench.
     c.offers(Touchy::Chair, w + glam::Quat::from_rotation_y(yaw) * Vec3::new(0.0, 0.46, 1.6), yaw).twin = true;
-    c.holds.push(Hold { at: w + Vec3::new(-s * 1.9, 0.8, -k * 1.9), kind: Holds::Trunk, locked: false, least: Rare::Plain });
+    c.holds.push(Hold { at: c.corner() + boot, kind: Holds::Trunk, locked: false, least: Rare::Plain });
 }
 
 fn car(c: &mut Chunk, rng: &mut Rng, at: Vec3, yaw: f32) {
@@ -1154,6 +1159,20 @@ mod tests {
     const WIDE: f32 = 0.3;
     const TALL: f32 = 1.75;
     const SEEDS: u64 = 4;
+
+    #[test]
+    fn what_opens_on_an_old_car_is_its_boot_and_not_the_whole_of_it() {
+        for yaw in [0.0, 0.7, 2.2, 4.0] {
+            let mut c = Chunk::new(IVec2::new(3, -2), Land::Homes, 1);
+            wreck(&mut c, &mut Rng::new(1), Vec3::new(30.0, 0.0, 30.0), yaw);
+            super::super::contact::settle(&mut c);
+            let s = c.lies.holds[0].section;
+            assert!(s.half.x < 0.8 && s.half.y < 0.1 && s.half.z < 0.45, "{yaw}: {:?}", s.half);
+            // It looks away from the car, so that the lid goes up against the cab.
+            let out = s.turn * Vec3::Z;
+            assert!(out.dot(s.at - (c.corner() + Vec3::new(30.0, 0.0, 30.0))) > 1.0, "{yaw}");
+        }
+    }
 
     #[test]
     fn there_is_no_wall_of_air_round_a_turned_wreck() {

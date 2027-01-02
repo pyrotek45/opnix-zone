@@ -35,7 +35,7 @@ fn every_house_with_more_than_three_floors_has_one() {
 /// Somebody before the doors of a shaft on the ground floor, with nobody about.
 fn before(seed: u64, skip: usize) -> (Game, IVec2, u8, Shaft) {
     let mut g = Game::new(seed, Life::new("TEST"));
-    (g.clock, g.first_fell, g.met) = (200.0, true, u64::MAX);
+    (g.clock, g.first_fell, g.met) = (200.0, true, u128::MAX);
     let all = town(&g.places);
     let (c, n, s) = all.into_iter().flat_map(|c| { let k = g.places.chunk(c); k.shafts.iter().enumerate().map(|(n, s)| (c, n as u8, *s)).collect::<Vec<_>>() }).nth(skip).expect("a tall house");
     // Nobody holds it any more: what one has not cleared is no use to this.

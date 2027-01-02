@@ -224,7 +224,7 @@ fn lesson(g: &Game, o: &Options) -> Option<usize> {
 fn caption(c: Cue) -> Option<&'static str> {
     Some(match c {
         Cue::Groan => "GROANING", Cue::Growl => "GROWLING", Cue::Shriek | Cue::Scream => "A SCREAM", Cue::FoeStep => "HEAVY STEPS", Cue::Servo => "SERVOS TURNING", Cue::WindUp => "SOMETHING DRAWS BACK", Cue::Beep => "BEEPING", Cue::Horn => "A DEEP HORN", Cue::Bark => "BARKING", Cue::Caw => "A BIRD LAUGHS", Cue::Hatch => "SOMETHING HATCHES", Cue::Lob => "A PARCEL IS SENT", Cue::Flash => "A SHUTTER CLICKS", Cue::Heal => "SOMETHING IS MENDED", Cue::Blast => "A BLAST", Cue::Glass => "GLASS BREAKS",
-        Cue::WoodHit => "SOMETHING BEATS ON WOOD", Cue::WoodBreak => "BOARDS GIVE WAY", Cue::DoorOpen => "A DOOR OPENS", Cue::SirenFar => "A SIREN, FAR OFF", Cue::Crier => "THE CRIER SOUNDS ITS SIRENS", Cue::CrierFar => "SOMETHING TALL WAILS, FAR OFF", Cue::CrierTalk => "A VOICE FROM HIGH UP, WITHOUT WORDS", Cue::Phone => "A PHONE RINGS", Cue::Bell => "A BELL", Cue::Whistle => "A WHISTLE", Cue::Cheer => "PEOPLE CHEER", Cue::Rocket => "FIREWORKS", Cue::Slides => "DOORS SLIDE", Cue::Chime => "A CHIME", Cue::Muzak => "ELEVATOR MUSIC", Cue::Vault => "SOMETHING HEAVY ROLLS ASIDE", Cue::Knock => "KNOCKING", Cue::TrainHorn => "THE TRAIN", Cue::CarHorn => "A CAR HORN", Cue::Crash => "A CRASH", Cue::Pluck => "A GUITAR",
+        Cue::WoodHit => "SOMETHING BEATS ON WOOD", Cue::WoodBreak => "BOARDS GIVE WAY", Cue::DoorOpen => "A DOOR OPENS", Cue::SirenFar => "A SIREN, FAR OFF", Cue::Crier => "THE CRIER SOUNDS ITS SIRENS", Cue::CrierFar => "SOMETHING TALL WAILS, FAR OFF", Cue::CrierTalk => "A VOICE FROM HIGH UP, WITHOUT WORDS", Cue::MastHum => "WIRES HUM, FAR TOO LOUD", Cue::TubeRoar => "CLOTH FLAPS, AND LAUGHS", Cue::Phone => "A PHONE RINGS", Cue::Bell => "A BELL", Cue::Whistle => "A WHISTLE", Cue::Cheer => "PEOPLE CHEER", Cue::Rocket => "FIREWORKS", Cue::Slides => "DOORS SLIDE", Cue::Chime => "A CHIME", Cue::Muzak => "ELEVATOR MUSIC", Cue::Vault => "SOMETHING HEAVY ROLLS ASIDE", Cue::Knock => "KNOCKING", Cue::TrainHorn => "THE TRAIN", Cue::CarHorn => "A CAR HORN", Cue::Crash => "A CRASH", Cue::Pluck => "A GUITAR",
         Cue::Pistol | Cue::Revolver | Cue::Smg | Cue::Rifle | Cue::Long | Cue::Shotgun | Cue::Heavy => "SHOTS", _ => return None,
     })
 }
@@ -296,6 +296,8 @@ impl Hud {
                 News::Paid { tokens, words } => self.banner = Some((if words.is_empty() { "THANK YOU".into() } else { words.clone() }, if *tokens > 0 { format!("{tokens} TOKENS") } else { "YOU LEARNED SOMETHING.".into() }, 0.0, AMBER)),
                 News::Dawn(_) => { self.banner = Some(("IT HAS GONE BY".to_owned(), if g.fire_step() == SUNRISE { "THE MORNING. IT CAME." } else { "YOU ARE STILL HERE." }.into(), 0.0, PALE)); self.dawned = 0.0 }
                 News::Comfort(n) => self.banner = Some(("THIS IS A HOME".into(), format!("{n} THINGS MAKE IT ONE: MORE HEALTH, YOU LEARN FASTER, THE COLD WAITS"), 0.0, AMBER)),
+                // Its name, and the first thing there is to say about it.
+                News::Meets { kind, .. } => { let f = kind.facts(); self.banner = Some((f.name.into(), format!("{}.", f.about.split(['.', ':']).next().unwrap_or_default()), 0.0, BAD)) }
                 News::Siren => { let n = g.tonight(); self.banner = Some((if n == Night::Usual { "THE BLACK COMES" } else { n.facts().name }.into(), n.facts().warning.into(), 0.0, night_ink(n))) }
                 News::Curfew => { let n = g.tonight(); self.banner = Some((n.facts().name.into(), n.facts().begins.into(), 0.0, night_ink(n))) }
                 News::Today => self.today = TODAY_SHOWS,
@@ -369,6 +371,8 @@ impl Hud {
 
 /// For how long the big words in the middle are there.
 const BANNER_SECONDS: f32 = 4.2;
+/// Metres from a great one, and from one as tall as a house, within which one is in a fight with it.
+const FIGHTS: (f32, f32) = (40.0, 80.0);
 /// How tall the name of a place just found is, with what is below it.
 const FOUND_TALL: i32 = 38;
 /// Between what is said in the world and the edge of the screen.
@@ -556,7 +560,11 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
     let counted = g.pastime.is_some() || g.bout.is_some() && hero.at.distance(crate::sim::pit::MIDDLE) < 45.0;
     let dir = eye.dir();
     let aimed = g.foes.iter().filter(|f| f.alive() && f.wild()).map(|f| (f, f.middle() - eye.at)).filter(|(f, v)| { let far = v.length(); far < 60.0 && v.normalize_or_zero().dot(dir) > (1.0 - (f.kind.facts().wide.max(0.4) / far.max(1.0)).powi(2)).min(0.9995) }).min_by(|a, b| a.1.length().total_cmp(&b.1.length()));
-    if let Some((f, _)) = aimed && g.places.sees(eye.at, f.middle()) {
+    let aimed = aimed.filter(|(f, _)| g.places.sees(eye.at, f.middle())).map(|(f, _)| f);
+    // What is left of a great one is seen for as long as the fight goes on, wherever one looks.
+    let fought = || g.foes.iter().filter(|f| f.alive() && f.wild() && f.hunts() && f.kind.facts().great).map(|f| (f, f.at.distance(hero.at))).filter(|(f, far)| *far < if f.kind.giant() { FIGHTS.1 } else { FIGHTS.0 }).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(f, _)| f);
+    // Its name stands there large when one meets it: the bar waits until that is gone.
+    if let Some(f) = aimed.or_else(fought).filter(|_| hud.banner.is_none()) {
         let facts = f.kind.facts();
         let wide = if facts.great { 220 } else { 110 };
         // Under the clock of whatever is being played.
@@ -564,6 +572,8 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
         let name = f.twist.map_or(facts.name.to_string(), |t| format!("{} {}", t.name(), facts.name));
         c.centred(mx, y, 1, if f.level > l.level + 2 { BAD } else { PALE }, &format!("{name}   {}", f.level));
         c.bar(mx - wide / 2, y + 11, wide, 3, f.health / f.most, [214, 70, 52, 255]);
+        // Where it will lose its temper.
+        if facts.great { for share in crate::sim::foe::FURIES { c.rect(mx - wide / 2 + (wide as f32 * share) as i32, y + 10, 1, 5, BLACK) } }
         if facts.plate > 0.0 && f.plate > 0.0 { c.bar(mx - wide / 2, y + 17, wide, 1, f.plate, PLATE) }
         c.bar(mx - wide / 2, y + 16 + if f.plate > 0.0 { 5 } else { 0 }, wide, 1, f.mind.shake / facts.poise.max(1.0), [255, 214, 90, 255]);
     }
@@ -735,6 +745,15 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
     let clock = if phase.curfew() { format!("{}   GONE IN {time}", g.tonight().facts().name) } else if left < crate::sim::black::SOON { format!("{}   {} N   {time}", g.tonight().facts().name, distance(crate::sim::black::off(g.clock, hero.at).0 as f32)) } else { format!("CLEAR {time}") };
     let alarm = left < 90.0 || phase != Phase::Grey;
     c.centred(mx, 25, 1, if alarm { mix(night_ink(g.tonight()), PALE, (now * 3.0).sin() * 0.5 + 0.5) } else { fade(DIM, 0.9) }, &clock);
+
+    // The last seconds of it are counted, and it says what there is still time for.
+    if let Some(left) = super::dread::counts(g) && hero.down.is_none() {
+        let beat = 1.0 - left.fract();
+        let y = h / 4 - 8;
+        c.centred(mx, y, if beat < 0.25 { 5 } else { 4 }, fade(BAD, 1.0 - 0.6 * beat), &format!("{}", left.ceil() as i32));
+        let words = if hero.seat.is_some() { "DRIVE SOUTH. DO NOT STOP." } else if g.places.roofed(hero.at) { "SHUT THE DOORS. KEEP AWAY FROM THE WINDOWS." } else { "GET INSIDE." };
+        c.centred(mx, y + 46, 1, PALE, words);
+    }
 
     drop(part);
     let part = oz_core::cost::part("  p:below");
@@ -950,7 +969,7 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
         match t.what { Some(Loot::Heap(heap)) => play.desk.icons.stuff(c, heap.what, [x - 22, y - 3, 20, 13], k), Some(Loot::Item(i)) => play.desk.icons.item(c, &i, [x - 24, y - 3, 24, 13], k), None => {} }
     }
     let mut y = if counted { 74 } else { 62 };
-    if hud.banner.is_none() && hero.down.is_none() && let Some((name, t)) = &hud.found {
+    if hud.banner.is_none() && super::dread::counts(g).is_none() && hero.down.is_none() && let Some((name, t)) = &hud.found {
         let k = (t * 3.0).min(1.0).min((BANNER_SECONDS - t) * 1.6).clamp(0.0, 1.0);
         let size = if canvas::width(name) * 2 < w - 2 * (LITTLE + 24) { 2 } else { 1 };
         let top = if counted { y } else { 52 };
@@ -1106,7 +1125,7 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
     }
     // ---- A line of help ----
     if o.on(Set::Teach) && g.task.is_none() && g.fiddle.is_none() && hero.down.is_none() && play.build.is_none() && play.shout.is_none() && play.quick.is_none() {
-        if let Some(k) = hud.met.first().copied() {
+        if let Some(k) = hud.met.first().copied().filter(|_| hud.banner.is_none()) {
             // Who that is, and what there is to know: short enough to read while running.
             hud.met_for += dt;
             let t = hud.met_for;

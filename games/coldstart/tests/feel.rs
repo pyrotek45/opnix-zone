@@ -13,7 +13,7 @@ fn out_there() -> Game {
     let mut g = Game::new(5, Life::new("TEST"));
     g.clock = 200.0;
     g.first_fell = true;
-    g.met = u64::MAX;
+    g.met = u128::MAX;
     g.move_to(Vec3::new(700.0, 1.0, 480.0));
     go(&mut g, &Input::default(), 0.5);
     g.foes.clear();

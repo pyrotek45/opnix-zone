@@ -57,10 +57,10 @@ const FRIENDS_EVERY: u64 = 6;
 const SITS_TALL: f32 = 2.1;
 /// How near somebody on their feet has to stay to what is held out for.
 const HOLDS_WITHIN: f32 = 45.0;
-/// Seconds outside until the Crier comes by for the first time, and after that; metres from which it comes, how far past
+/// Seconds outside until one as tall as a house comes by for the first time, and after that; metres from which it comes, how far past
 /// somebody it means to go, and how far to the side of them.
-const CRIER_FIRST: (f32, f32) = (480.0, 900.0);
-const CRIER_AGAIN: (f32, f32) = (1300.0, 2200.0);
+const CRIER_FIRST: (f32, f32) = (420.0, 780.0);
+const CRIER_AGAIN: (f32, f32) = (900.0, 1500.0);
 const CRIER_FROM: (f32, f32) = (85.0, 125.0);
 const CRIER_ON: f32 = 45.0;
 const CRIER_BESIDE: f32 = 24.0;
@@ -110,6 +110,8 @@ pub struct Director {
     next_star: f32,
     /// Seconds outside, further out, until the Crier comes by again; nought until that is known.
     next_crier: f32,
+    /// Which of them it was the last time.
+    last_giant: Option<Kind>,
 }
 
 /// How far one of them has got.
@@ -171,7 +173,7 @@ impl Game {
         self.let_go();
         for (at, many) in std::mem::take(&mut self.director.owed) { self.wave(at, many, 26.0, 40.0) }
         self.night(dt);
-        self.crier_comes(dt);
+        self.giant_comes(dt);
         self.pace_step(dt);
     }
 
@@ -397,28 +399,39 @@ impl Game {
         self.strolls(before, at);
     }
 
-    /// Now and then, far enough out, the tallest of them all comes by. It is not after anybody until it sees them.
-    fn crier_comes(&mut self, dt: f32) {
-        let least = Kind::Crier.facts().from_level;
+    /// Now and then, far enough out, one as tall as a house comes by. It is not after anybody until it sees them.
+    fn giant_comes(&mut self, dt: f32) {
+        let least = Kind::GIANTS.iter().map(|k| k.facts().from_level).min().unwrap_or(1);
         let out: Vec<Vec3> = self.everybody().filter(|p| level_at(xz(*p)) >= least && !Self::in_sanctuary(*p)).collect();
-        if out.is_empty() || self.foes.iter().any(|f| f.kind == Kind::Crier && f.alive()) { return }
+        if out.is_empty() || self.foes.iter().any(|f| f.kind.giant() && f.alive()) { return }
         if self.director.next_crier <= 0.0 { self.director.next_crier = self.rng.range(CRIER_FIRST.0, CRIER_FIRST.1) }
         self.director.next_crier -= dt;
         if self.director.next_crier > 0.0 { return }
         let Some(to) = self.rng.pick(&out).copied() else { return };
         let Some(at) = self.out_of_sight(to, CRIER_FROM.0, CRIER_FROM.1).filter(|at| !self.witnessed(*at)) else { self.director.next_crier = 5.0; return };
+        // Another one than the last time, if more than one of them walks this far in.
+        let all: Vec<Kind> = Kind::GIANTS.into_iter().filter(|k| k.facts().from_level <= level_at(xz(to))).collect();
+        let other: Vec<Kind> = all.iter().copied().filter(|k| Some(*k) != self.director.last_giant).collect();
+        let Some(kind) = self.rng.pick(if other.is_empty() { &all } else { &other }).copied() else { return };
+        self.director.last_giant = Some(kind);
         self.director.next_crier = self.rng.range(CRIER_AGAIN.0, CRIER_AGAIN.1);
-        self.crier(at, to);
+        self.giant_walks(kind, at, to);
     }
     /// It is there, and on its way past somebody.
-    pub fn crier(&mut self, at: Vec3, past: Vec3) {
-        let level = level_at(xz(past)).max(Kind::Crier.facts().from_level) + 1;
+    pub fn giant_walks(&mut self, kind: Kind, at: Vec3, past: Vec3) {
+        let level = level_at(xz(past)).max(kind.facts().from_level) + 1;
         let way = xz(past - at).normalize_or(Vec2::X);
         let to = xz(past) + way * CRIER_ON + way.perp() * if self.rng.chance(0.5) { CRIER_BESIDE } else { -CRIER_BESIDE };
         let to = Vec3::new(to.x, self.places.ground(to.x, to.y), to.y);
-        let f = self.comes_by(Comes::Before, Kind::Crier, level, at);
+        let f = self.comes_by(Comes::Before, kind, level, at);
         (f.mood, f.mind.goal, f.yaw) = (Mood::Walk, Some(to), toward(way));
-        self.tell(Tell::Cue { cue: Cue::CrierFar, at });
+        self.tell(Tell::Cue { cue: match kind { Kind::Crier => Cue::CrierFar, Kind::Watchman => Cue::Horn, Kind::Outage => Cue::MastHum, _ => Cue::TubeRoar }, at });
+        self.tell(Tell::Toast(match kind {
+            Kind::Crier => "SOMETHING TALL IS ABOUT. IT WAILS.",
+            Kind::Watchman => "A LAMP GOES OVER THE ROOFS. IT LOOKS FOR SOMEBODY.",
+            Kind::Outage => "EVERY WIRE HERE BEGINS TO HUM. SOMETHING WALKS UNDER THEM.",
+            _ => "SOMEBODY WAVES OVER THE ROOFS. NOBODY IS THAT TALL.",
+        }.into()));
     }
 
     /// What sort of night this day ends in.
@@ -827,6 +840,10 @@ impl Game {
                     self.settle(who, Ask::Accept { quest });
                 } else { words = "SOMEBODY GOT IT ALREADY. LOOK WHAT IT HAD.".into(); self.reward(at, 1, Rare::Good) }
             }
+            Turn::Vermin | Turn::Strewn | Turn::Guard | Turn::Carries => match self.asked_by_the_road(e.turn, at) {
+                Some(quest) => { words = format!("{words} {} TOKENS.", quest.pays); self.settle(who, Ask::Accept { quest }) }
+                None => { words = if self.quests.len() >= super::story::MOST_QUESTS { "YOU HAVE ENOUGH TO DO. I CAN SEE IT IN YOUR FACE. TAKE THIS." } else { "NEVER MIND. IT SORTED ITSELF OUT. LOUDLY. TAKE THIS." }.into(); self.reward(at, 1, Rare::Good) }
+            },
             Turn::Wheels => {
                 let kind = if e.facts().prop == Prop::Bike { CarKind::Bike } else { [CarKind::Hatch, CarKind::Pickup, CarKind::Bike, CarKind::Van][self.rng.below(4)] };
                 let id = self.new_id();

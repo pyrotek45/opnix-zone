@@ -247,7 +247,9 @@ pub fn shine(time: Res<Time>, play: Res<Play>, eye: Res<Eye>, worth: Res<Worth>,
                     }
                     // Old lamps dip, slowly enough not to be a strobe; fires breathe.
                     let k = if !l.flickers { 1.0 } else if l.rgb[2] < 0.2 { 0.86 + 0.14 * (now * 11.0 + n as f32).sin() * (now * 7.3).sin() } else { let s = (now * 1.1 + n as f32 * 3.7).sin() * (now * 0.4 + l.at.x).sin(); 1.0 - DIPS * smooth(((s - 0.45) / 0.45).clamp(0.0, 1.0)) };
-                    all.push(Shine { at: l.at, rgb: l.rgb, power: l.power * k, reach: l.reach });
+                    // And all of them know when the black goes over them.
+                    let k = k * super::dread::lamp(game.clock, l.at, now);
+                    if k > 0.0 { all.push(Shine { at: l.at, rgb: l.rgb, power: l.power * k, reach: l.reach }) }
                 }
             }
         }
