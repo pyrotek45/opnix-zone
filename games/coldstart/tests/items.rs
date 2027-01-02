@@ -273,6 +273,8 @@ fn nothing_is_used_up_for_nothing() {
             assert_eq!(has(&g), 3);
             { let l = &mut g.hero.life; (l.health, l.charge, l.warmth, l.cheer) = (10.0, 10.0, 10.0, 0.0) }
         }
+        // That one is for friends who are down, and there are none here: tests/speaker.rs has some.
+        if s == Stuff::Fuse { continue }
         // Twice at once is one of them.
         g.hero.thrown_wait = 0.0;
         g.use_item();

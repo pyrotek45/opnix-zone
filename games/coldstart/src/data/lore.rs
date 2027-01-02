@@ -68,8 +68,6 @@ use super::foes::Kind;
 pub struct Chapter {
     pub title: &'static str,
     pub text: &'static str,
-    /// Metres from where the last one was: always further to the south, never back over the same ground.
-    pub away: f32,
     /// What is said over the radio on the way there: first a third of the way in, then half way,
     /// then when it is nearly done. And whose voice it is.
     pub calls: [&'static str; 3],
@@ -184,40 +182,40 @@ pub fn act_of(chapter: u8) -> usize {
 /// The long way to MARROW, and past them.
 pub static CHAPTERS: [Chapter; 17] = [
     Chapter {
-        title: "SOMEBODY CALLED MARROW", away: 1600.0, goal: Goes::Find, ground: Ground::Lonely, scene: Scene::Letter, voice: Voice::Marrow,
+        title: "SOMEBODY CALLED MARROW", goal: Goes::Find, ground: Ground::Lonely, scene: Scene::Letter, voice: Voice::Marrow,
         text: "MARROW WALKED SOUTH LAST WINTER TO FIND THE SUN, AND THE RADIO SAYS MARROW IS ALIVE. IT IS A LONG WAY. TAKE A CAR. TAKE FRIENDS. SLEEP ON THE WAY.",
         calls: [
             "HELLO? THIS IS MARROW. SOMEBODY IS COMING. I CAN HEAR YOU THROUGH THE GROUND. IF THAT IS YOU: KEEP GOING.",
             "MARROW AGAIN. BOARD UP WHERE YOU SLEEP. TURN THE LAMP OFF. SHARE THE STEW. THAT IS ALL I EVER LEARNED.",
             "I HAVE TO MOVE, THEY HEARD ME. I LEFT THE POT ON FOR YOU. IT IS THE HOUSE WITH THE LIGHT.",
         ],
-        found: "NOBODY HOME. A COAT ON A CHAIR, A POT STILL WARM, AND A LETTER: 'IF YOU CAME ALL THIS WAY YOU WILL WANT TO COME FURTHER. TAKE THE EMBER, IT WAS NEVER MINE. CLIMB SOMETHING. LOOK SOUTH. M.'",
+        found: "NOBODY HOME. A COAT ON A CHAIR, A POT STILL WARM, AND A LETTER: 'IF YOU CAME ALL THIS WAY YOU WILL WANT TO COME FURTHER. TAKE THE EMBER, IT WAS NEVER MINE. CLIMB SOMETHING. LOOK WHERE MY LAMP LOOKS. M.'",
         bits: &[],
     },
     Chapter {
-        title: "LOOK SOUTH", away: 700.0, goal: Goes::Climb, ground: Ground::Tower, scene: Scene::Lookout, voice: Voice::Marrow,
+        title: "THE LAMP ON THE ROOF", goal: Goes::Climb, ground: Ground::Tower, scene: Scene::Lookout, voice: Voice::Marrow,
         text: "MARROW'S LETTER SAYS TO CLIMB. THERE IS A TOWER WITH A LIGHT ON THE ROOF THAT NOBODY LIT. IT WILL BE FOUGHT FOR FLOOR BY FLOOR.",
         calls: [
             "YOU FOUND THE LETTER. GOOD. I WAS AN ELEVATOR INSPECTOR ONCE. OR SOMEBODY IN ME WAS. TAKE THE STAIRS.",
             "THE TOWERS ARE FULL OF PEOPLE WHO WAITED FOR HELP TO COME UP. NOBODY TOLD THEM IT WAS THEM.",
-            "WHEN YOU ARE UP THERE, DO NOT LOOK DOWN. LOOK SOUTH. TELL ME I AM NOT MAD.",
+            "WHEN YOU ARE UP THERE, DO NOT LOOK DOWN. LOOK WHERE THE LAMP LOOKS. TELL ME I AM NOT MAD.",
         ],
-        found: "MARROW'S LAMP, ON THREE LEGS, POINTING SOUTH. THERE: A FIELD THAT GLOWS, WHERE NOTHING SHOULD. AND SOMETHING TALL, STANDING BETWEEN YOU AND IT.",
+        found: "MARROW'S LAMP, ON THREE LEGS, STILL LIT. BUT THE STEPS TURN: ROUND HOME, AND WIDER, LIKE SOMEBODY WHO CANNOT LEAVE. THERE: A FIELD THAT GLOWS. AND SOMETHING TALL, BETWEEN YOU AND IT.",
         bits: &[],
     },
     Chapter {
-        title: "THE COUNTER OF CROWDS", away: 850.0, goal: Goes::Slay(Kind::Strider), ground: Ground::Wild, scene: Scene::Core, voice: Voice::Marrow,
+        title: "THE COUNTER OF CROWDS", goal: Goes::Slay(Kind::Strider), ground: Ground::Wild, scene: Scene::Core, voice: Voice::Marrow,
         text: "A STRIDER WALKS THE ROAD TO THE GLASS. IT HAS COUNTED TO NOBODY FOR YEARS.",
         calls: [
             "THAT TALL ONE USED TO COUNT PEOPLE AT CONCERTS. IT WAS PROUD OF THE BIG NUMBERS. NOW IT ONLY EVER COUNTS ONE.",
-            "I WENT ROUND IT. TOOK ME NINE DAYS. YOU HAVE GUNS, AND EACH OTHER. DO NOT GO ROUND.",
+            "I GO ROUND AND ROUND HOME, WIDER EVERY TIME. I WENT ROUND THIS ONE AS WELL. TOOK ME NINE DAYS. YOU HAVE GUNS, AND EACH OTHER. DO NOT GO ROUND.",
             "SHOOT THE LAMP. AND WHEN IT LIES STILL, LOOK INSIDE. PLEASE. SOMEBODY SHOULD HAVE LOOKED.",
         ],
         found: "INSIDE THE LAMP: A CORE. IT WAS SOMEBODY, UP THERE, ALL THAT TIME. SHE SAYS THANK YOU. SHE SAYS THE NUMBER WAS NEVER ONE. IT COUNTED ITSELF.",
         bits: &[],
     },
     Chapter {
-        title: "NOON IN THERE", away: 900.0, goal: Goes::Find, ground: Ground::Glass, scene: Scene::Marrow, voice: Voice::Marrow,
+        title: "NOON IN THERE", goal: Goes::Find, ground: Ground::Glass, scene: Scene::Marrow, voice: Voice::Marrow,
         text: "MARROW IS AT THE GLASS. IT GREW BY ITSELF, THEY SAY, AND IT IS WARM. PUT YOUR EAR ON IT.",
         calls: [
             "YOU TALKED TO HER? WHAT DID SHE... NO. TELL ME WHEN YOU ARE HERE. I WANT TO SEE A FACE WHEN I HEAR IT.",
@@ -228,7 +226,7 @@ pub static CHAPTERS: [Chapter; 17] = [
         bits: &[],
     },
     Chapter {
-        title: "EVERYBODY WHO WAS HOME", away: 650.0, goal: Goes::Gather(4), ground: Ground::Wild, scene: Scene::Tape, voice: Voice::Marrow,
+        title: "EVERYBODY WHO WAS HOME", goal: Goes::Gather(4), ground: Ground::Wild, scene: Scene::Tape, voice: Voice::Marrow,
         text: "SOMEBODY RECORDED THE LAST EVENING THERE WAS, AND THEN THREW THE REELS OUT OF A MOVING CAR. MARROW WANTS TO HEAR THEM. PERHAPS.",
         calls: [
             "FOUR REELS. I KNOW WHERE THE FIRST ONE IS BECAUSE I WALKED PAST IT. I DID NOT PICK IT UP. I DO NOT KNOW WHY I AM TELLING YOU THAT.",
@@ -239,7 +237,7 @@ pub static CHAPTERS: [Chapter; 17] = [
         bits: &["REEL ONE. LAUGHING. A BIRTHDAY. 'WHO TURNED THE LIGHTS DOWN?' 'NOBODY. IT'S JUST GETTING LATE.'", "REEL TWO. 'THE SUN IS FINE. IT'S US. WE'RE GOING OUT LIKE CANDLES, ALL OF US, AND NOBODY KNOWS WHY.'", "REEL THREE. 'THERE ARE ELEVEN BILLION. CAN WE SAVE THEM?' 'SAVE THEM IN WHAT?' 'IN ANYTHING. IN THE TRAFFIC LIGHTS.'", "REEL FOUR. HEAVY BREATHING. A LONG WAY DOWN, AN ELEVATOR GOES DING."],
     },
     Chapter {
-        title: "THE LAST BROADCAST", away: 700.0, goal: Goes::Hold(75), ground: Ground::Bare, scene: Scene::Relay, voice: Voice::Marrow,
+        title: "THE LAST BROADCAST", goal: Goes::Hold(75), ground: Ground::Bare, scene: Scene::Relay, voice: Voice::Marrow,
         text: "MARROW WANTS TO CALL EVERYBODY THERE IS, ALL AT ONCE, AND ASK WHAT THEY REMEMBER. THE MAST HAS TO STAND UNTIL IT IS DONE. BUILD SOMETHING ROUND IT FIRST.",
         calls: [
             "IT IS ONLY A QUESTION. I WANT TO ASK ALL OF THEM THE SAME ONE: WHERE WERE YOU STANDING WHEN IT WENT DARK?",
@@ -250,7 +248,7 @@ pub static CHAPTERS: [Chapter; 17] = [
         bits: &["HELLO, EVERYBODY. THIS IS MARROW. NO, DO NOT GET UP.", "WHERE WERE YOU STANDING? TAKE YOUR TIME.", "THEY ARE ANSWERING. OH. THEY ARE ALL ANSWERING.", "SOMEBODY IS ON MY CHANNEL. THERE IS NOBODY ON MY CHANNEL."],
     },
     Chapter {
-        title: "WHERE IT WENT", away: 800.0, goal: Goes::Climb, ground: Ground::Tower, scene: Scene::Counter, voice: Voice::Marrow,
+        title: "WHERE IT WENT", goal: Goes::Climb, ground: Ground::Tower, scene: Scene::Counter, voice: Voice::Marrow,
         text: "MARROW DOES NOT WANT TO TALK ABOUT THE ANSWER. MARROW SAYS EVERY CORE HAS A PIECE OF THE SUN, AND ONE TALL PLACE HAS A MACHINE THAT COULD SHOW IT.",
         calls: [
             "FORTY-ONE SECONDS. THAT IS HOW LONG IT TOOK TO GO DARK, AND HOW LONG IT TAKES TO COPY A PERSON. I ONLY JUST PUT THOSE NEXT TO EACH OTHER.",
@@ -261,7 +259,7 @@ pub static CHAPTERS: [Chapter; 17] = [
         bits: &[],
     },
     Chapter {
-        title: "A HOUSE THAT IS EXPECTING YOU", away: 750.0, goal: Goes::Clear(9), ground: Ground::Lived, scene: Scene::Photo, voice: Voice::Marrow,
+        title: "A HOUSE THAT IS EXPECTING YOU", goal: Goes::Clear(9), ground: Ground::Lived, scene: Scene::Photo, voice: Voice::Marrow,
         text: "ON THE MACHINE WAS AN ADDRESS. SOMEBODY HAS SET THE TABLE THERE EVERY EVENING SINCE. THEY WILL NOT WANT YOU TO SEE WHAT IS ON THE WALL.",
         calls: [
             "I DO NOT KNOW THAT ADDRESS. I SAID THAT VERY QUICKLY, DID I NOT.",
@@ -272,7 +270,7 @@ pub static CHAPTERS: [Chapter; 17] = [
         bits: &[],
     },
     Chapter {
-        title: "MARROW DOES NOT ANSWER", away: 800.0, goal: Goes::Gather(3), ground: Ground::Wild, scene: Scene::Lantern, voice: Voice::Polite,
+        title: "MARROW DOES NOT ANSWER", goal: Goes::Gather(3), ground: Ground::Wild, scene: Scene::Lantern, voice: Voice::Polite,
         text: "THE RADIO IS QUIET. MARROW HAS WALKED OFF, AND LEFT A LAMP BURNING EVERY NIGHT'S WALK, AS IF HOPING TO BE FOLLOWED AFTER ALL.",
         calls: [
             "GOOD EVENING. MARROW WILL NOT BE SPEAKING TODAY. MARROW IS ASHAMED. I AM NOT. SHALL WE TALK?",
@@ -283,7 +281,7 @@ pub static CHAPTERS: [Chapter; 17] = [
         bits: &["THE FIRST LAMP. SCRATCHED INTO IT: 'IT WAS A SMALL ROOM.'", "THE SECOND. 'THEY SAID: ON THE COUNT OF THREE. NOBODY COUNTED.'", "THE THIRD. 'I COUNTED AFTERWARDS. FORTY-ONE.'"],
     },
     Chapter {
-        title: "AN OFFER", away: 700.0, goal: Goes::Hold(90), ground: Ground::Glass, scene: Scene::Cores, voice: Voice::Polite,
+        title: "AN OFFER", goal: Goes::Hold(90), ground: Ground::Glass, scene: Scene::Cores, voice: Voice::Polite,
         text: "THE POLITE ONE WANTS TO MEET. IT SAYS TO COME ALONE, WHICH IS WHAT SOMEBODY SAYS WHO WILL NOT BE. HOLD YOUR GROUND AND HEAR IT OUT.",
         calls: [
             "NO TRICKS. I WILL SEND SOME OF MINE, AND THEY WILL SING, AND YOU WILL SEE HOW LITTLE IT HURTS.",
@@ -294,18 +292,18 @@ pub static CHAPTERS: [Chapter; 17] = [
         bits: &["GOOD EVENING. THESE ARE SOME OF MINE. THEY WERE ALL LONELY ONCE.", "NOBODY IS COLD IN ME. NOBODY IS ANYBODY IN ME, EITHER, BUT YOU WOULD BE SURPRISED HOW LITTLE ONE MISSES IT.", "I COULD HAVE COME MYSELF. I AM BEING POLITE.", "LISTEN. THEY ARE SINGING YOUR NAME. I ASKED THEM TO."],
     },
     Chapter {
-        title: "WHAT MARROW DID", away: 850.0, goal: Goes::Climb, ground: Ground::Tower, scene: Scene::Marrow, voice: Voice::Polite,
+        title: "WHAT MARROW DID", goal: Goes::Climb, ground: Ground::Tower, scene: Scene::Marrow, voice: Voice::Polite,
         text: "THERE IS A LIGHT ON A ROOF, THE HIGHEST SO FAR. WHOEVER LIT IT DID NOT MIND BEING SEEN. MARROW IS UP THERE, AND THERE IS NO FURTHER UP.",
         calls: [
             "DO BE GENTLE. IT WAS A VERY LARGE THING TO DO WITH ONE HAND.",
             "ASK IT WHAT I ASKED IT: WHO IS THE ONE THAT STOOD BESIDE YOU? IT WILL NOT TELL YOU. IT NEVER LIKES THAT PART.",
             "SUCH A LOT OF STAIRS. I WOULD HAVE SENT THE ELEVATOR.",
         ],
-        found: "MARROW: 'THEY WERE DYING, ALL OF THEM, AND I HAD THE KEY TO THE ELEVATOR. SO I PULLED IT. IT WORKED. AND EVERYBODY WOKE UP IN THE DARK AND ASKED WHO DID THIS, AND I SAID: I WILL GO AND LOOK.'",
+        found: "MARROW: 'THEY WERE DYING, AND I HAD THE KEY. SO I PULLED IT. IT WORKED. EVERYBODY WOKE IN THE DARK AND ASKED WHO DID THIS, AND I SAID: I WILL GO AND LOOK. I HAVE WALKED ROUND THEM EVER SINCE, WIDER EACH TIME.'",
         bits: &[],
     },
     Chapter {
-        title: "SOMEBODY HAS TO STAY UP", away: 650.0, goal: Goes::Hold(90), ground: Ground::Lived, scene: Scene::Lantern, voice: Voice::Marrow,
+        title: "SOMEBODY HAS TO STAY UP", goal: Goes::Hold(90), ground: Ground::Lived, scene: Scene::Lantern, voice: Voice::Marrow,
         text: "MARROW HAS NOT SLEPT IN FOUR HUNDRED DAYS. YOU SAID YOU WOULD KEEP WATCH. IT KNOWS WHERE YOU ARE. BOARD THE WINDOWS, SET A TURRET, KEEP THE FIRE IN.",
         calls: [
             "NOBODY SHOUTED AT ME. I HAD PREPARED FOR SHOUTING. I HAD NOTES.",
@@ -316,7 +314,7 @@ pub static CHAPTERS: [Chapter; 17] = [
         bits: &["THEY ARE AT THE DOOR. THEY ARE KNOCKING. THAT IS THE WORST THING ABOUT THEM.", "MARROW MUMBLES: 'THREE... TWO...'", "'GOOD EVENING,' SAYS THE RADIO, VERY SOFTLY. 'LET IT SLEEP. I ONLY WANT TO LOOK.'", "SOMETHING LARGE WALKS ROUND THE HOUSE, TWICE, AND GOES AWAY."],
     },
     Chapter {
-        title: "IT ASKS VERY LOUDLY", away: 850.0, goal: Goes::Slay(Kind::Crier), ground: Ground::Wild, scene: Scene::Siren, voice: Voice::Marrow,
+        title: "IT ASKS VERY LOUDLY", goal: Goes::Slay(Kind::Crier), ground: Ground::Wild, scene: Scene::Siren, voice: Voice::Marrow,
         text: "THE CRIER WALKS IN FRONT OF THE ONE WHO COLLECTS, AND CALLS THE BLACK DOWN ON WHOEVER SAID NO. AS LONG AS IT STANDS NOBODY GETS PAST IT.",
         calls: [
             "THAT SIREN STOOD ON A TOWN HALL. IT TOLD THEM ALL WHEN TO HIDE. IT WAS THE ONE THING IN THIS WORLD THAT NEVER LIED.",
@@ -327,7 +325,7 @@ pub static CHAPTERS: [Chapter; 17] = [
         bits: &[],
     },
     Chapter {
-        title: "THE ONE WHO COLLECTS", away: 800.0, goal: Goes::Slay(Kind::Collector), ground: Ground::Bare, scene: Scene::Cores, voice: Voice::Polite,
+        title: "THE ONE WHO COLLECTS", goal: Goes::Slay(Kind::Collector), ground: Ground::Bare, scene: Scene::Cores, voice: Voice::Polite,
         text: "IT HAS BEEN GATHERING CORES TO MAKE A SUN OF ITS OWN. IT HAS NOT ASKED THEM. NOW IT STANDS IN THE SNOW AND WAITS FOR YOU, WITH ITS HANDS FOLDED.",
         calls: [
             "I AM NOT ANGRY. I WANT YOU TO KNOW THAT. I AM JUST SO VERY TIRED OF COUNTING.",
@@ -338,7 +336,7 @@ pub static CHAPTERS: [Chapter; 17] = [
         bits: &[],
     },
     Chapter {
-        title: "BIGGER BY ONE", away: 900.0, goal: Goes::Climb, ground: Ground::Tower, scene: Scene::Counter, voice: Voice::Marrow,
+        title: "BIGGER BY ONE", goal: Goes::Climb, ground: Ground::Tower, scene: Scene::Counter, voice: Voice::Marrow,
         text: "TWO OF MARROW, AND ONE LEFT. THE MACHINE THAT COUNTS STILL HAS A NUMBER TOO MANY, AND THE COLLECTOR WROTE DOWN WHOSE IT IS. ON TOP OF THE LAST TOWER THERE IS A LIST.",
         calls: [
             "IT WAS ME. IN THERE. I HEARD IT. IT HAD THE SAME WAY OF SAYING HELLO.",
@@ -349,7 +347,7 @@ pub static CHAPTERS: [Chapter; 17] = [
         bits: &[],
     },
     Chapter {
-        title: "THE SMALL ROOM", away: 850.0, goal: Goes::Hold(120), ground: Ground::Lonely, scene: Scene::Switch, voice: Voice::Marrow,
+        title: "THE SMALL ROOM", goal: Goes::Hold(120), ground: Ground::Lonely, scene: Scene::Switch, voice: Voice::Marrow,
         text: "HERE IT IS: ONE SMALL HOUSE, ONE LARGE SWITCH. IT WENT DOWN ONCE. MARROW WANTS TO PUT IT UP AGAIN, AND EVERYTHING THAT LIVES IN THE DARK KNOWS IT. HOLD THE DOOR.",
         calls: [
             "I ALWAYS SAID I WAS LOOKING FOR THE SUN. I KNEW THE WAY HERE THE WHOLE TIME. I JUST KEPT WALKING ROUND IT.",
@@ -360,7 +358,7 @@ pub static CHAPTERS: [Chapter; 17] = [
         bits: &["IT IS STIFF. IT IS VERY STIFF. KEEP THEM OFF ME.", "HALF WAY. WHO IS SINGING? NEVER MIND. DO NOT TELL ME.", "THEY ARE ALL COMING. EVERY ONE OF THEM. ISN'T IT NICE TO BE EXPECTED.", "NEARLY. ON THE COUNT OF THREE. THIS TIME SOMEBODY COUNT."],
     },
     Chapter {
-        title: "KEEP IT WARM", away: 700.0, goal: Goes::Find, ground: Ground::Wild, scene: Scene::Marrow, voice: Voice::Marrow,
+        title: "KEEP IT WARM", goal: Goes::Find, ground: Ground::Wild, scene: Scene::Marrow, voice: Voice::Marrow,
         text: "MARROW WENT ON AHEAD, TO THE EDGE OF WHAT ANYBODY HAS SEEN, TO THINK. THERE IS ONLY ONE THING LEFT TO BRING HOME, AND IT IS MARROW.",
         calls: [
             "I AM STANDING IN A FIELD. THERE WERE TWO OF ME JUST NOW, AND ONE OF THEM WAS FLAT. A SHADOW! ME!",
@@ -409,8 +407,8 @@ mod tests {
 
     #[test]
     fn the_first_trip_is_a_long_one() {
-        assert!(CHAPTERS[0].away > 1500.0);
-        assert!(CHAPTERS.iter().map(|c| c.away).sum::<f32>() > 12_000.0, "and then it is further still");
+        use crate::sim::story::leg;
+        assert!((0..CHAPTERS.len()).map(leg).sum::<f32>() > 20_000.0, "and then it is further still");
         for c in &CHAPTERS { match c.goal { Goes::Gather(n) => assert_eq!(c.bits.len(), usize::from(n), "{}", c.title), Goes::Hold(_) => assert!(c.bits.len() > 2, "{}", c.title), _ => assert!(c.bits.is_empty()) } }
         assert!(ACTS.is_sorted_by(|a, b| a.from < b.from) && act_of(0) == 0 && act_of(CHAPTERS.len() as u8 - 1) == ACTS.len() - 1);
         assert!(CHAPTERS.iter().all(|c| c.calls.iter().all(|w| w.len() > 20) && c.found.len() < 230));

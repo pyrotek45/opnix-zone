@@ -19,6 +19,8 @@ const HEARS: f32 = 38.0;
 const HEARS_CRIER: f32 = 145.0;
 const CRIER_AT_LEAST: f32 = 0.24;
 const CRIER_TREADS: f32 = 0.10;
+/// How loud steps are of one that walks about, of one that is after somebody, and of a large one: one has to hear them come.
+const TREADS: (f32, f32, f32) = (0.5, 0.95, 1.3);
 /// Seconds between two sounds of the same sort, so that ten at once are not ten times as loud.
 const APART: f32 = 0.035;
 /// Metres off from which the black is heard to come, how loud it is once it is there, and how low: it is
@@ -307,7 +309,7 @@ fn hear(time: Res<Time<Real>>, mut play: ResMut<Play>, o: Res<Options>, eye: Res
             let low = (1.8 / tall).powf(0.45).clamp(0.5, 1.4);
             if gone > tall * 0.5 {
                 gone = 0.0;
-                if f.kind.aloft() == 0.0 { let s = from_here(&eye, g, f.at); let s = if crier { Heard { gain: s.gain.max(CRIER_TREADS), ..s } } else { s }; e.play(Sound::Cue(Cue::FoeStep), s, if tall > 2.6 { 1.0 } else { 0.32 }, low, 0.0, Bus::World) }
+                if f.kind.aloft() == 0.0 { let s = from_here(&eye, g, f.at); let s = if crier { Heard { gain: s.gain.max(CRIER_TREADS), ..s } } else { s }; e.play(Sound::Cue(Cue::FoeStep), s, if tall > 2.6 { TREADS.2 } else if known { TREADS.1 } else { TREADS.0 }, low, 0.0, Bus::World) }
             }
             if next <= 0.0 {
                 next = if known { 3.0 } else { 5.0 } + e.dice.unit() * 7.0;
@@ -351,7 +353,7 @@ fn hear(time: Res<Time<Real>>, mut play: ResMut<Play>, o: Res<Options>, eye: Res
                 other = (roars(pace) * 1.4 * s.gain, s.pan, revs(pace));
             }
             if let Some((at, pace)) = train::near(eye.at, g.clock).filter(|w| w.0.distance(eye.at) < TRAIN_CARRIES).min_by(|a, b| a.0.distance(eye.at).total_cmp(&b.0.distance(eye.at))) {
-                let (s, quick) = (from_here(&eye, g, at), pace / train::FAST);
+                let (s, quick) = (from_here(&eye, g, at), pace.abs() / train::FAST);
                 train = (0.9 * s.gain * (0.5 + 0.5 * quick), s.pan, 0.6 + 0.4 * quick);
             }
         }

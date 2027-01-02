@@ -7,7 +7,7 @@ use coldstart::{
         body::Life,
         game::{News, WorldSave},
         loot::Loot,
-        story::{BY_THE_HEARTH, Errand, TOLD, WALKED},
+        story::{BY_THE_HEARTH, Errand, TOLD, WALKED, leg},
     },
 };
 use glam::Vec3;
@@ -37,7 +37,7 @@ fn the_whole_road_can_be_walked_and_ends_in_the_morning() {
         let q = g.quests.iter().find(|q| q.chapter == Some(n as u8)).cloned().unwrap_or_else(|| panic!("there is a chapter {n}"));
         // A bit of the way, and MARROW calls; but only once for each stretch.
         let whole = (q.at - from).length();
-        for k in [0.6, 0.35, 0.1_f32] { goes_to(&mut g, q.at + (from - q.at).normalize_or(Vec3::X) * (c.away * k).min(whole)); steps(&mut g, 40, &mut tales); }
+        for k in [0.95, 0.6, 0.35, 0.1_f32] { goes_to(&mut g, q.at + (from - q.at).normalize_or(Vec3::X) * leg(n).min(whole) * k); steps(&mut g, 40, &mut tales); }
         assert!(tales.iter().filter(|t| t.1).count() <= 3 && tales.iter().any(|t| t.1), "{n}: {tales:?}");
         if c.goal.is_found() { assert!(g.scenes().any(|s| s.1 == c.scene && s.0 == q.at), "{n}: something is there") }
         // On the ground, in the hand, or already in the fire.
@@ -61,6 +61,8 @@ fn the_whole_road_can_be_walked_and_ends_in_the_morning() {
                     g.hero.down = None;
                     g.move_to(q.at + Vec3::Y * 0.1);
                 }
+                // Whoever was knocked out of it for a moment has that much longer to stand.
+                for _ in 0..5 { if usize::from(g.chapter) == n { g.hero.down = None; g.move_to(q.at + Vec3::Y * 0.1); steps(&mut g, 60, &mut tales) } }
                 assert!(came >= 9, "{n}: {came} came");
             }
             Errand::Gather(many) => {
@@ -68,17 +70,19 @@ fn the_whole_road_can_be_walked_and_ends_in_the_morning() {
                 for k in 0..many {
                     goes_to(&mut g, at + Vec3::Y * 0.1);
                     steps(&mut g, 20, &mut tales);
-                    if k + 1 < many { let to = g.quests.iter().find(|o| o.id == q.id).unwrap(); assert!(to.left == many - k - 1 && to.at.z > at.z + 90.0, "{n}: on to the south"); at = to.at }
+                    if k + 1 < many { let to = g.quests.iter().find(|o| o.id == q.id).unwrap(); assert!(to.left == many - k - 1 && to.at.distance(at) > 90.0, "{n}: on to the next"); at = to.at }
                 }
             }
             _ => goes_to(&mut g, q.at + Vec3::Y * 0.1),
         }
         steps(&mut g, 40, &mut tales);
-        assert_eq!(usize::from(g.chapter), n + 1);
-        assert_eq!(embers(&g), had + 1, "{n}: a piece of the sun was kept there");
+        assert_eq!(usize::from(g.chapter), n + 1, "{n}: {:?} left {:?}, down {:?}, at {}", q, g.quests.first().map(|q| q.left), g.hero.down, g.hero.at);
+        assert_eq!(embers(&g), had + 1, "{n}: a piece of the sun was kept there; {} in the fire, {} in hand, down {:?}, at {}, for {}", g.embers, g.carries(), g.hero.down, g.hero.at, q.at);
         assert!(g.scenes().any(|s| s.1 == c.scene));
         // Always further on, and never back over the same ground.
-        assert!(q.at.z > from.z + c.away * 0.6, "{n}: from {from} to {}", q.at);
+        let out = |p: Vec3| (p.x - 32.0).hypot(p.z - 32.0);
+        assert!(n == 0 || out(q.at) > out(from) + 60.0, "{n}: from {from} to {}", q.at);
+        assert!(out(q.at) < 9000.0, "{n}: {}", q.at);
         from = g.quests.iter().find(|q| q.chapter.is_some()).map_or(q.at, |_| q.at);
     }
     assert!(g.quests.iter().all(|q| q.chapter.is_none()) && g.chapter == WALKED);

@@ -18,7 +18,7 @@ pub(super) fn veteran() -> Life {
     let mut rng = Rng::new(41);
     (l.level, l.points, l.paint) = (14, 2, 2);
     for (n, s) in l.skills.iter_mut().enumerate() { *s = (3 + (n as u8 * 5) % 6, 40.0) }
-    for n in 0..13 { l.bag.items.push(loot::thing(&mut rng, 10 + n % 6, 1.0, [Rare::Plain, Rare::Good, Rare::Fine, Rare::Great, Rare::Storied][usize::from(n) % 5], None)) }
+    for n in 0..13 { l.bag.items.push(loot::thing(&mut rng, 10 + n % 6, 1.0, Rare::ALL[usize::from(n) % 8], None)) }
     for s in Stuff::ALL.into_iter().filter(|s| *s != Stuff::Ember) { l.bag.put(Heap { what: s, many: 6 }); }
     for n in 0..400 { if l.guns[1].is_some() { break } let i = loot::thing(&mut rng, 14, 1.0, if n % 2 == 0 { Rare::Great } else { Rare::Storied }, Some(0)); if let Item::Gun { .. } = i { if l.guns[0].is_some_and(|g| g.level() == 1) { l.guns[0] = Some(i) } else { l.guns[1] = Some(i) } } }
     l.pages = vec![0, 3, 7, 12, 20];
@@ -103,6 +103,21 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
         }
     }
     // `held:n`: before the stairs of the n-th held tower of the town, where they are shut.
+    // At a halt: which row of them, south or north of the line (0, 1), how far from the platform's middle, whether inside, seconds into the wait.
+    if &*name == "halt" {
+        use crate::sim::train;
+        let (row, south) = (at(0, 0.0) as i32, at(1, 0.0) < 0.5);
+        let c = IVec2::new(crate::sim::world::RAIL_AT, row * train::HALTS);
+        let wait = train::due(c, south, g.clock).unwrap_or(0.0);
+        g.clock += f64::from(wait) + f64::from(at(5, 2.0));
+        let p = train::platform(c, south);
+        let inside = at(3, 0.0) > 0.5;
+        let x = if inside { crate::sim::world::middle_of(c).x + train::TRACK * if south { -1.0 } else { 1.0 } } else { p.x };
+        g.move_to(Vec3::new(x, train::FLOOR + 0.05, p.z - 3.0 + at(2, 0.0)));
+        g.hero.at.y = train::FLOOR + 0.05;
+        g.hero.yaw = at(4, 0.0);
+        if at(6, 0.0) > 0.5 { g.hero.bench = Some(train::Seated { south, side: if at(6, 0.0) > 1.5 { 1.0 } else { -1.0 }, off: at(2, 0.0), t: 0.0 }); }
+    }
     if &*name == "held" {
         let d = g.places.world.downtown;
         let all: Vec<IVec2> = (-4..=4).flat_map(|x| (-4..=4).map(move |z| d + IVec2::new(x, z))).filter(|c| g.places.chunk(*c).throne.is_some()).collect();
@@ -238,6 +253,17 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
         use crate::sim::{chunk::Station, game::{EMOTES_FROM, Emote}, pastime::{Pot, Rolled, Sport, VAULT, MAST}};
         g.first_fell = true;
         g.hero.life.hand = crate::sim::body::Hand::Blade;
+        // To the nearest of what it takes, if there is none here.
+        let wants = match at(4, 0.0) as u8 { 1 => Some(Station::Race), 20..=27 => Some(Station::Speaker), _ => None };
+        if let Some(what) = wants {
+            let from = crate::sim::world::chunk_of(g.hero.at);
+            let mut all: Vec<IVec2> = (-12..=12).flat_map(|x| (-12..=12).map(move |z| from + IVec2::new(x, z))).collect();
+            all.sort_by_key(|c| (*c - from).length_squared());
+            if let Some(p) = all.into_iter().find_map(|c| g.places.chunk(c).stations.iter().find(|s| s.0 == what).map(|s| s.1)) && p.distance(g.hero.at) > 20.0 {
+                g.move_to(p + Vec3::new(1.6, 0.0, 1.6));
+                g.hero.at.y = g.places.support(g.hero.at + Vec3::Y, 0.3, 2.0);
+            }
+        }
         let here = g.hero.at;
         let c = crate::sim::world::chunk_of(here);
         let one = |g: &mut Game, what: Station| g.places.chunk(c).stations.iter().find(|s| s.0 == what).map_or(here, |s| s.1);
@@ -250,6 +276,16 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
             6 => { let p = one(&mut g, Station::Dice); g.rolled = Some((Rolled { at: p, throws: vec![(Some(0), [6, 5]), (Some(1), [2, 3]), (None, [4, 1])], winner: Some(0), pot: 30 }, 0.4)); g.pot = Some(Pot { at: p, left: 4.0, who: vec![0, 1] }) }
             7 => { let f = face(&g); g.hoards.push(here + Vec3::new(f.x, 0.0, f.y) * 5.0) }
             8 => g.hero.rides = Some((at(5, 3.0) as u8, 0.0)),
+            // `…,20 + n,seconds`: one of the games at a loudspeaker, so far into it.
+            n @ 20..=27 => {
+                let what = crate::sim::speaker::SPOKEN[usize::from(n - 20)];
+                let p = one(&mut g, Station::Speaker);
+                g.did.clear();
+                while g.asks(p) != what && g.did_today(p, 14) < 8 { g.was_played(p) }
+                g.begins(what, p);
+                let long = at(5, 6.0) + 5.0;
+                for _ in 0..(long * 60.0) as u32 { g.step(&crate::sim::Input::default()); g.hero.life.health = g.hero.most(); g.news.clear() }
+            }
             10 => for x in [-9.0, 0.0, 8.0] { g.news.push(crate::sim::game::News::Firework(here + Vec3::new(face(&g).x * 26.0 + x, 15.0 + x * 0.3, face(&g).y * 26.0))) },
             9 => { let day = g.day(); g.places.changed.entry(c).or_default().opened.insert(MAST, day); }
             _ => {}
@@ -387,12 +423,42 @@ pub fn drive(time: Res<Time>, mut d: ResMut<Devices>, mut play: ResMut<Play>, mu
         for k in found { if !g.known.iter().any(|o| o.at == k.at) { g.known.push(k) } }
         for n in 0..5 { let from = g.hero.at + Vec3::X * n as f32 * 120.0; if let Some(q) = g.offer_near(from) { g.quests.push(q) } }
         let mid = Vec2::new(g.hero.at.x, g.hero.at.z);
-        play.desk.shelf = super::signs::Shelf::ALL[at(0, 0.0) as usize % 3];
+        play.desk.shelf = super::signs::Shelf::ALL[at(0, 0.0) as usize % 11];
+        play.desk.only = at(3, 0.0) > 0.0;
         play.desk.map = Some((mid, at(1, 0.1)));
         play.open = if at(2, 1.0) > 0.0 { Some(Open::Pack(1)) } else { None };
     }
     // `story:chapter,line`: the page of the story, with so much of it behind one.
     if name == "story" && let Some(g) = &mut play.game { g.chapter = at(0, 5.0) as u8; g.quests.clear(); g.begin_story(); g.news.clear(); play.open = Some(Open::Pack(super::pages::STORY)); play.desk.note = at(1, 1.0) as usize }
+    // `quests:line`: what there is to do, with a few taken from a board.
+    if name == "quests" && let Some(g) = &mut play.game {
+        for n in 0..4 { let from = g.hero.at + Vec3::X * 64.0 * n as f32; if let Some(q) = g.offers(from).into_iter().nth(n % 2) { g.takes_on(q) } }
+        for q in &mut g.quests { if let Some((_, of)) = q.progress() { q.left = of - of / 3 } }
+        play.desk.quest = at(0, 1.0) as usize;
+        play.open = Some(Open::Pack(super::pages::QUESTS));
+    }
+    // `built:line`: the page of what can be put up, in a small home.
+    if name == "built" && let Some(g) = &mut play.game {
+        use crate::data::recipes::Works::{Bench, Cot, Lamp, Rug, Speaker, Stall};
+        let (here, way) = (g.hero.at, crate::sim::body::flat(g.hero.yaw));
+        let to = |a: f32, b: f32| here + Vec3::new(way.x * a - way.y * b, 0.0, way.y * a + way.x * b);
+        for (what, at) in [(Stall, to(4.0, -1.6)), (Speaker, to(4.2, 1.2)), (Bench, to(5.5, 3.2)), (Cot, to(3.0, 3.0)), (Lamp, to(3.0, 0.0)), (Rug, to(2.4, -3.0))] { g.settle(g.me, crate::sim::game::Ask::Place { what, at, turn: 0 }) }
+        play.desk.place = at(0, 0.0) as usize;
+        if at(1, 1.0) > 0.0 { play.open = Some(Open::Pack(super::pages::BUILD)) }
+    }
+    // `comers`: some of them come from all sides.
+    if name == "comers" && let Some(g) = &mut play.game {
+        // Far enough out that they are not held off by the lights of a town.
+        let out = Vec3::new(40.0, 0.0, 420.0);
+        g.move_to(out);
+        g.hero.at.y = g.places.ground(out.x, out.z);
+        for n in 0..6 {
+            let a = g.hero.yaw + 0.5 + n as f32 * 1.0;
+            let p = g.hero.at + Vec3::new(a.sin(), 0.0, a.cos()) * (5.0 + 4.0 * n as f32);
+            let f = g.comes_in(crate::data::foes::Kind::Husk, 3, p);
+            (f.mood, f.mind.goal) = (crate::sim::foe::Mood::Hunt, None);
+        }
+    }
     if name == "map" && let Some(g) = &mut play.game { for x in -22_i32..=22 { for z in -20_i32..=20 { if x * x + z * z > 330 { continue } g.seen.insert(IVec2::new(x, z)); } } }
 }
 
@@ -626,7 +692,7 @@ fn all_guns(play: &mut Play, frame: u32, more: &[f32]) {
     let n = frame / every;
     let k = (n % moments) as f32 / moments as f32;
     let kind = GunKind::ALL[((n / moments) as usize + at(10, 0.0) as usize) % GunKind::ALL.len()];
-    let seed = GunSeed { seed: 5, maker: Maker::ALL[at(4, 0.0) as usize % Maker::ALL.len()], kind, rare: [Rare::Plain, Rare::Good, Rare::Fine, Rare::Great, Rare::Storied][at(9, 0.0) as usize % 5], level: 10, worked: crate::data::fits::Worked::NOT };
+    let seed = GunSeed { seed: 5, maker: Maker::ALL[at(4, 0.0) as usize % Maker::ALL.len()], kind, rare: Rare::ALL[at(9, 0.0) as usize % 8], level: 10, worked: crate::data::fits::Worked::NOT };
     let (aim, what) = (at(5, 0.0) > 0.5, at(6, 0.0) as u8);
     let Some(g) = &mut play.game else { return };
     g.foes.clear();

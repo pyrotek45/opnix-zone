@@ -385,6 +385,8 @@ impl Game {
             let c = match b.next.and_then(|n| n.1.as_ref()) { Some(n) if n.id == c.id => c.toward(n, b.k), _ => c.later(b.past * STEP) };
             let Some(o) = self.cars.iter_mut().find(|o| o.id == c.id && o.seats[0] == Some(*who)) else { continue };
             c.to(o);
+            // Whoever else is near is told of it from now on, also once they have got out.
+            o.used = true;
             // Once it is through the ice it goes down, whoever still sits in it.
             if c.parts[0] == 0.0 && self.places.ice(c.at) && c.at.y < self.places.ground(c.at.x, c.at.z) - THROUGH { self.director.ice.insert(c.id, 1.0); }
         }
@@ -433,6 +435,8 @@ impl Game {
 
     /// Whoever sits in a car is where its seat is, on every screen, however the car got there.
     pub(super) fn mates_ride(&mut self) {
+        // A train has gone on since they said where they are.
+        for n in 0..self.mates.len() { if let Some(r) = self.mates[n].pose.rail { self.mates[n].at = self.in_train(self.mates[n].at, r) } }
         for m in &mut self.mates {
             if let Some((id, seat)) = m.pose.seat && let Some(c) = self.cars.iter().find(|c| c.id == id) { m.at = c.rides_at(seat, m.pose.board) }
         }

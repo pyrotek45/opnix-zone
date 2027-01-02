@@ -244,7 +244,7 @@ impl Kit<'_> {
             let at = self.w + Vec3::new(p.x, KERB_TALL, p.y);
             // The pavement itself is hard, and low.
             let clear = self.c.solids.iter().all(|s| s.max.y < KERB_TALL + 0.1 || s.min.y > 2.4 || s.min.x > at.x + room || s.max.x < at.x - room || s.min.z > at.z + room || s.max.z < at.z - room);
-            let rails = self.world.rail(self.c.at) && (p.x - CHUNK / 2.0).abs() < 6.0;
+            let rails = self.world.rail(self.c.at) && (p.x - CHUNK / 2.0).abs() < if super::train::halt(self.world, self.c.at) { 10.5 } else { 6.5 };
             (clear && !rails && self.alone(at + Vec3::Y, room + 0.6) && self.doorless(at + Vec3::Y, room)).then_some((at, yaw))
         })
     }
@@ -531,7 +531,7 @@ fn hides(k: &mut Kit) {
                 let p = k.w + Vec3::new(11.0 + i as f32 * 1.4, KERB_TALL, 6.2);
                 let far = n == 0 || k.c.touches.last().is_some_and(|t| t.foot.distance(p) > 5.0);
                 let clear = k.c.solids.iter().all(|s| s.max.y < 0.3 || s.min.x > p.x + 0.25 || s.max.x < p.x - 0.25 || s.min.z > p.z + 0.25 || s.max.z < p.z - 0.25);
-                if far && clear && k.alone(p, 0.5) && !(world.rail(at) && (p.x - k.w.x - 32.0).abs() < 5.0) { let d = k.puts(T::Duck, p, FRAC_PI_2, k.out); k.part(d, Secret::DuckTrail, n); n += 1 }
+                if far && clear && k.alone(p, 0.5) && !(world.rail(at) && (p.x - k.w.x - 32.0).abs() < 6.5) { let d = k.puts(T::Duck, p, FRAC_PI_2, k.out); k.part(d, Secret::DuckTrail, n); n += 1 }
             }
             if n < 5 { for t in &mut k.c.touches { if t.part.is_some_and(|p| p.0 == Secret::DuckTrail) { t.part = None } } } else { k.hint_out(k.w + Vec3::new(10.0, 0.0, 7.0), PI, Secret::DuckTrail) }
         }

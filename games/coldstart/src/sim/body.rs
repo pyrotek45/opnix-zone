@@ -88,18 +88,30 @@ const BREATH_BACK: f32 = 34.0;
 const BREATH_WAITS: f32 = 0.55;
 /// Seconds somebody lies there before it is over, with friends about and without.
 pub const BLEED: f32 = 45.0;
+/// From what speed on (m/s) somebody who jumps off something slides, how soon that is over (1/s), and from which on it
+/// hurts: less for whoever rolls.
+const SLIDES_FROM: f32 = 1.5;
+const SLIDES_OUT: f32 = 2.6;
+const JUMPS_OFF: f32 = 11.0;
+/// How much of their health a spare fuse gives whoever it gets up.
+const FUSE_GIVES: f32 = 0.5;
 const BLEED_ALONE: f32 = 6.0;
 /// What an engine that runs near by gives back.
 const POWER_A_SECOND: f32 = 0.2;
 /// What a whole day of being up and about takes from a charge of 100.
-const CHARGE_A_SECOND: f32 = 100.0 / 2700.0;
+const CHARGE_A_SECOND: f32 = 100.0 / 1700.0;
+/// Running takes so many times as much.
+const RUNNING_TAKES: f32 = 2.2;
 /// And the cold, out in it at night with nothing on.
-const COLD_A_SECOND: f32 = 100.0 / 800.0;
+const COLD_A_SECOND: f32 = 100.0 / 520.0;
 /// How much faster both go for whoever stands out in the black, away from every light and every fire.
 const BLACK_TAKES: (f32, f32) = (2.6, 3.0);
 /// Under this much of warmth or charge it is felt, and under that it is bad; under the last of a charge nobody runs.
 pub const LOW: f32 = 40.0;
 pub const BAD: f32 = 15.0;
+/// From here on it does one good, and by how much: one moves, strikes and gets one's breath back better for each of the two.
+pub const FULL: f32 = 70.0;
+const FULL_GIVES: f32 = 0.05;
 /// How much worse one is at everything for each that is low, and for each that is bad; how much wider one shoots with the cold in
 /// one's hands; and what being empty or frozen costs a second.
 const LOW_COSTS: f32 = 0.06;
@@ -338,6 +350,8 @@ pub struct Hero {
     pub rides: Option<(u8, f32)>,
     /// What they sit on.
     pub perch: Option<super::touch::Perch>,
+    /// The seat in a train they have taken.
+    pub bench: Option<super::train::Seated>,
     /// The two ends of the rope one goes down, when it is that.
     pub rope: [Vec3; 2],
     /// What they do for the others to see.
@@ -394,7 +408,7 @@ impl Hero {
         let blade = BladeSeed { seed: 7, kind: BladeKind::Pipe, rare: Rare::Plain, level: 1 }.build();
         let mut h = Self {
             life, at, vel: Vec3::ZERO, yaw: 0.0, pitch: 0.0, on_ground: true, soft: 0.0, vaults: None, crouch: false, run: false, now: Do::Stand, t: 0.0, asked: [9.0; 5], next: 0, idle: 9.0, answer: 0.0, block: None, light_for: 0.0, arms: Arms::default(), built: [None, None], blade, plate: None, core: None,
-            guard: 0.0, guard_waits: 0.0, breath: 100.0, breath_waits: 0.0, down: None, getting_up: 0.0, wind_left: true, lamp: true, seat: None, board: None, starts: false, leaves: false, opens: None, perch: None, borne: Vec2::ZERO, rides: None, rope: [Vec3::ZERO; 2], emote: None, resting: false, noise: 0.0, seen: 0.3, shelter: 0.0, roofed: false, lit: 0.0, fire_near: false, power_near: false, cosy: 0, comfort: 0, comfort_left: 0.0, kick: Vec2::ZERO, shake: 0.0, hitstop: 0.0, mercy: 1.0, stride: 0.0,
+            guard: 0.0, guard_waits: 0.0, breath: 100.0, breath_waits: 0.0, down: None, getting_up: 0.0, wind_left: true, lamp: true, seat: None, board: None, starts: false, leaves: false, opens: None, perch: None, bench: None, borne: Vec2::ZERO, rides: None, rope: [Vec3::ZERO; 2], emote: None, resting: false, noise: 0.0, seen: 0.3, shelter: 0.0, roofed: false, lit: 0.0, fire_near: false, power_near: false, cosy: 0, comfort: 0, comfort_left: 0.0, kick: Vec2::ZERO, shake: 0.0, hitstop: 0.0, mercy: 1.0, stride: 0.0,
             mending: 0.0, ills: [0.0; 5], needles: true, since_hurt: 9.0, unseen: 0.0, thrown_wait: 0.0, used: None, blind: 0.0, floats: 0.0, heat: 0.0, hot: 0.0, since_warm: 9.0, hearth: 0.0, swing_heavy_after: false, quick: 1.0,
         };
         h.dress();
@@ -449,8 +463,10 @@ impl Hero {
     pub fn laden(&self) -> bool {
         self.life.bag.kilograms() + self.life.guns.iter().flatten().chain([&self.life.blade]).chain(&self.life.plate).map(Item::kilograms).sum::<f32>() > self.carries()
     }
+    /// They sit on something that is not a car.
+    pub fn sits(&self) -> bool { self.perch.is_some() || self.bench.is_some() }
     pub fn eye(&self) -> Vec3 {
-        let up = if self.down.is_some() { 0.5 } else if self.crouch { EYE_LOW } else { EYE } - if self.perch.is_some() { super::touch::SITS_LOW } else { 0.0 };
+        let up = if self.down.is_some() { 0.5 } else if self.crouch { EYE_LOW } else { EYE } - if self.sits() { super::touch::SITS_LOW } else { 0.0 };
         self.at + Vec3::Y * (up + self.soft)
     }
     /// How high one is as one stands now, in metres.
@@ -497,12 +513,12 @@ impl Hero {
     }
     /// How good somebody is feeling: well fed, warm, sung to.
     pub fn spirits(&self) -> f32 {
-        1.0 + 0.06 * f32::from(u8::from(self.life.cheer > 0.0)) + 0.06 * f32::from(u8::from(self.life.tune > 0.0)) + COMFORT_SPIRITS * f32::from(self.comfort) - lacks(self.life.charge) - lacks(self.life.warmth)
+        1.0 + 0.06 * f32::from(u8::from(self.life.cheer > 0.0)) + 0.06 * f32::from(u8::from(self.life.tune > 0.0)) + COMFORT_SPIRITS * f32::from(self.comfort) + has(self.life.charge) + has(self.life.warmth)
     }
 }
 
-/// How much worse somebody is at everything for having so little left of something.
-fn lacks(left: f32) -> f32 { if left < BAD { BAD_COSTS } else if left < LOW { LOW_COSTS } else { 0.0 } }
+/// How much better or worse somebody is at everything for what they have left of something.
+fn has(left: f32) -> f32 { if left < BAD { -BAD_COSTS } else if left < LOW { -LOW_COSTS } else if left >= FULL { FULL_GIVES } else { 0.0 } }
 
 /// Which way somebody looks. Yaw 0 is toward -z, and it grows to the left.
 pub fn look(yaw: f32, pitch: f32) -> Vec3 {
@@ -604,7 +620,7 @@ impl Game {
             self.ride();
             return;
         }
-        if self.rides_wheel(input.jump || input.dodge, dt) || self.perches(input, dt) { return }
+        if self.rides_wheel(input.jump || input.dodge, dt) || self.perches(input, dt) || self.sits_in_train(input, dt) { return }
         if input.go.length() > 0.4 || input.jump || input.dodge {
             self.hero.resting = false;
         }
@@ -739,7 +755,12 @@ impl Game {
         let h = &mut self.hero;
         let went = xz(at - was).length();
         // What carried somebody carries them on for as long as they are in the air over it.
-        if let Some((_, by)) = carried { h.borne = by } else if h.on_ground { h.borne = Vec2::ZERO }
+        let mut thrown = 0.0;
+        if let Some((_, by)) = carried { h.borne = by } else if h.on_ground {
+            // Whoever jumps off something that goes fast slides on for a while, and it hurts.
+            if landed > 0.0 { thrown = h.borne.length() }
+            h.borne = if h.borne.length() > SLIDES_FROM { h.borne * (-SLIDES_OUT * dt).exp() } else { Vec2::ZERO };
+        }
         if h.borne != Vec2::ZERO {
             let (to, hit) = self.places.walk(at, h.borne * dt, WIDE, tall, 0.12);
             at = to;
@@ -749,6 +770,13 @@ impl Game {
         (h.vel.x, h.vel.z) = (flat_vel.x, flat_vel.y);
         h.life.walked += went;
         let run = h.run;
+        if thrown > JUMPS_OFF {
+            h.shake = h.shake.max(0.5);
+            let rolls = if matches!(h.now, Do::Dodge { .. }) { 0.4 } else { 1.0 };
+            let hurts = (thrown - JUMPS_OFF) * 1.3 * rolls * self.hero.spared(Boost::Falls);
+            self.hurt(hurts, at);
+        }
+        let h = &mut self.hero;
         if landed > 3.0 {
             h.shake = h.shake.max((landed * 0.03).min(0.5));
             self.cue(Cue::Land);
@@ -871,7 +899,7 @@ impl Game {
         let curfew = self.phase().curfew();
         let snow = self.places.at(self.hero.at).is_some_and(|c| c.land == super::world::Land::Snow);
         let wall_warm = self.home_warmth();
-        let resting = self.hero.resting || self.hero.perch.is_some();
+        let resting = self.hero.resting || self.hero.sits();
         let insulated = 1.0 / (1.0 + self.hero.perk(Perk::Insulated));
         // On a bike there is only wind.
         let sheltered = self.my_car().is_some_and(|c| c.kind != super::chunk::CarKind::Bike);
@@ -891,7 +919,7 @@ impl Game {
             h.comfort_left = (h.comfort_left - dt).max(0.0);
             if h.comfort_left == 0.0 { h.comfort = 0 }
         }
-        let slow = if resting { 0.5 } else { 1.0 } * h.spared(Boost::Charge) * takes.1 * away;
+        let slow = if resting { 0.5 } else if h.run && h.seat.is_none() { RUNNING_TAKES } else { 1.0 } * h.spared(Boost::Charge) * takes.1 * away;
         let l = &mut h.life;
         let plugged = if h.power_near { POWER_A_SECOND } else if running { SOCKET_A_SECOND } else { 0.0 };
         l.charge = (l.charge + (plugged - CHARGE_A_SECOND * slow) * dt).clamp(0.0, 100.0);
@@ -1019,6 +1047,8 @@ impl Game {
         let Some(left) = &mut self.hero.down else { return };
         *left -= dt;
         if *left <= 0.0 {
+            // Whoever has nobody to get them up has a fuse for it, perhaps.
+            if self.mates.iter().all(|m| m.down) && self.hero.life.bag.pay(&[heap(Stuff::Fuse, 1)]) { self.get_up(FUSE_GIVES); self.toast("THE SPARE FUSE HOLDS"); return }
             self.over();
         }
     }
@@ -1103,28 +1133,12 @@ impl Game {
         }
         use super::world::train;
         let near = (at.x / 64.0 - 4.5).rem_euclid(16.0);
-        if near.min(16.0 - near) * 64.0 > 4.0 {
+        if near.min(16.0 - near) * 64.0 > train::CLEAR + 1.0 {
             return on;
         }
-        let (at0, clock) = (*at, self.clock);
-        let mut hit = None;
-        for (mid, pace) in train::near(at0, clock) {
-            let (d, half) = (*at - mid, train::WAGON + Vec3::new(WIDE, 0.0, WIDE));
-            if d.x.abs() < half.x && d.z.abs() < half.z && at.y < mid.y + half.y + 0.35 {
-                if at.y > mid.y + half.y - 0.5 {
-                    on = Some((mid.y + half.y, Vec2::Y * pace));
-                } else if at.y + tall > mid.y - half.y {
-                    // In front of it, or beside it.
-                    if d.z > half.z - 1.2 && pace > 6.0 {
-                        hit = Some(mid);
-                    }
-                    at.x = mid.x + half.x.copysign(d.x);
-                }
-            }
-        }
-        if let Some(mid) = hit {
-            self.hurt(400.0, mid);
-        }
+        let met = train::meets(at, WIDE, tall, self.hero.borne, self.clock);
+        if let Some((top, pace)) = met.on { on = Some((top, Vec2::Y * pace)) }
+        if let Some(mid) = met.hit { self.hurt(400.0, mid) }
         on
     }
 }
@@ -1198,9 +1212,10 @@ mod tests {
     #[test]
     fn on_the_roof_of_the_train_one_can_jump_and_walk_ahead() {
         let mut g = plain();
-        let line = Vec3::new(4.5 * 64.0, 0.0, 0.0);
+        // Half way between two halts, where it is as fast as it gets.
+        let line = Vec3::new(4.5 * 64.0, 0.0, 544.0);
         // Where the second wagon passes by, going fast.
-        while { let (w, pace) = train::near(line, g.clock).nth(1).expect("a train"); w.z.abs() > 20.0 || pace < train::FAST } { g.clock += 0.5 }
+        while { let (w, pace) = train::near(line, g.clock).nth(1).expect("a train"); (w.z - line.z).abs() > 20.0 || pace < train::FAST * 0.9 } { g.clock += 0.25 }
         let wagon = |g: &Game, n: usize| train::near(g.hero.at, g.clock).nth(n).expect("a train").0;
         let top = train::MIDDLE + train::WAGON.y;
         g.hero.at = wagon(&g, 1).with_y(top);

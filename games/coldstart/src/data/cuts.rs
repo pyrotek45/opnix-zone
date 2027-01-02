@@ -83,10 +83,10 @@ static OPENING: [Shot; 7] = [
 static LETTER: [Shot; 3] = [
     here(NEARER, AT, NOBODY, "NOBODY HOME. A COAT ON A CHAIR, AND A POT THAT IS STILL WARM.", Some(Cue::Creak)),
     here(LOW, AT, "THE LETTER", "IF YOU CAME ALL THIS WAY YOU WILL WANT TO COME FURTHER. TAKE THE EMBER. IT WAS NEVER MINE.", Some(Cue::Page)),
-    shot(Stage::Road, ([2.6, 1.0, -8.0], [2.2, 1.5, -10.0]), ([0.0, 1.3, -2.0], [0.0, 1.4, -5.0]), (0.2, 0.6), "THE LETTER", "CLIMB SOMETHING. LOOK SOUTH. M.", Some(Cue::StepSnow)),
+    shot(Stage::Road, ([2.6, 1.0, -8.0], [2.2, 1.5, -10.0]), ([0.0, 1.3, -2.0], [0.0, 1.4, -5.0]), (0.2, 0.6), "THE LETTER", "CLIMB SOMETHING. LOOK WHERE MY LAMP LOOKS. M.", Some(Cue::StepSnow)),
 ];
 static LOOKOUT: [Shot; 3] = [
-    here(NEARER, ([0.0, 1.3, 0.0], [0.0, 1.3, 0.0]), NOBODY, "MARROW'S LAMP, ON THREE LEGS. IT POINTS SOUTH.", Some(Cue::Lamp)),
+    here(NEARER, ([0.0, 1.3, 0.0], [0.0, 1.3, 0.0]), NOBODY, "MARROW'S LAMP, ON THREE LEGS. IT STILL POINTS SOMEWHERE.", Some(Cue::Lamp)),
     here(([0.9, 1.7, -1.6], [0.5, 2.4, -2.2]), ([0.0, 0.6, 9.0], [0.0, -1.0, 14.0]), NOBODY, "THERE: A FIELD THAT GLOWS, WHERE NOTHING SHOULD.", None),
     here(AWAY, FACE, NOBODY, "AND SOMETHING TALL, STANDING BETWEEN YOU AND IT. IT TURNS ITS LAMP THIS WAY.", Some(Cue::CrierFar)),
 ];

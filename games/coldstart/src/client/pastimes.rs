@@ -10,7 +10,8 @@ use crate::{
         chunk::Station,
         fairground::{self, ARM, CABINS, FLOOR, HUB},
         game::{EMOTES_FROM, RIDES},
-        pastime::{self, MAST, MAST_SECONDS, RING_WIDE, Sport, TARGETS, VAULT},
+        pastime::{self, MAST, MAST_SECONDS, Pastime, RING_WIDE, Sport, TARGETS, VAULT},
+        speaker::{self, LIGHT_WIDE, WAVES, facts},
         world::chunk_of,
     },
 };
@@ -118,6 +119,143 @@ fn mound() -> BlockModel {
     b().shard(Paint::Burnt, [0.0, 0.02, 0.0], [1.9, 0.5, 1.5]).shard(Paint::Mud, [0.4, 0.05, 0.3], [1.0, 0.4, 0.9]).segment(Paint::Oak, [-0.55, 0.28, -0.45], [0.55, 0.32, 0.45], 0.14).segment(Paint::Oak, [-0.55, 0.32, 0.45], [0.55, 0.28, -0.45], 0.14).cylinder(Paint::Wood, [0.85, 0.7, -0.2], [0.05, 1.4, 0.05]).cube(Paint::Carpet, [1.05, 1.25, -0.2], [0.4, 0.26, 0.02])
 }
 
+/// What the screen says of a game at a loudspeaker: large, small, and in which ink.
+fn says(g: &Game, p: &Pastime, now: f32) -> (String, String, Ink) {
+    let r = &p.round;
+    let mine = p.entrants.iter().find(|e| e.who == g.me);
+    let left = (facts(p.what).map_or(0.0, |f| f.seconds) - p.t).max(0.0).ceil();
+    let blinks = (now * 5.0).fract() < 0.5;
+    match p.what {
+        Sport::Siege => (format!("WAVE {} OF {WAVES}", r.n.max(1)), "STAY BY THE LOUDSPEAKER".into(), AMBER),
+        Sport::Hill => (format!("{}", mine.map_or(0, |e| e.score / 10)), format!("{}   {left:.0} LEFT", if r.n > 0 { "THROW THEM OUT OF THE LIGHT" } else { "SECONDS IN THE LIGHT" }), if r.n > 0 && blinks { BAD } else { AMBER }),
+        Sport::Parcel => (format!("{:.0}", r.left.max(0.0).ceil()), if r.holder == Some(g.me) { "YOU HAVE IT. TO THE GREEN LIGHT!".into() } else { format!("{} HAS IT. STAY NEAR.", r.holder.map_or_else(String::new, |h| g.name_of(h))) }, if r.left < 10.0 && blinks { BAD } else { PALE }),
+        Sport::Hunt => (if r.foe.is_some() { format!("{left:.0}") } else { "WANTED".into() }, if r.foe.is_some() { "PUT THE WANTED ONE DOWN" } else { "IT IS STILL HIDING" }.into(), if left < 20.0 && blinks { BAD } else { AMBER }),
+        Sport::Scramble | Sport::Pins => (format!("{left:.0}"), format!("{} OF {}", p.flat.count_ones(), r.things.len()), if left < 10.0 && blinks { BAD } else { PALE }),
+        Sport::Escort => (if r.n > 0 { "ON WE ROLL" } else { "STAY WITH HER" }.into(), String::new(), if r.n > 0 { AMBER } else if blinks { BAD } else { PALE }),
+        Sport::Statues => match mine { Some(e) if e.time.is_some() => ("THERE".into(), "WAITING FOR THE OTHERS".into(), GOOD), _ if speaker::looks(p.at, p.t).0 => ("STAND STILL".into(), "IT LOOKS".into(), BAD), _ => ("GO".into(), if mine.is_some_and(|e| e.score > 0) { "TO THE LOUDSPEAKER" } else { "TO THE WHITE LINE FIRST" }.into(), GOOD) },
+        Sport::Race | Sport::Range | Sport::Mast => (String::new(), String::new(), PALE),
+    }
+}
+/// The bar under it: how well she is and how far, how long the fuse, how tough the wanted one still is.
+fn gauge(g: &Game, p: &Pastime) -> Option<(f32, Ink)> {
+    let r = &p.round;
+    if p.t < 0.0 { return None }
+    Some(match p.what {
+        Sport::Parcel => (r.left / r.all.max(1.0), if r.left < 10.0 { BAD } else { AMBER }),
+        Sport::Escort => (r.left / 100.0, if r.left < 45.0 { BAD } else { GOOD }),
+        Sport::Hunt => { let f = g.foes.iter().find(|f| Some(f.id) == r.foe)?; (f.health / f.most, BAD) }
+        _ => return None,
+    })
+}
+
+fn pin() -> BlockModel {
+    b().cylinder(Paint::Porcelain, [0.0, 0.42, 0.0], [0.52, 0.5, 0.52]).cylinder(Paint::Porcelain, [0.0, 0.1, 0.0], [0.38, 0.2, 0.38]).cylinder(Paint::Porcelain, [0.0, 0.84, 0.0], [0.38, 0.36, 0.38]).cylinder(Paint::Red, [0.0, 1.06, 0.0], [0.27, 0.1, 0.27]).cylinder(Paint::Porcelain, [0.0, 1.16, 0.0], [0.24, 0.12, 0.24]).ball(Paint::Porcelain, [0.0, 1.34, 0.0], [0.38, 0.4, 0.38])
+        .cube(Paint::Dark, [-0.08, 1.38, -0.185], [0.05, 0.09, 0.03]).cube(Paint::Dark, [0.08, 1.38, -0.185], [0.05, 0.09, 0.03])
+}
+/// Somebody's grandmother, in what was a shopping cart. She has a lamp, a blanket and an opinion.
+fn grandmother() -> BlockModel {
+    let mut m = b().cube(Paint::Steel, [0.0, 0.55, 0.0], [0.9, 0.06, 1.3]).cube(Paint::Steel, [0.0, 0.85, 0.66], [0.9, 0.6, 0.05]).cube(Paint::Steel, [0.0, 0.78, -0.66], [0.9, 0.4, 0.05]);
+    for x in [-0.44, 0.44] {
+        for y in [0.68, 0.86, 1.04] { m = m.cube(Paint::Steel, [x, y, 0.0], [0.035, 0.035, 1.3]) }
+        for z in [-0.5, 0.5] { m = m.cylinder(Paint::Dark, [x, 0.16, z], [0.32, 0.1, 0.32]).rotated([0.0, 0.0, 90.0]).cube(Paint::Iron, [x * 0.8, 0.36, z], [0.06, 0.4, 0.06]) }
+    }
+    m.cube(Paint::Rose, [0.0, 1.0, 0.18], [0.62, 0.78, 0.44]).cube(Paint::Violet, [0.0, 0.78, -0.22], [0.78, 0.2, 0.74]).cube(Paint::Blush, [0.0, 1.6, 0.16], [0.36, 0.38, 0.34]).cube(Paint::Snow, [0.0, 1.82, 0.2], [0.48, 0.2, 0.46]).ball(Paint::Snow, [0.0, 2.0, 0.24], [0.28, 0.26, 0.28])
+        .cube(Paint::Gold, [-0.09, 1.63, -0.02], [0.13, 0.1, 0.03]).cube(Paint::Gold, [0.09, 1.63, -0.02], [0.13, 0.1, 0.03]).cube(Paint::Glow, [-0.09, 1.63, -0.035], [0.07, 0.05, 0.02]).cube(Paint::Glow, [0.09, 1.63, -0.035], [0.07, 0.05, 0.02]).cube(Paint::Carpet, [0.0, 1.49, -0.015], [0.12, 0.035, 0.03])
+        .segment(Paint::Rose, [0.3, 1.2, 0.1], [0.36, 1.02, -0.3], 0.14).segment(Paint::Oak, [0.36, 0.9, -0.34], [0.36, 2.1, -0.36], 0.05).cube(Paint::Glow, [0.36, 2.12, -0.36], [0.16, 0.2, 0.16]).cube(Paint::Walnut, [-0.26, 0.98, -0.3], [0.3, 0.22, 0.2])
+}
+/// What ticks: a parcel with a bow, and a clock that is no clock.
+fn parcel() -> BlockModel {
+    b().cube(Paint::Oak, [0.0; 3], [0.5, 0.36, 0.4]).cube(Paint::Red, [0.0; 3], [0.08, 0.38, 0.42]).cube(Paint::Red, [0.0; 3], [0.52, 0.38, 0.08]).cylinder(Paint::Porcelain, [0.0, 0.0, -0.215], [0.24, 0.05, 0.24]).rotated([90.0, 0.0, 0.0]).cube(Paint::Dark, [0.0, 0.04, -0.245], [0.025, 0.1, 0.02])
+        .segment(Paint::Red, [0.0, 0.2, 0.0], [-0.16, 0.3, 0.0], 0.06).segment(Paint::Red, [0.0, 0.2, 0.0], [0.16, 0.3, 0.0], 0.06)
+}
+/// An eye on a stalk, for what must not see anybody move.
+fn eye_of(open: bool) -> BlockModel {
+    let m = b().ball(if open { Paint::Porcelain } else { Paint::Blush }, [0.0; 3], [1.0, 1.0, 1.0]);
+    if open { m.cylinder(Paint::Red, [0.0, 0.0, -0.46], [0.5, 0.1, 0.5]).rotated([90.0, 0.0, 0.0]).cylinder(Paint::Dark, [0.0, 0.0, -0.5], [0.24, 0.1, 0.24]).rotated([90.0, 0.0, 0.0]) } else { m.cube(Paint::Dark, [0.0, -0.05, -0.47], [0.6, 0.05, 0.1]) }
+}
+/// A flat ring on the ground, one metre from its middle.
+fn round_of(paint: Paint) -> BlockModel {
+    (0..36).fold(b(), |m, i| { let a = i as f32 * TAU / 36.0; m.cube(paint, [a.sin(), 0.0, a.cos()], [0.13, 0.03, 0.05]).rotated([0.0, a.to_degrees(), 0.0]) })
+}
+/// How high a light over something is that is looked for from afar (m).
+const BEAM: f32 = 26.0;
+
+/// What there is to see of a game at a loudspeaker.
+#[allow(clippy::too_many_arguments)]
+fn played(game: &Game, p: &Pastime, easel: &mut Easel, meshes: &mut Assets<Mesh>, shines: &mut Vec<Shine>, fx: &mut Fx, eye: Vec3, dt: f32, now: f32) {
+    let r = &p.round;
+    let beam = |easel: &mut Easel, meshes: &mut Assets<Mesh>, at: Vec3, paint: Paint| easel.light(meshes, key("beam of a game"), key(("cube of", paint)), Transform::from_translation(at + Vec3::Y * (BEAM / 2.0 + 2.6)).with_scale(Vec3::new(0.12, BEAM, 0.12)), move || b().cube(paint, [0.0; 3], [1.0; 3]));
+    match p.what {
+        Sport::Hill => {
+            let taken = r.n > 0;
+            let (paint, rgb) = if taken { (Paint::Red, [1.0, 0.25, 0.16]) } else { (Paint::Spark, [1.0, 0.76, 0.34]) };
+            let beat = 1.0 + 0.02 * (now * 4.0).sin();
+            easel.light(meshes, key("the light"), key(("round of", paint)), Transform::from_translation(r.spot + Vec3::Y * 0.08).with_scale(Vec3::new(LIGHT_WIDE * beat, 1.0, LIGHT_WIDE * beat)), move || round_of(paint));
+            beam(easel, meshes, r.spot, paint);
+            shines.push(Shine { at: r.spot + Vec3::Y * 4.5, rgb, power: 2.2, reach: 15.0 });
+            fx.mote(r.spot + Vec3::new((now * 2.1).sin() * 3.0, 0.4, (now * 1.7).cos() * 3.0), rgb, dt * 22.0);
+        }
+        Sport::Parcel => {
+            beam(easel, meshes, r.spot, Paint::Green);
+            shines.push(Shine { at: r.spot + Vec3::Y * 2.0, rgb: [0.4, 1.0, 0.45], power: 1.6, reach: 13.0 });
+            if let Some(h) = r.holder {
+                // In front of whoever has it, and over the head of anybody else.
+                let (feet, yaw) = (game.of(h), if h == game.me { game.hero.yaw } else { game.mates.iter().find(|m| m.id == h).map_or(0.0, |m| m.pose.yaw) });
+                let f = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+                let at = if h == game.me { eye + f * 0.95 - Vec3::Y * 0.62 + Vec3::new(-f.z, 0.0, f.x) * -0.42 } else { feet + Vec3::Y * 2.25 };
+                let hot = 1.0 - (r.left / r.all.max(1.0)).clamp(0.0, 1.0);
+                let shiver = Vec3::new((now * 53.0).sin(), (now * 61.0).sin(), (now * 47.0).sin()) * 0.012 * hot;
+                easel.put(meshes, key("the parcel"), key("the parcel"), Transform::from_translation(at + shiver).with_rotation(Quat::from_rotation_y(yaw)), parcel);
+                shines.push(Shine { at: at + Vec3::Y * 0.5, rgb: [1.0, 0.35, 0.2], power: 0.3 + 0.7 * hot * (0.5 + 0.5 * (now * (6.0 + 20.0 * hot)).sin()), reach: 6.0 });
+                let n = fx.due(dt * (12.0 + 50.0 * hot));
+                fx.sparks(at + Vec3::Y * 0.3, Vec3::Y, n, [1.0, 0.6, 0.2], 1.4);
+            }
+        }
+        Sport::Scramble => for (n, t) in r.things.iter().enumerate().filter(|(n, t)| p.flat & 1 << n == 0 && t.distance(eye) < SEEN) {
+            let at = *t + Vec3::Y * (0.8 + 0.12 * (now * 2.6 + n as f32).sin());
+            let paint = [Paint::Spark, Paint::Aether, Paint::Green, Paint::Violet][n % 4];
+            easel.light(meshes, key(("light to snatch", n)), key(("snatch", paint)), Transform { translation: at, rotation: Quat::from_rotation_y(now * 2.0 + n as f32), scale: Vec3::ONE }, move || b().shard(paint, [0.0; 3], [0.42, 0.62, 0.42]).shard(Paint::Glow, [0.0; 3], [0.2, 0.3, 0.2]));
+            if t.distance(eye) < 24.0 { shines.push(Shine { at, rgb: [1.0, 0.8, 0.5], power: 0.6, reach: 5.0 }) }
+        },
+        Sport::Pins => for (n, t) in r.things.iter().enumerate().filter(|(_, t)| t.distance(eye) < SEEN) {
+            let down = p.flat & 1 << n != 0;
+            let a = n as f32 * 2.4;
+            let tr = if down { Transform { translation: *t + Vec3::new(a.sin() * 1.3, 0.24, a.cos() * 1.3), rotation: Quat::from_rotation_y(a) * Quat::from_rotation_x(FRAC_PI_2), scale: Vec3::ONE } } else { Transform::from_translation(*t).with_rotation(Quat::from_rotation_y(a) * Quat::from_rotation_z(0.05 * (now * 3.0 + a).sin())) };
+            easel.put(meshes, key(("pin", n)), key("pin"), tr, pin);
+            // One can see from far off where they stand.
+            if !down { easel.light(meshes, key(("lamp of a pin", n)), key("lamp of a pin"), Transform::from_translation(*t + Vec3::Y * 1.9).with_rotation(Quat::from_rotation_y(now * 2.0)), || b().shard(Paint::Spark, [0.0; 3], [0.2, 0.3, 0.2])) }
+        },
+        Sport::Statues => {
+            let (looking, since) = speaker::looks(p.at, p.t.max(0.0));
+            let (looking, since) = if p.t < 0.0 { (false, 9.0) } else { (looking, since) };
+            let to = (eye - p.at).with_y(0.0).normalize_or(Vec3::NEG_Z);
+            // It turns round quickly, and away at its leisure.
+            let k = if looking { (since * 6.0).min(1.0) } else { 1.0 - (since * 2.0).min(1.0) };
+            let yaw = (-to.x).atan2(-to.z) + PI * (1.0 - k);
+            easel.put(meshes, key("the eye"), key(("the eye", looking)), Transform { translation: p.at + Vec3::Y * 3.35, rotation: Quat::from_rotation_y(yaw), scale: Vec3::splat(1.15 + 0.25 * k) }, move || eye_of(looking));
+            shines.push(Shine { at: p.at + Vec3::Y * 2.6 + to * 1.6, rgb: if looking { [1.0, 0.16, 0.1] } else { [0.4, 1.0, 0.5] }, power: if looking { 3.0 } else { 1.2 }, reach: if looking { 34.0 } else { 16.0 } });
+            easel.light(meshes, key("the line"), key(("round of", Paint::Snow)), Transform::from_translation(r.spot + Vec3::Y * 0.08).with_scale(Vec3::new(3.0, 1.0, 3.0)), || round_of(Paint::Snow));
+            shines.push(Shine { at: r.spot + Vec3::Y * 2.5, rgb: [0.9, 0.95, 1.0], power: 0.9, reach: 9.0 });
+        }
+        Sport::Escort => {
+            let (_, dir) = speaker::along(r.spot, &game.rings, 0.0);
+            let way = { let a = (r.all + 2.0).max(2.0); let s = chunk_of(p.at).as_vec2() * 64.0; let from = Vec3::new(s.x, 0.0, s.y); let (q, d) = speaker::along(from, &game.rings, a); let to = Vec2::new(q.x - r.spot.x, q.z - r.spot.z); if to.length() > 0.5 { to } else if d.length() > 0.1 { d } else { dir } };
+            let rolls = if r.n > 0 && p.t > 0.0 { 1.0 } else { 0.0 };
+            let bumps = 0.02 * (now * 17.0).sin() * rolls;
+            easel.put(meshes, key("grandmother"), key("grandmother"), Transform { translation: r.spot + Vec3::Y * (0.06 + bumps), rotation: Quat::from_rotation_y((-way.x).atan2(-way.y)) * Quat::from_rotation_z(bumps), scale: Vec3::ONE }, grandmother);
+            shines.push(Shine { at: r.spot + Vec3::Y * 2.6, rgb: if r.left < 45.0 { [1.0, 0.4, 0.25] } else { [1.0, 0.78, 0.42] }, power: 1.7, reach: 13.0 });
+            if r.left < 60.0 { fx.mote(r.spot + Vec3::Y * 1.2, [0.5, 0.5, 0.5], dt * 14.0) }
+        }
+        Sport::Siege => shines.push(Shine { at: p.at + Vec3::Y * 2.8, rgb: [1.0, 0.3, 0.16], power: 1.5 + 0.8 * (now * 5.0).sin(), reach: 24.0 }),
+        Sport::Hunt => if let Some(f) = game.foes.iter().find(|f| Some(f.id) == r.foe && f.alive()) {
+            let up = f.at + Vec3::Y * (f.kind.facts().tall + 0.9);
+            easel.light(meshes, key("wanted"), key("wanted"), Transform::from_translation(up).with_rotation(Quat::from_rotation_y(now * 2.4)), || b().cone(Paint::Red, [0.0; 3], [0.5, 0.6, 0.5]).rotated([180.0, 0.0, 0.0]));
+            shines.push(Shine { at: up, rgb: [1.0, 0.2, 0.14], power: 1.4, reach: 11.0 });
+        },
+        Sport::Race | Sport::Range | Sport::Mast => {}
+    }
+}
+
 /// Draws what there is of it round here.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn draw(game: &Game, easel: &mut Easel, meshes: &mut Assets<Mesh>, shines: &mut Vec<Shine>, fx: &mut Fx, doors: &mut std::collections::HashMap<(IVec2, u16), f32>, eye: Vec3, dt: f32, now: f32) {
@@ -192,8 +330,12 @@ pub fn draw(game: &Game, easel: &mut Easel, meshes: &mut Assets<Mesh>, shines: &
                 let paint = if game.mast_held { Paint::Aether } else { Paint::Red };
                 for s in 0..4_u8 { let a = f32::from(s) * FRAC_PI_2; let side = Vec3::new(a.cos() - a.sin(), 0.0, a.sin() + a.cos()) * 1.78; easel.light(meshes, key(("mast wakes", s)), key(("cube of", paint)), Transform::from_translation(foot + side + Vec3::Y * 11.0 * k).with_scale(Vec3::new(0.09, (22.0 * k).max(0.1), 0.09)), move || b().cube(paint, [0.0; 3], [1.0; 3])) }
             }
+            // These are drawn by themselves.
+            _ => {}
         }
     }
+
+    if let Some(p) = game.pastime.as_ref().filter(|p| facts(p.what).is_some()) { played(game, p, easel, meshes, shines, fx, eye, dt, now) }
 
     // ---- What is in the chunks round about ----
     let here = chunk_of(eye);
@@ -353,26 +495,28 @@ pub fn hud(c: &mut Canvas, g: &Game, (mx, my): (i32, i32), now: f32) {
     let me = g.hero.at;
     if let Some(p) = &g.pastime {
         let (big, small, ink) = match p.what {
-            _ if p.t < 0.0 => (format!("{:.0}", (-p.t).ceil()), match p.what { Sport::Race => "GET READY", Sport::Range => "GET READY", Sport::Mast => "IT WAKES" }.to_string(), AMBER),
+            _ if p.t < 0.0 => (format!("{:.0}", (-p.t).ceil()), match p.what { Sport::Race => "GET READY", Sport::Range => "GET READY", Sport::Mast => "IT WAKES", s => facts(s).map_or("GET READY", |f| f.name) }.to_string(), AMBER),
             Sport::Race => {
                 let e = p.entrants.iter().find(|e| e.who == g.me);
                 match e { Some(e) if e.time.is_none() => (format!("{:.1}", p.t), format!("RING {} OF {}", e.score + 1, g.rings.len()), PALE), Some(e) => (format!("{:.1}", e.time.unwrap_or(0.0)), "WAITING FOR THE OTHERS".into(), GOOD), None => (format!("{:.1}", p.t), "THERE IS A RACE ON".into(), DIM) }
             }
             Sport::Range => (format!("{}", p.entrants.iter().map(|e| e.score).sum::<i16>()), "HITS   GRANDMOTHER TAKES THREE AWAY".into(), AMBER),
             Sport::Mast => (if g.mast_held { "HOLD THE MAST".into() } else { "BACK TO THE MAST".into() }, String::new(), if g.mast_held { AMBER } else if (now * 5.0).fract() < 0.5 { BAD } else { PALE }),
+            _ => says(g, p, now),
         };
-        if p.at.distance(me) < 120.0 || p.entrants.iter().any(|e| e.who == g.me && p.what == Sport::Race) {
+        if p.at.distance(me) < 120.0 || facts(p.what).is_some() && p.entrants.iter().any(|e| e.who == g.me) || p.entrants.iter().any(|e| e.who == g.me && p.what == Sport::Race) {
             c.centred(mx, 40, if p.t < 0.0 { 3 } else { 2 }, ink, &big);
             c.centred(mx, if p.t < 0.0 { 66 } else { 58 }, 1, DIM, &small);
             if p.what == Sport::Mast && p.t > 0.0 { c.bar(mx - 90, 60, 180, 5, p.t / MAST_SECONDS, if g.mast_held { [90, 230, 210, 255] } else { BAD }) }
             // Who is where, when there are several.
-            if p.entrants.len() > 1 && p.what != Sport::Mast {
+            if let Some((share, ink)) = gauge(g, p) { c.bar(mx - 90, 72, 180, 5, share, ink) }
+            if p.entrants.len() > 1 && p.what != Sport::Mast && facts(p.what).is_none_or(|f| !f.shared) {
                 let mut all: Vec<_> = p.entrants.iter().collect();
                 all.sort_by(|a, b| b.score.cmp(&a.score).then(a.time.unwrap_or(1e9).total_cmp(&b.time.unwrap_or(1e9))));
                 for (n, e) in all.iter().enumerate() {
                     let y = 72 + n as i32 * 11;
                     c.text(mx - 60, y, 1, super::chart::ink(super::chart::paint_of(g, e.who)), &g.name_of(e.who));
-                    c.right(mx + 60, y, 1, PALE, &e.time.map_or(e.score.to_string(), |t| format!("{t:.1}")));
+                    c.right(mx + 60, y, 1, PALE, &e.time.map_or(if p.what == Sport::Hill { (e.score / 10).to_string() } else { e.score.to_string() }, |t| format!("{t:.1}")));
                 }
             }
         }

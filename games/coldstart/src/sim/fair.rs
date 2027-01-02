@@ -65,6 +65,9 @@ pub(super) fn held_out(ask: &Ask) -> Vec<Loot> {
         Ask::Meet { paid, .. } => paid.map(Loot::Heap).into_iter().collect(),
         Ask::Hire { .. } => tokens(super::deeds::HIRE),
         Ask::Dice { .. } => tokens(super::pastime::STAKE),
+        Ask::Tram { .. } => vec![Loot::Heap(heap(Stuff::Ticket, 1))],
+        Ask::Soup { .. } => vec![Loot::Heap(heap(Stuff::Thermos, 1))],
+        Ask::Fuse => vec![Loot::Heap(heap(Stuff::Fuse, 1))],
         Ask::Firework { .. } => tokens(super::fairground::FIREWORK),
         Ask::Kindle { many } => vec![Loot::Heap(heap(Stuff::Ember, (*many).min(super::ember::CARRIES)))],
         _ => Vec::new(),
@@ -136,7 +139,7 @@ impl Game {
             Ask::Accept { mut quest } if ok(quest.at) => {
                 // The story is told by whoever keeps the world, and only there.
                 (quest.chapter, quest.met) = (None, false);
-                (quest.pays, quest.least, quest.left) = (quest.pays.min(QUEST_PAYS), quest.least.min(Rare::Fine), quest.left.clamp(1, 12));
+                (quest.pays, quest.least, quest.left) = (quest.pays.min(QUEST_PAYS), quest.least.min(Rare::Mythic), quest.left.clamp(1, 60));
                 (quest.name, quest.about) = (short(quest.name), quest.about.chars().take(300).collect());
                 Ask::Accept { quest }
             }
@@ -165,10 +168,12 @@ impl Game {
             Ask::Wheel { at } if near(at, REACH) => Ask::Wheel { at },
             Ask::Dice { at } if near(at, REACH) => Ask::Dice { at },
             Ask::Firework { at } if near(at, REACH) => Ask::Firework { at },
+            Ask::Tram { at, to } if near(at, REACH) && ok(to) => Ask::Tram { at, to },
+            Ask::Soup { at } if near(at, REACH) => Ask::Soup { at },
             Ask::Touch { chunk, n, how, way } if way.is_finite() && [from, now].into_iter().any(|p| self.may_touch(p, (chunk, n), how)) => Ask::Touch { chunk, n, how, way: way.clamp_length_max(1.0) },
             // These name nothing that could be too much: what they ask is looked at where it is done.
             Ask::Meet { id, n, paid } if paid.is_none_or(|h| h.many <= super::encounters::ASKS_MOST) => Ask::Meet { id, n, paid },
-            Ask::Rise | Ask::Answer { .. } | Ask::HandIn { .. } | Ask::Drop { .. } | Ask::Table(_) | Ask::Hello { .. } | Ask::Bye => ask,
+            Ask::Rise | Ask::Fuse | Ask::Answer { .. } | Ask::HandIn { .. } | Ask::Drop { .. } | Ask::Table(_) | Ask::Hello { .. } | Ask::Bye => ask,
             _ => return None,
         })
     }

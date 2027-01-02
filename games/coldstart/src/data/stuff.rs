@@ -14,10 +14,11 @@ pub enum Stuff {
     Patch, Surge, Flare, Firebomb, Pipebomb, MusicBox,
     Token,
     Ember,
+    Ticket, Thermos, Fuse,
 }
 
 /// How many kinds of [`Stuff`] there are.
-pub const KINDS: usize = 29;
+pub const KINDS: usize = 32;
 
 /// What sort of thing it is, which is what it can be used for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +35,8 @@ pub enum Sort {
     Money,
     /// Nobody buys it, and it goes into no chest.
     Sun,
+    /// Takes whoever has it somewhere.
+    Ride,
 }
 
 /// What it does to whoever eats it.
@@ -99,6 +102,9 @@ static FACTS: [Facts; KINDS] = [
     of("MUSIC BOX", "WIND IT AND THROW IT. THEY ALL REMEMBER THE TUNE.", Thrown, 0.2, 12, Paint::Gold),
     of("TOKENS", "TRAM TOKENS. EVERYBODY STILL TAKES THEM.", Money, 0.0, 1, Paint::Gold),
     of("EMBER", "A PIECE OF THE SUN FOR THE GREAT FIRE. EVERYTHING SEES YOU.", Sun, 1.5, 0, Paint::Spark),
+    of("NIGHT TRAM TICKET", "ONE RIDE TO A FRIEND OR A KNOWN PLACE. TAKES WHO IS CLOSE ALONG.", Ride, 0.01, 26, Paint::Teal),
+    of("BIG THERMOS", "SOUP FOR EVERYBODY NEAR YOU. ALL OF YOU ARE AS GOOD AS NEW.", Aid, 0.5, 30, Paint::Mustard),
+    of("SPARE FUSE", "GETS EVERY FALLEN FRIEND UP. ALONE IT GETS YOU UP, ONCE.", Aid, 0.1, 34, Paint::Aether),
 ];
 
 impl Stuff {
@@ -109,7 +115,7 @@ impl Stuff {
         Self::Tin, Self::Shroom, Self::Grain, Self::Syrup,
         Self::Stew, Self::Bread, Self::Cocoa, Self::Skewer,
         Self::Patch, Self::Surge, Self::Flare, Self::Firebomb, Self::Pipebomb, Self::MusicBox,
-        Self::Token, Self::Ember,
+        Self::Token, Self::Ember, Self::Ticket, Self::Thermos, Self::Fuse,
     ];
 
     pub fn facts(self) -> &'static Facts {
@@ -146,24 +152,41 @@ pub enum Rare {
     Great,
     /// There is one of it, and it has a name.
     Storied,
+    /// These three nobody simply finds: what is great leaves them, and what is hard to do pays with them.
+    Mythic,
+    Starfallen,
+    Impossible,
 }
 
 impl Rare {
-    pub const ALL: [Rare; 5] = [Rare::Plain, Rare::Good, Rare::Fine, Rare::Great, Rare::Storied];
+    pub const ALL: [Rare; 8] = [Rare::Plain, Rare::Good, Rare::Fine, Rare::Great, Rare::Storied, Rare::Mythic, Rare::Starfallen, Rare::Impossible];
 
     pub fn name(self) -> &'static str {
-        ["SALVAGED", "SOUND", "PRIZED", "MASTERWORK", "STORIED"][self as usize]
+        ["COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "MYTHIC", "STARFALLEN", "IMPOSSIBLE"][self as usize]
     }
     /// How much more it does than a plain one.
     pub fn times(self) -> f32 {
-        [1.0, 1.14, 1.32, 1.55, 1.85][self as usize]
+        [1.0, 1.14, 1.32, 1.55, 1.85, 2.2, 2.65, 3.2][self as usize]
+    }
+    /// How much larger the magazine is of a gun that nobody simply finds, and how much quicker and steadier it is.
+    pub fn grace(self) -> f32 {
+        match self { Rare::Mythic => 1.12, Rare::Starfallen => 1.25, Rare::Impossible => 1.4, _ => 1.0 }
     }
     /// Its color on the screen and in the light over it (sRGB, 0 to 255).
     pub fn ink(self) -> [u8; 3] {
-        [[208, 202, 190], [112, 210, 120], [92, 160, 250], [192, 112, 250], [255, 172, 56]][self as usize]
+        [[208, 202, 190], [112, 210, 120], [92, 160, 250], [192, 112, 250], [255, 172, 56], [255, 84, 100], [110, 245, 232], [255, 120, 236]][self as usize]
     }
     pub fn paint(self) -> Paint {
-        [Paint::White, Paint::Green, Paint::Blue, Paint::Violet, Paint::Glow][self as usize]
+        [Paint::White, Paint::Green, Paint::Blue, Paint::Violet, Paint::Glow, Paint::Red, Paint::Aether, Paint::White][self as usize]
+    }
+    /// What something great leaves, or something hard pays: from EPIC on. `hard` is 1 for the least of them, and goes up.
+    pub fn spoils(chance: f32, hard: f32) -> Self {
+        // How often each is there at 1, beside the one before; each is so much more often there the harder it was.
+        let all = [(Rare::Great, 1.0), (Rare::Storied, 0.5), (Rare::Mythic, 0.16), (Rare::Starfallen, 0.035), (Rare::Impossible, 0.006)];
+        let share = |n: usize| all[n].1 * hard.max(0.5).powi(n as i32);
+        let mut left = chance * (0..all.len()).map(share).sum::<f32>();
+        for (n, (rare, _)) in all.iter().enumerate() { left -= share(n); if left <= 0.0 { return *rare } }
+        Rare::Impossible
     }
     /// Rolls one. `luck` begins at 1 and goes up with how far out it is found and with skill.
     pub fn roll(chance: f32, luck: f32) -> Self {

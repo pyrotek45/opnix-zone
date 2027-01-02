@@ -167,6 +167,8 @@ fn find(rng: &mut Rng, kind: Holds, house: House, level: u8, least: Rare, luck: 
 /// One gun, blade, plate, core or part for a gun: 0, 1, 2, 3 or 4, or any of them.
 pub fn thing(rng: &mut Rng, level: u8, luck: f32, least: Rare, sort: Option<u8>) -> Item {
     let sort = sort.unwrap_or_else(|| { let c = rng.unit(); if c < 0.54 { 0 } else if c < 0.70 { 1 } else if c < 0.82 { 2 } else if c < 0.88 { 3 } else { 4 } });
+    // No part is better than EPIC.
+    let sort = if least > Rare::Great && sort > 3 { 0 } else { sort };
     let level = (i32::from(level) + rng.below(3) as i32 - 1).max(1) as u8;
     match sort {
         0 => { let mut s = GunSeed::roll(rng, level, luck); if s.rare < least { s = GunSeed::of(rng, level, least) } Item::gun(s) }
@@ -176,6 +178,13 @@ pub fn thing(rng: &mut Rng, level: u8, luck: f32, least: Rare, sort: Option<u8>)
         _ => { let mut fit = Fit::roll(rng, luck); for _ in 0..12 { if fit.rare() >= least.min(Rare::Great) { break } fit = Fit::roll(rng, luck * 3.0) } Item::Fit { fit, id: rng.next_u64() as u32 } }
     }
 }
+
+/// How hard it was to bring one of the great ones down, for what it leaves: the farther out, the harder.
+fn how_hard(f: &Foe) -> f32 {
+    HARDEST.min(1.0 + 0.05 * f32::from(f.level) + match f.kind { Kind::Crier => 1.4, Kind::Foreman | Kind::Concierge | Kind::Collector | Kind::Locomotive => 0.6, _ => 0.0 })
+}
+/// Harder than this nothing counts as: what is best has to stay rare.
+const HARDEST: f32 = 3.0;
 
 /// A thief with more tokens than this has something better as well.
 const RICH: u16 = 60;
@@ -282,18 +291,24 @@ impl Game {
             self.throw(Loot::Heap(heap(what, (n * rng.range(0.7, 1.4)).ceil() as u16)), at, 1.2);
         }
         if roll(&mut rng, 0.10) { self.throw(Loot::Heap(heap(if rng.chance(0.5) { Stuff::Patch } else { Stuff::Battery }, 1)), at, 1.0) }
-        let things = if f.kind == Kind::Crier { CRIER_LEAVES } else if facts.great { 3 } else if matches!(f.kind, Kind::Magpie | Kind::PiggyBank | Kind::LostProperty) && f.mind.holds > RICH { 1 } else { usize::from(roll(&mut rng, 0.03 + 0.028 * facts.threat + if f.twist.is_some() { 0.35 } else { 0.0 } + if f.side == Side::Rustler { 0.10 } else { 0.0 })) };
+        let things = if f.kind == Kind::Crier { CRIER_LEAVES + self.players() - 1 } else if facts.great { 2 + self.players() } else if matches!(f.kind, Kind::Magpie | Kind::PiggyBank | Kind::LostProperty) && f.mind.holds > RICH { 1 } else { usize::from(roll(&mut rng, 0.03 + 0.028 * facts.threat + if f.twist.is_some() { 0.35 } else { 0.0 } + if f.side == Side::Rustler { 0.10 } else { 0.0 })) };
         if f.kind == Kind::Crier {
             for _ in 0..CRIER_EMBERS { self.leaves_ember(at) }
             for _ in 0..8 { self.throw(Loot::Heap(heap(Stuff::Token, CRIER_TOKENS / 8)), at, 3.4) }
         }
         for i in 0..things {
-            let least = if f.kind == Kind::Crier { if i == 0 { Rare::Storied } else { Rare::Great } } else if facts.great && i == 0 { Rare::Great } else if facts.great || f.kind == Kind::Magpie { Rare::Fine } else { Rare::Plain };
+            // One for each of them that is worth the fight.
+            let spoils = facts.great && i < self.players();
+            let least = if spoils { Rare::spoils(rng.unit(), how_hard(f)).max(if f.kind == Kind::Crier { Rare::Storied } else { Rare::Great }) } else if f.kind == Kind::Crier { Rare::Great } else if facts.great || f.kind == Kind::Magpie { Rare::Fine } else { Rare::Plain };
             // A part is as rare as it is: then it is something else that lies there.
             let item = (0..THINGS_TRIED).map(|_| thing(&mut rng, f.level, luck, least, None)).find(|i| i.rare() >= least).unwrap_or_else(|| thing(&mut rng, f.level, luck, least, None));
             self.throw(Loot::Item(item), at, 1.6);
         }
     }
+
+    /// The same, for the tests.
+    #[doc(hidden)]
+    pub fn leaves_for_test(&mut self, f: &Foe) { self.leaves(f) }
 
     /// Most of the time: rounds for a gun somebody here carries, and how many of them at a time.
     fn wanted_rounds(&self, rng: &mut Rng) -> Option<(Stuff, f32)> {
@@ -409,7 +424,7 @@ impl Game {
             }
             Loot::Item(i) => {
                 self.hero.life.bag.items.push(i);
-                self.cue(match i.rare() { Rare::Storied => Cue::Storied, Rare::Fine | Rare::Great => Cue::Rare, _ => Cue::Pick });
+                self.cue(match i.rare() { r if r >= Rare::Storied => Cue::Storied, Rare::Fine | Rare::Great => Cue::Rare, _ => Cue::Pick });
                 if came != Came::Back { self.learn(Skill::Scavenging, 2.0) }
                 if came != Came::Back && i.rare() >= Rare::Great && !self.mates.is_empty() { let words = format!("{} FOUND {}", self.hero.life.name, i.name()); self.ask(Ask::Tell { words }) }
                 if !self.grant(i) { self.wear_if_empty() }
@@ -527,6 +542,12 @@ impl Game {
     }
 
     /// Something out of a place that is this far out.
+    /// A gun of at least that kind for each of them, which lies there.
+    pub(super) fn arms_all(&mut self, at: Vec3, least: Rare) {
+        let level = level_at(super::body::xz(at)).max(self.party_level());
+        let mut rng = self.rng.fork();
+        for _ in 0..self.players() { let t = thing(&mut rng, level, 2.0, least, Some(0)); self.throw(Loot::Item(t), at + Vec3::Y, 1.8) }
+    }
     pub fn reward(&mut self, at: Vec3, things: usize, least: Rare) {
         let level = level_at(super::body::xz(at)).max(1);
         let mut rng = self.rng.fork();

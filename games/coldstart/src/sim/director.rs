@@ -73,7 +73,7 @@ const COMES_FROM: (f32, f32) = (50.0, 85.0);
 const ROOMS_FROM: f32 = 32.0;
 const LOOKS_FOR_A_PLACE: usize = 32;
 /// Metres from the middle of the rails at which nothing waits, and those one thing keeps from the next.
-const OFF_THE_RAILS: f32 = 6.0;
+const OFF_THE_RAILS: f32 = 8.5;
 const EVENTS_APART: f32 = 16.0;
 /// How much higher or lower (m) the ground may be this far to the sides (m) of where something stands.
 const LEVEL: (f32, f32) = (0.9, 1.2);

@@ -25,6 +25,8 @@ pub const PING_SECONDS: f32 = 14.0;
 const BESIDE: f32 = 14.0;
 /// Tokens for each hundred metres by train.
 const FARE: f32 = 1.6;
+/// How close to somebody who calls the night tram one is taken along.
+const TRAM_TAKES: f32 = 5.0;
 /// How near something that hunts has to be for nobody to be able to slip away.
 const WATCHED: f32 = 26.0;
 
@@ -70,7 +72,7 @@ pub struct Pinged {
 
 /// What a place on the map is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Place { Home, Settlement, Tower, Farm, Fuel, Camp, Odd, Fair, Race, Range, Mast, Vault }
+pub enum Place { Home, Settlement, Tower, Farm, Fuel, Camp, Odd, Fair, Race, Range, Mast, Vault, Speaker, Halt }
 
 /// What somebody writes on the map for the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -201,7 +203,7 @@ impl Game {
     /// Goes to where another of them is.
     pub fn go_to(&mut self, who: Who) {
         if let Some(w) = self.held_here() { self.toast(w); self.cue(Cue::Deny); return }
-        let Some(m) = self.mates.iter().find(|m| m.id == who) else { return };
+        let Some(m) = self.mates.iter().find(|m| m.id == who).cloned() else { return };
         let (at, car, name) = (m.at, m.pose.seat, m.name.clone());
         // Straight into the car, if there is room in it. One that is far off is not known here: then
         // whoever keeps the world says whether there is.
@@ -211,7 +213,8 @@ impl Game {
             self.ask(Ask::Sit { car: id, seat: super::car::ANY_SEAT });
             return;
         }
-        self.comes_beside(at);
+        // Into the train they are in, as it goes.
+        if let Some((south, _)) = m.pose.rail { let pace = self.train_pace(at, south); self.move_to(at); self.hero.at = at; self.hero.borne = glam::Vec2::Y * pace } else { self.comes_beside(at) }
         self.toast(format!("WITH {name}"));
         self.cue(Cue::Whoosh);
     }
@@ -221,8 +224,8 @@ impl Game {
     pub fn fare(&self, k: &Known) -> Option<u16> {
         let here = chunk_of(self.hero.at);
         let from = self.places.made.get(&here)?;
-        let stops = |w: Place| matches!(w, Place::Home | Place::Settlement);
-        if from.name.is_none() || !stops(k.what) || k.at == here { return None }
+        let stops = |w: Place| matches!(w, Place::Home | Place::Settlement | Place::Halt);
+        if from.name.is_none() && !super::train::halt(&self.places.world, here) || !stops(k.what) || k.at == here { return None }
         Some(((middle_of(k.at).distance(xz(self.hero.at)) / 100.0 * FARE).ceil() as u16).clamp(2, 60))
     }
     pub fn take_train(&mut self, to: IVec2) {
@@ -233,9 +236,38 @@ impl Game {
         let chunk = self.places.chunk(to);
         let mid = middle_of(to);
         let at = chunk.people.first().map_or(Vec3::new(mid.x, chunk.height(mid.x, mid.y), mid.y), |p| p.at + Vec3::new(1.4, 0.1, 1.4));
+        let at = if super::train::halt(&self.places.world, to) { super::train::platform(to, true) } else { at };
         self.move_to(at);
         self.toast(format!("THE 9:40 STOPS AT {}", k.name));
         self.cue(Cue::Horn);
+    }
+
+    /// The night tram: with a ticket it goes from anywhere, and whatever is after one, to a place one knows or to a
+    /// friend. Nobody has seen it come.
+    pub fn takes_tram(&mut self, to: Vec3, friend: Option<Who>) {
+        let no = if self.hero.down.is_some() { Some("NOT WHILE YOU ARE DOWN") } else if self.hero.seat.is_some() { Some("GET OUT FIRST") } else if self.pastime.as_ref().is_some_and(|p| p.round.holder == Some(self.me)) { Some("NOT WITH THAT PARCEL") } else { None };
+        if let Some(w) = no { self.toast(w); self.cue(Cue::Deny); return }
+        let to = friend.map_or(to, |f| self.of(f));
+        if !self.hero.life.bag.pay(&[heap(Stuff::Ticket, 1)]) { self.toast("YOU HAVE NO TICKET"); self.cue(Cue::Deny); return }
+        self.ask(Ask::Tram { at: self.hero.at, to });
+        self.steps_off(to);
+    }
+    /// Somebody called it: all who stand close get in as well.
+    pub(super) fn tram_leaves(&mut self, who: Who, at: Vec3, to: Vec3) {
+        self.tell(Tell::Cue { cue: Cue::TrainHorn, at });
+        self.tell(Tell::Rises { at, good: true });
+        let along: Vec<Who> = std::iter::once((self.me, self.hero.at, self.hero.down.is_some() || self.hero.seat.is_some())).chain(self.mates.iter().map(|m| (m.id, m.at, m.down || m.pose.seat.is_some()))).filter(|m| m.0 != who && !m.2 && m.1.distance(at) < TRAM_TAKES).map(|m| m.0).collect();
+        for w in along { self.tell_one(w, Tell::Aboard { to }) }
+    }
+    /// It lets one out beside a place: out of doors, if there is room there.
+    pub(super) fn steps_off(&mut self, to: Vec3) {
+        self.need_land(to);
+        let friend = self.mates.iter().any(|m| m.at.distance(to) < 2.0);
+        let free = (0..120).find_map(|n| { let (a, r) = (n as f32 * 2.4, 1.2 + n as f32 * 0.2); self.bare_ground(to + Vec3::new(a.cos() * r, 0.0, a.sin() * r)) });
+        match free.filter(|_| !friend) { Some(at) => self.move_to(at + Vec3::Y * 0.05), None => self.comes_beside(to) }
+        self.toast("THE NIGHT TRAM. MIND THE GAP.");
+        self.news.push(News::Tram);
+        self.cue(Cue::TrainHorn);
     }
 
     // ---- Handing over ----

@@ -35,7 +35,7 @@ impl PlateSeed {
     pub fn build(self) -> Plate {
         let mut rng = Rng::new(u64::from(self.seed) ^ 0x91a7e);
         let (name, guard, waits, warm) = MADE_OF[rng.below(MADE_OF.len())];
-        let before = ["", "MENDED ", "LINED ", "PARADE ", "UNBROKEN "][self.rare as usize];
+        let before = ["", "MENDED ", "LINED ", "PARADE ", "UNBROKEN ", "SUNPROOF ", "STARLIT ", "IMPOSSIBLE "][self.rare as usize];
         Plate { name: format!("{before}{name}"), guard: 34.0 * guard * rng.range(0.9, 1.1) * self.rare.times() * PER_LEVEL.powf((f32::from(self.level) - 1.0) * 0.8), waits, warm }
     }
 }
@@ -62,7 +62,7 @@ impl CoreSeed {
         const WHOSE: [&str; 16] = ["A TEACHER'S", "A THIEF'S", "A MOTHER'S", "A SOLDIER'S", "A SWIMMER'S", "A BAKER'S", "A DRIVER'S", "A LIAR'S", "A TWIN'S", "A DRUMMER'S", "A NURSE'S", "A WIDOW'S", "A CHILD'S", "A POET'S", "A BUTCHER'S", "A PILOT'S"];
         let mut rng = Rng::new(u64::from(self.seed) ^ 0xc04e);
         let mut gives = Vec::new();
-        let many = 1 + usize::from(self.rare >= Rare::Fine) + usize::from(self.rare >= Rare::Storied);
+        let many = 1 + usize::from(self.rare >= Rare::Fine) + usize::from(self.rare >= Rare::Storied) + usize::from(self.rare >= Rare::Starfallen);
         while gives.len() < many {
             let perk = Perk::ALL[rng.below(Perk::IN_CORES)];
             if !gives.contains(&perk) {

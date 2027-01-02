@@ -219,6 +219,7 @@ pub fn build(c: &mut Chunk, rng: &mut Rng) {
 
     // The race begins at the corner of the street, and here is something to win it with.
     race_post(c, Vec3::new(9.6, 0.0, 10.2));
+    speaker(c, Vec3::new(14.6, 0.0, 10.2));
     for (x, z, yaw) in [(24.0, 6.0, FRAC_PI_2), (20.6, 6.2, FRAC_PI_2)] { c.cars.push(CarSpot { at: w + Vec3::new(x, 0.04, z), yaw, kind: CarKind::Bike, state: 0.8 }) }
 
     // Lights from post to post, all the way round.
@@ -240,6 +241,22 @@ pub fn race_post(c: &mut Chunk, at: Vec3) {
     c.solid(p - Vec3::new(0.25, 0.0, 0.25), p + Vec3::new(0.25, 3.0, 0.25), 0);
     c.stations.push((Station::Race, p + Vec3::Y * 1.35));
     c.lamps.push(Lamp { at: p + Vec3::new(0.0, 1.9, -0.6), rgb: [0.45, 1.0, 0.5], power: 0.55, reach: 8.0, flickers: false });
+}
+
+/// A loudspeaker on a pole, with a button under it: what it asks for is in [`super::speaker`].
+pub fn speaker(c: &mut Chunk, at: Vec3) {
+    let mut m = b().cylinder(Paint::Iron, [0.0, 1.9, 0.0], [0.13, 3.8, 0.13]).cylinder(Paint::Concrete, [0.0, 0.11, 0.0], [0.9, 0.22, 0.9]).cube(Paint::Coral, [0.0, 1.25, -0.14], [0.42, 0.56, 0.2]).cylinder(Paint::Spark, [0.0, 1.27, -0.25], [0.2, 0.06, 0.2]).cube(Paint::Cream, [0.0, 1.66, -0.16], [0.72, 0.22, 0.06]);
+    // Two horns, each looking its own way, and a small lamp that says it is awake.
+    for (turn, paint) in [(25.0, Paint::Coral), (205.0, Paint::Mustard)] {
+        let (s, k) = f32::to_radians(turn).sin_cos();
+        for (from, to, r) in [(0.06, 0.26, 0.2), (0.26, 0.42, 0.34), (0.42, 0.58, 0.52), (0.58, 0.68, 0.7)] { m = m.segment(if r > 0.6 { Paint::Cream } else { paint }, [s * from, 3.45, k * from], [s * to, 3.45 + to * 0.05, k * to], r) }
+    }
+    m = m.shard(Paint::Red, [0.0, 3.95, 0.0], [0.16, 0.24, 0.16]);
+    c.put(0, &m, at, 0.0);
+    let p = c.corner() + at;
+    c.solid(p - Vec3::new(0.25, 0.0, 0.25), p + Vec3::new(0.25, 3.6, 0.25), 0);
+    c.stations.push((Station::Speaker, p + Vec3::Y * 1.27));
+    c.lamps.push(Lamp { at: p + Vec3::new(0.0, 2.3, -0.8), rgb: [1.0, 0.55, 0.3], power: 0.6, reach: 9.0, flickers: false });
 }
 
 /// A place to shoot at things that do not mind. They stand north of the counter.

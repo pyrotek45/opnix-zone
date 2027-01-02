@@ -126,7 +126,7 @@ fn find(g: &Game, p: &Prompt, eye: Vec3) -> Of {
             Some(_) => of_land(g, c, g.lies_there(c, |l| l.touches.get(usize::from(n))), p.what, p, eye),
             None => Of::Nothing,
         },
-        Thing::Lift(..) => framed(&p.section, eye),
+        Thing::Lift(..) | Thing::Seat(..) => framed(&p.section, eye),
         Thing::Meet(..) | Thing::Hoard(_) => Of::Nothing,
     }
 }
@@ -137,7 +137,7 @@ pub fn mark(mut commands: Commands, mut play: ResMut<Play>, eye: Res<super::sky:
     play.prompt = play.game.as_ref().filter(|g| shows && g.my_car().is_none_or(|c| c.pace().abs() < super::GETS_OUT_BELOW)).and_then(Game::prompt);
     easel.rim = rim.material.clone();
     easel.outlined.clear();
-    let of = match (&play.game, &play.prompt) { (Some(g), Some(p)) if g.hero.seat.is_none() && g.hero.perch.is_none() && g.hero.rides.is_none() => find(g, p, eye.at), _ => Of::Nothing };
+    let of = match (&play.game, &play.prompt) { (Some(g), Some(p)) if g.hero.seat.is_none() && !g.hero.sits() && g.hero.rides.is_none() => find(g, p, eye.at), _ => Of::Nothing };
     let mut own = None;
     match of { Of::Shown(ids) => easel.outlined.extend(ids), Of::Own { key, at, model, bars } => own = Some((key, at, model, bars)), Of::Nothing => {} }
     let Some((key, at, model, bars)) = own else { if let Some((_, e)) = rim.shown.take() { commands.entity(e).despawn() } return };

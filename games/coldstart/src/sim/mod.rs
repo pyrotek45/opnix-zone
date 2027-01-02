@@ -31,6 +31,8 @@ pub mod loot;
 pub mod make;
 pub mod others;
 pub mod pastime;
+pub mod speaker;
+pub mod train;
 pub mod pace;
 pub mod path;
 pub mod pit;

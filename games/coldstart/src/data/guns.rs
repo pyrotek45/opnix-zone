@@ -330,9 +330,11 @@ impl GunSeed {
         def.spread *= m.spread * around(&mut rng, 0.15);
         def.recoil *= m.recoil * around(&mut rng, 0.15);
         def.reload *= m.reload * around(&mut rng, 0.12);
+        let grace = self.rare.grace();
+        (def.recoil, def.spread, def.reload) = (def.recoil / grace, def.spread / grace, def.reload / grace);
         def.range *= around(&mut rng, 0.15);
         if self.kind != Double {
-            def.mag = ((f32::from(def.mag) * m.magazine * around(&mut rng, 0.18)).round() as u16).max(if self.kind == Launcher { 1 } else { 3 });
+            def.mag = ((f32::from(def.mag) * m.magazine * around(&mut rng, 0.18) * grace).round() as u16).max(if self.kind == Launcher { 1 } else { 3 });
         }
         if energy {
             def.caliber = Caliber::Energy;
@@ -385,7 +387,7 @@ impl GunSeed {
         let stats = resolve(&def, &state, parts());
         let element = if m.quirk == Quirk::Burns {
             Element::Fire
-        } else if rng.chance([0.05, 0.15, 0.35, 0.6, 0.85][self.rare as usize]) {
+        } else if rng.chance([0.05, 0.15, 0.35, 0.6, 0.85, 1.0, 1.0, 1.0][self.rare as usize]) {
             Element::REAL[rng.below(4)]
         } else {
             Element::None
@@ -394,7 +396,7 @@ impl GunSeed {
         let ammo = if energy { Stuff::Cell } else {
             match self.kind { Pistol | Smg | Revolver => Stuff::Light, Rifle | Burst | Lever | Sniper | Lmg => Stuff::Heavy, Shotgun | Double => Stuff::Shell, Launcher => Stuff::Rocket }
         };
-        let (name, tale) = if self.rare == Rare::Storied {
+        let (name, tale) = if self.rare >= Rare::Storied {
             let (name, tale) = names::storied(&mut rng);
             (name.to_string(), Some(tale))
         } else {

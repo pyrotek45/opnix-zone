@@ -656,7 +656,7 @@ impl Game {
         }
         let f = f.clone();
         self.tell(Tell::Died { foe: id, at, kind, by, blade: b.blade, level, again: f.mind.again });
-        if !f.mind.again { self.did_deed(super::pastime::Deed::Fell, 1) }
+        if !f.mind.again { self.did_deed(super::pastime::Deed::Fell, 1); if kind.facts().great { self.did_deed(super::pastime::Deed::Great, 1) } }
         if !f.mind.raised {
             self.leaves(&f);
             self.one_less(f.id);

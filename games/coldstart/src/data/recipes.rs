@@ -42,7 +42,7 @@ use Place::*;
 use Skill::{Cooking, Craft};
 
 /// All of them, in the order they are listed.
-pub static RECIPES: [Recipe; 24] = [
+pub static RECIPES: [Recipe; 26] = [
     r("PATCH KIT", Anywhere, Craft, 0, &[heap(Cloth, 2), heap(Wire, 1)], Made::Heap(heap(Patch, 1))),
     r("FLARE", Anywhere, Craft, 0, &[heap(Chems, 1), heap(Cloth, 1)], Made::Heap(heap(Flare, 2))),
     r("FIREBOMB", Anywhere, Craft, 1, &[heap(Fuel, 1), heap(Cloth, 1)], Made::Heap(heap(Firebomb, 1))),
@@ -67,6 +67,8 @@ pub static RECIPES: [Recipe; 24] = [
     r("STEW FOR EVERYONE", Fire, Cooking, 2, &[heap(Tin, 2), heap(Shroom, 2), heap(Grain, 1)], Made::Heap(heap(Stew, 4))),
     r("BREAD", Fire, Cooking, 0, &[heap(Grain, 3)], Made::Heap(heap(Bread, 1))),
     r("CHOCOLATE BREAD", Fire, Cooking, 2, &[heap(Grain, 3), heap(Syrup, 1)], Made::Heap(heap(Bread, 3))),
+    r("BIG THERMOS", Fire, Cooking, 1, &[heap(Tin, 2), heap(Shroom, 2), heap(Syrup, 1)], Made::Heap(heap(Thermos, 1))),
+    r("SPARE FUSE", Bench, Craft, 2, &[heap(Battery, 2), heap(Wire, 2), heap(Chems, 1)], Made::Heap(heap(Fuse, 1))),
 ];
 
 /// What can be put up, anywhere there is room for it.
@@ -75,6 +77,7 @@ pub static RECIPES: [Recipe; 24] = [
 pub enum Works {
     Wall, Doorway, Window, Floor, Steps, Roof, Fence,
     Fire, Bench, Cot, Chest, Lamp, Generator, Dummy, Guitar, Spikes, Turret, Radio, Rug, Planter,
+    Stall, Speaker,
 }
 
 /// All there is to know of one.
@@ -94,7 +97,7 @@ const fn w(name: &'static str, about: &'static str, takes: &'static [Heap], heal
     WorksFacts { name, about, takes, health, paint, half, solid }
 }
 
-static WORKS: [WorksFacts; 20] = [
+static WORKS: [WorksFacts; 22] = [
     w("WALL", "TWO METRES OF IT.", &[heap(Wood, 4)], 260.0, Paint::Wood, [1.0, 1.4, 0.1], true),
     w("DOORWAY", "A WALL WITH A DOOR IN IT. IT OPENS FOR YOU AND NOT FOR THEM.", &[heap(Wood, 5), heap(Scrap, 1)], 200.0, Paint::Oak, [1.0, 1.4, 0.1], true),
     w("WINDOW WALL", "SHOOT OUT OF IT.", &[heap(Wood, 3), heap(Scrap, 1)], 180.0, Paint::Wood, [1.0, 0.5, 0.1], true),
@@ -115,13 +118,16 @@ static WORKS: [WorksFacts; 20] = [
     w("RADIO", "SOMEBODY IS STILL OUT THERE. ASK IT WHERE.", &[heap(Scrap, 5), heap(Wire, 4), heap(Battery, 1)], 60.0, Paint::Walnut, [0.35, 0.3, 0.25], true),
     w("RUG", "IT PULLS THE ROOM TOGETHER.", &[heap(Cloth, 4)], 30.0, Paint::Rose, [1.0, 0.02, 0.7], false),
     w("PLANTER", "MUSHROOMS, EVERY MORNING.", &[heap(Wood, 3), heap(Grain, 1)], 60.0, Paint::Mud, [0.7, 0.25, 0.4], true),
+    w("STALL", "SELLS WHILE YOU ARE OUT. A GOOD HOME ROUND IT SELLS MORE.", &[heap(Wood, 8), heap(Cloth, 4), heap(Parts, 1)], 160.0, Paint::Coral, [1.0, 0.5, 0.45], true),
+    w("LOUDSPEAKER", "CALL THEM TO YOUR OWN WALLS. HOLD FIVE WAVES FOR A PRIZE.", &[heap(Scrap, 8), heap(Wire, 4), heap(Battery, 2)], 400.0, Paint::Iron, [0.2, 1.3, 0.2], true),
 ];
 
 impl Works {
     #[rustfmt::skip]
-    pub const ALL: [Works; 20] = [
+    pub const ALL: [Works; 22] = [
         Self::Wall, Self::Doorway, Self::Window, Self::Floor, Self::Steps, Self::Roof, Self::Fence,
         Self::Fire, Self::Bench, Self::Cot, Self::Chest, Self::Lamp, Self::Generator, Self::Dummy, Self::Guitar, Self::Spikes, Self::Turret, Self::Radio, Self::Rug, Self::Planter,
+        Self::Stall, Self::Speaker,
     ];
     /// It makes a place a home: one of each counts.
     pub fn cosy(self) -> bool {

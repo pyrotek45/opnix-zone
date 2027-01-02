@@ -396,6 +396,53 @@ fn said_at(x: i32, [y, wide, tall]: [i32; 3], w: i32, told: Option<[i32; 3]>) ->
 const DAY_LIST: i32 = 44;
 const DIALS: i32 = 62;
 
+/// Arrows toward whoever is after one and not in sight: how far off they may be (m), how far from the middle of the picture the
+/// arrows are as a share of it, how large they are far off and near by, how many there are at the most, and how near to each
+/// other (rad) two of them become one.
+const COMERS_TO: f32 = 34.0;
+const COMERS_OUT: (f32, f32) = (0.15, 0.22);
+const COMERS_SIZE: (f32, f32) = (7.0, 14.0);
+const COMERS_MOST: usize = 5;
+const COMERS_ONE: f32 = 0.22;
+
+/// Who is coming: a red arrow for each that cannot be seen, and a small one over the head of each that can.
+fn comers(c: &mut canvas::Canvas, look: &Look, g: &Game, now: f32, marks: bool) {
+    let eye = look.eye;
+    let mut all: Vec<_> = g.foes.iter().filter(|f| f.alive() && f.wild() && f.hunts()).map(|f| (f.at.distance(g.hero.at), f)).filter(|(far, _)| *far < COMERS_TO).collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut drawn: Vec<f32> = Vec::new();
+    for (far, f) in all {
+        let near = 1.0 - far / COMERS_TO;
+        let head = f.head().0 + Vec3::Y * 0.3;
+        if let Some((x, y)) = look.at(head).filter(|(x, y)| *x > 4 && *x < look.w - 4 && *y > 4 && *y < look.h - 4) {
+            // Before a blow there is another mark in its place.
+            if marks && f.mood == Mood::Wind { continue }
+            for i in 0..3 { c.rect(x - 2 + i, y - 3 + i, 5 - i * 2, 1, fade(BAD, 0.45 + 0.5 * near)) }
+            continue;
+        }
+        if drawn.len() >= COMERS_MOST { continue }
+        let (to, ahead, across) = (f.at - eye.at, flat(eye.yaw), eye.turn.mul_vec3(Vec3::X));
+        let a = (to.x * across.x + to.z * across.z).atan2(to.x * ahead.x + to.z * ahead.y);
+        if drawn.iter().any(|b| (a - b).sin().abs() < COMERS_ONE && (a - b).cos() > 0.0) { continue }
+        drawn.push(a);
+        let way = (a.sin(), -a.cos());
+        // Right behind one it beats.
+        let beats = if near > 0.7 { 0.75 + 0.25 * (now * 12.0).sin() } else { 1.0 };
+        let (x, y) = (look.w as f32 * (0.5 + way.0 * COMERS_OUT.0), look.h as f32 * 0.5 + way.1 * COMERS_OUT.1 * look.h as f32);
+        let long = COMERS_SIZE.0 + (COMERS_SIZE.1 - COMERS_SIZE.0) * near;
+        for (grown, ink) in [(2.0, fade(BLACK, 0.5)), (0.0, fade(BAD, (0.5 + 0.5 * near) * beats))] {
+            let mut k = -grown;
+            while k < long + grown * 0.5 {
+                let wide = (k + grown) * 0.62;
+                let p = |s: f32| ((x - way.0 * k - way.1 * s) as i32, (y - way.1 * k + way.0 * s) as i32);
+                c.line(p(wide), p(-wide), ink);
+                k += 0.5;
+            }
+        }
+    }
+}
+
+
 /// Lines that end at the right edge, on a dark ground: a bright sign may be behind them.
 pub fn beside(c: &mut canvas::Canvas, right: i32, y: i32, lines: &[(Ink, String)]) {
     let lines: Vec<_> = lines.iter().filter(|l| !l.1.is_empty()).collect();
@@ -406,6 +453,8 @@ pub fn beside(c: &mut canvas::Canvas, right: i32, y: i32, lines: &[(Ink, String)
 
 /// How far to either side the compass shows, in radians.
 const COMPASS: f32 = 1.25;
+/// Pixels across the bar under the errand that is followed.
+const QUEST_BAR: i32 = 96;
 /// Pixels across the little map.
 const LITTLE: i32 = 92;
 
@@ -455,7 +504,7 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
     let signs = if play.film.spare { Vec::new() } else { signs::pressing(&signs::all(g), hero.at) };
     // While a tale is told, its title stands there and nowhere else.
     let told = hud.tales.first().filter(|t| t.3 > 0.0).map(|t| tale_box(t.1, (w, h), hud.banner.is_some()));
-    let titled = |s: &signs::Sign| told.is_some() && matches!(s.look, Of::Errand { story: true });
+    let titled = |s: &signs::Sign| told.is_some() && matches!(s.look, Of::Errand { story: true, .. });
     // Where the names of friends are: how far off something is goes above it there.
     let named: Vec<(i32, i32)> = signs.iter().filter(|s| matches!(s.look, Of::Mate { down: false })).filter_map(|s| look.at(s.at + Vec3::Y * s.over())).collect();
     let mut under_eye: Option<(i32, String, Ink)> = None;
@@ -468,13 +517,13 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
             let (x, y, seen) = look.kept(over, 16);
             // One who is not in sight is at the edge of the screen, while they are near enough to matter.
             if !seen { if far > 7.0 { signs::draw(c, s, x, y, None, 0.8, now); c.centred(x, y + 7, 1, fade(s.ink, 0.8), &distance(far)) } continue }
-            let health = g.mates.iter().find(|m| m.id == s.who).map_or(1.0, |m| m.pose.health);
+            let health = g.mates.iter().find(|m| m.id == s.who).map_or(1.0, |m| m.pose.health.clamp(0.0, 1.0));
             let k = if far < 60.0 { 1.0 } else { 0.75 };
             c.centred(x, y - 13, 1, fade(s.ink, k), &s.name);
             if far < 40.0 { c.rect(x - 15, y - 4, 30, 4, fade(BLACK, 0.7)); c.rect(x - 14, y - 3, (28.0 * health) as i32, 2, if health < 0.3 { BAD } else { GOOD }) } else { c.centred(x, y - 3, 1, fade(s.ink, 0.75), &distance(far)) }
             continue;
         }
-        let must = matches!(s.look, Of::Way { mine: true } | Of::Ping { .. } | Of::Mate { .. });
+        let must = matches!(s.look, Of::Way { mine: true } | Of::Ping { .. } | Of::Mate { .. } | Of::Errand { followed: true, .. });
         let (x, y, seen) = look.kept(over, 18);
         if !seen && !must { continue }
         let near_eye = (x - mx).abs().max((y - my).abs());
@@ -539,6 +588,7 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
             }
         }
     }
+    if o.on(Set::Comers) && hero.down.is_none() { comers(c, &look, g, now, o.on(Set::Marks)) }
     // The ring one has to go through next: how far it is, over it, or an arrow that says which way to turn.
     if let Some(ring) = g.next_ring() {
         let top = g.places.ground(ring.x, ring.z) + RING_TOP;
@@ -556,8 +606,8 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
                 let a = (to.x * across.x + to.z * across.z).atan2(to.x * ahead.x + to.z * ahead.y);
                 let way = (a.sin(), -a.cos());
                 let (x, y) = (mx as f32 + way.0 * MARKS_OUT.0 * w as f32, my as f32 + way.1 * MARKS_OUT.1 * h as f32);
-                for i in 0..RING_ARROW {
-                    let k = i as f32;
+                for i in 0..RING_ARROW * 2 {
+                    let k = i as f32 * 0.5;
                     let p = |s: f32| ((x - way.0 * k - way.1 * k * s) as i32, (y - way.1 * k + way.0 * k * s) as i32);
                     c.line(p(0.8), p(-0.8), RING_INK);
                 }
@@ -717,6 +767,11 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
     let mut xx = x;
     let mut sign = |c: &mut canvas::Canvas, t: &str, i: Ink| { c.text(xx, y + 45, 1, i, t); xx += canvas::width(t) + 8 };
     if hero.roofed { sign(c, if hero.shelter > 0.85 { "SHUT TIGHT" } else if hero.shelter > 0.5 { "SHELTER" } else { "A ROOF" }, if hero.shelter > 0.85 { GOOD } else { DIM }) }
+    // What the two bars do to one, in words: they do something from full to empty.
+    use crate::sim::body::{BAD as BADLY, FULL, LOW as WANTING};
+    if l.warmth < BADLY { sign(c, "FREEZING", BAD) } else if l.warmth < WANTING { sign(c, "COLD: NOTHING HEALS", BAD) }
+    if l.charge < BADLY { sign(c, "NEARLY EMPTY", BAD) } else if l.charge < WANTING { sign(c, "HUNGRY: NOTHING HEALS", BAD) }
+    if l.warmth >= FULL && l.charge >= FULL { sign(c, "AT YOUR BEST", GOOD) }
     if l.cheer > 0.0 { sign(c, "WELL FED", GOOD) }
     if l.tune > 0.0 { sign(c, "MUSIC", GOOD) }
     if hero.laden() { sign(c, "LADEN", BAD) }
@@ -855,9 +910,18 @@ pub fn draw(ui: &mut Ui, hud: &mut Hud, play: &mut Play, eye: &Eye, o: &mut Opti
         for f in 0..i32::from(floors) { let n = i32::from(climb.held); c.rect(w - 22 - f * 7, under + 21, 5, 3, if f < n { GOOD } else if f == n { if (now * 2.0).fract() < 0.6 { BAD } else { DIM } } else { LINE }) }
         under += 32;
     }
-    if !carded && let Some(q) = g.quests.iter().find(|q| q.chapter.is_some() && told.is_none()).or_else(|| g.quests.iter().find(|q| q.chapter.is_none())) {
+    // The board of a halt, or what is called out in a train.
+    if !carded && let Some((name, rows)) = g.timetable() {
+        let mut lines = vec![(AMBER, name)];
+        lines.extend(rows.into_iter().map(|r| (PALE, r)));
+        beside(c, w - 10, under, &lines);
+        under += lines.len() as i32 * 10 + 6;
+    }
+    if !carded && let Some(q) = g.followed().filter(|q| q.chapter.is_none() || told.is_none()) {
         beside(c, w - 10, under, &[(AMBER, q.name.clone()), (DIM, format!("{}  {}", q.line(), if q.at == Vec3::ZERO { String::new() } else { distance(q.at.distance(hero.at)) }))]);
         under += 26;
+        // How much of it is done.
+        if let Some((n, of)) = q.progress() { c.bar(w - 10 - QUEST_BAR, under - 5, QUEST_BAR, 2, f32::from(n) / f32::from(of.max(1)), GOOD); under += 3 }
     }
     hud.today -= dt;
     // With large words the list of the day may not fit above the gun and the dials; the pause page has it too.

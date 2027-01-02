@@ -611,7 +611,7 @@ fn somewhere(world: &World, c: &mut Chunk, rng: &mut Rng) {
         let h = |d: Vec2| c.height(w.x + p.x + d.x, w.z + p.y + d.y);
         let r = what.room();
         let (a, b) = [h(Vec2::ZERO), h(Vec2::X * r), h(Vec2::NEG_X * r), h(Vec2::Y * r), h(Vec2::NEG_Y * r)].into_iter().fold((f32::MAX, f32::MIN), |(a, b), h| (a.min(h), b.max(h)));
-        let road = match what.spot() { Spot::Yard => ways.off(world, c, p) < r - 0.6 || c.land.urban() && in_street(p, r), _ => world.rail(c.at) && (p.x - CHUNK / 2.0).abs() < 4.0 + r };
+        let road = match what.spot() { Spot::Yard => ways.off(world, c, p) < r - 0.6 || c.land.urban() && in_street(p, r), _ => world.rail(c.at) && (p.x - CHUNK / 2.0).abs() < super::train::CLEAR + if c.at.y.rem_euclid(super::train::HALTS) == 0 { 5.0 } else { 0.0 } + r };
         if b - a > 0.55 || a < -2.2 || road || !free(c, p, r) || c.homes.iter().any(|h| p.x + w.x > h.min.x - 0.6 && p.x + w.x < h.max.x + 0.6 && p.y + w.z > h.min.z - 0.6 && p.y + w.z < h.max.z + 0.6) { continue }
         c.layers.push(Layer { model: BlockModel::new(), reach: REACH_OUT, middle: Vec3::new(p.x, a, p.y) });
         let layer = c.layers.len() - 1;

@@ -1114,10 +1114,12 @@ pub fn act(time: Res<Time>, mut play: ResMut<Play>, eye: Res<Eye>, mut cast: Res
     }
     for c in game.cars.iter().filter(|c| near(c.at, eye.far + 20.0)) { car(game, rolling, easel, meshes, (shines, beams), fx.as_mut(), c, game.is_sinking(c), dt, now) }
     for (i, (at, _)) in train::near(eye.at, game.clock).enumerate().filter(|(_, w)| near(w.0, eye.far + 30.0)) {
-        let first = i == 0;
-        easel.put(meshes, key(("train", i)), key(("train", first, i % 3)), Transform::from_translation(at), move || wagon(first, i));
-        if first { shines.push(Shine { at: at + Vec3::new(0.0, 0.4, 9.5), rgb: [1.0, 0.85, 0.6], power: 1.6, reach: 26.0 }) }
-        else if i % 2 == 1 { shines.push(Shine { at: at + Vec3::Y * 0.6, rgb: [1.0, 0.62, 0.3], power: 0.5, reach: 9.0 }) }
+        let (n, way) = (i % train::WAGONS, if i < train::WAGONS { 1.0 } else { -1.0 });
+        let first = n == 0;
+        easel.put(meshes, key(("train", i)), key(("train", first, n % 3)), Transform::from_translation(at).with_rotation(Quat::from_rotation_y(if way < 0.0 { PI } else { 0.0 })), move || wagon(first, n));
+        if first { shines.push(Shine { at: at + Vec3::new(0.0, 0.2, 11.0 * way), rgb: [1.0, 0.85, 0.6], power: 2.0, reach: 34.0 }) }
+        // One lamp in each is enough for what is inside, and a little falls out of the windows.
+        if near(at, 55.0) { shines.push(Shine { at: at + Vec3::Y * 1.1, rgb: if n % 3 == 1 { [0.75, 0.9, 1.0] } else { [1.0, 0.68, 0.36] }, power: 0.9, reach: 9.0 }) }
     }
 
     drop(part);
@@ -1136,11 +1138,11 @@ pub fn act(time: Res<Time>, mut play: ResMut<Play>, eye: Res<Eye>, mut cast: Res
                 if r >= Rare::Good { fx.mote(d.at + Vec3::Y * 0.3, [glow[0], glow[1], glow[2]], dt * (2.0 + 5.0 * r as u8 as f32)) }
                 easel.light(meshes, who, key(("item", i.look())), Transform::from_translation(d.at + Vec3::Y * (0.28 + bob)).with_rotation(Quat::from_rotation_y(now * 0.8 + d.id as f32) * Quat::from_rotation_z(0.25)), || props::item(&i));
                 // How good it is can be seen from across the street.
-                let tall = [0.35, 0.9, 1.5, 2.6, 5.0][r as usize];
+                let tall = [0.35, 0.9, 1.5, 2.6, 5.0, 8.0, 12.0, 18.0][r as usize];
                 // Never thinner than a pixel, or it is a broken line that crawls.
                 let wide = (0.012 + 0.004 * r as u8 as f32).max(d.at.distance(eye.at) * 0.0016);
                 easel.light(meshes, key((who, "beam")), key(("cube", p)), Transform::from_translation(d.at + Vec3::Y * tall * 0.5).with_scale(Vec3::new(wide, tall, wide)), cube(p));
-                if r >= Rare::Fine { let k = r.ink().map(|v| (f32::from(v) / 255.0).powf(2.2)); shines.push(Shine { at: d.at + Vec3::Y * 0.5, rgb: k, power: 0.25, reach: 5.0 }) }
+                if r >= Rare::Fine { let k = r.ink().map(|v| (f32::from(v) / 255.0).powf(2.2)); shines.push(Shine { at: d.at + Vec3::Y * 0.5, rgb: k, power: 0.25 + 0.12 * f32::from((r as u8).saturating_sub(3)), reach: 5.0 }) }
             }
         }
     }
@@ -1237,6 +1239,7 @@ pub fn act(time: Res<Time>, mut play: ResMut<Play>, eye: Res<Eye>, mut cast: Res
                 // Turned to whoever came first, and then it stays like that.
                 let to = game.hero.at - at;
                 let yaw = cast.gaits.entry(who).and_modify(|g| g.seen = now).or_insert(Gait { at, yaw: crate::sim::body::toward(Vec2::new(to.x, to.z)), phase: 0.0, pace: 0.0, turns: 0.0, since: now, seen: now }).yaw;
+                let yaw = if what == Scene::Lookout { crate::sim::story::lamp_looks(game, at) } else { yaw };
                 let q = Quat::from_rotation_y(yaw);
                 let up = |y: f32, off: Vec3| at + Vec3::Y * y + q * off;
                 easel.put(meshes, who, key(("scene", what)), Transform::from_translation(at).with_rotation(q), || props::scene(what));
@@ -1430,19 +1433,51 @@ fn floe() -> BlockModel {
 const FLOES: usize = 5;
 const BOBS: f32 = 0.028;
 
-/// A wagon of the train; its middle is at the middle of it, and it goes toward +Z.
+/// A wagon of the train; its middle is at the middle of it, and it goes toward +Z. Its doors stand open, and what is
+/// inside is where [`train`] says one walks.
 fn wagon(first: bool, n: usize) -> BlockModel {
     use Paint as P;
     let h = train::WAGON;
-    let mut m = BlockModel::new().cube(P::Dark, [0.0, -h.y - 0.15, 0.0], [h.x * 1.7, 0.3, h.z * 2.0]);
+    let floor = train::FLOOR - train::MIDDLE;
     let paint = [P::Navy, P::Carpet, P::Olive][n % 3];
-    m = m.cube(paint, [0.0, -h.y * 0.45, 0.0], [h.x * 2.0, h.y * 1.1, h.z * 2.0]).cube(P::Cream, [0.0, h.y * 0.16, 0.0], [h.x * 2.02, 0.1, h.z * 2.01]).cube(paint, [0.0, h.y * 0.92, 0.0], [h.x * 2.0, h.y * 0.18, h.z * 2.0]).cube(P::Slate, [0.0, h.y * 1.04, 0.0], [h.x * 1.8, 0.14, h.z * 1.96]);
-    for i in 0..7 {
-        let z = i as f32 * 1.8 - 5.4;
-        let lit = !(i + n).is_multiple_of(4);
-        for x in [-1.0, 1.0] { m = m.cube(if lit { P::Glow } else { P::Dark }, [x * h.x * 0.98, h.y * 0.5, z], [0.03, 0.72, 1.25]).cube(paint, [x * h.x, h.y * 0.5, z + 0.9], [0.06, h.y * 0.75, 0.4]) }
+    let (door, low, high) = (0.8, floor + 0.95, h.y - 0.95);
+    let mut m = BlockModel::new().cube(P::Planks, [0.0, floor - 0.09, 0.0], [2.7, 0.18, h.z * 2.0]).cube(P::Dark, [0.0, -h.y + 0.08, 0.0], [2.3, 0.3, h.z * 2.0 - 0.3]);
+    // The roof, a little round, and what is on it.
+    m = m.cube(P::Slate, [0.0, h.y - 0.125, 0.0], [h.x * 2.0, 0.25, h.z * 2.0]).cube(P::Iron, [0.0, h.y - 0.02, 0.0], [0.9, 0.05, h.z * 1.8]).cube(P::Bone, [0.0, h.y - 0.27, 0.0], [h.x * 2.0 - 0.3, 0.04, h.z * 2.0 - 0.3]);
+    let spans = [(-h.z, train::DOORS[0] - door), (train::DOORS[0] + door, train::DOORS[1] - door), (train::DOORS[1] + door, h.z)];
+    for s in [-1.0_f32, 1.0] {
+        let x = s * (h.x - 0.06);
+        for (a, b) in spans {
+            let (mid, long) = ((a + b) / 2.0, b - a);
+            m = m.cube(paint, [x, (low + floor - 0.3) / 2.0, mid], [0.12, low - floor + 0.3, long]).cube(paint, [x, (high + h.y - 0.25) / 2.0, mid], [0.12, h.y - 0.25 - high, long]).cube(P::Cream, [s * (h.x + 0.012), low - 0.16, mid], [0.03, 0.09, long]).cube(P::Planks, [s * 1.575, floor - 0.06, mid], [0.45, 0.12, long]);
+            // Posts between the windows, one of which has no glass left.
+            let many = (long / 1.5).round().max(1.0) as i32;
+            for i in 0..=many { let z = (a + 0.09) + (long - 0.18) * i as f32 / many as f32; m = m.cube(paint, [x, (low + high) / 2.0, z], [0.13, high - low + 0.04, 0.18]) }
+        }
+        for d in train::DOORS {
+            // A step, a bar to hold on to, and the door itself, slid aside along the wall.
+            m = m.cube(P::Mustard, [s * 1.575, 0.46 - train::MIDDLE - 0.04, d], [0.44, 0.08, door * 2.0 - 0.06]).segment(P::Gold, [s * 1.62, floor + 0.1, d + door - 0.12], [s * 1.62, floor + 2.0, d + door - 0.12], 0.05)
+                .cube(P::Steel, [s * (h.x + 0.05), floor + 1.1, d + door + 0.8], [0.05, 2.3, 1.5]).cube(P::Cream, [s * (h.x + 0.05), h.y - 0.5, d + 0.8], [0.07, 0.07, 3.3]);
+        }
+        // Benches along the windows, straps over them.
+        m = m.cube(if n % 2 == 0 { P::Carpet } else { P::Teal }, [s * 1.33, floor + 0.40, 0.0], [0.7, 0.12, 6.4]).cube(P::Walnut, [s * 1.4, floor + 0.17, 0.0], [0.5, 0.34, 6.2]).cube(if n % 2 == 0 { P::Carpet } else { P::Teal }, [s * 1.63, floor + 0.7, 0.0], [0.1, 0.46, 6.4]).segment(P::Steel, [s * 0.85, h.y - 0.6, -3.2], [s * 0.85, h.y - 0.6, 3.2], 0.04);
+        for i in 0..6 { let z = i as f32 * 1.1 - 2.75; m = m.cube(P::Oak, [s * 0.85, h.y - 0.86, z], [0.03, 0.42, 0.05]).cube(P::Cream, [s * 0.85, h.y - 1.1, z], [0.04, 0.05, 0.2]) }
+        // The ends, with a way through.
+        for end in [-1.0_f32, 1.0] {
+            let z = end * (h.z - 0.06);
+            m = m.cube(paint, [s * 1.2, (low + floor - 0.3) / 2.0, z], [1.2, low - floor + 0.3, 0.12]).cube(paint, [s * 1.2, (high + h.y - 0.25) / 2.0, z], [1.2, h.y - 0.25 - high, 0.12]).cube(paint, [s * 0.68, 0.0, z], [0.16, high - low + 0.3, 0.13]).cube(paint, [s * 1.7, 0.0, z], [0.18, high - low + 0.3, 0.13]);
+        }
     }
-    for z in [-4.6, -3.4, 3.4, 4.6] { for x in [-0.72, 0.72] { m = m.cylinder(P::Iron, [x, -h.y - 0.35, z], [0.9, 0.12, 0.9]).rotated([0.0, 0.0, 90.0]) } }
-    if first { m = m.cylinder(P::White, [0.0, 0.1, h.z + 0.03], [0.5, 0.06, 0.5]).rotated([90.0, 0.0, 0.0]).cube(P::Red, [-0.9, -0.5, h.z + 0.03], [0.24, 0.16, 0.05]).cube(P::Red, [0.9, -0.5, h.z + 0.03], [0.24, 0.16, 0.05]).cube(P::Iron, [0.0, -h.y - 0.2, h.z + 0.3], [2.6, 0.5, 0.5]).merged(&{ let mut l = crate::sim::tableaux::letters("9:40", P::Glow, 0.42, 0.05); for p in &mut l.parts { p.pos.z += 0.0 } l }, [0.0, h.y * 0.72, h.z + 0.04]) }
+    for z in [-4.0, 0.0, 4.0] { m = m.cube(if z == 0.0 && n % 3 == 2 { P::Dark } else { P::Glow }, [0.0, h.y - 0.32, z], [0.3, 0.06, 1.5]) }
+    // The plates from one wagon to the next, and the wheels.
+    for end in [-1.0_f32, 1.0] { m = m.cube(P::Iron, [0.0, floor - 0.07, end * (h.z + 0.24)], [1.2, 0.1, 0.5]) }
+    for z in [-6.2, -4.6, 4.6, 6.2] { for x in [-0.75, 0.75] { m = m.cylinder(P::Iron, [x, 0.46 - train::MIDDLE, z], [0.92, 0.14, 0.92]).rotated([0.0, 0.0, 90.0]) } }
+    for z in [-5.4, 5.4] { m = m.cube(P::Dark, [0.0, 0.5 - train::MIDDLE, z], [1.3, 0.24, 2.4]) }
+    if first {
+        // The one that sees: a closed front with a lamp, a plough, and its name.
+        m = m.cube(paint, [0.0, 0.0, h.z - 0.06], [1.24, h.y * 2.0 - 0.6, 0.12]).cylinder(P::White, [0.0, -0.1, h.z + 0.06], [0.7, 0.12, 0.7]).rotated([90.0, 0.0, 0.0]).cube(P::Cream, [0.0, 1.42, h.z + 0.03], [1.5, 0.42, 0.06])
+            .cube(P::Glow, [-1.2, -0.95, h.z + 0.03], [0.34, 0.2, 0.06]).cube(P::Glow, [1.2, -0.95, h.z + 0.03], [0.34, 0.2, 0.06]).cube(P::Iron, [0.0, 0.5 - train::MIDDLE, h.z + 0.26], [3.0, 0.5, 0.4]).cube(P::Mustard, [0.0, 0.84 - train::MIDDLE, h.z + 0.2], [3.1, 0.14, 0.3])
+            .merged(&{ let mut t = crate::sim::tableaux::letters("9:40", P::Dark, 0.3, 0.05); for p in &mut t.parts { p.pos.z += 0.08 } t }, [0.0, 1.27, h.z]);
+    }
     m
 }

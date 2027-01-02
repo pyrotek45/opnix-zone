@@ -224,6 +224,11 @@ pub enum Ask {
     Wheel { at: Vec3 },
     /// The stake is paid.
     Dice { at: Vec3 },
+    /// The night tram is called to where somebody stands, and goes there.
+    Tram { at: Vec3, to: Vec3 },
+    /// Soup for everybody round a place; and a fuse for all who are down.
+    Soup { at: Vec3 },
+    Fuse,
     Firework { at: Vec3 },
     /// A thief has so many of one's tokens.
     Stolen { foe: u32, many: u16 },
@@ -307,6 +312,8 @@ pub enum Tell {
     Did(Vec<((i32, i32, u8), u8)>),
     /// Everybody near this eats until they are as good as new.
     Feast { at: Vec3 },
+    /// Somebody close by took the night tram, and takes this one along.
+    Aboard { to: Vec3 },
     /// Everybody near this weighs next to nothing for a while.
     Floats { at: Vec3, seconds: f32 },
     Fired { who: Who, from: Vec3, to: Vec3, gun: GunSeed },
@@ -393,6 +400,8 @@ pub struct Pose {
     pub board: Option<super::car::Board>,
     /// What of a car they have open.
     pub opens: Option<(u32, super::car::Part)>,
+    /// The train they are in, and where in it.
+    pub rail: Option<super::train::Aboard>,
 }
 
 /// Another player.
@@ -488,6 +497,8 @@ pub enum News {
     Trades,
     /// Where one wanted to go is reached.
     Arrived,
+    /// The night tram let one out.
+    Tram,
     /// A shop, a bench or a chest: a page that opens by itself.
     Opens(Page),
     /// A sound that is played faster or slower than it was made: notes.
@@ -612,6 +623,8 @@ pub struct Game {
     pub pace: super::pace::Pace,
     pub owed: Vec<super::encounters::Owed>,
     pub quests: Vec<Quest>,
+    /// Which of them this player has before their eyes.
+    pub follows: super::story::Follows,
     pub chapter: u8,
     /// What stands where the last chapter ended, and where that was.
     pub scene: Option<(Vec3, crate::data::lore::Scene)>,
@@ -619,7 +632,7 @@ pub struct Game {
     pub(super) stands: Vec<super::story::Stand>,
     pub(super) sought: HashMap<u32, (u8, f32)>,
     /// How often MARROW has called in this chapter, and which one that is.
-    pub(super) calls: Option<(u8, u8)>,
+    pub(super) calls: Option<(u8, u8, f32)>,
     pub stash: (Vec<u16>, Vec<Item>),
     pub clock: f64,
     pub news: Vec<News>,
@@ -687,6 +700,7 @@ pub struct Game {
     pub reels: Option<([u8; 3], f32, u16)>,
     /// What they are at together, and the rings when it is a race.
     pub pastime: Option<super::pastime::Pastime>,
+    pub(super) runs: super::speaker::Runs,
     pub rings: Vec<Vec3>,
     /// Somebody stands near enough to the mast that is waking; seconds until more of them come.
     pub mast_held: bool,
@@ -736,7 +750,7 @@ const PLUGS: f32 = 5.0;
 const BY_THE_FIRE: Vec3 = Vec3::new(32.0, 0.1, 39.0);
 
 /// Metres round somebody within which what was put up makes the place their home.
-const HOME_REACHES: f32 = 11.0;
+pub(super) const HOME_REACHES: f32 = 11.0;
 
 impl Game {
     /// A world as it is before anybody has done anything.
@@ -748,8 +762,8 @@ impl Game {
         let mut places = Places::new(save.seed);
         places.changed = save.changed.into_iter().collect();
         let mut g = Self {
-            me: 0, keeps: true, places, hero: Hero::new({ let mut life = life; life.put_right(); life }, Vec3::new(32.0, 0.5, 48.0)), mates: Vec::new(), helps: Vec::new(), helping: None, lines: super::far::Lines::default(), shared_to: 0, foes: Vec::new(), shown: super::shown::Shown::new(), cars: save.cars, drops: save.lying, shots: Vec::new(), patches: Vec::new(), events: Vec::new(), encounters: Vec::new(), meets_changed: false, pace: super::pace::Pace::default(), owed: save.owed, quests: save.quests, chapter: save.chapter, scene: None, calls: None, stash: save.stash, clock: save.clock,
-            news: Vec::new(), rng: Rng::new(save.seed ^ save.clock.to_bits()), task: None, work: None, making: Vec::new(), looked: None, fuels: None, chopped: HashMap::new(), nailed: HashMap::new(), at_pump: 0.0, asked: Vec::new(), told: Vec::new(), director: Director::default(), seeking: None, ids: save.ids.max(1), shot_ids: 0, steps: 0, sleeping: false, bought: BTreeMap::new(), taught: 0, drank: 0, stove: None, trades: Vec::new(), touches: HashMap::new(), kept: save.kept, clues: super::secrets::Clues::default(), fiddle: None, fiddled: 0.0, train_struck: 0, lived: super::black::which(save.clock, Vec3::new(32.0, 0.0, 32.0)).max(0) as u32, strolls: std::collections::HashMap::new(), no_room: Vec::new(), brought: Vec::new(), met: save.met, embers: save.embers, first_fell: save.first_fell, owes_ember: false, bout: None, gave: false, wish: None, next_hand: None, best_round: save.best_round, pit_ember: save.pit_ember, pit_hurries: 0.0, honked: HashMap::new(), train_blew: 0, pastime: None, rings: Vec::new(), mast_held: true, mast_wave: 0.0, hoards: save.hoards, hoard_glint: 0.0, wheels: Vec::new(), pot: None, rolled: None, today: save.today, did: save.did, boarded: save.boarded, ball: super::ball::Ball::default(), touched: 0.0, reels: None, pings: Vec::new(), marks: Vec::new(), notes: save.notes, tables: Vec::new(), table: None, sat: false, seen: save.seen.into_iter().collect(), known: save.known, wakes: save.wakes, stands: Vec::new(), sought: HashMap::new(),
+            follows: super::story::Follows::AsItComes, me: 0, keeps: true, places, hero: Hero::new({ let mut life = life; life.put_right(); life }, Vec3::new(32.0, 0.5, 48.0)), mates: Vec::new(), helps: Vec::new(), helping: None, lines: super::far::Lines::default(), shared_to: 0, foes: Vec::new(), shown: super::shown::Shown::new(), cars: save.cars, drops: save.lying, shots: Vec::new(), patches: Vec::new(), events: Vec::new(), encounters: Vec::new(), meets_changed: false, pace: super::pace::Pace::default(), owed: save.owed, quests: save.quests, chapter: save.chapter, scene: None, calls: None, stash: save.stash, clock: save.clock,
+            news: Vec::new(), rng: Rng::new(save.seed ^ save.clock.to_bits()), task: None, work: None, making: Vec::new(), looked: None, fuels: None, chopped: HashMap::new(), nailed: HashMap::new(), at_pump: 0.0, asked: Vec::new(), told: Vec::new(), director: Director::default(), seeking: None, ids: save.ids.max(1), shot_ids: 0, steps: 0, sleeping: false, bought: BTreeMap::new(), taught: 0, drank: 0, stove: None, trades: Vec::new(), touches: HashMap::new(), kept: save.kept, clues: super::secrets::Clues::default(), fiddle: None, fiddled: 0.0, train_struck: 0, lived: super::black::which(save.clock, Vec3::new(32.0, 0.0, 32.0)).max(0) as u32, strolls: std::collections::HashMap::new(), no_room: Vec::new(), brought: Vec::new(), met: save.met, embers: save.embers, first_fell: save.first_fell, owes_ember: false, bout: None, gave: false, wish: None, next_hand: None, best_round: save.best_round, pit_ember: save.pit_ember, pit_hurries: 0.0, honked: HashMap::new(), train_blew: 0, pastime: None, runs: Default::default(), rings: Vec::new(), mast_held: true, mast_wave: 0.0, hoards: save.hoards, hoard_glint: 0.0, wheels: Vec::new(), pot: None, rolled: None, today: save.today, did: save.did, boarded: save.boarded, ball: super::ball::Ball::default(), touched: 0.0, reels: None, pings: Vec::new(), marks: Vec::new(), notes: save.notes, tables: Vec::new(), table: None, sat: false, seen: save.seen.into_iter().collect(), known: save.known, wakes: save.wakes, stands: Vec::new(), sought: HashMap::new(),
         };
         if save.telling < super::story::TELLING { g.told_anew() }
         // Before anything is held against the most there can be.
@@ -976,6 +990,7 @@ impl Game {
 
     pub fn step(&mut self, input: &Input) {
         self.steps += 1;
+        self.knows_follow();
         // A hit that lands holds everything for a moment, when nobody else would notice.
         if self.hero.hitstop > 0.0 {
             self.hero.hitstop -= STEP;
@@ -1007,7 +1022,7 @@ impl Game {
         { let _p = cost::part("  body"); self.body_step(input, STEP) }
         { let _p = cost::part("  arms"); self.arms_step(input, STEP) }
         { let _p = cost::part("  use"); self.use_step(input, STEP) }
-        { let _p = cost::part("  drive"); self.drive_step(input, STEP); self.horns_step() }
+        { let _p = cost::part("  drive"); self.drive_step(input, STEP); self.horns_step(); self.trains_sound(STEP) }
         { let _p = cost::part("  shots"); self.shots_step(STEP) }
         self.drops_step(STEP);
         self.hero.noise = (self.hero.noise - 26.0 * STEP).max(0.0);
@@ -1404,6 +1419,12 @@ impl Game {
             Ask::Kindle { many } => self.kindle(who, many),
             Ask::Ring => self.ring_bell(who),
             Ask::Begin { what, at } => self.begins(what, at),
+            Ask::Tram { at, to } => self.tram_leaves(who, at, to),
+            Ask::Soup { at } => self.tell(Tell::Feast { at }),
+            Ask::Fuse => {
+                let down: Vec<Who> = std::iter::once((self.me, self.hero.down.is_some())).chain(self.mates.iter().map(|m| (m.id, m.down))).filter(|w| w.1).map(|w| w.0).collect();
+                for d in down { self.tell(Tell::Raised { who: d, by: who, more: true }); let at = self.of(d); self.tell(Tell::Cue { cue: Cue::Shock, at }); self.tell(Tell::Rises { at, good: true }) }
+            }
             Ask::Target { n } => self.target_hit(who, n),
             Ask::Kick { vel } => self.kicked(who, vel),
             Ask::Fish { at, well } => self.casts(who, at, well),
@@ -1504,6 +1525,7 @@ impl Game {
             Tell::Raised { who, by, more } => self.raised(who, by, more),
             Tell::Shows { who, all } => self.hears_shows(who, all),
             Tell::Mend(by) => self.mend(by),
+            Tell::Aboard { to } => self.steps_off(to),
             Tell::Feast { at } => {
                 self.news.push(News::Rises { at, good: true });
                 if self.hero.at.distance(at) < NEAR_EVENT && self.hero.down.is_none() {
@@ -1536,7 +1558,7 @@ impl Game {
                 let was = o.clone();
                 *o = *c;
                 if self.lines.tells_of(o.id) { (o.at, o.yaw, o.pitch, o.roll, o.vel, o.rise, o.steer, o.skids) = (was.at, was.yaw, was.pitch, was.roll, was.vel, was.rise, was.steer, was.skids) }
-            } } else { self.cars.push(*c) } }
+            } } else { self.cars.push(*c) } self.keeps_its_seat(); }
             Tell::CarGone(id) => self.cars.retain(|c| c.id != id),
             Tell::Ping { who, at, what } => { self.pings.retain(|p| p.who != who); self.pings.push(Pinged { who, at, what, left: super::together::PING_SECONDS }); self.news.push(News::Ping { who, at, what }); self.cue(Cue::Ping) }
             Tell::Marks(m) => self.marks = m,
@@ -1606,7 +1628,7 @@ impl Game {
     pub fn pose(&self) -> Pose {
         let h = &self.hero;
         use super::body::Do;
-        let emote = h.emote.or_else(|| self.ride_emote()).or_else(|| self.perch_emote());
+        let emote = h.emote.or_else(|| self.ride_emote()).or_else(|| self.perch_emote()).or_else(|| self.bench_emote());
         let (doing, t, blow) = match h.now {
             _ if emote.is_some() => emote.map_or((0, 0.0, 0), |e| (EMOTES_FROM + e.what, e.t, 0)),
             Do::Strike { n, heavy, .. } => (1, h.t, n + if heavy { 100 } else { 0 }),
@@ -1619,7 +1641,7 @@ impl Game {
         };
         Pose {
             at: h.at, vel: h.vel, yaw: emote.map_or(h.yaw, |e| e.yaw), pitch: h.pitch, health: h.life.health / h.most(), down: h.down, crouch: h.crouch, lamp: h.lamp, resting: h.resting, aim: if h.seat.is_some() { self.has_up() } else { h.arms.aim }, doing, t, blow, grounded: h.on_ground, gun: h.gun().map(|g| g.0.seed), blade: Some(h.blade.seed), seat: h.seat, seen: h.seen, noise: h.noise,
-            stories: h.perk(Perk::Campfire) > 0.0, back_to_back: h.perk(Perk::BackToBack) > 0.0, shares: h.perk(Perk::Quartermaster) > 0.0, ember: self.carries() > 0, hot: h.hot > 0.0, roadie: h.perk(Perk::Roadie) > 0.0, builds: h.boost(Boost::Builds), turrets: h.boost(Boost::Turrets), board: h.board, opens: h.opens,
+            stories: h.perk(Perk::Campfire) > 0.0, back_to_back: h.perk(Perk::BackToBack) > 0.0, shares: h.perk(Perk::Quartermaster) > 0.0, ember: self.carries() > 0, hot: h.hot > 0.0, roadie: h.perk(Perk::Roadie) > 0.0, builds: h.boost(Boost::Builds), turrets: h.boost(Boost::Turrets), board: h.board, opens: h.opens, rail: self.rides_train(),
         }
     }
     /// How another is, from their own machine.
@@ -1677,7 +1699,7 @@ impl Game {
     /// Begins one of the [`EMOTES`].
     pub fn emote(&mut self, what: u8) {
         let h = &mut self.hero;
-        if h.down.is_some() || h.seat.is_some() || h.rides.is_some() || h.perch.is_some() || h.resting || usize::from(what) >= EMOTES.len() { return }
+        if h.down.is_some() || h.seat.is_some() || h.rides.is_some() || h.sits() || h.resting || usize::from(what) >= EMOTES.len() { return }
         h.emote = Some(Emote { what, t: 0.0, yaw: h.yaw, met: false });
         if matches!(what, 4 | 7) { self.cue(if what == 4 { Cue::Clap } else { Cue::Good }) }
     }

@@ -36,6 +36,8 @@ const BODY_TALL: f32 = 1.95;
 /// over cars, and how near a car has to be to be looked at.
 const LEANS_IN: f32 = 0.2;
 const LEANS_LEAST: f32 = 0.08;
+/// So near to a car one does not stand in it yet (m).
+const TOUCHES: f32 = 0.02;
 const GREAT_WIDE: f32 = 0.8;
 const CAR_NEAR: f32 = 9.0;
 /// Steps between two looks at whether somebody is in a wall, the share of them that has to be in it, and metres one
@@ -101,7 +103,7 @@ impl Game {
     /// can be stepped over, and whoever helps is where that is done.
     pub(super) fn mates_apart(&mut self) {
         let h = &self.hero;
-        if h.seat.is_some() || h.down.is_some() || h.resting || h.perch.is_some() || self.fiddle.is_some() || self.helper(self.me).is_some() { return }
+        if h.seat.is_some() || h.down.is_some() || h.resting || h.sits() || self.fiddle.is_some() || self.helper(self.me).is_some() { return }
         let mut by = Vec2::ZERO;
         for m in self.mates.iter().filter(|m| !m.down && m.pose.seat.is_none() && !m.pose.resting && (m.at.y - h.at.y).abs() < TALL) {
             let (d, want) = (xz(h.at - m.at), WIDE * 2.0 * SHOULDERS);
@@ -218,8 +220,11 @@ impl Game {
             let facts = f.kind.facts();
             if !(self.steps + u64::from(f.id)).is_multiple_of(WALLS_EVERY) || !f.is_solid() || f.climbs() || facts.wide >= GREAT_WIDE { continue }
             let (wide, tall) = (facts.wide.min(BODY_WIDE), facts.tall.min(BODY_TALL));
-            if self.places.blocked(f.at + Vec3::Y * tall * 0.35, facts.wide * DEEP_IN, tall * 0.3).is_none() { continue }
-            if let Some(to) = self.free_of_all(f.at, wide, tall) { self.foes[n].at = to }
+            // Somebody on stilts is in a wall with what is up there as well.
+            let in_wall = |tall: f32| self.places.blocked(f.at + Vec3::Y * tall * 0.35, facts.wide * DEEP_IN, tall * 0.3).is_some();
+            let high = in_wall(facts.tall);
+            if !high && !in_wall(tall) { continue }
+            if let Some(to) = (if high { self.free_of_all(f.at, wide, facts.tall) } else { None }).or_else(|| self.free_of_all(f.at, wide, tall)) { self.foes[n].at = to }
         }
     }
 
@@ -249,8 +254,9 @@ impl Game {
             let mut to = at;
             for c in self.cars.iter().filter(|c| only.is_none_or(|o| o == c.id) && (c.at - at).length_squared() < CAR_NEAR * CAR_NEAR) { push_from(c, &mut to, tall, wide); }
             if to == at { continue }
-            // Between a car and a wall there is no room: on another side of it then.
-            if self.places.blocked(to + Vec3::Y * 0.05, wide, tall - 0.05).is_some() { to = self.beside_cars(at, wide, tall).or_else(|| self.free_of_all(at, facts.wide.min(BODY_WIDE), tall)).unwrap_or(to) }
+            // Between a car and a wall there is no room, nor between two cars that each push toward the other: on another side then.
+            let pinned = self.cars.iter().any(|c| { let mut p = to; push_from(c, &mut p, tall, wide - TOUCHES); p != to });
+            if pinned || self.places.blocked(to + Vec3::Y * 0.05, wide, tall - 0.05).is_some() { to = self.beside_cars(at, wide, tall).or_else(|| self.free_of_all(at, facts.wide.min(BODY_WIDE), tall)).unwrap_or(to) }
             self.foes[n].at = to;
         }
     }

@@ -196,7 +196,7 @@ impl Game {
                     self.tell(Tell::Cue { cue: Cue::Good, at });
                     let pays = xz(at);
                     let foot = chunk.feet.iter().filter(|f| f.floor == climb.held).map(|f| (f.min + f.max) / 2.0).min_by(|a, b| xz(*a).distance(pays).total_cmp(&xz(*b).distance(pays)));
-                    if foot.is_some() { self.reward(at, 1, if held >= home.floors { Rare::Fine } else { Rare::Plain }) }
+                    if foot.is_some() { let chance = self.rng.unit(); self.reward(at, 1, if held >= home.floors { Rare::spoils(chance, 1.0 + 0.05 * f32::from(home.floors)) } else { Rare::Good }) }
                     g = Holders::default();
                     self.climbs_to(c, Some(Climb { held, left: 0 }));
                     self.director.garrisons.insert(c, g);

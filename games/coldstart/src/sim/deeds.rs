@@ -70,6 +70,8 @@ pub enum Thing {
     Touch(IVec2, u16),
     /// A button of an elevator: of which, and for what floor.
     Lift(IVec2, u8, u8),
+    /// A seat in a train: in which of the wagons near by, and which.
+    Seat(u8, u8),
 }
 
 /// What can be done with it: the obvious thing, and with a second button another one, where there is one.
@@ -323,6 +325,7 @@ impl Game {
             let r = p.what.row();
             return here(Thing::Touch(p.spot.0, p.spot.1), "GET UP", (!r.other.is_empty()).then(|| r.other.into()));
         }
+        if h.bench.is_some() { return here(Thing::Seat(0, 0), "GET UP", None) }
         if let Some(r) = h.rides { return here(Thing::Station(Station::Ride, h.at), if r.0 == super::finds::ROPE { "LET GO" } else { "GET OUT" }, None) }
         let mut all = self.meant();
         all.sort_by(|a, b| a.worth.total_cmp(&b.worth));
@@ -345,6 +348,7 @@ impl Game {
             if self.offers_five(m.id) { l.offer(Thing::Five(m.id), body, 3.0, LOW_MISS, FIRST) }
             l.offer(Thing::Mate(m.id), body, 2.4, 0.0, -0.1);
         }
+        for (w, n, at) in self.seats_near(eye, REACH) { l.offer(Thing::Seat(w, n), Section::square(at, Vec3::new(0.34, 0.16, 0.48)), REACH, NEAR_MISS, 0.0) }
         for e in self.events.iter().filter(|e| e.waits()) { l.offer(Thing::Event(e.id), Section::square(e.at + Vec3::Y * 0.9, Vec3::new(0.7, 0.9, 0.7)), 3.0, NEAR_MISS, LIES) }
         // Cups on a table stand close together: each is only as wide as leaves the next one free, from the side as well.
         const OF_THE_GAP: f32 = 0.12;
@@ -494,6 +498,7 @@ impl Game {
             Thing::Page(c, n) => if self.places.changed.get(&c).is_some_and(|k| k.taken.contains(&n)) { None } else { one("READ IT") },
             Thing::Mess(c, n) => if self.places.changed.get(&c).is_some_and(|k| k.cleared.contains(&n)) { None } else { one("CLEAR IT AWAY") },
             Thing::Lift(c, n, floor) => self.lift_words(c, n, floor).map(|w| (w, None)),
+            Thing::Seat(w, n) => if self.seat_is_free(w, n) { one("SIT BY THE WINDOW") } else { None },
             Thing::Lamp(c, n) => one(if self.places.changed.get(&c).is_some_and(|k| k.dark.contains(&n)) { "LIGHT IT" } else { "PUT IT OUT" }),
             Thing::Touch(c, n) => self.touch((c, n)).and_then(|t| self.touch_words((c, n), &t)),
             Thing::Placed(c, id) => { let p = self.places.changed.get(&c)?.placed.iter().find(|p| p.id == id)?; Some((self.placed_words(p)?, Some(if burns(p) { "PUT IT OUT" } else { "TAKE IT DOWN" }.into()))) }
@@ -562,7 +567,7 @@ impl Game {
             Station::Bench => "USE THE BENCH", Station::Stove | Station::Fire => "COOK SOMETHING", Station::Bed => "SLEEP, AND WAKE UP HERE FROM NOW ON", Station::Stash => "OPEN THE STASH", Station::Radio => "LISTEN", Station::Quests => "READ THE BOARD", Station::Guitar => "PLAY THE GUITAR",
             Station::Piano => "PLAY THE PIANO", Station::Tap => "DRINK", Station::Window => "LOOK OUT", Station::Dummy => return None,
             Station::Slots => return Some(format!("PULL IT. {} TOKENS", super::pit::PULL)),
-            Station::Race | Station::Range | Station::Mast | Station::Magnet | Station::Wheel | Station::Dice | Station::Ride | Station::Firework => return self.pastime_words(s, at),
+            Station::Race | Station::Range | Station::Mast | Station::Magnet | Station::Wheel | Station::Dice | Station::Ride | Station::Firework | Station::Speaker | Station::Halt => return self.pastime_words(s, at),
             Station::Bell => match self.bout { None => "RING THE BELL", Some(_) => return None },
         };
         Some(words.into())
@@ -571,7 +576,7 @@ impl Game {
     fn placed_words(&self, p: &Placed) -> Option<String> {
         Some(match p.what {
             Works::Doorway => if p.on { "SHUT IT" } else { "OPEN IT" }, Works::Fire => if p.on { "COOK SOMETHING" } else { "LIGHT IT" }, Works::Lamp => if p.on { "PUT IT OUT" } else { "LIGHT IT" }, Works::Generator => if p.on { "STOP IT" } else { "START IT" },
-            Works::Bench => "USE THE BENCH", Works::Cot => "SLEEP, AND WAKE UP HERE FROM NOW ON", Works::Chest => "OPEN IT", Works::Guitar => "PLAY THE GUITAR", Works::Radio => "ASK WHO IS OUT THERE", Works::Planter => "PICK WHAT IS RIPE", Works::Turret => "IT EATS LIGHT ROUNDS FROM A CHEST NEAR IT",
+            Works::Bench => "USE THE BENCH", Works::Cot => "SLEEP, AND WAKE UP HERE FROM NOW ON", Works::Chest => "OPEN IT", Works::Guitar => "PLAY THE GUITAR", Works::Radio => "ASK WHO IS OUT THERE", Works::Planter => "PICK WHAT IS RIPE", Works::Stall => "EMPTY THE TIN", Works::Speaker => "CALL THEM: HOLD THE LINE", Works::Turret => "IT EATS LIGHT ROUNDS FROM A CHEST NEAR IT",
             // A wall is only looked at: there is nothing to press for.
             _ => "",
         }.into())
@@ -685,6 +690,7 @@ impl Game {
             Thing::Hoard(at) => { self.cue(Cue::Dig); self.begin(Doing::Dig(at)) }
             Thing::Five(_) => self.emote(super::game::FIVES),
             Thing::Lift(chunk, n, floor) => self.presses_floor(chunk, n, floor),
+            Thing::Seat(w, n) => if self.hero.bench.is_some() { self.leaves_seat() } else { self.takes_seat(w, n) },
             Thing::Lamp(chunk, lamp) => { self.ask(Ask::Lamp { chunk, lamp }); self.cue(Cue::Click) }
         }
     }
@@ -730,7 +736,7 @@ impl Game {
             Station::Dummy => {}
             Station::Slots => self.pull(),
             Station::Bell => self.ask(Ask::Ring),
-            Station::Race | Station::Range | Station::Mast | Station::Magnet | Station::Wheel | Station::Dice | Station::Ride | Station::Firework => self.at_pastime(s, at),
+            Station::Race | Station::Range | Station::Mast | Station::Magnet | Station::Wheel | Station::Dice | Station::Ride | Station::Firework | Station::Speaker | Station::Halt => self.at_pastime(s, at),
         }
     }
 
@@ -775,6 +781,11 @@ impl Game {
                 let ripe = p.heaps.iter().filter(|h| h.what == Stuff::Shroom).map(|h| h.many).sum::<u16>();
                 if ripe == 0 { self.toast("NOTHING IS RIPE. COME BACK ONCE THE BLACK HAS GONE BY.") } else { self.ask(Ask::Fetch { chest: Keep::Chest(chunk, id), heap: Some(heap(Stuff::Shroom, ripe)), item: None }); self.learn(Skill::Cooking, 3.0) }
             }
+            Works::Stall => match p.heaps.iter().find(|h| h.what == Stuff::Token).copied() {
+                None => self.toast(format!("THE TIN IS EMPTY. IT SELLS BY NIGHT: {} TOKENS, WITH THE HOME THERE IS HERE.", self.sells(p.at))),
+                Some(h) => { self.ask(Ask::Fetch { chest: Keep::Chest(chunk, id), heap: Some(h), item: None }); self.cue(Cue::Coin) }
+            },
+            Works::Speaker => self.ask(Ask::Begin { what: super::pastime::Sport::Siege, at: p.at }),
             _ => {}
         }
     }
@@ -1179,7 +1190,7 @@ impl Game {
         let Some(p) = k.people.get(usize::from(person)) else { return Vec::new() };
         let mut rng = Rng::new(chunk_seed(u64::from(p.seed) ^ u64::from(self.day()) << 20, chunk));
         let level = level_at(xz(p.at)).max(self.hero.life.level.saturating_sub(1)).max(1);
-        let heaps: &[(Stuff, u16)] = if p.job == Job::Cook { &[(Stuff::Stew, 1), (Stuff::Cocoa, 1), (Stuff::Bread, 1), (Stuff::Skewer, 1), (Stuff::Tin, 2), (Stuff::Grain, 3)] } else { &[(Stuff::Light, 30), (Stuff::Heavy, 20), (Stuff::Shell, 10), (Stuff::Cell, 24), (Stuff::Patch, 1), (Stuff::Wood, 10), (Stuff::Fuel, 5), (Stuff::Parts, 2), (Stuff::Flare, 2), (Stuff::Battery, 1)] };
+        let heaps: &[(Stuff, u16)] = if p.job == Job::Cook { &[(Stuff::Stew, 1), (Stuff::Cocoa, 1), (Stuff::Bread, 1), (Stuff::Skewer, 1), (Stuff::Thermos, 1), (Stuff::Tin, 2), (Stuff::Grain, 3)] } else { &[(Stuff::Light, 30), (Stuff::Heavy, 20), (Stuff::Shell, 10), (Stuff::Cell, 24), (Stuff::Patch, 1), (Stuff::Wood, 10), (Stuff::Fuel, 5), (Stuff::Parts, 2), (Stuff::Flare, 2), (Stuff::Battery, 1), (Stuff::Ticket, 1), (Stuff::Fuse, 1)] };
         let mut out: Vec<(Loot, u32)> = heaps.iter().map(|(s, n)| (Loot::Heap(heap(*s, *n)), (s.facts().worth * u32::from(*n) * 3).div_ceil(2))).collect();
         let asks = self.hero.spared(Boost::Buys);
         for s in &mut out { s.1 = ((s.1 as f32 * asks).ceil() as u32).max(1) }
@@ -1520,12 +1531,41 @@ impl Game {
             .map(|(c, p)| (c, p.id))
     }
 
-    /// What grows, grows in the night.
+    /// How many kinds of things that make a home stand around a place.
+    pub fn home_at(&self, at: Vec3) -> u8 {
+        let c = chunk_of(at);
+        let near = (-1..=1).flat_map(|x| (-1..=1).map(move |z| c + IVec2::new(x, z))).filter_map(|c| self.places.changed.get(&c)).flat_map(|k| &k.placed);
+        near.filter(|p| p.what.cosy() && p.at.distance(at) < super::game::HOME_REACHES).fold(0_u32, |all, p| all | 1 << p.what as u32).count_ones() as u8
+    }
+    /// Tokens a stall there takes in over one night. Several side by side have the same customers.
+    pub fn sells(&self, at: Vec3) -> u16 {
+        let c = chunk_of(at);
+        let near = (-1..=1).flat_map(|x| (-1..=1).map(move |z| c + IVec2::new(x, z))).filter_map(|c| self.places.changed.get(&c)).flat_map(|k| &k.placed);
+        let many = near.filter(|p| p.what == Works::Stall && p.at.distance(at) < STALLS_APART).count().max(1) as u16;
+        (STALL_SELLS.0 + STALL_SELLS.1 * u16::from(self.home_at(at))) / many
+    }
+    /// A loudspeaker somebody put up themselves, right there.
+    pub fn own_speaker(&self, at: Vec3) -> Option<Vec3> {
+        self.places.changed.get(&chunk_of(at))?.placed.iter().find(|p| p.what == Works::Speaker && p.at.distance(at) < 4.0).map(|p| p.at)
+    }
+
+    /// What grows, grows in the night, and what sells is sold.
     pub(super) fn ripen(&mut self) {
+        let stalls: Vec<(IVec2, u32, Vec3)> = self.places.changed.iter().flat_map(|(c, k)| k.placed.iter().filter(|p| p.what == Works::Stall).map(|p| (*c, p.id, p.at))).collect();
+        for (c, id, at) in stalls {
+            let sells = self.sells(at);
+            self.change(c, |k| if let Some(p) = k.placed.iter_mut().find(|p| p.id == id) { let have: u16 = p.heaps.iter().map(|h| h.many).sum(); p.heaps = vec![heap(Stuff::Token, (have + sells).min(sells * STALL_NIGHTS))] });
+        }
         let all: Vec<IVec2> = self.places.changed.iter().filter(|(_, k)| k.placed.iter().any(|p| p.what == Works::Planter)).map(|(c, _)| *c).collect();
         for c in all { self.change(c, |k| for p in k.placed.iter_mut().filter(|p| p.what == Works::Planter) { let have: u16 = p.heaps.iter().map(|h| h.many).sum(); p.heaps = vec![heap(Stuff::Shroom, (have + 3).min(9))] }) }
     }
 }
+
+/// Tokens a stall takes in by night: on its own, and more for each thing of a home round it; how many nights of that go into its
+/// tin; and metres within which two of them have the same customers.
+const STALL_SELLS: (u16, u16) = (12, 9);
+const STALL_NIGHTS: u16 = 3;
+const STALLS_APART: f32 = 40.0;
 
 /// The same already stands there, and the same way round.
 fn same_place(p: &Placed, what: Works, at: Vec3, turn: u8) -> bool {

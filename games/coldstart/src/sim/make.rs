@@ -269,13 +269,15 @@ fn roads(world: &World, c: &mut Chunk, place: bool) {
     if world.rail(c.at) {
         let x = corner.x + CHUNK / 2.0;
         let along = |x: f32| vec![Vec3::new(x, 0.0, corner.z), Vec3::new(x, 0.0, corner.z + CHUNK)];
-        c.ribbons.push(Ribbon { points: along(x), half: 2.0, paint: Paint::Rock, lift: 0.055, line: false });
-        for s in [-0.75, 0.75] {
+        c.ribbons.push(Ribbon { points: along(x), half: 4.6, paint: Paint::Rock, lift: 0.055, line: false });
+        let track = super::train::TRACK;
+        for s in [-track - 0.75, -track + 0.75, track - 0.75, track + 0.75] {
             c.ribbons.push(Ribbon { points: along(x + s), half: 0.06, paint: Paint::Rust, lift: 0.2, line: false });
         }
         for s in 0..32 {
-            c.seen(0, Paint::Walnut, Vec3::new(30.6, 0.06, s as f32 * 2.0 + 0.8), Vec3::new(33.4, 0.15, s as f32 * 2.0 + 1.15));
+            for t in [-track, track] { c.seen(0, Paint::Walnut, Vec3::new(32.0 + t - 1.4, 0.06, s as f32 * 2.0 + 0.8), Vec3::new(32.0 + t + 1.4, 0.15, s as f32 * 2.0 + 1.15)) }
         }
+        if super::train::halt(world, c.at) { super::train::build(world, c) }
     }
 }
 
@@ -335,7 +337,7 @@ fn lamp_post(c: &mut Chunk, at: Vec3, toward: Vec2, on: bool, warm: bool) {
 }
 
 /// Metres to either side of the rails that are free: half a wagon, and half of the longest car across it.
-const RAILS_CLEAR: f32 = 6.0;
+const RAILS_CLEAR: f32 = 8.0;
 
 /// Whether there is room for a car of that half size: nothing stands in it, and no other car.
 fn parks(c: &Chunk, at: Vec3, yaw: f32, half: Vec2) -> bool {
@@ -423,6 +425,8 @@ fn town(world: &World, c: &mut Chunk, rng: &mut Rng) {
     for p in [Vec2::new(5.0, 30.0), Vec2::new(30.0, 5.0), Vec2::new(59.0, 40.0), Vec2::new(40.0, 59.0), Vec2::new(2.0, 2.0), Vec2::new(32.0, 16.0), Vec2::new(32.0, 48.0)] {
         c.open.push(w + Vec3::new(p.x, 0.12, p.y));
     }
+    // Nothing but the halt: there is a square round it.
+    if super::train::halt(world, c.at) { return }
     if c.land == Land::Works {
         works(c, rng, rail);
         super::finds::in_town(world, c);
@@ -432,8 +436,8 @@ fn town(world: &World, c: &mut Chunk, rng: &mut Rng) {
     let find = super::finds::lot(world, c.at, c.land, (c.land == Land::City).then_some(taken));
     for lot in 0..4 {
         let (col, row) = (lot % 2, lot / 2);
-        let min = Vec2::new(if col == 0 { KERB + 0.5 } else { 35.0 }, if row == 0 { KERB + 0.5 } else { 33.5 });
-        let max = Vec2::new(if col == 0 { 29.0 } else { CHUNK - KERB - 0.5 }, if row == 0 { 30.5 } else { CHUNK - KERB - 0.5 });
+        let min = Vec2::new(if col == 0 { KERB + 0.5 } else if rail { 38.0 } else { 35.0 }, if row == 0 { KERB + 0.5 } else { 33.5 });
+        let max = Vec2::new(if col == 0 { if rail { 26.0 } else { 29.0 } } else { CHUNK - KERB - 0.5 }, if row == 0 { 30.5 } else { CHUNK - KERB - 0.5 });
         let front = if row == 0 { 0 } else { 2 };
         if let Some((n, what)) = find && n == lot {
             // It looks out over the street.
@@ -541,7 +545,7 @@ fn homes_lot(c: &mut Chunk, rng: &mut Rng, min: Vec2, max: Vec2, front: u8, lot:
     let size = Vec2::new(rng.range(10.0, 13.0), rng.range(10.5, 13.5));
     let slack = max - min - size;
     // Beside every other house is a garage; then the house stands on the one side of the lot and that on the other.
-    let garage = (sort == Sort::House && rng.chance(GARAGES)).then(|| rng.chance(0.5));
+    let garage = (sort == Sort::House && slack.x > super::build::GARAGE.x + 1.5 && rng.chance(GARAGES)).then(|| rng.chance(0.5));
     let share = match garage { Some(true) => 0.03, Some(false) => 0.97, None => rng.range(0.2, 0.8) };
     let at = min + Vec2::new(slack.x * share, if front == 0 { 3.5 } else { slack.y - 3.5 });
     let name = match sort { Sort::Shop => names::business(nth, 0), Sort::Diner => names::business(nth, 1), Sort::Garage => names::business(nth, 3), Sort::Flats => "FLATS".into(), _ => "HOUSE".into() };
@@ -571,7 +575,7 @@ fn homes_lot(c: &mut Chunk, rng: &mut Rng, min: Vec2, max: Vec2, front: u8, lot:
 
 fn works(c: &mut Chunk, rng: &mut Rng, rail: bool) {
     let w = c.corner();
-    raise(c, Plan { min: Vec2::new(KERB + 1.0, KERB + 1.5), max: Vec2::new(27.5, 52.0), base: 0.0, floors: 1, sort: Sort::Warehouse, front: 3, name: "WAREHOUSE".into() }, rng);
+    raise(c, Plan { min: Vec2::new(KERB + 1.0, KERB + 1.5), max: Vec2::new(if rail { 26.0 } else { 27.5 }, 52.0), base: 0.0, floors: 1, sort: Sort::Warehouse, front: 3, name: "WAREHOUSE".into() }, rng);
     // Containers in the yard, stacked so that one can get up on them.
     for i in 0..6 {
         let at = Vec2::new(39.0 + (i % 3) as f32 * 5.4, if i < 3 { 14.0 } else { 26.5 });
@@ -667,6 +671,7 @@ fn kindling(c: &mut Chunk, rng: &mut Rng) {
     palisade(c, rng, 0.0, 9.0);
     c.seen(0, Paint::Slate, Vec3::new(9.3, -0.05, 9.3), Vec3::new(54.7, 0.04, 54.7));
     hearth(c, Vec3::new(32.0, 0.04, 32.0), true);
+    super::fairground::speaker(c, Vec3::new(36.6, 0.04, 47.0));
     // The houses: a store, a workshop, a kitchen, somewhere to sleep.
     raise(c, Plan { min: Vec2::new(10.5, 10.5), max: Vec2::new(22.5, 20.5), base: 0.0, floors: 1, sort: Sort::Home, front: 2, name: "THE LONG BED".into() }, rng);
     raise(c, Plan { min: Vec2::new(42.0, 10.5), max: Vec2::new(53.5, 20.5), base: 0.0, floors: 2, sort: Sort::Home, front: 2, name: "THE KITCHEN".into() }, rng);
@@ -853,7 +858,7 @@ fn wild(world: &World, c: &mut Chunk, rng: &mut Rng, place: bool) {
         let small = matches!(what, Scenery::Grass | Scenery::Bush | Scenery::Reed | Scenery::Crop);
         let cleared = place && (p - CHUNK / 2.0).abs().max_element() < 21.0;
         let ice = c.height(at.x, at.y) < -2.4;
-        let rail = world.rail(c.at) && (p.x - CHUNK / 2.0).abs() < 5.0;
+        let rail = world.rail(c.at) && (p.x - CHUNK / 2.0).abs() < if super::train::halt(world, c.at) { 11.0 } else { 6.5 };
         if near_road || rail || cleared || ice || super::finds::taken(c, at, 0.5) || (!small && thick < -0.25) {
             continue;
         }
@@ -903,9 +908,11 @@ pub fn large_at(world: &World, at: IVec2) -> Option<crate::data::finds::Find> {
 pub fn hearsay(world: &World, at: IVec2) -> Option<(String, super::together::Place)> {
     use super::together::Place as P;
     let land = world.land(at);
+    if super::train::halt(world, at) { return Some((super::train::halt_name(world, at), P::Halt)) }
     if at == super::fairground::AT { return Some(("THE LAST FAIR".into(), P::Fair)) }
     if land == Land::Settlement { return Some((settlement_name(world, at), P::Settlement)) }
     if post_of(world, at).is_some() && land.urban() { return Some(("A RACE".into(), P::Race)) }
+    if speaker_of(world, at).is_some() && land.urban() { return Some(("A LOUDSPEAKER".into(), P::Speaker)) }
     if let Some(f) = large_at(world, at) { return Some((f.facts().name.into(), P::Odd)) }
     let (name, what) = match lonely(world, at, land, &mut Rng::new(chunk_seed(world.seed, at)))? {
         Alone::Cabin => ("CABIN", P::Camp), Alone::Camp => ("A CAMP", P::Camp), Alone::Farm => ("FARMHOUSE", P::Farm), Alone::Fuel => ("LAST FUEL", P::Fuel), Alone::Motel => ("A MOTEL", P::Odd), Alone::Mast => ("RADIO MAST", P::Mast),
@@ -929,10 +936,23 @@ fn post_of(world: &World, at: IVec2) -> Option<Vec2> {
     ((land.urban() && rng.chance(POSTS)) || (cross && rng.chance(0.8))).then_some(Vec2::splat(KERB + 0.1))
 }
 
+/// Where a loudspeaker stands, if there is one and no race begins there: beside a crossing, off the road.
+fn speaker_of(world: &World, at: IVec2) -> Option<Vec2> {
+    let land = world.land(at);
+    if matches!(land, Land::Kindling | Land::Settlement) || at == super::pit::AT || at == super::fairground::AT || super::train::halt(world, at) || post_of(world, at).is_some() { return None }
+    let mut rng = Rng::new(chunk_seed(world.seed ^ 0x5bea_c3, at));
+    let way = at.x.rem_euclid(HIGHWAY) == 0 || at.y.rem_euclid(HIGHWAY) == 0;
+    (land.urban() && rng.chance(SPEAKERS) || way && rng.chance(SPEAKERS_OUT)).then_some(Vec2::splat(KERB + 0.1))
+}
+/// How many of the crossings in a town have a loudspeaker, and how many along the roads outside.
+const SPEAKERS: f32 = 0.15;
+const SPEAKERS_OUT: f32 = 0.22;
+
 /// Something to do besides staying alive, here and there.
 fn pastimes(world: &World, c: &mut Chunk, rng: &mut Rng) {
     let w = c.corner();
     if let Some(p) = post_of(world, c.at) && super::tableaux::free(c, p, 0.5) { super::fairground::race_post(c, Vec3::new(p.x, c.height(w.x + p.x, w.z + p.y), p.y)); }
+    else if let Some(p) = speaker_of(world, c.at) && super::tableaux::free(c, p, 0.5) { super::fairground::speaker(c, Vec3::new(p.x, c.height(w.x + p.x, w.z + p.y), p.y)); }
     let town = c.land.urban() && c.land != Land::Kindling;
     if (town && rng.chance(DRAINS) || !c.land.urban() && c.land != Land::Settlement && rng.chance(WELLS)) && let Some(p) = super::tableaux::room_for(world, c, rng, 2.2) {
         super::fairground::well(c, Vec3::new(p.x, c.height(w.x + p.x, w.z + p.y), p.y));

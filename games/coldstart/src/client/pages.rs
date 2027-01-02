@@ -43,7 +43,9 @@ pub enum Open {
     Smith(Slot),
 }
 
-pub const TABS: [&str; 5] = ["PACK", "MAP", "SELF", "FRIENDS", "STORY"];
+pub const TABS: [&str; 7] = ["PACK", "MAP", "SELF", "FRIENDS", "STORY", "QUESTS", "BUILD"];
+pub const QUESTS: usize = 5;
+pub const BUILD: usize = 6;
 pub const STORY: usize = 4;
 pub const MAP: usize = 1;
 const SELF: usize = 2;
@@ -83,6 +85,8 @@ pub struct Desk {
     /// Where it is on its way to, and that it is a pointer that points at it.
     fly: Option<Vec2>,
     /// What the list beside the map is about.
+    /// Whether the map shows nothing but that.
+    pub only: bool,
     pub shelf: signs::Shelf,
     pointed: bool,
     /// The errand that is let go when asked once more.
@@ -103,6 +107,10 @@ pub struct Desk {
     pub close: f32,
     /// Which place on a gun is being looked at.
     pub place: usize,
+    /// What was chosen to be put up: the page shuts for it.
+    pub builds: Option<usize>,
+    /// What the pointer pulls along there.
+    pub parts: Option<super::smithy::Pulled>,
     /// Where to go from here.
     to: Option<Open>,
     /// What is to be laid on the table as soon as there is one.
@@ -114,6 +122,8 @@ pub struct Desk {
     /// Where one goes back to once it is said how many.
     pub(super) picked_at: u32,
     pub note: usize,
+    /// Which errand is looked at on the page of them.
+    pub quest: usize,
     /// A film of the story somebody wants to see again, and that the map is wanted instead of this page.
     pub watch: Option<(u8, crate::sim::story::Beat)>,
     to_map: bool,
@@ -128,7 +138,7 @@ pub struct Desk {
 impl Desk {
     pub fn new(lives: Vec<Option<saves::Kept>>) -> Self {
         let last = saves::latest(&super::options::home()).filter(|n| lives.get(*n).is_some_and(Option::is_some)).or_else(|| lives.iter().position(Option::is_some)).unwrap_or(0);
-        Self { front: Front::Title, many: (usize::MAX, 1), settings: false, guide: false, guide_at: (0, 0), page: 0, waiting: false, typed: String::new(), paint: 0, code: String::new(), word: String::new(), more: None, fits: None, pulls: None, held: None, sort: 0, offs: Vec::new(), order: Order::Best, map: None, fly: None, shelf: signs::Shelf::Todo, pointed: false, lets_go: None, empty: 0, atlas: Atlas::default(), tab: 0, tree: 0, shown: None, turned: Vec2::ZERO, window: Vec2::splat(0.5), close: 1.0, place: 0, to: None, lays: None, picks: None, theirs: false, picked_at: 400, note: 0, watch: None, to_map: false, lives, last, icons: super::icons::Icons::default(), away: false }
+        Self { front: Front::Title, many: (usize::MAX, 1), settings: false, guide: false, guide_at: (0, 0), page: 0, waiting: false, typed: String::new(), paint: 0, code: String::new(), word: String::new(), more: None, fits: None, pulls: None, held: None, sort: 0, offs: Vec::new(), order: Order::Best, map: None, fly: None, shelf: signs::Shelf::Todo, only: false, pointed: false, lets_go: None, empty: 0, atlas: Atlas::default(), tab: 0, tree: 0, shown: None, turned: Vec2::ZERO, window: Vec2::splat(0.5), close: 1.0, place: super::smithy::ALL, builds: None, parts: None, to: None, lays: None, picks: None, theirs: false, picked_at: 400, note: 0, quest: 0, watch: None, to_map: false, lives, last, icons: super::icons::Icons::default(), away: false }
     }
     /// Something lies over the page there was.
     pub fn covers(&self) -> bool { self.settings || self.guide }
@@ -505,6 +515,8 @@ pub fn over(ui: &mut Ui, desk: &mut Desk, open: &mut Option<Open>, game: &mut Ga
                 MAP => hint = map(ui, desk, game, now),
                 SELF => hint = own(ui, desk, game),
                 FRIENDS => { let (wants, trade) = friends(ui, game, door, guest); out.wants = wants; if trade { *open = Some(Open::World(Page::Trade)) } }
+                QUESTS => { hint = quests(ui, desk, game); if std::mem::take(&mut desk.to_map) { *open = Some(Open::Pack(MAP)) } }
+                BUILD => hint = build(ui, desk, game),
                 _ => { hint = notes(ui, desk, game); if std::mem::take(&mut desk.to_map) { *open = Some(Open::Pack(MAP)) } }
             }
         }
@@ -690,6 +702,7 @@ fn first_use(g: &Game, w: What) -> &'static str {
     match w {
         What::Thing(Slot::Bag(_)) => "PUT IT ON",
         What::Thing(_) => "CHANGE IT",
+        What::Heap(Stuff::Ticket) => "CHOOSE WHERE",
         What::Heap(s) if uses(s) => "USE ONE",
         What::Heap(s) if s.handy() && g.hero.life.item != s => "READY IT",
         _ => "DROP SOME",
@@ -834,6 +847,7 @@ fn act(ui: &mut Ui, desk: &mut Desk, g: &mut Game, w: What, did: Did) {
         // Pressed once more, the place that is open shuts.
         What::Thing(s) if did.accept && desk.fits == Some(s) => desk.fits = None,
         What::Thing(s) if did.accept => match fitting(g, s).first() { Some(best) => { desk.fits = Some(s); ui.go_to(IN_PACK + *best as u32) } None => ui.deny() },
+        What::Heap(Stuff::Ticket) if did.accept => { desk.to = Some(Open::Pack(MAP)); desk.shelf = signs::Shelf::Towns; g.toast("CHOOSE A PLACE OR A FRIEND") }
         What::Heap(s) if did.accept && uses(s) => { g.swallow(s); }
         What::Heap(s) if (did.accept || did.alt) && s.handy() && g.hero.life.item != s => { g.hero.life.item = s; g.toast(format!("{} IS READY", s.name())) }
         What::Heap(_) if did.accept => drop_it(ui, desk, g, w),
@@ -920,15 +934,21 @@ fn eaten(s: Stuff) -> String {
 }
 
 /// How one gets to a place at once, and what that would be called.
-enum Ride { To(u8), Train(IVec2) }
+enum Ride { To(u8), Train(IVec2), Tram(Vec3, Option<u8>) }
 fn ride(g: &Game, s: &Sign) -> Option<(Ride, String)> {
+    let ticket = g.hero.life.bag.has(Stuff::Ticket) > 0;
     match s.look {
         Look::Mate { .. } if s.who == g.me => None,
+        Look::Mate { .. } if g.held_here().is_some() && ticket => Some((Ride::Tram(s.at, Some(s.who)), "NIGHT TRAM, 1 TICKET".into())),
         Look::Mate { .. } => Some((Ride::To(s.who), format!("GO TO {}", s.name))),
-        Look::Place(_) => { let k = g.known.iter().find(|k| k.spot == s.at)?; g.fare(k).map(|f| (Ride::Train(k.at), format!("TAKE THE TRAIN, {f} TOKENS"))) }
+        Look::Camp if ticket => Some((Ride::Tram(s.at, None), "NIGHT TRAM, 1 TICKET".into())),
+        Look::Place(_) => { let k = g.known.iter().find(|k| k.spot == s.at)?; g.fare(k).map(|f| (Ride::Train(k.at), format!("TAKE THE TRAIN, {f} TOKENS"))).or_else(|| ticket.then(|| (Ride::Tram(s.at, None), "NIGHT TRAM, 1 TICKET".into()))) }
         _ => None,
     }
 }
+
+/// Id of the button that leaves everything else off the map.
+const ONLY: u32 = 99;
 
 /// The map. What is under the cross, or under the pointer, is what the buttons are for: one press to go
 /// there, one for a note, one to be there. Up and down walk from one thing worth knowing to the next.
@@ -948,14 +968,14 @@ fn map(ui: &mut Ui, desk: &mut Desk, g: &mut Game, now: f32) -> String {
     for i in (a.x / net).ceil() as i32..=(b.x / net) as i32 { let x = v.to(Vec2::new(i as f32 * net, 0.0)).0; if x > area[0] && x < area[0] + area[2] { ui.c.rect(x, area[1], 1, area[3], [255, 240, 210, 14]) } }
     for i in (a.y / net).ceil() as i32..=(b.y / net) as i32 { let y = v.to(Vec2::new(0.0, i as f32 * net)).1; if y > area[1] && y < area[1] + area[3] { ui.c.rect(area[0], y, area[2], 1, [255, 240, 210, 14]) } }
     let all = signs::all(g);
-    signs::on_map(&mut ui.c, g, &desk.atlas, &v, &all, Some(desk.shelf), g.hero.yaw, now);
+    signs::on_map(&mut ui.c, g, &desk.atlas, &v, &all, Some((desk.shelf, desk.only)), g.hero.yaw, now);
 
     // What is worth knowing, for the list beside it.
     let me = Sign { at: g.hero.at, look: Look::Mate { down: false }, ink: PALE, name: "YOU".into(), yaw: g.hero.yaw, who: g.me };
     let mut list: Vec<&Sign> = Vec::new();
     if desk.shelf == signs::Shelf::Todo { list.push(&me) }
-    let rank = |s: &Sign| match s.look { Look::Mate { .. } => 0, Look::Way { .. } => 1, Look::Errand { story } => 3 - i32::from(story), Look::Ping { .. } => 4, Look::Camp => 5, Look::Car => 6, Look::Note(_) => 7, _ => 8 };
-    let mut rest: Vec<&Sign> = all.iter().filter(|s| !matches!(s.look, Look::Foe(_)) && s.shelf() == desk.shelf).collect();
+    let rank = |s: &Sign| match s.look { Look::Mate { .. } => 0, Look::Way { .. } => 1, Look::Errand { story, .. } => 3 - i32::from(story), Look::Ping { .. } => 4, Look::Camp => 5, Look::Car => 6, Look::Note(_) => 7, _ => 8 };
+    let mut rest: Vec<&Sign> = all.iter().filter(|s| !matches!(s.look, Look::Foe(_)) && desk.shelf.has(s)).collect();
     rest.sort_by_key(|s| (rank(s), s.at.distance(g.hero.at) as i32));
     list.extend(rest);
 
@@ -967,7 +987,7 @@ fn map(ui: &mut Ui, desk: &mut Desk, g: &mut Game, now: f32) -> String {
     let focus = over.filter(|_| desk.pointed).map_or(desk.fly.unwrap_or(mid), |p| v.from(p));
     // Several may be in one spot: then it is the one chosen in the list.
     let row = ui.at.checked_sub(100).filter(|_| !desk.pointed).and_then(|n| list.get(n as usize).copied()).filter(|s| flat(s.at).distance(focus) * scale < 11.0);
-    let near = row.or_else(|| all.iter().rev().filter(|s| flat(s.at).distance(focus) * scale < 11.0).min_by(|a, b| flat(a.at).distance(focus).total_cmp(&flat(b.at).distance(focus))));
+    let near = row.or_else(|| all.iter().rev().filter(|s| flat(s.at).distance(focus) * scale < 11.0 && (!desk.only || desk.shelf.has(s) || s.keeps())).min_by(|a, b| flat(a.at).distance(focus).total_cmp(&flat(b.at).distance(focus))));
     let meant = near.map_or(focus, |s| flat(s.at));
     let (cx, cy) = v.to(if desk.fly.is_some() { mid } else { meant });
     if v.holds((cx, cy)) {
@@ -1000,21 +1020,25 @@ fn map(ui: &mut Ui, desk: &mut Desk, g: &mut Game, now: f32) -> String {
     let mut fly = None;
     let (hero, stepped, clicked) = (g.hero.at, ui.said.step.is_some(), ui.said.click);
     let mut chosen = false;
-    // Three headings, each with how much there is of it. Left and right go from one to the next.
+    // A picture for each sort of thing. Left and right go from one to the next, and a click chooses.
     let mut turn = 0;
+    let many = |s: signs::Shelf| all.iter().filter(|q| s.has(q) && !matches!(q.look, Look::Foe(_))).count();
+    let now_at = signs::Shelf::ALL.iter().position(|o| *o == desk.shelf).unwrap_or(0) as i32;
+    let each = 160 / signs::Shelf::ALL.len() as i32;
+    let mut names = desk.shelf;
     for (n, s) in signs::Shelf::ALL.into_iter().enumerate() {
-        let (at, open) = ([x + n as i32 * 54, 34, 52, 27], desk.shelf == s);
+        let (at, open) = ([x + n as i32 * each, 34, each, 15], desk.shelf == s);
         let over = ui.said.at.is_some_and(|p| super::ui::inside(&at, p));
-        ui.c.rect(at[0], at[1], at[2], at[3], if open { [74, 52, 30, 235] } else { [16, 16, 23, 210] });
-        if open { ui.c.rect(at[0], at[1] + at[3] - 2, at[2], 2, AMBER) }
-        if open { ui.c.text(at[0] + 2, at[1] + 14, 1, AMBER, "<"); ui.c.right(at[0] + at[2] - 2, at[1] + 14, 1, AMBER, ">"); }
-        ui.c.centred(at[0] + 26, at[1] + 4, 1, if open { PALE } else if over { AMBER } else { DIM }, s.name());
-        ui.c.centred(at[0] + 26, at[1] + 14, 1, if open { AMBER } else { DIM }, &all.iter().filter(|q| q.shelf() == s && !matches!(q.look, Look::Foe(_))).count().to_string());
-        if over && ui.said.click && !ui.still && !open { turn = n as i32 - signs::Shelf::ALL.iter().position(|o| *o == desk.shelf).unwrap_or(0) as i32 }
+        ui.c.rect(at[0], at[1], at[2] - 1, at[3], if open { [92, 62, 30, 240] } else if over { [48, 40, 34, 235] } else { [16, 16, 23, 210] });
+        if open { ui.c.rect(at[0], at[1] + at[3] - 1, at[2] - 1, 1, AMBER) }
+        s.draw(&mut ui.c, at[0] + each / 2, at[1] + 7, if open || over { 1.0 } else if many(s) == 0 { 0.25 } else { 0.7 });
+        if over { names = s; if ui.said.click && !ui.still && !open { turn = n as i32 - now_at } }
     }
-    if list.is_empty() { for (n, l) in wrap(if desk.shelf == signs::Shelf::Yours { "CAMPS, CARS AND NOTES OF YOURS ARE HERE." } else { "NOTHING YET. WHAT YOU COME ACROSS IS KEPT HERE." }, 150).iter().enumerate() { ui.c.text(x + 5, 70 + n as i32 * 11, 1, DIM, l); } }
+    ui.c.text(x + 2, 52, 1, AMBER, &format!("< {} >", names.name()));
+    ui.c.right(x + 158, 52, 1, PALE, &many(names).to_string());
+    if list.is_empty() { for (n, l) in wrap(desk.shelf.none(), 150).iter().enumerate() { ui.c.text(x + 5, 88 + n as i32 * 11, 1, DIM, l); } }
     if list.is_empty() && let Some((side, _)) = ui.said.step { turn = side }
-    ui.list_of_many(100, [x, 64, 160, h - 84 - 74], 17, list.len(), |ui, n, at, did| {
+    ui.list_of_many(100, [x, 81, 160, h - 101 - 74], 17, list.len(), |ui, n, at, did| {
         if did.side != 0 { turn = did.side }
         let s = list[n];
         ui.plate(at, did.on);
@@ -1023,6 +1047,11 @@ fn map(ui: &mut Ui, desk: &mut Desk, g: &mut Game, now: f32) -> String {
         if s.who != g.me || !matches!(s.look, Look::Mate { .. }) { ui.c.right(at[0] + at[2] - 4, at[1] + 5, 1, DIM, &distance(s.at.distance(hero))) }
         if did.on { row_of = Some(n); chosen = did.accept; if stepped || did.accept && clicked { fly = Some(flat(s.at)) } }
     });
+    // The rest can be left off the map. It comes after the list, so that a page begins on what there is.
+    let only = ui.row(ONLY, x, 62, 160, if desk.only { GOOD } else { DIM }, "ONLY THESE ON THE MAP", if desk.only { "YES" } else { "NO" });
+    if only.accept { desk.only = !desk.only }
+    if only.side != 0 { turn = only.side }
+    let asked_only = only.accept;
     if fly.is_some() { desk.pointed = false; desk.fly = fly }
     if turn != 0 {
         let n = signs::Shelf::ALL.iter().position(|o| *o == desk.shelf).unwrap_or(0) as i32;
@@ -1038,14 +1067,14 @@ fn map(ui: &mut Ui, desk: &mut Desk, g: &mut Game, now: f32) -> String {
         let mut yy = y + 16;
         for l in wrap(&q.about, 148).iter().take(3) { ui.c.text(x + 6, yy, 1, DIM, l); yy += 10 }
         ui.c.text(x + 6, y + 48, 1, GOOD, &q.line());
-        ui.c.text(x + 6, y + 58, 1, rare_ink(q.least), &format!("{} TOKENS, SOMETHING {}", q.pays, q.least.name()).chars().take(25).collect::<String>());
+        ui.c.text(x + 6, y + 58, 1, rare_ink(q.least), &format!("{} TOKENS, {}", q.pays, q.gives().trim_start_matches("AND ")).chars().take(25).collect::<String>());
     } else {
         for (i, (a, b)) in [("KNOWN", format!("{:.1} KM2", g.seen.len() as f32 * 64.0 * 64.0 / 1.0e6)), ("PLACES", g.known.len().to_string()), ("TO DO", g.quests.len().to_string()), ("NOTES", g.notes.len().to_string())].iter().enumerate() { ui.c.text(x + 6, y + 8 + i as i32 * 14, 1, DIM, a); ui.c.right(x + 152, y + 8 + i as i32 * 14, 1, PALE, b) }
     }
 
     // ---- What was pressed ----
     let on_ground = |g: &Game, p: Vec2| Vec3::new(p.x, g.places.ground(p.x, p.y), p.y);
-    let press = chosen && !clicked || ui.said.accept || over.is_some() && clicked;
+    let press = chosen && !clicked || ui.said.accept && !asked_only || over.is_some() && clicked;
     if press && let Some(s) = near && matches!(s.look, Look::Way { mine: true }) { g.set_mark(s.at) } else if press { let p = near.map_or_else(|| on_ground(g, meant), |s| s.at); g.set_mark(p) }
     if ui.said.alt { let p = on_ground(g, meant); g.next_note(p) }
     let story = errand.as_ref().is_some_and(|q| q.chapter.is_some());
@@ -1053,6 +1082,7 @@ fn map(ui: &mut Ui, desk: &mut Desk, g: &mut Game, now: f32) -> String {
         match (&way, &errand) {
             (Some((Ride::To(who), _)), _) => { g.go_to(*who); desk.away = true }
             (Some((Ride::Train(to), _)), _) => { g.take_train(*to); desk.away = true }
+            (Some((Ride::Tram(to, who), _)), _) => { g.takes_tram(*to, *who); desk.away = true }
             (None, Some(q)) if !story => if desk.lets_go == Some(q.id) { g.ask(Ask::Drop { quest: q.id }); desk.lets_go = None } else { desk.lets_go = Some(q.id); g.toast("ONCE MORE LETS IT GO") },
             _ => { desk.fly = Some(flat(g.hero.at)); desk.pointed = false }
         }
@@ -1428,7 +1458,7 @@ fn notes(ui: &mut Ui, desk: &mut Desk, g: &Game) -> String {
     if let Some(q) = now {
         let y = 86 + lines.len() as i32 * 13 + 8;
         let d = q.at - g.hero.at;
-        let way = ["NORTH", "NORTH-EAST", "EAST", "SOUTH-EAST", "SOUTH", "SOUTH-WEST", "WEST", "NORTH-WEST"][((d.x.atan2(-d.z) / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8) as usize];
+        let way = way_to(d);
         ui.c.rect(x + 20, y, w - 40, 1, [150, 136, 108, 255]);
         ui.c.text(x + 20, y + 8, 1, [120, 48, 34, 255], &format!("NOW: {}", q.line()));
         ui.c.text(x + 20, y + 21, 1, [44, 40, 44, 255], &format!("{}, {way} OF HERE. LEVEL {}", distance(xz(d).length()), crate::sim::world::level_at(xz(q.at))));
@@ -1439,6 +1469,68 @@ fn notes(ui: &mut Ui, desk: &mut Desk, g: &Game) -> String {
         if yes { desk.watch = Some(f) }
     }
     hint
+}
+
+/// Everything there is to do: how far each of it is, what it pays, and which of them is followed.
+fn quests(ui: &mut Ui, desk: &mut Desk, g: &mut Game) -> String {
+    let xz = |v: Vec3| Vec2::new(v.x, v.z);
+    /// Pixels to the right half of the page, and how high an entry is.
+    const RIGHT: i32 = 242;
+    const ROW: i32 = 27;
+    let (w, h) = (ui.c.w, ui.c.h);
+    let all = g.quests.clone();
+    let followed = g.followed().map(|q| q.id);
+    let under = h - 62;
+    ui.c.text(14, 38, 1, AMBER, &format!("ERRANDS  {} OF {}", all.iter().filter(|q| q.chapter.is_none()).count(), crate::sim::story::MOST_QUESTS));
+    let (done, more, armed) = g.errands_today();
+    ui.c.text(14, under, 1, AMBER, &format!("ERRANDS DONE TODAY  {done}"));
+    ui.c.text(14, under + 11, 1, if armed { GOOD } else { DIM }, &if armed { format!("THE NEXT PAYS {more}% MORE, AND A GUN.") } else if more > 0 { format!("THE NEXT PAYS {more}% MORE.") } else { "EVERY THIRD COMES WITH A GUN.".into() });
+    super::pastimes::today(&mut ui.c, g, w - 14, under, true);
+    if all.is_empty() { ui.c.text(20, 60, 1, DIM, "NOTHING TO DO. ANY BOARD HAS SOMETHING."); return "(B) BACK".into() }
+    desk.quest = desk.quest.min(all.len() - 1);
+    let (mut follow, mut map, mut lets) = (false, false, false);
+    ui.list(100, [14, 52, RIGHT - 26, under - 58], ROW, all.len(), |ui, n, at, did| {
+        let q = &all[n];
+        let mine = followed == Some(q.id);
+        ui.plate(at, did.on);
+        if did.on { desk.quest = n; follow |= did.accept; map |= did.alt; lets |= did.drop }
+        ui.c.rect(at[0], at[1], if mine { 4 } else { 2 }, at[3], if mine { GOOD } else if q.chapter.is_some() { AMBER } else { LINE });
+        ui.c.text(at[0] + 9, at[1] + 5, 1, if did.on || mine { PALE } else if q.chapter.is_some() { AMBER } else { DIM }, &cut(&q.name, 32));
+        let far = if q.at == Vec3::ZERO { "ANYWHERE".into() } else { distance(q.at.distance(g.hero.at)) };
+        ui.c.text(at[0] + 9, at[1] + 15, 1, DIM, &if q.chapter.is_some() { format!("STORY   {far}") } else { far });
+        if mine { ui.c.right(at[0] + at[2] - 5, at[1] + 15, 1, GOOD, "TRACKED") } else if let Some((n, of)) = q.progress() { ui.c.right(at[0] + at[2] - 5, at[1] + 15, 1, DIM, &format!("{n} OF {of}")) }
+    });
+    let q = &all[desk.quest];
+    let (x, wide) = (RIGHT, w - RIGHT - 14);
+    let about = wrap(&q.about, wide - 24);
+    let how = wrap(q.how(), wide - 24);
+    let high = 112 + (about.len() + how.len()) as i32 * 11;
+    ui.c.plate(x, 52, wide, high, [12, 12, 18, 232], LINE);
+    ui.c.bold(x + 12, 62, 1, AMBER, &q.name);
+    let mut y = 78;
+    for l in &about { ui.c.text(x + 12, y, 1, PALE, l); y += 11 }
+    y += 5;
+    ui.c.text(x + 12, y, 1, GOOD, &q.line());
+    y += 13;
+    // Goods that are asked for are counted in the bag.
+    let counts = if let crate::sim::story::Errand::Fetch(f) = q.what { Some((g.hero.life.bag.has(f.what).min(f.many), f.many)) } else { q.progress().map(|(n, of)| (u16::from(n), u16::from(of))) };
+    if let Some((n, of)) = counts { ui.c.bar(x + 12, y, wide - 90, 4, f32::from(n) / f32::from(of.max(1)), GOOD); ui.c.right(x + wide - 12, y - 2, 1, PALE, &format!("{n} OF {of}")); y += 11 }
+    for l in &how { ui.c.text(x + 12, y, 1, DIM, l); y += 11 }
+    y += 4;
+    if q.at == Vec3::ZERO { ui.c.text(x + 12, y, 1, DIM, "ANYWHERE") } else { let level = crate::sim::world::level_at(xz(q.at)); ui.c.text(x + 12, y, 1, if level > g.hero.life.level + 2 { BAD } else { DIM }, &format!("{} {}   LEVEL {level}", distance(q.at.distance(g.hero.at)), way_to(q.at - g.hero.at))) };
+    y += 12;
+    ui.c.text(x + 12, y, 1, rare_ink(q.least), &format!("{} TOKENS, {}", q.pays, q.gives()));
+    y += 14;
+    let names: &[&str] = match (q.at == Vec3::ZERO, q.chapter.is_some()) { (false, false) => &["TRACK", "ON THE MAP", "LET GO"], (false, true) => &["TRACK", "ON THE MAP"], (true, _) => &["TRACK", "LET GO"] };
+    if let Some(n) = grid::buttons(ui, x + 12, y, wide - 24, names) { match names[n] { "TRACK" => follow = true, "LET GO" => lets = true, _ => map = true } }
+    if follow && g.tracks(q.id) { g.toast(if followed == Some(q.id) { "THIS ONE IS TRACKED ALREADY" } else { "IT STANDS ON YOUR SCREEN NOW" }) }
+    if map { if q.at == Vec3::ZERO { g.toast("THIS ONE CAN BE DONE ANYWHERE"); ui.deny() } else { desk.map = Some((xz(q.at), 0.4)); desk.to_map = true } }
+    if lets { if q.chapter.is_some() { g.toast("THE STORY STAYS WITH YOU"); ui.deny() } else if desk.lets_go == Some(q.id) { g.ask(Ask::Drop { quest: q.id }); desk.lets_go = None } else { desk.lets_go = Some(q.id); g.toast("ONCE MORE LETS IT GO") } }
+    "(A) TRACK   (X) ON THE MAP   (RT) DROP   (B) BACK".into()
+}
+/// Which way that is, as one says it.
+fn way_to(d: Vec3) -> &'static str {
+    ["NORTH", "NORTH-EAST", "EAST", "SOUTH-EAST", "SOUTH", "SOUTH-WEST", "WEST", "NORTH-WEST"][((d.x.atan2(-d.z) / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8) as usize]
 }
 
 /// All that is in a bag or a chest, as one list: things first.
@@ -1660,12 +1752,64 @@ fn make(ui: &mut Ui, desk: &mut Desk, g: &mut Game, cook: bool) -> String {
 /// Ids of the buttons beside what can be made.
 const MAKE_BUTTONS: u32 = 90;
 
+/// Everything that can be put up, what it is good for and what it takes, and what the home one stands in does for one.
+fn build(ui: &mut Ui, desk: &mut Desk, g: &mut Game) -> String {
+    const CELL: (i32, i32) = (56, 50);
+    const COLS: i32 = 6;
+    let (w, h) = (ui.c.w, ui.c.h);
+    let right = 14 + COLS * CELL.0 + 16;
+    let mut looks = 0;
+    for (n, what) in Works::ALL.into_iter().enumerate() {
+        let at = [14 + n as i32 % COLS * CELL.0, 40 + n as i32 / COLS * CELL.1, CELL.0 - 3, CELL.1 - 3];
+        let did = ui.spot(700 + n as u32, at, false, true);
+        let can = g.affords(what.facts().takes);
+        ui.plate(at, did.on);
+        if !did.on { ui.c.frame(at[0], at[1], at[2], at[3], LINE) }
+        desk.icons.works(&mut ui.c, what, [at[0] + 6, at[1] + 4, at[2] - 12, at[3] - 8], if can { 1.0 } else { 0.35 });
+        if did.on { looks = n }
+        if did.accept {
+            if g.hero.seat.is_some() || g.hero.down.is_some() { g.toast("GET OUT FIRST"); ui.deny() } else { desk.builds = Some(n) }
+        }
+    }
+    let what = Works::ALL[looks];
+    let f = what.facts();
+    let wide = w - right - 14;
+    ui.c.bold(right, 42, 2, AMBER, f.name);
+    let mut y = 64;
+    for l in wrap(f.about, wide) { ui.c.text(right, y, 1, PALE, &l); y += 11 }
+    y += 6;
+    for t in f.takes {
+        let have = g.to_hand(t.what);
+        ui.c.text(right, y, 1, if have >= t.many { GOOD } else { BAD }, t.what.name());
+        ui.c.right(w - 14, y, 1, if have >= t.many { GOOD } else { BAD }, &format!("{have} OF {}", t.many));
+        y += 11;
+    }
+    // What all of it is for.
+    let here = g.home_at(g.hero.at);
+    let most = Works::ALL.iter().filter(|w| w.cosy()).count();
+    let mut y = h - 138;
+    ui.c.rect(right, y - 8, wide, 1, LINE);
+    ui.c.text(right, y, 1, AMBER, "THE HOME YOU STAND IN");
+    ui.c.right(w - 14, y, 1, if here >= crate::sim::body::HOME_FROM { GOOD } else { DIM }, &format!("{here} OF {most} THINGS"));
+    y += 12;
+    ui.c.bar(right, y, wide, 3, f32::from(here) / most as f32, GOOD);
+    y += 9;
+    let words = if here < crate::sim::body::HOME_FROM { format!("FROM {} DIFFERENT THINGS ON (FIRE, COT, BENCH, LAMP, RUG AND SO ON) A PLACE IS A HOME. IT GIVES YOU HEALTH, KEEPS THE COLD OFF FOR A WHILE WHEN YOU LEAVE, AND MAKES A STALL SELL MORE.", crate::sim::body::HOME_FROM) }
+        else { format!("+{:.0} HEALTH, YOU LEARN {:.0}% FASTER, AND COLD AND HUNGER WAIT. A STALL HERE TAKES {} TOKENS A NIGHT. WITH A LOUDSPEAKER YOU CAN CALL THEM TO YOUR WALLS FOR A PRIZE.", crate::sim::body::COMFORT_HEALTH * f32::from(here.min(crate::sim::body::COMFORT_MOST)), crate::sim::body::COMFORT_LEARNS * f32::from(here.min(crate::sim::body::COMFORT_MOST)) * 100.0, g.sells(g.hero.at)) };
+    for l in wrap(&words, wide) { ui.c.text(right, y, 1, DIM, &l); y += 10 }
+    "(A) PUT IT UP   (LB)(RB) OTHER PAGES   (B) BACK".into()
+}
+
 fn board(ui: &mut Ui, g: &mut Game, at: Vec3) {
     ui.c.bold(14, 14, 2, AMBER, "SOMEBODY WANTS SOMETHING DONE");
     let offers = g.offers(at);
     let w = ui.c.w;
     let low = ui.c.h - 62;
     super::pastimes::today(&mut ui.c, g, w - 14, low, true);
+    let (done, more, armed) = g.errands_today();
+    ui.c.text(14, low, 1, AMBER, &format!("ERRANDS TODAY  {done}"));
+    ui.c.text(14, low + 10, 1, DIM, &if more > 0 { format!("THE NEXT ONE PAYS {more}% MORE.") } else { "EACH ONE AFTER THE FIRST PAYS MORE.".into() });
+    ui.c.text(14, low + 20, 1, if armed { GOOD } else { DIM }, if armed { "AND IT COMES WITH A GUN." } else { "EVERY THIRD COMES WITH A GUN." });
     let mut take = None;
     let mut y = 40;
     // What was asked for can be handed in at any board.
@@ -1673,18 +1817,19 @@ fn board(ui: &mut Ui, g: &mut Game, at: Vec3) {
     for (id, line, has) in goods { if ui.row(30 + id % 50, 14, y, w - 28, if has { GOOD } else { DIM }, &line, if has { "HAND IT OVER" } else { "NOT YET" }).accept { if has { g.bring_goods(id) } else { ui.deny() } } y += 18 }
     if offers.is_empty() { ui.c.text(20, y + 8, 1, DIM, "NOTHING NEW TODAY."); }
     for (n, q) in offers.iter().enumerate() {
+        if y + 56 > low - 4 { break }
         let r = [14, y, w - 28, 56];
         let did = ui.spot(1 + n as u32, r, false, true);
         ui.plate(r, did.on);
         ui.c.bold(r[0] + 10, y + 6, 1, PALE, &q.name);
         for (i, l) in wrap(&q.about, w - 220).iter().take(3).enumerate() { ui.c.text(r[0] + 10, y + 20 + i as i32 * 11, 1, DIM, l); }
         ui.c.right(r[0] + r[2] - 10, y + 6, 1, AMBER, &format!("{} TOKENS", q.pays));
-        ui.c.right(r[0] + r[2] - 10, y + 20, 1, rare_ink(q.least), &format!("AND SOMETHING {}", q.least.name()));
-        ui.c.right(r[0] + r[2] - 10, y + 34, 1, DIM, &distance(q.at.distance(g.hero.at)));
+        ui.c.right(r[0] + r[2] - 10, y + 20, 1, rare_ink(q.least), &q.gives());
+        ui.c.right(r[0] + r[2] - 10, y + 34, 1, DIM, &if q.at == Vec3::ZERO { "ANYWHERE".into() } else { distance(q.at.distance(g.hero.at)) });
         if did.accept { take = Some(q.clone()) }
         y += 60;
     }
-    if let Some(q) = take { if g.quests.iter().any(|x| x.at == q.at && x.what == q.what) { g.toast("YOU HAVE TAKEN THAT ALREADY"); ui.deny() } else if g.quests.len() < crate::sim::story::MOST_QUESTS { g.toast(if matches!(q.what, crate::sim::story::Errand::Fetch(_)) { "TAKEN. ANY BOARD TAKES IT" } else { "TAKEN. IT IS ON YOUR MAP" }); g.ask(Ask::Accept { quest: q }) } else { g.toast("ENOUGH TO DO ALREADY"); ui.deny() } }
+    if let Some(q) = take { if g.quests.iter().any(|x| x.at == q.at && x.what == q.what) { g.toast("YOU HAVE TAKEN THAT ALREADY"); ui.deny() } else if g.quests.len() < crate::sim::story::MOST_QUESTS { g.toast(if matches!(q.what, crate::sim::story::Errand::Fetch(_)) { "TAKEN. ANY BOARD TAKES IT" } else if q.at == Vec3::ZERO { "TAKEN. DO IT WHERE YOU LIKE" } else { "TAKEN. FOLLOW THE MARK" }); g.takes_on(q) } else { g.toast("ENOUGH TO DO ALREADY"); ui.deny() } }
 }
 
 /// Under the bonnet. Says whether something was begun.
@@ -1763,7 +1908,7 @@ pub fn build_bar(ui: &mut Ui, desk: &mut Desk, g: &Game, n: usize, stands: bool,
 }
 
 /// Kept so that nothing here outgrows the bag.
-const _: () = assert!(KINDS == 29);
+const _: () = assert!(KINDS == 32);
 
 #[cfg(test)]
 mod tests {

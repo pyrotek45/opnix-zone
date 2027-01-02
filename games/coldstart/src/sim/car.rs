@@ -59,6 +59,9 @@ const HONK_STEPS: u64 = 36;
 const HONK_CARRIES: f32 = 120.0;
 /// Metres from which the train warns whoever is ahead of it, and steps from one warning to the next.
 const TRAIN_WARNS: f32 = 130.0;
+/// From how fast on (m/s) it warns, and how hard it hits at the most.
+const TRAIN_MOVES: f32 = 4.0;
+const TRAIN_HITS: f32 = 18.0;
 const TRAIN_BLOWS: u64 = 60 * 8;
 /// What can be worn out, in the order it is kept.
 pub const PARTS: [&str; 4] = ["ENGINE", "TYRES", "BATTERY", "BODY"];
@@ -634,7 +637,9 @@ impl Game {
             self.news.push(if self.hero.seat.is_some_and(|s| s.0 == c.id) { News::Cue(Cue::CarHorn) } else { News::CueAt(Cue::CarHorn, c.at + Vec3::Y) });
         }
         if now < self.train_blew { return }
-        if let Some((front, _)) = super::world::train::near(ears, self.clock).next() && front.distance(ears) < TRAIN_WARNS && front.z < ears.z + super::world::train::WAGON.z {
+        use super::world::train;
+        let comes = train::near(ears, self.clock).enumerate().filter(|(i, _)| i % train::WAGONS == 0).map(|(_, w)| w).find(|(front, pace)| pace.abs() > TRAIN_MOVES && front.distance(ears) < TRAIN_WARNS && (ears.z - front.z) * pace.signum() > -train::WAGON.z);
+        if let Some((front, _)) = comes {
             self.train_blew = now + TRAIN_BLOWS;
             self.news.push(News::CueAt(Cue::TrainHorn, front));
         }
@@ -697,7 +702,7 @@ impl Game {
                 c.at.x = mid.x + out * (wide.x + 0.05);
                 c.vel = Vec2::new(out * 7.0, pace * 0.8);
                 c.yaw += out * 0.02 * pace;
-                return pace * 1.1;
+                return (pace.abs() * 1.1).min(TRAIN_HITS);
             }
         }
         0.0
@@ -787,6 +792,12 @@ impl Game {
     pub(super) fn show_car(&mut self, id: u32) {
         if self.mates.is_empty() { return }
         if let Some(c) = self.cars.iter().find(|c| c.id == id).cloned() { self.told.push((None, Tell::Car(Box::new(c)))) }
+    }
+
+    /// Whoever got out just as they were given another seat is out, as the keeper has it: they would drive a car nobody sits in.
+    pub(super) fn keeps_its_seat(&mut self) {
+        let Some((id, seat)) = self.hero.seat.filter(|_| !self.keeps) else { return };
+        if self.cars.iter().any(|c| c.id == id && c.seats.get(usize::from(seat)).is_some_and(|s| *s != Some(self.me))) { self.out_at_once() }
     }
 
     /// They have a seat now, and are on their way to it, or none.
@@ -1189,6 +1200,8 @@ mod tests {
     fn the_train_takes_a_parked_car_with_it() {
         use super::super::world::train;
         let g = driving(CarKind::Truck);
+        let mut g = g;
+        g.clock += 30.0;
         let (mid, _) = train::near(Vec3::new(4.5 * 64.0, 0.0, 0.0), g.clock).next().unwrap();
         for yaw in [0.0, 1.57] {
             let mut c = Car { at: Vec3::new(mid.x + 1.0, 0.0, mid.z), yaw, vel: Vec2::ZERO, ..g.cars[0].clone() };

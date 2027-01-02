@@ -111,9 +111,15 @@ fn a_horn_is_heard_for_as_long_as_it_is_held() {
     assert_eq!(hears(&mut g, 60, Cue::CarHorn, &Input::default()), 0);
 }
 
+/// The southbound train has left the last halt far behind, and the next is far ahead.
+fn under_way(g: &mut Game) {
+    while { let (at, pace) = train::near(g.hero.at, g.clock).next().expect("a train"); pace < train::FAST || at.z.rem_euclid(train::LEG) > train::LEG / 2.0 } { g.clock += 0.5 }
+}
+
 #[test]
 fn the_train_warns_whoever_is_ahead_of_it() {
     let mut g = field();
+    under_way(&mut g);
     let front = |g: &Game| train::near(g.hero.at, g.clock).next().expect("a train").0;
     let rail = front(&g).x;
     let to = Vec3::new(rail + 6.0, 1.0, front(&g).z + 100.0);
@@ -130,6 +136,7 @@ fn the_train_warns_whoever_is_ahead_of_it() {
 #[test]
 fn a_train_strikes_a_car_once_and_not_with_every_wagon() {
     let mut g = field();
+    under_way(&mut g);
     let (front, _) = train::near(g.hero.at, g.clock).next().expect("a train");
     let to = Vec3::new(front.x, 0.4, front.z + 30.0);
     g.move_to(to);

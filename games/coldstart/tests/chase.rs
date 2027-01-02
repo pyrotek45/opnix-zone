@@ -124,7 +124,7 @@ fn its_sirens_break_one_by_one_and_then_it_has_no_voice() {
     for _ in 0..12 { g.struck(g.me, &blow(true)) }
     // What it leaves is worth it.
     let items: Vec<Rare> = g.drops.iter().filter_map(|d| if let Loot::Item(i) = &d.what { Some(i) } else { None }).map(Item::rare).collect();
-    assert!(items.len() >= 6 && items.contains(&Rare::Storied) && items.iter().all(|r| *r >= Rare::Great), "{items:?}");
+    assert!(items.len() >= 6 && items.iter().any(|r| *r >= Rare::Storied) && items.iter().all(|r| *r >= Rare::Great), "{items:?}");
     let many = |s: Stuff| g.drops.iter().filter_map(|d| if let Loot::Heap(h) = d.what { (h.what == s).then_some(u32::from(h.many)) } else { None }).sum::<u32>();
     assert!(many(Stuff::Ember) >= 3 && many(Stuff::Token) >= 400, "{} {}", many(Stuff::Ember), many(Stuff::Token));
 }

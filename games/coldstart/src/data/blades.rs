@@ -153,7 +153,7 @@ impl BladeSeed {
         let f = self.kind.facts();
         let element = if self.kind == BladeKind::Baton {
             Element::Shock
-        } else if rng.chance([0.0, 0.12, 0.35, 0.7, 0.9][self.rare as usize]) {
+        } else if rng.chance([0.0, 0.12, 0.35, 0.7, 0.9, 1.0, 1.0, 1.0][self.rare as usize]) {
             Element::REAL[rng.below(4)]
         } else {
             Element::None

@@ -241,7 +241,7 @@ pub fn take_up(time: Res<Time>, play: Res<Play>, eye: Res<Eye>, mut feel: ResMut
     if h.on_ground && f.fell < -3.0 { f.land.velocity += (-f.fell / 9.0).min(1.3) * 22.0 }
     f.fell = if h.on_ground { 0.0 } else { h.vel.y };
     let land = f.land.update(0.0, 150.0, 0.55, dt);
-    let busy = play.film.camera.is_some() || game.task.is_some() || h.emote.is_some() || h.rides.is_some() || h.perch.is_some() || game.fiddle.is_some() || play.pages_open() || h.down.is_some() || h.resting;
+    let busy = play.film.camera.is_some() || game.task.is_some() || h.emote.is_some() || h.rides.is_some() || h.sits() || game.fiddle.is_some() || play.pages_open() || h.down.is_some() || h.resting;
     f.lower += (f32::from(u8::from(busy)) - f.lower) * (1.0 - (-10.0 * dt).exp());
     let root = Transform::from_translation(eye.at).with_rotation(eye.turn);
     let cloth = crate::data::bodies::PAINTS[usize::from(h.life.paint) % 8];

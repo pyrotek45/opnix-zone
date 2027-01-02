@@ -6,6 +6,8 @@ use super::{
     build::Sort as House,
     foe::{Foe, Side},
     game::{Game, News, Tell, Who},
+    loot::{Loot, thing},
+    pastime::Deed,
     world::{CHUNK, Land, REGION, World, chunk_of, chunk_seed, level_at, middle_of},
 };
 use crate::data::{
@@ -18,7 +20,7 @@ use crate::data::{
 use glam::{IVec2, Vec3};
 use oz_core::rng::Rng;
 use serde::{Deserialize, Serialize};
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 /// Parts of a metre in which a place is told.
 const FINE: f32 = 32.0;
@@ -45,7 +47,35 @@ pub enum Errand {
     Hold(u8),
     /// So many things, one after another: where the next one lies is where it is.
     Gather(u8),
+    /// Do so much of something, wherever one likes: a job that a board has again as soon as it is done.
+    Job(Deed, u8),
 }
+
+/// Which of the errands somebody wants to have before their eyes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Follows {
+    /// None was chosen: the story, and without one whatever was taken first.
+    #[default]
+    AsItComes,
+    /// This one, by its number.
+    Quest(u32),
+    /// One that was asked for and has no number yet: where it is, and what.
+    Asked(Vec3, Errand),
+}
+
+/// How many a board has at a time, and how many it thinks of to get that many.
+const ON_A_BOARD: usize = 4;
+const ASKED_FOR: usize = 14;
+/// How much more an errand pays than the way there and the trouble would.
+const ERRANDS_PAY: f32 = 2.6;
+/// Tokens nobody from a board pays less than.
+const LEAST_PAID: f32 = 70.0;
+/// Under which number it is written down how many errands were done today; how much more each after the first pays, for
+/// how many of them; and every how manieth pays with a gun.
+const ROW: u8 = u8::MAX;
+const ROW_MORE: f32 = 0.15;
+const ROW_MOST: u8 = 6;
+const ROW_ARMS: u8 = 3;
 
 /// What is told of a chapter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,21 +122,45 @@ pub struct Quest {
     pub chapter: Option<u8>,
 }
 
+impl Quest {
+    /// What comes with the tokens, in words: from EPIC on it is a gun.
+    pub fn gives(&self) -> String { if self.least >= Rare::Great { format!("AND A GUN: {}", self.least.name()) } else { format!("AND SOMETHING {}", self.least.name()) } }
+}
+
 impl Errand {
     /// Under which number it is written down that a place has asked for this today. Those of the
     /// [sports](super::pastime::Sport) are all below [`ASKED`].
     pub(super) fn mark(self) -> u8 {
         const OTHERS: u8 = ASKED + KINDS as u8;
-        match self { Self::Fetch(h) => ASKED + h.what as u8, Self::Find => OTHERS, Self::Climb => OTHERS + 1, Self::Slay(_) => OTHERS + 2, Self::Nest(_) => OTHERS + 3, Self::Deliver => OTHERS + 4, Self::Hold(_) => OTHERS + 5, Self::Gather(_) => OTHERS + 6 }
+        match self { Self::Fetch(h) => ASKED + h.what as u8, Self::Find => OTHERS, Self::Climb => OTHERS + 1, Self::Slay(_) => OTHERS + 2, Self::Nest(_) => OTHERS + 3, Self::Deliver => OTHERS + 4, Self::Hold(_) => OTHERS + 5, Self::Job(d, _) => OTHERS + 7 + d as u8, Self::Gather(_) => OTHERS + 6 }
     }
 }
 /// The first of the numbers for errands.
 const ASKED: u8 = 100;
 
 impl Quest {
+    /// How much of it is done, and of how much, where there is something to count.
+    pub fn progress(&self) -> Option<(u8, u8)> {
+        match self.what { Errand::Nest(n) | Errand::Gather(n) | Errand::Hold(n) | Errand::Job(_, n) => Some((n.saturating_sub(self.left), n)), _ => None }
+    }
+    /// How one goes about it, in a sentence.
+    pub fn how(&self) -> &'static str {
+        match self.what {
+            Errand::Find => "GO TO THE MARK. IT IS DONE AS SOON AS YOU ARE THERE.",
+            Errand::Climb => "CLEAR EACH FLOOR, AND THE STAIRS TO THE NEXT LET YOU UP. IT IS DONE ON THE ROOF.",
+            Errand::Slay(_) => "GO TO THE MARK. IT WAITS THERE. WHAT IT PAYS LIES WHERE IT FALLS.",
+            Errand::Nest(_) => "CLEAR THE PLACE AT THE MARK. WHOEVER HIDES COMES LOOKING FOR YOU AFTER A WHILE.",
+            Errand::Fetch(_) => "HAND IT OVER AT ANY BOARD. WHAT YOU CARRY COUNTS.",
+            Errand::Deliver => "TAKE IT TO THE MARK. NOTHING HAS TO BE CARRIED IN THE HAND.",
+            Errand::Hold(_) => "BUILD FIRST, THEN STEP UP TO IT, AND STAY CLOSE UNTIL THE TIME IS UP.",
+            Errand::Gather(_) => "PICK UP WHAT IS AT THE MARK. IT MOVES ON TO THE NEXT ONE.",
+            Errand::Job(..) => "DO IT WHEREVER YOU LIKE. ALL OF YOU COUNT, AND IT PAYS AT ONCE.",
+        }
+    }
     /// One line on what is left to be done.
     pub fn line(&self) -> String {
         match self.what {
+            Errand::Job(d, n) => format!("{}: {} OF {n}", d.words(u16::from(n)), n.saturating_sub(self.left)),
             Errand::Find => "GO THERE".into(),
             Errand::Climb => "CLIMB TO THE ROOF".into(),
             Errand::Slay(k) => format!("PUT DOWN {}", k.facts().name),
@@ -134,17 +188,43 @@ fn seek(w: &World, rng: &mut Rng, from: Vec3, away: f32, fits: impl Fn(Land) -> 
     chunk_of(from + Vec3::X * away)
 }
 
-/// The nearest place of a kind that lies on: at least so far to the south of there. The long story never turns round.
-fn onward(from: Vec3, away: f32, mut fits: impl FnMut(IVec2) -> bool) -> Option<IVec2> {
-    /// Radians to either side that are south still, in how many steps, and how much further it is looked for (chunks).
-    const WIDE: f32 = 0.7;
-    const STEPS: i32 = 6;
+/// Radians the long story goes round Kindling from one chapter to the next, how far from it the first of them is, and how
+/// much farther each one is than the last (m). MARROW walked south, and then round and round, always farther out.
+const ROUND: f32 = 0.55;
+const FIRST: f32 = 900.0;
+const WIDER: f32 = 265.0;
+/// Metres there are at least from one chapter to the next, and how often it is looked for farther out to have that.
+const A_JOURNEY: f32 = 700.0;
+const LOOKS_AGAIN: u32 = 12;
+/// What is told goes round this.
+const KINDLING: Vec3 = Vec3::new(CHUNK / 2.0, 0.0, CHUNK / 2.0);
+/// Where on the spiral a chapter is, and anything between two of them: so many radians from the south, and so far out.
+fn winds(n: f32) -> (f32, f32) { (n * ROUND, FIRST + n * WIDER) }
+/// The same as a place. Before the first one it comes from home.
+pub fn on_spiral(n: f32) -> Vec3 {
+    let (a, r) = winds(n.max(0.0));
+    KINDLING + Vec3::new(a.sin(), 0.0, a.cos()) * r * (n + 1.0).clamp(0.0, 1.0)
+}
+/// Which way MARROW's lamp on the first tower looks from there: to where the one who counts walks.
+pub fn lamp_looks(g: &Game, at: Vec3) -> f32 {
+    let to = g.quests.iter().find(|q| q.chapter == Some(LAMP_AT + 1)).map_or(on_spiral(f32::from(LAMP_AT + 1)), |q| q.at) - at;
+    to.x.atan2(to.z)
+}
+/// The chapter at whose end that lamp stands.
+const LAMP_AT: u8 = 1;
+/// Metres from the chapter before to this one.
+pub fn leg(n: usize) -> f32 { on_spiral(n as f32).distance(on_spiral(n as f32 - 1.0)) }
+
+/// The nearest place of a kind that lies on: at least so far from there, that way or a little to either side.
+fn onward(from: Vec3, turn: f32, wide: f32, away: f32, mut fits: impl FnMut(IVec2) -> bool) -> Option<IVec2> {
+    /// In how many steps to either side, and how much further it is looked for (chunks).
+    const STEPS: i32 = 12;
     const RINGS: i32 = 46;
     for ring in 0..RINGS {
         let r = away + ring as f32 * CHUNK;
         // The straightest way first.
         for i in (0..=STEPS).flat_map(|i| [i, -i]) {
-            let a = i as f32 / STEPS as f32 * WIDE;
+            let a = turn + i as f32 / STEPS as f32 * wide;
             let c = chunk_of(from + Vec3::new(a.sin(), 0.0, a.cos()) * r);
             if fits(c) { return Some(c) }
         }
@@ -187,12 +267,17 @@ const IS_THERE: f32 = 45.0;
 const STRAYED: f32 = 60.0;
 
 impl Game {
-    /// Three things to do that a board or a radio knows of today, without those taken already.
+    /// What there is to do that a board or a radio knows of today, without those taken already.
     pub fn offers(&mut self, at: Vec3) -> Vec<Quest> {
         let c = chunk_of(at);
         let mut rng = Rng::new(chunk_seed(self.places.world.seed ^ u64::from(self.day()) << 8, c));
-        let all: Vec<Quest> = (0..3).filter_map(|_| self.errand(&mut rng, at)).collect();
-        all.into_iter().filter(|q| self.did_today(q.at, q.what.mark()) == 0).collect()
+        // Where one is taken, the next one comes up: a board is never done with.
+        let mut all: Vec<Quest> = Vec::new();
+        for _ in 0..ASKED_FOR {
+            if all.len() >= ON_A_BOARD { break }
+            if let Some(q) = self.errand(&mut rng, at) && self.did_today(q.at, q.what.mark()) == 0 && !all.iter().any(|o| o.at == q.at && o.what.mark() == q.what.mark()) { all.push(q) }
+        }
+        all
     }
 
     pub fn offer_near(&mut self, at: Vec3) -> Option<Quest> {
@@ -206,7 +291,8 @@ impl Game {
         let w = self.places.world;
         let away = rng.range(180.0, 520.0);
         let who = names::someone(rng);
-        let sort = rng.below(8);
+        let sort = rng.below(11);
+        if sort > 7 { return Some(self.a_job(rng)) }
         let urban = |l: Land| matches!(l, Land::City | Land::Homes);
         let c = match sort {
             0 | 6 | 7 => seek(&w, rng, from, away, |l| matches!(l, Land::Woods | Land::Farms | Land::Hills | Land::Marsh)),
@@ -251,9 +337,69 @@ impl Game {
         };
         let far = xz(at - from).length();
         let harder = match what { Errand::Climb => 90.0, Errand::Slay(k) => 14.0 * k.facts().threat + 25.0, Errand::Nest(n) => 8.0 * f32::from(n), Errand::Hold(n) => 1.4 * f32::from(n), Errand::Gather(n) => 22.0 * f32::from(n), Errand::Fetch(h) => f32::from(h.many) * h.what.facts().worth as f32 * 2.0, _ => 25.0 };
-        let pays = ((far * 0.12 + harder) * (1.0 + 0.10 * f32::from(level))) as u16;
+        // It has to be worth more than going through cupboards for as long.
+        let more = if matches!(what, Errand::Fetch(_)) { 1.6 } else { ERRANDS_PAY };
+        let pays = ((far * 0.12 + harder) * (1.0 + 0.10 * f32::from(level)) * more).max(LEAST_PAID) as u16;
         let left = match what { Errand::Nest(n) | Errand::Hold(n) | Errand::Gather(n) => n, _ => 1 };
-        Some(Quest { id: 0, what, name, about, at, pays, least: if matches!(what, Errand::Climb | Errand::Slay(_) | Errand::Hold(_)) { Rare::Fine } else { Rare::Good }, left, met: false, chapter: None })
+        let least = match what { Errand::Slay(k) if k.facts().great => Rare::Storied, Errand::Climb | Errand::Slay(_) | Errand::Hold(_) => Rare::Great, Errand::Nest(_) | Errand::Gather(_) | Errand::Deliver => Rare::Fine, _ => Rare::Good };
+        Some(Quest { id: 0, what, name, about, at, pays, least, left, met: false, chapter: None })
+    }
+    /// The errand that is followed: it stands on the screen, and has its mark in the world.
+    pub fn followed(&self) -> Option<&Quest> {
+        let chosen = match self.follows { Follows::AsItComes => None, Follows::Quest(id) => self.quests.iter().find(|q| q.id == id), Follows::Asked(at, what) => self.quests.iter().find(|q| q.at == at && q.what == what) };
+        chosen.or_else(|| self.quests.iter().find(|q| q.chapter.is_some())).or_else(|| self.quests.first())
+    }
+    /// It is followed from now on. Gives back whether there is such a one.
+    pub fn tracks(&mut self, id: u32) -> bool {
+        let is = self.quests.iter().any(|q| q.id == id);
+        if is { self.follows = Follows::Quest(id) }
+        is
+    }
+    /// An errand is taken, and followed as soon as it is on the list.
+    pub fn takes_on(&mut self, quest: Quest) {
+        self.follows = Follows::Asked(quest.at, quest.what);
+        self.ask(super::game::Ask::Accept { quest });
+        self.knows_follow();
+    }
+    /// What was asked for has its number now.
+    pub(super) fn knows_follow(&mut self) {
+        if let Follows::Asked(at, what) = self.follows && let Some(q) = self.quests.iter().find(|q| q.at == at && q.what == what) { self.follows = Follows::Quest(q.id) }
+    }
+    /// How many errands were done today, how much more the next one pays (percent), and whether a gun comes with it.
+    pub fn errands_today(&self) -> (u8, u32, bool) {
+        let n = self.did_today(Vec3::ZERO, ROW);
+        (n, (ROW_MORE * 100.0 * f32::from(n.min(ROW_MOST))).round() as u32, n.saturating_add(1).is_multiple_of(ROW_ARMS))
+    }
+    /// Something one may do wherever one likes, and again and again.
+    fn a_job(&self, rng: &mut Rng) -> Quest {
+        let level = f32::from(self.party_level());
+        let who = names::someone(rng);
+        // What it is, how much of it, what that is worth, and how good the thing is that comes with it.
+        let all: [(Deed, u8, f32, Rare, &str, &str); 13] = [
+            (Deed::Fell, 12, 130.0, Rare::Fine, "PEST CONTROL", "THEY GOT INTO THE WALLS, THE ATTIC AND THE CHOIR. ANY OF THEM WILL DO."),
+            (Deed::Fell, 30, 330.0, Rare::Great, "A PROPER CLEAR-OUT", "MAKE IT SO QUIET THAT ONE CAN HEAR THE KETTLE AGAIN. THE GUN IS MY UNCLE'S. HE WON'T ASK."),
+            (Deed::Great, 1, 420.0, Rare::Storied, "SOMETHING ENORMOUS", "IT STEPPED ON THE BAKERY. TWICE. PICK ANY THAT IS TALLER THAN A HOUSE. I KEPT SOMETHING FOR WHOEVER DARES."),
+            (Deed::Great, 2, 900.0, Rare::Mythic, "GIANT KILLER", "TWO OF THEM. PEOPLE WILL SAY IT WAS LUCK. TAKE THIS, AND LET THEM TALK."),
+            (Deed::Open, 15, 110.0, Rare::Good, "TAKING STOCK", "SEE WHAT IS LEFT IN THE CUPBOARDS. KEEP IT. I ONLY WANT TO KNOW."),
+            (Deed::Find, 3, 190.0, Rare::Fine, "HOLES IN THE MAP", "WHOEVER DREW IT STOPPED FOR LUNCH. GO AND LOOK WHAT IS THERE."),
+            (Deed::Board, 6, 90.0, Rare::Good, "DRAUGHTY", "PUT BOARDS UP. ANYWHERE. IT WHISTLES, AND IT KNOWS MY NAME."),
+            (Deed::Dig, 1, 170.0, Rare::Fine, "WHAT UNCLE BURIED", "HE NEVER SAID WHERE. HE NEVER SAID WHAT. HE SMILED, THOUGH."),
+            (Deed::Mast, 1, 320.0, Rare::Great, "HELLO? HELLO?", "WAKE ONE OF THE MASTS. I HAVE A JOKE READY, AND NOBODY TO TELL IT TO."),
+            (Deed::Vault, 1, 300.0, Rare::Great, "I FORGOT THE NUMBER", "OPEN A VAULT, ANY VAULT. WHAT IS IN IT IS YOURS, AND SO IS THIS."),
+            (Deed::Race, 2, 210.0, Rare::Fine, "FASTER", "TWO MEDALS. I HAVE MONEY ON YOU. IT IS ALL OF MY MONEY."),
+            (Deed::Shoot, 2, 180.0, Rare::Fine, "STEADY HANDS", "TWO MEDALS AT A RANGE. GRANDMOTHER IS WATCHING."),
+            (Deed::Game, 2, 300.0, Rare::Great, "THE LOUDSPEAKERS ARE LONELY", "PLAY ALONG, TWICE, AND DO IT WELL. OTHERWISE THEY START TO SING."),
+        ];
+        let (deed, many, worth, least, name, about) = *rng.pick(&all).unwrap_or(&all[0]);
+        Quest { id: 0, what: Errand::Job(deed, many), name: name.into(), about: format!("{who}: {about}"), at: Vec3::ZERO, pays: (worth * (1.0 + 0.10 * level)) as u16, least, left: many, met: false, chapter: None }
+    }
+    /// Somebody did something a job asks for.
+    pub(super) fn job_goes_on(&mut self, what: Deed, many: u16) {
+        let mut done = Vec::new();
+        let mut news = false;
+        for q in &mut self.quests { if let Errand::Job(d, _) = q.what && d == what && q.left > 0 { q.left = q.left.saturating_sub(many.min(255) as u8); news = true; if q.left == 0 { done.push(q.id) } } }
+        if news && !self.mates.is_empty() { let (q, c) = (self.quests.clone(), self.chapter); self.told.push((None, Tell::Quests(q, c))) }
+        for id in done { self.finish(id, self.me) }
     }
 
     // ---- Marrow ----
@@ -272,21 +418,29 @@ impl Game {
         let from = self.quests.iter().find(|q| q.chapter.is_some()).map_or(self.hero.at, |q| q.at);
         self.quests.retain(|q| q.chapter.is_none());
         let what = match ch.goal { Goes::Find => Errand::Find, Goes::Climb => Errand::Climb, Goes::Slay(k) => Errand::Slay(k), Goes::Hold(n) => Errand::Hold(n), Goes::Gather(n) => Errand::Gather(n), Goes::Clear(n) => Errand::Nest(n) };
-        let at = self.further_on(from, ch.away, ch.ground, matches!(what, Errand::Slay(_) | Errand::Gather(_)));
+        // Round Kindling, and always farther from it than where one is.
+        let (turn, out) = winds(n as f32);
+        let out = out.max(xz(from - KINDLING).length() + 150.0);
+        // What there are few of is looked for further round, sooner than much further out.
+        let wide = match ch.ground { Ground::Tower => 1.7, Ground::Glass => 1.3, _ => 0.45 };
+        let open = matches!(what, Errand::Slay(_) | Errand::Gather(_));
+        let mut at = self.further_on((KINDLING, turn, wide, out), ch.ground, open);
+        // A chapter is a journey, never next door to the last one.
+        for more in 1..=LOOKS_AGAIN { if n == 0 || xz(at - from).length() > A_JOURNEY { break } at = self.further_on((KINDLING, turn, wide, out + more as f32 * CHUNK * 1.5), ch.ground, open) }
         let left = match what { Errand::Hold(n) | Errand::Gather(n) | Errand::Nest(n) => n, _ => 1 };
         let id = self.new_id();
-        self.quests.insert(0, Quest { id, what, name: ch.title.into(), about: ch.text.into(), at, pays: 80 + 40 * n as u16, least: Rare::Great, left, met: false, chapter: Some(n as u8) });
+        self.quests.insert(0, Quest { id, what, name: ch.title.into(), about: ch.text.into(), at, pays: 200 + 110 * n as u16, least: Rare::spoils(self.rng.unit(), 1.0 + 0.11 * n as f32), left, met: false, chapter: Some(n as u8) });
         self.tell_quests();
         self.tell(Tell::Tale(n as u8, Beat::Begins));
     }
 
-    /// A spot to the south of there, on the sort of ground that is asked for; under the open sky if it has to be.
-    fn further_on(&mut self, from: Vec3, away: f32, ground: Ground, open: bool) -> Vec3 {
+    /// A spot that way from there, and at least so far, on the sort of ground that is asked for; under the open sky if it has to be.
+    fn further_on(&mut self, (from, turn, wide, away): (Vec3, f32, f32, f32), ground: Ground, open: bool) -> Vec3 {
         let w = self.places.world;
         if ground == Ground::Tower {
             let places = &mut self.places;
             let mut at = None;
-            onward(from, away, |c| { if w.land(c) != Land::City { return false } at = places.chunk(c).throne; at.is_some() });
+            onward(from, turn, wide, away, |c| { if w.land(c) != Land::City { return false } at = places.chunk(c).throne; at.is_some() });
             if let Some(t) = at { return t }
         }
         // A house is low: what has to be held in it has few doors, and nobody lives above.
@@ -294,7 +448,7 @@ impl Game {
         if matches!(ground, Ground::Lonely | Ground::Lived) && !open {
             let places = &mut self.places;
             let mut at = None;
-            onward(from, away, |c| {
+            onward(from, turn, wide, away, |c| {
                 let l = w.land(c);
                 if !if ground == Ground::Lived { l == Land::Homes } else { matches!(l, Land::Homes | Land::Hills | Land::Woods | Land::Farms) } { return false }
                 at = low(&places.chunk(c));
@@ -303,7 +457,7 @@ impl Game {
             if let Some(l) = at { return l }
         }
         let fits = |l: Land| match ground { Ground::Glass => l == Land::Glass, Ground::Bare => matches!(l, Land::Snow | Land::Hills), _ => !l.urban() && l != Land::Settlement };
-        let c = onward(from, away, |c| fits(w.land(c))).or_else(|| onward(from, away, |c| !w.land(c).urban())).unwrap_or_else(|| chunk_of(from + Vec3::Z * away));
+        let c = onward(from, turn, wide, away, |c| fits(w.land(c))).or_else(|| onward(from, turn, wide, away, |c| !w.land(c).urban())).unwrap_or_else(|| chunk_of(from + Vec3::new(turn.sin(), 0.0, turn.cos()) * away));
         let k = self.places.chunk(c);
         let m = middle_of(c);
         k.open.first().copied().unwrap_or(Vec3::new(m.x, k.height(m.x, m.y), m.y))
@@ -352,13 +506,15 @@ impl Game {
             return;
         }
         let Some((n, at)) = self.quests.iter().find_map(|q| Some((q.chapter?, q.at))) else { return };
-        let Some(c) = CHAPTERS.get(usize::from(n)) else { return };
-        let share = near(at) / c.away;
+        if usize::from(n) >= CHAPTERS.len() { return }
+        // Of the way as it was when it was first looked at.
+        let way = self.calls.filter(|k| k.0 == n).map_or_else(|| leg(usize::from(n)).min(near(at).max(A_JOURNEY)), |k| k.2);
+        let share = near(at) / way;
         let due = CALLS_AT.iter().filter(|k| share < **k).count() as u8;
         // Whoever comes back to a world has heard what was said before.
-        let Some((_, said)) = self.calls.filter(|k| k.0 == n) else { self.calls = Some((n, due)); return };
+        let Some((_, said, _)) = self.calls.filter(|k| k.0 == n) else { self.calls = Some((n, due, way)); return };
         if due > said {
-            self.calls = Some((n, due));
+            self.calls = Some((n, due, way));
             self.tell(Tell::Tale(n, Beat::Calls(due - 1)));
         }
     }
@@ -384,7 +540,7 @@ impl Game {
                 }
                 Errand::Find | Errand::Climb => if near(q.at, if q.what == Errand::Climb { 5.0 } else { 4.5 }) { done.push(q.id) },
                 Errand::Deliver => if near(q.at, 26.0) { done.push(q.id) },
-                Errand::Fetch(_) | Errand::Hold(_) | Errand::Gather(_) => {}
+                Errand::Fetch(_) | Errand::Hold(_) | Errand::Gather(_) | Errand::Job(..) => {}
             }
         }
         for q in meet { let q = Quest { what: if let Errand::Nest(_) = q.what { Errand::Nest(q.left) } else { q.what }, ..q }; self.bring(&q) }
@@ -482,7 +638,10 @@ impl Game {
         if let Some(c) = q.chapter { self.tell(Tell::Tale(c, Beat::Bit(n))) }
         self.tell(Tell::Cue { cue: Cue::Secret, at: q.at });
         if q.left <= 1 { return true }
-        let at = self.further_on(q.at, NEXT_ONE, Ground::Wild, true);
+        // On along the way round.
+        let d = q.at - KINDLING;
+        let turn = d.x.atan2(d.z) + FRAC_PI_2 * 0.7;
+        let at = self.further_on((q.at, turn, 0.7, NEXT_ONE), Ground::Wild, true);
         if let Some(q) = self.quests.iter_mut().find(|o| o.id == q.id) { q.at = at }
         self.set_left(q.id, q.left - 1);
         false
@@ -523,12 +682,28 @@ impl Game {
     fn finish(&mut self, id: u32, by: Who) {
         let Some(n) = self.quests.iter().position(|q| q.id == id) else { return };
         let q = self.quests[n].clone();
-        let level = f32::from(level_at(xz(q.at)));
-        let learned = (70.0 + f32::from(q.pays) * 0.6) * (1.0 + 0.08 * level) * if q.chapter.is_some() { 3.0 } else { 1.0 };
-        self.tell(Tell::Paid { tokens: q.pays, learned, words: q.name.clone() });
-        self.did_deed(super::pastime::Deed::Errand, 1);
-        let at = if matches!(q.what, Errand::Fetch(_)) { self.of(by) } else { q.at };
-        for _ in 0..self.players() { self.reward(at, 1, q.least) }
+        let job = matches!(q.what, Errand::Job(..));
+        let level = f32::from(if job { self.party_level() } else { level_at(xz(q.at)) });
+        // One errand after another on the same day pays more each time, and every third pays with a gun as well.
+        let row = if q.chapter.is_some() { 0 } else { self.turns_over(); let n = self.did_today(Vec3::ZERO, ROW).saturating_add(1); self.set_today(Vec3::ZERO, ROW, n); n };
+        let more = ROW_MORE * f32::from(row.saturating_sub(1).min(ROW_MOST));
+        let pays = (f32::from(q.pays) * (1.0 + more)) as u16;
+        let learned = (70.0 + f32::from(q.pays) * 0.3) * (1.0 + 0.08 * level) * if q.chapter.is_some() { 3.0 } else { 1.0 };
+        self.tell(Tell::Paid { tokens: pays, learned, words: q.name.clone() });
+        if more > 0.0 { self.tell(Tell::Toast(format!("{row} ERRANDS TODAY: {:.0}% MORE", more * 100.0))) }
+        self.did_deed(Deed::Errand, 1);
+        let armed = row > 0 && row.is_multiple_of(ROW_ARMS);
+        if job {
+            // It was done anywhere: what it pays is put into their hands.
+            self.set_today(q.at, q.what.mark(), 0);
+            let mut rng = self.rng.fork();
+            let all: Vec<Who> = std::iter::once(self.me).chain(self.mates.iter().map(|m| m.id)).collect();
+            for who in all { for least in [Some(q.least), armed.then_some(Rare::Great)].into_iter().flatten() { let t = thing(&mut rng, (level as u8).max(1), 2.0, least, (least >= Rare::Great).then_some(0)); self.tell_one(who, Tell::Give(Loot::Item(t))) } }
+        } else {
+            let at = if matches!(q.what, Errand::Fetch(_)) { self.of(by) } else { q.at };
+            if q.least >= Rare::Great { self.arms_all(at, q.least); self.reward(at, 1, Rare::Good) } else { for _ in 0..self.players() { self.reward(at, 1, q.least) } }
+            if armed { self.arms_all(at, Rare::Great) }
+        }
         if matches!(q.what, Errand::Find) && q.chapter.is_none() { self.tell(Tell::Speech { at: q.at + Vec3::Y * 1.8, words: "YOU CAME. NOBODY EVER COMES. TAKE THIS, I'LL FIND MY OWN WAY NOW.".into() }) }
         if let Some(c) = q.chapter {
             self.tell(Tell::Tale(c, Beat::Found((q.at * FINE).as_ivec3().to_array())));

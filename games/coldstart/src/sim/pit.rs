@@ -141,7 +141,7 @@ impl Game {
         if round.is_multiple_of(CHAMPION_EVERY) {
             let mut rng = self.rng.fork();
             let level = self.pit_level(round);
-            for _ in 0..self.players() { let t = super::loot::thing(&mut rng, level, 2.5, Rare::Great, None); self.throw(Loot::Item(t), up, 3.0) }
+            for _ in 0..self.players() { let t = { let least = Rare::spoils(rng.unit(), 1.2 + 0.08 * f32::from(round)); super::loot::thing(&mut rng, level, 2.5, least, None) }; self.throw(Loot::Item(t), up, 3.0) }
             // One a day: it does not grow back overnight.
             if self.pit_ember != self.day() + 1 { self.pit_ember = self.day() + 1; self.leaves_ember(up) }
         }

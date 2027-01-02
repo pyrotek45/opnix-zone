@@ -894,9 +894,12 @@ impl Game {
             Stuff::Patch => hurt,
             Stuff::Surge => h.life.health < h.most() - 0.5,
             Stuff::Battery => low(h.life.charge),
+            // There may be somebody near who needs it.
+            Stuff::Thermos => hurt || low(h.life.charge) || low(h.life.warmth) || !self.mates.is_empty(),
+            Stuff::Fuse => self.mates.iter().any(|m| m.down),
             _ => e.charge > 0.0 && low(h.life.charge) || e.warmth > 0.0 && low(h.life.warmth) || e.health > 0.0 && hurt || e.cheer_seconds > h.life.cheer,
         };
-        (!helps).then_some(match what { Stuff::Patch | Stuff::Surge => "YOU ARE NOT HURT", Stuff::Battery => "YOU ARE FULLY CHARGED", _ => "YOU NEED NOTHING OF THAT NOW" })
+        (!helps).then_some(match what { Stuff::Patch | Stuff::Surge => "YOU ARE NOT HURT", Stuff::Battery => "YOU ARE FULLY CHARGED", Stuff::Fuse => "NOBODY IS DOWN", _ => "YOU NEED NOTHING OF THAT NOW" })
     }
 
     /// Eats or takes one of something.
@@ -914,6 +917,8 @@ impl Game {
             Stuff::Patch => h.mending += (55.0 + h.most() * 0.15) * eats,
             Stuff::Surge => { let by = h.most() * 0.7; self.mend(by) }
             Stuff::Battery => h.life.charge = (h.life.charge + 35.0).min(100.0),
+            Stuff::Thermos => { let at = h.at; self.ask(Ask::Soup { at }); return true }
+            Stuff::Fuse => { self.ask(Ask::Fuse); return true }
             _ => {}
         }
         let h = &mut self.hero;

@@ -94,11 +94,11 @@ pub enum Plan {
 /// The kinds of errand there are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[rustfmt::skip]
-pub enum Sort { Any, Fetch, Find, Climb, Slay, Nest, Deliver, Hold, Gather }
+pub enum Sort { Any, Fetch, Find, Climb, Slay, Nest, Deliver, Hold, Gather, Job }
 
 impl Sort {
     pub fn of(e: &Errand) -> Self {
-        match e { Errand::Fetch(_) => Sort::Fetch, Errand::Find => Sort::Find, Errand::Climb => Sort::Climb, Errand::Slay(_) => Sort::Slay, Errand::Nest(_) => Sort::Nest, Errand::Deliver => Sort::Deliver, Errand::Hold(_) => Sort::Hold, Errand::Gather(_) => Sort::Gather }
+        match e { Errand::Fetch(_) => Sort::Fetch, Errand::Find => Sort::Find, Errand::Climb => Sort::Climb, Errand::Slay(_) => Sort::Slay, Errand::Nest(_) => Sort::Nest, Errand::Deliver => Sort::Deliver, Errand::Hold(_) => Sort::Hold, Errand::Gather(_) => Sort::Gather, Errand::Job(..) => Sort::Job }
     }
     fn wants(self, e: &Errand) -> bool { self == Sort::Any || self == Sort::of(e) }
 }
@@ -623,7 +623,7 @@ impl Player {
         let likes = if off.abs() > 0.7 { 5.0 } else if off.abs() > 0.3 { 10.0 } else { 19.0 };
         // The train goes first.
         let ahead = flat(c.yaw);
-        let train = crate::sim::world::train::near(c.at, g.clock).any(|(m, _)| { let d = xz(m - c.at); d.x * ahead.x > 0.0 && (WAITS_FOR_TRAIN.0..WAITS_FOR_TRAIN.1).contains(&d.x.abs()) && (-45.0..22.0).contains(&d.y) });
+        let train = crate::sim::world::train::near(c.at, g.clock).any(|(m, v)| { let d = xz(m - c.at); d.x * ahead.x > 0.0 && (WAITS_FOR_TRAIN.0..WAITS_FOR_TRAIN.1).contains(&d.x.abs()) && (-110.0..25.0).contains(&(d.y * if v < 0.0 { -1.0 } else { 1.0 })) && v.abs() > 0.5 });
         if train && ahead.x.abs() > 0.4 { i.brake = if pace > 0.6 { 1.0 } else { 0.0 }; self.slow = 0.0; return }
         if pace < likes { i.gas = 1.0 } else if pace > likes + 3.0 { i.brake = 0.7 }
     }
@@ -694,7 +694,7 @@ impl Player {
         if dry && let Some(b) = people && b.distance(at) > 40.0 && let Some(d) = free(Doing::Go(b, 20.0, "ROUNDS"), self) { return Some(d) }
         // What was promised: the nearest first, and the long story once one is up to it.
         let level = g.hero.life.level;
-        let mut all: Vec<&Quest> = g.quests.iter().filter(|q| !matches!(q.what, Errand::Fetch(_)) && (self.plan == Plan::Story || q.chapter.is_none())).collect();
+        let mut all: Vec<&Quest> = g.quests.iter().filter(|q| !matches!(q.what, Errand::Fetch(_) | Errand::Job(..)) && (self.plan == Plan::Story || q.chapter.is_none())).collect();
         all.sort_by(|a, b| a.at.distance(at).total_cmp(&b.at.distance(at)));
         let ready = |q: &Quest| level + DARES >= level_at(xz(q.at));
         let pick = all.iter().filter(|q| ready(q)).map(|q| self.errand(g, q)).find(|d| !self.is_let_be(d));

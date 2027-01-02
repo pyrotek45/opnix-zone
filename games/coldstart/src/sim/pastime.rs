@@ -33,6 +33,8 @@ pub enum Sport {
     Range,
     /// A mast is woken, and everything hears it.
     Mast,
+    // What the loudspeakers ask for: see [`super::speaker`].
+    Siege, Hill, Parcel, Hunt, Scramble, Escort, Pins, Statues,
 }
 
 /// One of those who take part.
@@ -58,6 +60,8 @@ pub struct Pastime {
     pub entrants: Vec<Entrant>,
     /// Which targets lie flat.
     pub flat: u64,
+    /// What a game at a loudspeaker has besides.
+    pub round: super::speaker::Round,
 }
 
 /// Seconds to get ready.
@@ -101,9 +105,9 @@ pub const MOST_HOARDS: usize = 3;
 /// Metres to them.
 const HOARD_FAR: (f32, f32) = (130.0, 330.0);
 /// The kinds of things [`Game::did_today`] counts beyond the [`Sport`]s.
-const CAST: u8 = 7;
+const CAST: u8 = EACH - 1;
 /// Places in that list for each player.
-const EACH: u8 = 8;
+pub(super) const EACH: u8 = 16;
 
 /// A round at the dice.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -124,7 +128,7 @@ pub struct Rolled {
 
 /// What a day asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Deed { Fell, Open, Board, Find, Errand, Dig, Vault, Mast, Race, Shoot, Fish, Goal, Dice }
+pub enum Deed { Fell, Open, Board, Find, Errand, Dig, Vault, Mast, Race, Shoot, Fish, Goal, Dice, Game, Great }
 
 impl Deed {
     /// What is written on the list.
@@ -142,6 +146,8 @@ impl Deed {
             Deed::Shoot => "GET A MEDAL AT A RANGE".into(),
             Deed::Fish => format!("PULL UP {many} THINGS BY MAGNET"),
             Deed::Goal => format!("SCORE {many} GOALS AT THE FAIR"),
+            Deed::Game => "GET A MEDAL AT A LOUDSPEAKER".into(),
+            Deed::Great => if many > 1 { format!("BRING DOWN {many} OF THE GREAT ONES") } else { "BRING DOWN A GREAT ONE".into() },
             Deed::Dice => format!("THROW THE DICE {many} TIMES"),
         }
     }
@@ -162,7 +168,7 @@ pub fn wants(seed: u64, day: u32) -> [(Deed, u16); 3] {
     let mut rng = Rng::new(seed ^ 0x70da ^ u64::from(day) << 24);
     let mut one = |of: &[(Deed, u16)]| *rng.pick(of).unwrap_or(&of[0]);
     let far: &[(Deed, u16)] = if day < 2 { &[(Deed::Find, 2), (Deed::Errand, 1)] } else { &[(Deed::Find, 2), (Deed::Find, 3), (Deed::Errand, 1), (Deed::Dig, 1), (Deed::Vault, 1), (Deed::Mast, 1)] };
-    [one(&[(Deed::Fell, 15), (Deed::Fell, 25), (Deed::Open, 12), (Deed::Open, 20), (Deed::Board, 6)]), one(far), one(&[(Deed::Race, 1), (Deed::Shoot, 1), (Deed::Fish, 3), (Deed::Goal, 3), (Deed::Dice, 3)])]
+    [one(&[(Deed::Fell, 15), (Deed::Fell, 25), (Deed::Open, 12), (Deed::Open, 20), (Deed::Board, 6)]), one(far), one(&[(Deed::Race, 1), (Deed::Shoot, 1), (Deed::Fish, 3), (Deed::Goal, 3), (Deed::Dice, 3), (Deed::Game, 1), (Deed::Game, 1)])]
 }
 
 // ---- Races ----
@@ -316,6 +322,7 @@ impl Game {
     pub(super) fn did_deed(&mut self, what: Deed, many: u16) {
         if !self.keeps { return }
         self.turns_over();
+        self.job_goes_on(what, many);
         let w = wants(self.places.world.seed, self.day());
         let Some(n) = w.iter().position(|w| w.0 == what) else { return };
         if self.today.done[n] >= w[n].1 { return }
@@ -346,23 +353,32 @@ impl Game {
 
     /// Somebody wants to begin something.
     pub fn begins(&mut self, what: Sport, at: Vec3) {
-        if let Some(p) = &self.pastime { let w = match p.what { Sport::Race => "THERE IS A RACE ON", Sport::Range => "THE RANGE IS BUSY", Sport::Mast => "THERE IS A MAST TO HOLD FIRST" }; self.tell(Tell::Toast(w.into())); return }
-        let Some(at) = self.station_at(at, match what { Sport::Race => Station::Race, Sport::Range => Station::Range, Sport::Mast => Station::Mast }) else { return };
+        if let Some(p) = &self.pastime { let w = match p.what { Sport::Race => "THERE IS A RACE ON", Sport::Range => "THE RANGE IS BUSY", Sport::Mast => "THERE IS A MAST TO HOLD FIRST", _ => "ONE GAME AT A TIME" }; self.tell(Tell::Toast(w.into())); return }
+        let Some(at) = self.station_at(at, match what { Sport::Race => Station::Race, Sport::Range => Station::Range, Sport::Mast => Station::Mast, _ => Station::Speaker }) else { return };
         if what == Sport::Mast && self.opened(chunk_of(at), MAST) { return }
+        let spoken = super::speaker::facts(what);
+        // It is the loudspeaker that says what is played.
+        if spoken.is_some() && self.asks(at) != what { return }
         let near: Vec<Who> = std::iter::once((self.me, self.hero.at)).chain(self.mates.iter().map(|m| (m.id, m.at))).filter(|w| w.1.distance(at) < JOINS).map(|w| w.0).collect();
         if near.is_empty() { return }
-        self.pastime = Some(Pastime { what, at, t: -READY, entrants: near.into_iter().map(|who| Entrant { who, score: 0, time: None, wheels: false }).collect(), flat: 0 });
+        let mut p = Pastime { what, at, t: -READY, entrants: near.into_iter().map(|who| Entrant { who, score: 0, time: None, wheels: false }).collect(), flat: 0, round: Default::default() };
+        if let Some(f) = spoken {
+            if !self.sets_up(&mut p) { self.tell(Tell::Toast("IT ONLY CRACKLES. TRY AGAIN.".into())); return }
+            self.tell(Tell::Toast(format!("{}: {}", f.name, f.how)));
+        }
+        self.pastime = Some(p);
         self.mast_wave = MAST_WAVES * 0.4;
-        self.tell(Tell::Toast(match what { Sport::Race => "FOLLOW THE ARROWS THROUGH THE RINGS. BY FOOT, CAR OR BIKE.", Sport::Range => "THE HOUSE PAYS FOR THE ROUNDS. DO NOT SHOOT GRANDMOTHER.", Sport::Mast => "IT WAKES. THEY WILL ALL HEAR IT. STAY CLOSE." }.into()));
+        if spoken.is_none() { self.tell(Tell::Toast(match what { Sport::Race => "FOLLOW THE ARROWS THROUGH THE RINGS. BY FOOT, CAR OR BIKE.", Sport::Range => "THE HOUSE PAYS FOR THE ROUNDS. DO NOT SHOOT GRANDMOTHER.", Sport::Mast => "IT WAKES. THEY WILL ALL HEAR IT. STAY CLOSE.", _ => "" }.into())); }
         self.tell(Tell::Cue { cue: if what == Sport::Mast { Cue::Start } else { Cue::Whistle }, at });
         self.show_pastime();
     }
-    fn show_pastime(&mut self) {
+    pub(super) fn show_pastime(&mut self) {
         self.tell(Tell::Pastime(self.pastime.clone()));
     }
     /// The one of its kind that is meant by somebody who stands beside it.
     pub(super) fn station_at(&mut self, at: Vec3, what: Station) -> Option<Vec3> {
         if !at.is_finite() || at.abs().max_element() > 1.0e6 { return None }
+        if what == Station::Speaker && let Some(own) = self.own_speaker(at) { return Some(own) }
         self.places.chunk(chunk_of(at)).stations.iter().filter(|s| s.0 == what && s.1.distance(at) < 4.0).map(|s| s.1).min_by(|a, b| a.distance(at).total_cmp(&b.distance(at)))
     }
     /// A vault or a mast is open or awake.
@@ -416,8 +432,9 @@ impl Game {
             let (now, at) = (p.t, p.at);
             if now < 0.0 && was.ceil() != now.ceil() || was < 0.0 && now >= 0.0 { self.news.push(News::CueAt(if now >= 0.0 { Cue::Whistle } else { Cue::Beep }, at)) }
         }
+        self.plays_along(dt);
         if !self.keeps { return }
-        if self.steps.is_multiple_of(60) { self.turns_over() }
+        if self.steps.is_multiple_of(60) { self.turns_over(); self.speakers_call(dt * 60.0) }
         if self.pot.as_ref().is_some_and(|p| p.left <= 0.0) { self.dice_fall() }
         if self.steps.is_multiple_of(6) { self.runs_pastime(dt * 6.0) }
     }
@@ -452,16 +469,17 @@ impl Game {
                 if over { self.range_over(&p) }
             }
             Sport::Mast => self.holds_mast(p, dt),
+            _ => self.runs_round(p, dt),
         }
     }
 
-    fn ends_pastime(&mut self) {
+    pub(super) fn ends_pastime(&mut self) {
         self.pastime = None;
         self.show_pastime();
     }
 
     /// Pays for a medal what is more than the one they had here today already.
-    fn pays_medal(&mut self, who: Who, at: Vec3, what: Sport, got: u8, words: String) {
+    pub(super) fn pays_medal(&mut self, who: Who, at: Vec3, what: Sport, got: u8, words: String) {
         let key = what as u8 + EACH * (who + 1);
         let had = self.did_today(at, key);
         let level = f32::from(level_at(xz(at)));
@@ -685,7 +703,7 @@ impl Game {
             Tell::Pastime(p) => {
                 let new = self.pastime.is_none() || self.rings.is_empty();
                 if let Some(p) = &p {
-                    if p.what == Sport::Race && new { self.rings = course(&self.places.world, crossing(p.at)); }
+                    if new && (p.what == Sport::Race || super::speaker::facts(p.what).is_some_and(|f| f.streets)) { self.rings = course(&self.places.world, crossing(p.at)); }
                     let score = |q: &Pastime| q.entrants.iter().find(|e| e.who == self.me).map_or(0, |e| e.score);
                     if p.what == Sport::Race && score(p) > 0 && self.pastime.as_ref().is_some_and(|w| score(w) < score(p)) && let Some((at, _)) = self.ring(score(p) as usize - 1) { self.news.push(News::Through(at + Vec3::Y * 2.0)) }
                     // On the machine that keeps it, it is there already.
@@ -727,6 +745,8 @@ impl Game {
             Station::Race => self.ask(Ask::Begin { what: Sport::Race, at }),
             Station::Range => self.ask(Ask::Begin { what: Sport::Range, at }),
             Station::Mast => self.ask(Ask::Begin { what: Sport::Mast, at }),
+            Station::Halt => { if let Some((_, rows)) = self.timetable() { self.toast(rows.join(".  ")) } self.cue(Cue::Page) }
+            Station::Speaker => { let what = self.asks(at); self.ask(Ask::Begin { what, at }) }
             Station::Magnet => if self.casts_left(at) > 0 { self.cue(Cue::Splash); self.begin(Doing::Fish(at)) } else { self.toast("NOTHING LEFT DOWN THERE TODAY"); self.cue(Cue::Deny) },
             Station::Wheel => { self.hero.shake = self.hero.shake.max(0.1); self.ask(Ask::Wheel { at }) }
             Station::Dice => {
@@ -746,8 +766,10 @@ impl Game {
     pub(super) fn pastime_words(&self, s: Station, at: Vec3) -> Option<String> {
         let c = chunk_of(at);
         Some(match s {
-            Station::Race | Station::Range | Station::Mast if self.pastime.is_some() => return None,
+            Station::Race | Station::Range | Station::Mast | Station::Speaker if self.pastime.is_some() => return None,
+            Station::Halt => "READ THE TIMES".into(),
             Station::Race => "START THE RACE".into(),
+            Station::Speaker => format!("PLAY {}", super::speaker::facts(self.asks(at))?.name),
             Station::Range => "START THE TARGETS".into(),
             Station::Mast => if self.opened(c, MAST) { return None } else { "WAKE THE MAST. THEY WILL COME.".into() },
             Station::Magnet => match self.casts_left(at) { 0 => "NOTHING LEFT TODAY".into(), n => format!("THROW THE MAGNET IN ({n} LEFT)") },
@@ -771,6 +793,8 @@ impl Game {
         let k = self.places.made.get(&c)?;
         k.stations.iter().find_map(|(s, at)| Some(match s {
             Station::Race => ("A RACE".into(), Place::Race, *at),
+            Station::Halt => (super::train::halt_name(&self.places.world, c), Place::Halt, super::train::platform(c, true)),
+            Station::Speaker => ("A LOUDSPEAKER".into(), Place::Speaker, *at),
             Station::Range => ("SHOOTING RANGE".into(), Place::Range, *at),
             Station::Mast => ("RADIO MAST".into(), Place::Mast, *at),
             Station::Wheel => ("A VAULT".into(), Place::Vault, *at),
@@ -792,7 +816,7 @@ mod tests {
             assert!(w.iter().all(|w| w.1 > 0 && w.0.words(w.1).len() < 40));
             for x in w { seen.insert(x.0 as u8); }
         }
-        assert_eq!(seen.len(), 13);
+        assert_eq!(seen.len(), 14);
     }
 
     #[test]

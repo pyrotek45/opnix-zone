@@ -184,7 +184,7 @@ impl Watch {
             // Whoever sits on a bench is where the bench is.
             // Whoever crouches or lies down fits under what others do not.
             let tall = if h.resting || h.down.is_some() { LIES_TALL } else { h.tall() };
-            let wall = if h.perch.is_some() { None } else { g.places.blocked(h.at + Vec3::Y * tall * 0.3, WIDE * CORE, tall * CORE) };
+            let wall = if h.sits() { None } else { g.places.blocked(h.at + Vec3::Y * tall * 0.3, WIDE * CORE, tall * CORE) };
             if wall.is_some() || h.at.y < g.places.ground(h.at.x, h.at.z) - 0.6 { self.is(Law::NobodyIsInAWall, 0, h.at, step, dt, || format!("THE HERO, IN {wall:?}, DOWN {:?}, RESTS {}, ON THE GROUND {}", h.down.is_some(), h.resting, h.on_ground)) }
             for c in &g.cars { if in_car(c, h.at, TALL * 0.6) { self.is(Law::NobodyIsInsideACar, u64::from(c.id), h.at, step, dt, || format!("THE HERO {}, IN A {:?} WITH {:?} AT {:.1} M/S, DOWN {:?}", g.me, c.kind, c.seats, c.vel.length(), h.down)) } }
         }
@@ -201,7 +201,7 @@ impl Watch {
             if m.pose.seat == h.seat { self.is(Law::ASeatIsForOne, 1 << 40 | u64::from(m.id), m.at, step, dt, || format!("{} SITS ON THE HERO", m.name)) }
         }
         // Those who play, too. Whoever is down can be stepped over, and whoever sits or sleeps shares a bench or a bed.
-        let me = (h.seat.is_none() && h.down.is_none() && !h.resting && h.perch.is_none() && g.fiddle.is_none() && g.helper(g.me).is_none()).then_some((g.me, h.at));
+        let me = (h.seat.is_none() && h.down.is_none() && !h.resting && !h.sits() && g.fiddle.is_none() && g.helper(g.me).is_none()).then_some((g.me, h.at));
         let up: Vec<(u8, Vec3)> = g.mates.iter().filter(|m| m.pose.seat.is_none() && !m.down && !m.pose.resting && m.pose.doing < EMOTES_FROM && g.helper(m.id).is_none()).map(|m| (m.id, m.at)).chain(me).collect();
         for (n, a) in up.iter().enumerate() { for b in &up[n + 1..] {
             if a.1.with_y(0.0).distance(b.1.with_y(0.0)) < WIDE * 2.0 * CORE && (a.1.y - b.1.y).abs() < TALL * CORE { self.is(Law::NobodyIsInsideAnother, 1 << 41 | u64::from(a.0) << 8 | u64::from(b.0), a.1, step, dt, || format!("PLAYERS {} AND {} ARE IN ONE PLACE, {:.2} AND {:.2}, SEEN BY {}, WHO IS AT {:?}, THEY DO {:?}", a.0, b.0, a.1, b.1, g.me, h.now, g.mates.iter().map(|m| (m.id, m.pose.doing, m.pose.vel)).collect::<Vec<_>>())) }
@@ -353,7 +353,7 @@ impl Watch {
             let Some(o) = guest.cars.iter().find(|o| o.id == c.id) else { self.is(SAME, tag(13, id), c.at, step, dt, || format!("{name} DOES NOT SEE THE {:?}", c.kind)); continue };
             if far(c.at, o.at, c.vel.length()) { self.is(SAME, tag(14, id), c.at, step, dt, || format!("{name} SEES THE {:?} {:.1} M FROM WHERE IT IS", c.kind, c.at.distance(o.at))) }
             if c.seats != o.seats { self.is(SAME, tag(15, id), c.at, step, dt, || format!("{name} SEES {:?} IN THE {:?}, NOT {:?}", o.seats, c.kind, c.seats)) }
-            if c.lamps != o.lamps { self.is(SAME, tag(16, id), c.at, step, dt, || format!("{name} SEES THE LAMPS OF THE {:?} WRONG", c.kind)) }
+            if c.lamps != o.lamps { self.is(SAME, tag(16, id), c.at, step, dt, || format!("{name} SEES THE LAMPS OF THE {:?} WRONG: {} FOR {}, IN IT {:?}, USED {}", c.kind, o.lamps, c.lamps, c.seats, c.used)) }
         }
         // Doors, boards, and what has been opened, put up or taken.
         for (k, ours) in keeper.places.changed.iter().filter(|(k, _)| (**k - crate::sim::world::chunk_of(me)).abs().max_element() <= 1) {

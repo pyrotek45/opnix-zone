@@ -34,8 +34,13 @@ struct Ask {
     whole: bool,
 }
 
+/// Bytes of new shapes after which the rest waits for the next picture: a film puts up a whole stage at once.
+const GIVES_A_PICTURE: usize = 700_000;
+
 #[derive(Resource, Default)]
 pub struct Easel {
+    /// Bytes of new shapes in this picture so far.
+    given: usize,
     shapes: HashMap<u64, (Skins, u64)>,
     shown: HashMap<u64, Shown>,
     asks: Vec<Ask>,
@@ -66,15 +71,22 @@ impl Easel {
     fn lay(&mut self, meshes: &mut Assets<Mesh>, id: u64, shape: u64, at: Transform, (shadow, whole): (bool, bool), model: impl FnOnce() -> BlockModel) {
         if !at.translation.is_finite() { return }
         let frame = self.frame;
+        // What is new waits for the next picture when this one has given enough, and what stood there stays until then.
+        if self.given > GIVES_A_PICTURE && !self.shapes.contains_key(&shape) {
+            if let Some(shape) = self.shown.get(&id).map(|s| s.shape) { self.asks.push(Ask { id, shape, at, shadow, whole }) }
+            return;
+        }
         let rimmed = self.outlined.contains(&id) && !self.rims.contains_key(&shape);
         if rimmed || !self.shapes.contains_key(&shape) {
             let model = model();
             if rimmed && let Some(m) = super::outline::shell(&model) { self.rims.insert(shape, meshes.add(m)); }
+            let mut given = 0;
             self.shapes.entry(shape).or_insert_with(|| {
                 let mut b = Built::default();
                 b.model(&model);
-                (b.meshes().map(|m| m.map(|m| meshes.add(m))), frame)
+                (b.meshes().map(|m| m.map(|m| { given += oz_engine::lod::bytes(&m); meshes.add(m) })), frame)
             });
+            self.given += given;
         }
         if let Some(s) = self.shapes.get_mut(&shape) { s.1 = frame }
         self.asks.push(Ask { id, shape, at, shadow, whole });
@@ -84,6 +96,7 @@ impl Easel {
 /// Makes it so.
 pub fn hang(mut commands: Commands, mut easel: ResMut<Easel>, stage: Res<Stage>, surfaces: Res<Surfaces>, mut places: Query<&mut Transform>) {
     let e = &mut *easel;
+    e.given = 0;
     for a in std::mem::take(&mut e.asks) {
         if let Some(s) = e.shown.get_mut(&a.id) && s.shape == a.shape {
             s.now = true;

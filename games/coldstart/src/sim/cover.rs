@@ -87,8 +87,9 @@ impl Game {
         }
         // The line of rails nearest to here, if this gets anywhere near it.
         if self.places.world.rail(chunk_of(from)) || self.places.world.rail(chunk_of(end)) {
-            for (mid, _) in train::near(from, self.clock) {
-                if let Some((t, normal)) = enters(from, dir, (mid - train::WAGON, mid + train::WAGON)) && t < best.map_or(far, |b| b.far) { best = Some(Struck { far: t, normal, what: What::Wagon }) }
+            for (i, (mid, _)) in train::near(from, self.clock).enumerate() {
+                if enters(from, dir, (mid - train::WAGON - Vec3::splat(0.6), mid + train::WAGON + Vec3::splat(0.6))).is_none() && (from - mid).abs().cmpgt(train::WAGON + Vec3::splat(0.6)).any() { continue }
+                for (lo, hi) in train::solid(i % train::WAGONS == 0, if i < train::WAGONS { 1.0 } else { -1.0 }) { if let Some((t, normal)) = enters(from, dir, (mid + lo, mid + hi)) && t < best.map_or(far, |b| b.far) { best = Some(Struck { far: t, normal, what: What::Wagon }) } }
             }
         }
         best

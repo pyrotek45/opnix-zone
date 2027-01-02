@@ -189,50 +189,13 @@ impl World {
         let rail_x = (at.x / CHUNK - RAIL_AT as f32 - 0.5).rem_euclid(RAILS as f32);
         let off = rail_x.min(RAILS as f32 - rail_x) * CHUNK;
         if off < 120.0 {
-            h *= smooth((off - 5.0) / steep);
+            h *= smooth((off - train::flat_to(at)) / steep);
         }
         h * wild
     }
 }
 
-/// The 9:40: where the front of the train on this line is, a number of whole trains apart.
-pub mod train {
-    use super::{CHUNK, RAIL_AT, RAILS};
-    use glam::Vec3;
-
-    /// Metres from one train to the next on the same line.
-    pub const APART: f32 = 3072.0;
-    /// Metres between the places it slows down for.
-    const LEG: f32 = 1024.0;
-    const SLOW: f32 = 90.0;
-    /// Metres a second.
-    pub const FAST: f32 = 16.0;
-    pub const SLOWLY: f32 = 3.2;
-    pub const WAGONS: usize = 6;
-    pub const WAGON: Vec3 = Vec3::new(1.45, 1.55, 6.6);
-    /// How high the middle of a wagon is.
-    pub const MIDDLE: f32 = 2.35;
-    const GAP: f32 = 14.2;
-
-    /// How far it has come after so many seconds, and how fast it is.
-    fn gone(seconds: f64) -> (f32, f32) {
-        let (quick, slow) = (f64::from((LEG - SLOW) / FAST), f64::from(SLOW / SLOWLY));
-        let leg = quick + slow;
-        let (whole, rest) = ((seconds / leg).floor(), seconds.rem_euclid(leg));
-        // Kept inside one gap between trains, so that it is exact after a week as well.
-        let base = (whole * f64::from(LEG)).rem_euclid(f64::from(APART)) as f32;
-        if rest < quick { (base + rest as f32 * FAST, FAST) } else { (base + (LEG - SLOW) + (rest - quick) as f32 * SLOWLY, SLOWLY) }
-    }
-
-    /// The middles of the wagons near a place, front first, and how fast they go (all toward +z).
-    pub fn near(at: Vec3, seconds: f64) -> impl Iterator<Item = (Vec3, f32)> {
-        let line = ((at.x / CHUNK - RAIL_AT as f32 - 0.5) / RAILS as f32).round();
-        let x = (line * RAILS as f32 + RAIL_AT as f32 + 0.5) * CHUNK;
-        let (gone, pace) = gone(seconds + f64::from(line) * 71.0);
-        let front = gone + ((at.z - gone) / APART).round() * APART;
-        (0..WAGONS).map(move |i| (Vec3::new(x, MIDDLE, front - i as f32 * GAP), pace))
-    }
-}
+pub use super::train;
 
 /// What a metre across country costs, against one on a road.
 const ROUGH_GOING: f32 = 2.3;
@@ -327,23 +290,5 @@ mod tests {
             let c = IVec2::new((p.x / CHUNK).floor() as i32, (p.y / CHUNK).floor() as i32);
             assert!(w.height(&w.corners(c), c, p).abs() < 0.01);
         }
-    }
-
-    #[test]
-    fn the_train_comes_by_and_does_not_jump() {
-        let at = Vec3::new(4.5 * CHUNK, 0.0, 0.0);
-        let mut last: Option<f32> = None;
-        let mut seen = false;
-        for i in 0..40_000 {
-            let front = train::near(at, f64::from(i) * 0.05).next().unwrap().0;
-            assert_eq!(front.x, at.x);
-            seen |= front.z.abs() < 5.0;
-            if let Some(was) = last {
-                let step = front.z - was;
-                assert!((0.1..=0.85).contains(&step) || step < -train::APART * 0.9, "{step}");
-            }
-            last = Some(front.z);
-        }
-        assert!(seen);
     }
 }

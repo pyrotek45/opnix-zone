@@ -118,7 +118,7 @@ pub fn give(
         let handle = match &w.all[level] {
             Version::Given(h) => h.clone(),
             // One is always given, however large it is.
-            Version::Waits(m) if left > 0 => {
+            Version::Waits(m) if left == gives.bytes as isize || left >= bytes(m) as isize => {
                 left -= bytes(m) as isize;
                 let Version::Waits(m) = std::mem::replace(&mut w.all[level], Version::Same) else { continue };
                 let h = meshes.add(*m);

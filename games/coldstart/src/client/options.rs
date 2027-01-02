@@ -84,7 +84,7 @@ pub enum Set {
     // The picture.
     Detail, Edges, Bright, View, Full, Vsync,
     // What is on it.
-    Shake, Sway, Flash, Marks, Numbers, Words, Names, Seat, Little, Slow,
+    Shake, Sway, Flash, Marks, Comers, Numbers, Words, Names, Seat, Little, Slow,
     // Sound.
     Volume, Music, World, Captions,
     // Hands.
@@ -119,7 +119,7 @@ const fn knob(set: Set, page: usize, id: &'static str, title: &'static str, kind
 
 /// In the order of [`Set`].
 #[rustfmt::skip]
-pub const KNOBS: [Knob; 36] = [
+pub const KNOBS: [Knob; 37] = [
     knob(Set::Detail, 0, "detail", "DETAIL", Kind::Pick(&["AUTO", "LOW", "MEDIUM", "HIGH"]), 0, "HOW MUCH IS DRAWN, HOW FAR OUT, AND HOW MANY LAMPS THROW LIGHT. AUTO WATCHES HOW WELL YOUR MACHINE KEEPS UP."),
     knob(Set::Edges, 0, "edges", "SMOOTH EDGES", Kind::Flag, 0, "WIRES, FENCES AND FAR ROOFS STAND STILL INSTEAD OF GLITTERING. IT ASKS SOMETHING OF THE GRAPHICS CARD."),
     knob(Set::Bright, 0, "bright", "BRIGHTNESS", Kind::Level(50, 200, 10), 100, "TURN IT UP UNTIL YOU CAN JUST SEE INTO A DARK HALLWAY."),
@@ -130,6 +130,7 @@ pub const KNOBS: [Knob; 36] = [
     knob(Set::Sway, 1, "sway", "WALKING SWAY", Kind::Level(0, 100, 10), 80, "TURN IT DOWN IF WALKING MAKES YOU ILL."),
     knob(Set::Flash, 1, "flash", "FLASHES", Kind::Flag, 1, "BRIGHT LIGHT FROM GUNS AND BLASTS."),
     knob(Set::Marks, 1, "marks", "MARKS BEFORE A BLOW", Kind::Flag, 1, "OVER WHOEVER IS ABOUT TO STRIKE. A RING: BLOCK OR DODGE. A TRIANGLE: GET AWAY. A DART: SOMETHING FLIES. A DIAMOND: NO SHIELD HELPS. IT LANDS WHEN THE MARK TURNS WHITE."),
+    knob(Set::Comers, 1, "comers", "WHO IS COMING", Kind::Flag, 1, "A RED ARROW TOWARD WHOEVER IS AFTER YOU AND NOT IN SIGHT, LARGER THE NEARER THEY ARE."),
     knob(Set::Numbers, 1, "numbers", "NUMBERS ON HITS", Kind::Flag, 1, "HOW MUCH EACH HIT DID, IN THE COLOUR OF WHAT DID IT."),
     knob(Set::Words, 1, "words", "SIZE OF WORDS", Kind::Pick(&["SMALL", "PLAIN", "LARGE"]), 1, "OF WHAT IS WRITTEN WHILE YOU PLAY. PAGES ARE AS LARGE AS FITS, OR SMALL. A SMALL WINDOW HAS NO ROOM FOR LARGE."),
     knob(Set::Names, 1, "names", "NAMES OF FRIENDS", Kind::Pick(&["NEAR", "ALWAYS"]), 1, "WHETHER YOU SEE WHERE THEY ARE THROUGH WALLS AND FROM FAR OFF."),

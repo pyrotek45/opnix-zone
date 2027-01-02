@@ -79,7 +79,7 @@ pub fn belongs(sort: usize, l: &Loot) -> bool {
         (4, Loot::Heap(h)) => h.what.facts().sort == Sort::Material,
         (5, Loot::Heap(h)) => h.what.facts().sort == Sort::Ammo,
         (6, Loot::Heap(h)) => matches!(h.what.facts().sort, Sort::Raw | Sort::Meal),
-        (7, Loot::Heap(h)) => matches!(h.what.facts().sort, Sort::Aid | Sort::Thrown | Sort::Money | Sort::Sun),
+        (7, Loot::Heap(h)) => matches!(h.what.facts().sort, Sort::Aid | Sort::Thrown | Sort::Money | Sort::Sun | Sort::Ride),
         _ => false,
     }
 }

@@ -1021,6 +1021,7 @@ fn happened(mut play: ResMut<Play>, o: Res<Options>, eye: Res<Eye>, feel: Res<ha
                 let side = Vec2::new(to.x, to.z).normalize_or_zero().dot(Vec2::new(-flat(play.look.x).y, flat(play.look.x).x));
                 play.leant = (play.leant + side * 0.11 * k).clamp(-0.2, 0.2); rumble.kick(k, k * 0.5, 0.18) }
             News::Trades => rumble.kick(0.2, 0.7, 0.18),
+            News::Tram => { fx.rises(game.hero.at, [0.35, 0.95, 0.9]); rumble.kick(0.6, 0.5, 0.5) }
             News::Arrived => { fx.rises(game.hero.at, [0.4, 1.0, 0.5]); rumble.kick(0.2, 0.7, 0.25) }
             News::Got(l) => rumble.kick(0.0, if matches!(l, crate::sim::loot::Loot::Item(_)) { 0.55 } else { 0.25 }, 0.05),
             News::Crash(k) => { rumble.kick((k * 0.07).clamp(0.2, 1.0), 0.6, 0.3); if let Some(c) = game.my_car() { let front = c.out(Vec3::new(0.0, 0.6, -c.half().z)); fx.sparks(front, Vec3::Y * 2.0, 14, [1.0, 0.7, 0.35], 5.0); fx.dust(front, 0.5, 5.0) } }
@@ -1255,6 +1256,8 @@ fn paper(time: Res<Time>, d: Res<Devices>, mut o: ResMut<Options>, windows: Quer
         if let (Some((n, _)), Some(game)) = (play.build, &play.game) { let stands = play.stands; pages::build_bar(ui, &mut play.desk, game, n, stands, &o, &d) }
         if std::mem::take(&mut play.taught) { o.save() }
     }
+    // Chosen from the page of what can be built: it is put up with one's own hands.
+    if let Some(n) = play.desk.builds.take() { (play.open, play.build) = (None, Some((n, 0))) }
     if let (Some((n, beat)), Some(g)) = (play.desk.watch.take(), &play.game) {
         let f = flat(g.hero.yaw);
         let p = g.hero.at + Vec3::new(f.x, 0.0, f.y) * WATCHES_FROM;

@@ -29,7 +29,7 @@ const APRON: f32 = 1.5;
 const RUNS_OUT: f32 = 4.5;
 /// Metres of verge between a road, rails or a trail and what stands by it, and how far off that may be.
 const ROAD: f32 = 5.6;
-const RAILS: f32 = 2.6;
+const RAILS: f32 = super::train::CLEAR;
 const TRAIL: f32 = 2.2;
 const BESIDE: f32 = 9.0;
 /// The most the ground may rise or fall where one is put (m), and the height of what stands in a frozen lake.
@@ -104,7 +104,7 @@ fn turn_of(world: &World, at: IVec2, list: &[Find]) -> Option<Find> {
 pub fn landmark(world: &World, at: IVec2, land: Land, lonely: bool) -> Option<Find> {
     let line = |v: i32| v.rem_euclid(HIGHWAY);
     let beside = |v: i32| matches!(line(v), 0 | 4 | 7);
-    if lonely || land.urban() || land == Land::Settlement || world.rail(at) || beside(at.x) || beside(at.y) || world.corners(at).height_free() { return None }
+    if lonely || land.urban() || land == Land::Settlement || world.rail(at) && !super::train::halt(world, at) || beside(at.x) || beside(at.y) || world.corners(at).height_free() { return None }
     let mut rng = Rng::new(chunk_seed(world.seed ^ 0xf1d1, at));
     if !rng.chance(LARGE) { return None }
     rng.pick(&Find::of(land, Where::Alone)).copied()
@@ -122,8 +122,8 @@ pub fn plan(world: &World, at: IVec2, land: Land) -> Vec<Spot> {
     let mut rng = Rng::new(chunk_seed(world.seed ^ 0xf1d2, at));
     let line = |v: i32| v.rem_euclid(HIGHWAY);
     let road = matches!(line(at.x), 0 | 7) || matches!(line(at.y), 0 | 7);
-    let trail = !world.rail(at) && (line(at.x) == HIGHWAY / 2 || line(at.y) == HIGHWAY / 2);
-    let way = if world.rail(at) { Some(Where::Rails) } else if road { Some(Where::Road) } else if trail { Some(Where::Trail) } else { None };
+    let trail = !world.rail(at) && !super::train::halt(world, at) && (line(at.x) == HIGHWAY / 2 || line(at.y) == HIGHWAY / 2);
+    let way = if world.rail(at) && !super::train::halt(world, at) { Some(Where::Rails) } else if road { Some(Where::Road) } else if trail { Some(Where::Trail) } else { None };
     for n in 0..if rng.chance(SECOND) { 2 } else { 1 } {
         let first = way.filter(|_| n == 0 && rng.chance(BY_THE_WAY));
         // Where there is no room by the way, there may be some elsewhere.
@@ -144,7 +144,7 @@ fn settles(world: &World, at: IVec2, place: Where, what: Find, others: &[Spot], 
     let corners = world.corners(at);
     // One along the rails gives way to them; one across them goes on.
     let crosses = |v: i32| v.rem_euclid(HIGHWAY) == HIGHWAY / 2;
-    let trails = [crosses(at.x) && !world.rail(at), crosses(at.y)];
+    let trails = [crosses(at.x) && !world.rail(at) && !super::train::halt(world, at), crosses(at.y)];
     let r = what.facts().room;
     let edge = r + APRON + RUNS_OUT;
     let mut best: Option<(f32, Spot)> = None;
@@ -157,7 +157,7 @@ fn settles(world: &World, at: IVec2, place: Where, what: Find, others: &[Spot], 
         let [dx, dz] = world.roads_near(q);
         let path = |along_z: bool| { let (along, off, line) = if along_z { (q.y, p.x, at.x) } else { (q.x, p.y, at.y) }; off - CHUNK / 2.0 - trail(world, line, along_z, along) };
         let (tx, tz) = (if trails[0] { path(true) } else { f32::MAX }, if trails[1] { path(false) } else { f32::MAX });
-        let rail = if world.rail(at) { p.x - CHUNK / 2.0 } else { f32::MAX };
+        let rail = if world.rail(at) && !super::train::halt(world, at) { p.x - CHUNK / 2.0 } else { f32::MAX };
         if dx.min(dz) < ROAD + r || tx.abs().min(tz.abs()) < TRAIL + r || rail.abs() < RAILS + r - 0.01 { continue }
         let (far, yaw) = match place {
             Where::Road => {
@@ -193,7 +193,7 @@ pub fn lot(world: &World, at: IVec2, land: Land, taken: Option<usize>) -> Option
 /// Puts a small one in a block of town where there is room left.
 pub fn in_town(world: &World, c: &mut Chunk) {
     let mut rng = Rng::new(chunk_seed(world.seed ^ 0xf1d4, c.at));
-    if world.rail(c.at) && let Some(what) = turn_of(world, c.at, &Find::of(c.land, Where::Rails)) {
+    if world.rail(c.at) && !super::train::halt(world, c.at) && let Some(what) = turn_of(world, c.at, &Find::of(c.land, Where::Rails)) {
         let r = what.facts().room;
         for z in [20.0, 44.0, 32.0] { for side in [-1.0_f32, 1.0] {
             let p = Vec2::new(CHUNK / 2.0 + side * (RAILS + r), z);

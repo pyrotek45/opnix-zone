@@ -200,8 +200,10 @@ fn shots_and_looks_stop_at_a_car_and_at_the_train() {
     assert!(g.sees(a + Vec3::Z * 5.0, b + Vec3::Z * 5.0));
 
     let (wagon, _) = train::near(at, g.clock).next().expect("there is always one");
-    let side = Vec3::X * 4.0;
-    assert!(g.line(wagon + side, -Vec3::X, 8.0).is_some_and(|w| w.what == What::Wagon));
+    // Below its windows: through those one looks, and shoots.
+    let wagon = wagon - Vec3::Y * 1.2;
+    let side = Vec3::X * 2.4;
+    assert!(g.line(wagon + side, -Vec3::X, 4.8).is_some_and(|w| w.what == What::Wagon));
     assert!(!g.sees(wagon + side, wagon - side));
 }
 
@@ -299,16 +301,17 @@ fn no_more_is_poured_than_fits() {
 
 #[test]
 fn the_lamp_on_the_roof_points_to_where_the_story_goes() {
-    let mut south = 0;
     for seed in [3, 5, 8, 13, 21, 34] {
         let mut g = Game::new(seed, Life::new("TEST"));
-        g.chapter = 2;
-        let from = g.hero.at;
+        g.chapter = 1;
         g.begin_story();
-        let to = g.quests[0].at - from;
-        south += usize::from(to.z > to.x.abs() * 0.5);
+        let lamp = g.quests[0].at;
+        g.chapter = 2;
+        g.begin_story();
+        let to = g.quests[0].at - lamp;
+        let looks = coldstart::sim::story::lamp_looks(&g, lamp);
+        assert!(Vec2::new(looks.sin(), looks.cos()).dot(Vec2::new(to.x, to.z).normalize()) > 0.99, "{seed}");
     }
-    assert!(south >= 5, "{south} of 6");
 }
 
 #[test]

@@ -53,7 +53,7 @@ fn chapter(n: usize, l: &mut Lines) {
             l.head("MARROW'S STORY");
             l.put(0, PALE, "EACH CHAPTER BEGINS WHERE THE LAST ONE ENDED. THE NEXT PLACE IS ALWAYS ON YOUR MAP: {map}.");
             l.gap();
-            for (i, (c, hint)) in CHAPTERS.iter().zip(CHAPTER_HINTS).enumerate() { l.of(&format!("{}. {}", i + 1, c.title), &format!("ABOUT {:.0} METRES. {hint}", c.away)) }
+            for (i, (c, hint)) in CHAPTERS.iter().zip(CHAPTER_HINTS).enumerate() { l.of(&format!("{}. {}", i + 1, c.title), &format!("ABOUT {:.0} METRES. {hint}", crate::sim::story::leg(i))) }
         }
         3 => l.said(EMBERS),
         4 => l.said(CARS),
